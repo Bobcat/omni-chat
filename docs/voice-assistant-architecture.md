@@ -20,7 +20,9 @@ flowchart LR
     end
     Mic["Browser microphone"] -->|"PCM over WebSocket"| C
     Chat["Chat page in static/"] <-->|"Typed input and reply text"| C
-    C <-->|"Audio, pause, and playback status"| Player["Browser audio player"]
+    C -->|"PCM and playback commands over WebSocket"| Player["Browser audio player"]
+    Player -->|"Playback status over WebSocket"| C
+    Player -->|"Audio"| Speakers["Speakers or headphones"]
     C <-->|"ASR tasks and results"| ASRPool["asr-pool"]
     C <-->|"Events and timing advice"| Timing["Timing model via llm-pool"]
     C <-->|"Conversation and reply text"| Reply["Response model via llm-pool"]
