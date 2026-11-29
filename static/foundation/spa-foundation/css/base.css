@@ -1,0 +1,23 @@
+/* Base rules from spa-foundation used by the chat shell. */
+* {
+  box-sizing: border-box;
+}
+
+:root {
+  --color-slate-800: #1e293b;
+}
+
+body {
+  margin: 0;
+  font-family: var(--ui-font);
+  line-height: var(--ui-line-height);
+  background: var(--bg);
+  color: var(--color-slate-800);
+}
+
+input,
+textarea,
+button,
+select {
+  font-family: inherit;
+}

@@ -23,6 +23,7 @@ flowchart LR
     subgraph Backend["OmniChat backend"]
         C["Conversation controller"] <-->|"PCM, tasks, and transcripts"| ASR["realtime-asr-engine"]
         C <-->|"Events and turn actions"| Turn["realtime-turn-engine"]
+        C <-->|"Tool calls and results"| Tools["Tool handlers (planned)"]
     end
     subgraph Pools["Pool services"]
         ASRPool["asr-pool"]
@@ -34,7 +35,7 @@ flowchart LR
     C -->|"PCM and playback commands"| Player
     Player -->|"Playback status"| C
     C <--->|"ASR tasks and results"| ASRPool
-    C <--->|"Conversation, replies, and timing advice"| LLMPool
+    C <--->|"Conversation, replies, and timing advice<br/>Tool calls and results (planned)"| LLMPool
     C <--->|"Text and PCM"| TTS
     %% Keep the speakers within the browser column.
     Speakers ~~~ C
@@ -49,10 +50,7 @@ the reply text to the browser. In voice mode, it sends short segments of the sam
 `tts-pool` for playback.
 [llm-pool](https://github.com/Bobcat/llm-pool) · [Response streaming](https://github.com/Bobcat/llm-pool#inference-example) · [tts-pool](https://github.com/Bobcat/tts-pool)
 
-The first prototype gives the response model the transcript and conversation history. To let the
-user's intonation influence the reply, the controller would need to pass a separate signal
-derived from the microphone audio. VoxCPM2 and NanoVLLM-VoxCPM accept `voice.instructions`,
-for example to ask for a calm delivery.
+The first prototype gives the response model the transcript and conversation history.
 
 ## Proposed source tree
 
@@ -60,8 +58,9 @@ for example to ask for a calm delivery.
 .
 ├── app/
 │   ├── main.py                        # FastAPI, static assets, HTTP, and WebSocket
-│   ├── conversation.py                # History, ASR runner, and turn actions
+│   ├── conversation.py                # History, ASR runner, turn actions, and tool calls
 │   ├── realtime_turn_engine.py        # Turn state, timing rules, and actions
+│   ├── tools/                         # Planned tool handlers
 │   └── upstreams/
 │       ├── asr_pool.py                # Submit ASR tasks and receive results
 │       ├── llm_pool.py                # Stream replies and request timing advice
@@ -152,6 +151,18 @@ player reports completion for each fully played TTS segment. After an interrupti
 middle of a segment, words the user heard may be missing from the context if they had yet to
 appear in the chat.
 
+## Tool calling
+
+Tool calling is planned for a follow-up phase. `app/conversation.py` will include the available
+tool definitions when it requests a reply. When the response model calls a tool, the controller
+validates its arguments and runs the matching handler in `app/tools/`. The controller records
+the call and its result in the same conversation using the call ID, then asks the model to
+continue. The resulting reply follows the usual text or speech path.
+
+Start with one web search or local lookup in text chat. This phase requires `llm-pool` to
+carry tool definitions, structured calls, and tool results through its API.
+[Current llm-pool request fields](https://github.com/Bobcat/llm-pool#request-fields)
+
 ## Design references
 
 - **LLM Workbench** is the reference for the message list, status display, and composer. Its
@@ -226,15 +237,26 @@ Once the app is installed in `.venv`, start it with Uvicorn from the checkout.
 ```bash
 cd ~/projects/omni-chat
 source .venv/bin/activate
-python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8016
+python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8006
 ```
 
-OmniChat uses port 8016, which was free on dc1 and dc2 when selected. The
+OmniChat uses port 8006 on dc1 and port 8016 on dc2. The
 `translation-services` worktrees use `8030 + 100*n` for the service and `8012 + 100*n` for
 Workbench, with `n` from 1 to 9.
 
-Add a route to the Cloudflare tunnel on dc1 with `http://127.0.0.1:8016` as the service URL.
-Open the HTTPS hostname on the phone. [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/get-started/#publish-an-application)
+The tunnel on dc1 loads `/etc/cloudflared/config.yml`. Add the OmniChat hostname to its
+`ingress` list above the final catch-all rule.
+
+```yaml
+  - hostname: chat.omniscripta.com
+    service: http://127.0.0.1:8006
+```
+
+In Cloudflare's **DNS → Records** for `omniscripta.com`, add a proxied CNAME named `chat`
+with the same tunnel target as `translate`. Validate the ingress rules and restart
+`cloudflared` to load the change. Open `https://chat.omniscripta.com` on the phone once
+Uvicorn is running on dc1.
+[Local tunnel configuration](https://developers.cloudflare.com/tunnel/features/locally-managed-tunnels/configuration-file/) · [Tunnel DNS records](https://developers.cloudflare.com/tunnel/concepts/routing/#dns-records)
 
 Update the checkout on dc1 with `git pull --ff-only` and then restart Uvicorn.
 [OmniChat on GitHub](https://github.com/Bobcat/omni-chat)

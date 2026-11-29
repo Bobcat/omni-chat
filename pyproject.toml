@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omni-chat"
+version = "0.1.0"
+description = "Self-hosted assistant for text chat and live voice"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.110",
+    "httpx>=0.27",
+    "uvicorn>=0.30",
+]
+
+[tool.setuptools.packages.find]
+include = ["app", "app.*"]

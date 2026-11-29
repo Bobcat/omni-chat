@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>OmniChat</title>
+  <link rel="stylesheet" href="/static/foundation/spa-foundation/css/base.css">
+  <link rel="stylesheet" href="/static/app.css">
+  <script type="module" src="/static/src/app.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="column">
+        <h1>OmniChat</h1>
+      </div>
+    </header>
+    <main id="chat" class="chat" aria-label="Chat">
+      <section class="chat-log" aria-label="Conversation" tabindex="0">
+        <div id="messages" class="column messages">
+          <p id="empty-chat" class="empty-chat">Start a conversation</p>
+        </div>
+      </section>
+      <div class="composer">
+        <div class="column">
+          <p id="chat-status" class="chat-status" role="status"></p>
+          <form id="message-form">
+            <label for="message" class="visually-hidden">Message</label>
+            <textarea id="message" name="message" rows="2" placeholder="Message OmniChat" required></textarea>
+            <button type="submit" disabled>Send</button>
+          </form>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

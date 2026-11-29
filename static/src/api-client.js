@@ -1,0 +1,55 @@
+async function post(path, body) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw new Error(
+      typeof error?.detail === "string" ? error.detail : `Request failed (HTTP ${response.status}).`,
+    );
+  }
+  return response;
+}
+
+export async function createConversation() {
+  const response = await post("/api/conversations");
+  const { id } = await response.json();
+  return id;
+}
+
+export async function* streamMessage(conversationId, text) {
+  const response = await post(`/api/conversations/${conversationId}/messages`, { text });
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffered = "";
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        throw new Error("The reply ended before it was complete.");
+      }
+      buffered += value;
+
+      let newline = buffered.indexOf("\n");
+      while (newline !== -1) {
+        const event = JSON.parse(buffered.slice(0, newline));
+        buffered = buffered.slice(newline + 1);
+        if (event.type === "done") {
+          return;
+        }
+        if (event.type === "error") {
+          throw new Error(event.message);
+        }
+        if (event.type === "delta") {
+          yield event.text;
+        }
+        newline = buffered.indexOf("\n");
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
