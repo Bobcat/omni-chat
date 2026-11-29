@@ -14,19 +14,30 @@ and uses a WebSocket for live audio and playback status.
 
 ```mermaid
 flowchart LR
-    subgraph Backend["FastAPI backend"]
-        C["Conversation controller"] <-->|"PCM, ASR tasks, and transcripts"| ASR["realtime-asr-engine"]
+    subgraph Browser["User and browser"]
+        Player["Browser audio player"]
+        Mic["Microphone"]
+        Chat["Chat page"]
+        Player -->|"Audio"| Speakers["Speakers or headphones"]
+    end
+    subgraph Backend["OmniChat backend"]
+        C["Conversation controller"] <-->|"PCM, tasks, and transcripts"| ASR["realtime-asr-engine"]
         C <-->|"Events and turn actions"| Turn["realtime-turn-engine"]
     end
-    Mic["Browser microphone"] -->|"PCM over WebSocket"| C
-    Chat["Chat page in static/"] <-->|"Typed input and reply text"| C
-    C -->|"PCM and playback commands over WebSocket"| Player["Browser audio player"]
-    Player -->|"Playback status over WebSocket"| C
-    Player -->|"Audio"| Speakers["Speakers or headphones"]
-    C <-->|"ASR tasks and results"| ASRPool["asr-pool"]
-    C <-->|"Events and timing advice"| Timing["Timing model via llm-pool"]
-    C <-->|"Conversation and reply text"| Reply["Response model via llm-pool"]
-    C <-->|"Text and PCM"| TTS["tts-pool"]
+    subgraph Pools["Pool services"]
+        ASRPool["asr-pool"]
+        LLMPool["llm-pool<br/>Response model<br/>Optional timing model"]
+        TTS["tts-pool"]
+    end
+    Mic -->|"PCM input"| C
+    Chat <-->|"Typed input and reply text"| C
+    C -->|"PCM and playback commands"| Player
+    Player -->|"Playback status"| C
+    C <--->|"ASR tasks and results"| ASRPool
+    C <--->|"Conversation, replies, and timing advice"| LLMPool
+    C <--->|"Text and PCM"| TTS
+    %% Keep the speakers within the browser column.
+    Speakers ~~~ C
 ```
 
 `realtime-asr-engine` schedules transcription and returns revisions with provisional and confirmed
