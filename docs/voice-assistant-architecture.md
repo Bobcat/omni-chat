@@ -1,131 +1,214 @@
-# Lokale chatassistent met tekst en spraak
+# OmniChat architecture
 
-OmniChat wordt een lokale chatassistent voor vragen, uitleg, ideeën uitwerken en tekst herzien. In één gesprek kan de gebruiker typen of praten en de antwoorden lezen of laten voorlezen. Gemma 4 26B formuleert het antwoord. Tijdens live spraak bepaalt een turnmodule wanneer de assistent wacht, antwoordt, hervat of de beurt afstaat. Een timing-LLM kan daarbij adviseren. De gesprekscontroller voert de acties uit en houdt de microfoon ook tijdens het antwoord open.
+OmniChat is a proposed self-hosted assistant for questions, explanations, brainstorming, and
+editing text. Users can type or talk in the same conversation and read or listen to replies.
+During live voice, a turn engine decides when to wait, answer, resume, or yield the turn.
+A timing model can advise on that decision. The conversation controller carries out the actions
+and keeps the microphone open during playback.
 
-## Onderdelen
+## Components
 
-Eén FastAPI-backend serveert de pagina op `/` vanuit `static/index.html` en levert de JavaScript- en CSS-bestanden uit `static/`. Dezelfde backend houdt de gesprekshistorie bij, ontvangt getypte berichten via zijn API en gebruikt een WebSocket voor live audio en afspeelstatus. [Webserver van Omni Translate](../../omni-translate-app/app/main.py)
+One FastAPI backend serves `static/index.html` at `/` and serves its JavaScript and CSS from
+`static/`. The same backend keeps the conversation history, receives typed messages over HTTP,
+and uses a WebSocket for live audio and playback status.
 
 ```mermaid
 flowchart LR
-    subgraph Backend["FastAPI-backend"]
-        C["Gesprekscontroller"] <-->|"PCM, ASR-taken en transcript"| ASR["realtime-asr-engine"]
-        C <-->|"Events en beurtacties"| Turn["realtime-turn-engine"]
+    subgraph Backend["FastAPI backend"]
+        C["Conversation controller"] <-->|"PCM, ASR tasks, and transcripts"| ASR["realtime-asr-engine"]
+        C <-->|"Events and turn actions"| Turn["realtime-turn-engine"]
     end
-    Mic["Microfoon in browser"] -->|"PCM via WebSocket"| C
-    Chat["Chatpagina uit static/"] <-->|"Tekstinvoer en antwoordtekst"| C
-    C <-->|"Audio, pauze en afspeelstatus"| Player["Audiospeler in browser"]
-    C <-->|"ASR-taken en resultaten"| ASRPool["asr-pool"]
-    C <-->|"Events en timingadvies"| Timing["Timingmodel via llm-pool"]
-    C <-->|"Gesprek en antwoordtekst"| Gemma["Gemma 4 26B via llm-pool"]
-    C <-->|"Tekst en PCM"| TTS["tts-pool"]
+    Mic["Browser microphone"] -->|"PCM over WebSocket"| C
+    Chat["Chat page in static/"] <-->|"Typed input and reply text"| C
+    C <-->|"Audio, pause, and playback status"| Player["Browser audio player"]
+    C <-->|"ASR tasks and results"| ASRPool["asr-pool"]
+    C <-->|"Events and timing advice"| Timing["Timing model via llm-pool"]
+    C <-->|"Conversation and reply text"| Reply["Response model via llm-pool"]
+    C <-->|"Text and PCM"| TTS["tts-pool"]
 ```
 
-Omni Translate heeft al PCM over WebSocket, het event `vad_state` en een terugmelding wanneer TTS-audio is uitgespeeld. Die lopen via `app/runtime.py` en `app/voice/tts_delivery.py`. De chatbackend kan die audio-opbouw overnemen. `realtime-asr-engine` blijft ASR-taken plannen en levert transcriptrevisies met voorlopige en bevestigde tekst. [realtime-asr-engine](https://github.com/Bobcat/realtime-asr-engine)
+`realtime-asr-engine` schedules transcription and returns revisions with provisional and confirmed
+text. The controller submits the tasks to `asr-pool`.
+[realtime-asr-engine](https://github.com/Bobcat/realtime-asr-engine) · [asr-pool](https://github.com/Bobcat/asr-pool)
 
-De controller stuurt tekstcontext naar Gemma via `POST /v1/responses` en streamt de antwoordtekst naar de chat. Bij gesproken uitvoer stuurt hij korte, spreekbare delen van diezelfde tekst naar `tts-pool` voor afspelen. [llm-pool](https://github.com/Bobcat/llm-pool) · [tts-pool](https://github.com/Bobcat/tts-pool)
+The controller sends conversation context through `POST /v1/responses` on `llm-pool` and streams
+the reply text to the browser. In voice mode, it sends short segments of the same text to
+`tts-pool` for playback.
+[llm-pool](https://github.com/Bobcat/llm-pool) · [Response streaming](https://github.com/Bobcat/llm-pool#inference-example) · [tts-pool](https://github.com/Bobcat/tts-pool)
 
-In de eerste proef krijgt Gemma de transcriptie en gesprekshistorie. Om ook de intonatie van de gebruiker mee te laten wegen, moet de controller een apart signaal uit de microfoonaudio doorgeven. VoxCPM2 en NanoVLLM-VoxCPM accepteren al `voice.instructions`, bijvoorbeeld om het antwoord rustig uit te spreken.
+The first prototype gives the response model the transcript and conversation history. To let the
+user's intonation influence the reply, the controller would need to pass a separate signal
+derived from the microphone audio. VoxCPM2 and NanoVLLM-VoxCPM accept `voice.instructions`,
+for example to ask for a calm delivery.
 
-## Voorgestelde broncodeboom
+## Proposed source tree
 
 ```text
 .
 ├── app/
-│   ├── main.py                        # FastAPI, statische pagina, HTTP en WebSocket
-│   ├── conversation.py                # Chatgeschiedenis, ASR-runner en uitvoering van beurtacties
-│   ├── realtime_turn_engine.py        # Beurtstatus, timingregels en beurtacties
+│   ├── main.py                        # FastAPI, static assets, HTTP, and WebSocket
+│   ├── conversation.py                # History, ASR runner, and turn actions
+│   ├── realtime_turn_engine.py        # Turn state, timing rules, and actions
 │   └── upstreams/
-│       ├── asr_pool.py                # ASR-taken indienen en resultaten ontvangen
-│       ├── llm_pool.py                # Antwoordtekst streamen en timingadvies vragen
-│       └── tts_pool.py                # Spraaksynthese en PCM-stream via gRPC
+│       ├── asr_pool.py                # Submit ASR tasks and receive results
+│       ├── llm_pool.py                # Stream replies and request timing advice
+│       └── tts_pool.py                # Synthesize speech and stream PCM over gRPC
 ├── static/
-│   ├── index.html                     # Gedeelde chatpagina voor desktop en telefoon
-│   ├── app.css                        # Responsieve opmaak van gesprek en bediening
+│   ├── index.html                     # Shared chat page for desktop and phones
+│   ├── app.css                        # Responsive chat layout and controls
 │   ├── foundation/
-│   │   └── spa-foundation/            # Gebruikte basisstijlen
+│   │   └── spa-foundation/            # Base styles
 │   └── src/
-│       ├── app.js                     # Chatworkflow initialiseren
-│       ├── api-client.js              # HTTP- en WebSocket-berichten met de backend
+│       ├── app.js                     # Mount the chat workflow
+│       ├── api-client.js              # HTTP and WebSocket messages
 │       └── workflows/
 │           └── chat/
-│               ├── index.js           # Tekstinvoer, chatweergave en spraakknop
-│               ├── audio-capture.js   # Microfoon openen en PCM aanleveren
-│               └── audio-playback.js  # Audio afspelen, stoppen en afspeelstatus teruggeven
+│               ├── index.js           # Text input, message list, and voice button
+│               ├── audio-capture.js   # Open the microphone and send PCM
+│               └── audio-playback.js  # Play and stop audio, report playback status
 ├── tests/
-│   └── test_realtime_turn_engine.py   # Beurtacties en late beslissingen testen met events
-└── pyproject.toml                     # Python-afhankelijkheden, waaronder realtime-asr-engine
+│   └── test_realtime_turn_engine.py   # Test actions and late decisions with events
+└── pyproject.toml                     # Python dependencies, including realtime-asr-engine
 ```
 
-Een getypt bericht gaat van `static/src/workflows/chat/index.js` via `api-client.js` en `app/main.py` naar `app/conversation.py`. Die voegt de chatgeschiedenis toe en roept via `llm_pool.py` het antwoordmodel aan.
+A typed message goes from `static/src/workflows/chat/index.js` through `api-client.js` and
+`app/main.py` to `app/conversation.py`. The controller adds the conversation history and
+requests a reply through `llm_pool.py`.
 
-Bij spraak komt PCM via dezelfde backend binnen. `conversation.py` voert de taken van de ASR-runner uit via `asr_pool.py` en geeft de spraakobservaties, timers en afspeelstatus door aan `realtime_turn_engine.py`. Bij een antwoordactie vraagt `conversation.py` antwoordtekst op via `llm_pool.py`. In de spraakstand stuurt `conversation.py` de tekst via `tts_pool.py` naar `tts-pool` en levert hij de PCM aan `audio-playback.js`.
+For voice, PCM arrives over the same backend. `conversation.py` runs ASR tasks through
+`asr_pool.py` and passes speech observations, timers, and playback status to
+`realtime_turn_engine.py`. When the turn engine requests a reply, the controller calls
+`llm_pool.py`, sends text to `tts-pool` through `tts_pool.py`, and delivers PCM to
+`audio-playback.js`.
 
-## Tekst en spraak in hetzelfde gesprek
+## Text and voice in the same conversation
 
-De eerste pagina heeft een uitvoervak voor het gesprek, een invoervak met **Verstuur** en één knop **Start spraakgesprek**. Versturen sluit een getypte beurt direct af. Bij spraak voegt de controller het definitieve transcript toe zodra de beurtgrens vaststaat. Beide verschijnen in hetzelfde uitvoervak en komen in dezelfde gesprekshistorie terecht.
+The first page has a message list, a text input with **Send**, and a **Start voice conversation**
+button. Sending text commits a typed turn immediately. For speech, the controller adds the
+final transcript once the turn boundary is confirmed. The browser sends each typed message
+with its conversation ID, and `app/conversation.py` keeps a shared history of typed and spoken
+turns. Incoming text fragments update a single assistant message.
 
-De spraakknop schakelt voor de eerste proef de microfoon en gesproken antwoorden samen in. Tijdens het gesprek kun je blijven typen en lezen. Met **Stop spraakgesprek** sluit de browser de microfoon en stopt het afspelen. Je kunt daarna getypt doorgaan in dezelfde chat.
+In the first prototype, the voice button enables the microphone and spoken replies together.
+Users can keep typing and reading during a voice conversation. **Stop voice conversation**
+closes the microphone and stops playback. The same chat stays open for typed messages.
 
-## LLM Workbench als basis voor de eerste interface
+## Desktop and mobile layout
 
-Workbench registreert `#chat` bij de LLM Pool-plugin. `static/app.js` laadt via het pluginregister `createChatView()` uit `static/src/workflows/chat/index.js`. Die view bouwt het uitvoervak en de composer op, laadt de beschikbare modellen en houdt de beurten in een JavaScript-array. De modelkeuze en decode-instellingen staan apart in `localStorage`. [Registratie](../../llm-workbench/app/plugins.py) · [Chatscherm](../../llm-workbench/static/src/workflows/chat/index.js)
+OmniChat serves one responsive chat page on desktop and phones. `static/index.html` loads the
+base styles from `spa-foundation`. `static/src/app.js` mounts the chat workflow, and
+`api-client.js` connects it to a local conversation on the FastAPI backend. The message list
+scrolls within the available screen height. The text input, **Send**, and the voice button stay
+together at the bottom and remain accessible with the on-screen keyboard open.
 
-Bij **Verstuur** verschijnt de gebruikersbeurt meteen en wordt de invoer tijdelijk geblokkeerd. `runChatPrompt()` plaatst de historie en instellingen bij `POST /api/chat/run`. De backend maakt voor een multi-turn model `messages` aan en stuurt die met `stream: false` naar `llm-pool` via `/v1/responses`. Workbench zet de volledige JSON-respons daarna als antwoord in de chat. Bij een fout krijgt de gebruiker de concepttekst en bijlagen terug. [Browserclient](../../llm-workbench/static/src/plugins/llm-pool/api.js) · [Chatroute](../../llm-workbench/app/prompt_testing/chat.py) · [Poolclient](../../llm-workbench/app/prompt_testing/pool_client.py)
+## Turn taking
 
-Voor OmniChat nemen we het uitvoervak met gebruikers- en assistentberichten, het invoervak en de statusmelding als uitgangspunt. De Workbench-composer stuurt met Enter, maakt een nieuwe regel met Shift+Enter en respecteert lopende tekeninvoer. De bestaande Markdown-weergave gebruikt `markdown-it` en DOMPurify. Deze gedragingen passen in OmniChats eigen `static/src/workflows/chat/index.js`, met de start-stopknop voor spraak erbij. [Chatbediening](../../llm-workbench/static/src/workflows/chat/index.js) · [Chatstijl](../../llm-workbench/static/css/workflows/chat.css)
+The first prototype uses one `realtime-turn-engine` per voice session. This Python module runs
+inside the FastAPI backend. The ASR engine reports speech activity and transcript revisions.
+The turn engine tracks who has the turn and marks the end of a user turn on the audio timeline.
+ASR can confirm a segment while the turn is still open. The controller carries out turn actions
+and manages the conversation context, model streams, and playback buffer.
 
-OmniChats `app/conversation.py` beheert de historie voor zowel getypte als gesproken beurten. De browser stuurt de nieuwe tekst met het gespreks-ID. De backend haalt de antwoordtekst als stream op bij `llm-pool`. De view werkt één antwoordbericht bij met de tekstfragmenten. In de spraakstand gebruikt dezelfde backendstream de spreekbare delen voor TTS, zodat tekst en audio bij hetzelfde antwoord horen. [Tekststream van llm-pool](../../llm-pool/README.md#inference-example)
+The turn engine receives timestamped events for speech transitions, elapsed silence, and
+playback status. Both fixed rules and a timing model can evaluate the same event sequence.
 
-## App-skelet voor desktop en mobiel
-
-Omni Translate serveert op `/` een aparte mobiele pagina of desktopinterface. De desktopinterface gebruikt `spa-foundation`, net als LLM Workbench. De mobiele pagina heeft eigen browsermodules en een schermvullende indeling. [Omni Translate](../../omni-translate-app/README.md) · [Workbench-shell](../../llm-workbench/static/app.js)
-
-OmniChat serveert één responsieve chatpagina op desktop en telefoon. `static/index.html` laadt de gebruikte basisstijlen uit `spa-foundation`. `static/src/app.js` start de chatworkflow en `api-client.js` verbindt die met een lokaal gesprek op de FastAPI-backend. De gesprekslog scrollt binnen de beschikbare schermhoogte. Het invoervak, **Verstuur** en de spraakknop staan samen onderaan en blijven bereikbaar als het schermtoetsenbord openstaat. [Mobiele app-indeling van Omni Translate](../../omni-translate-app/static/styles/shell.css)
-
-## Wie heeft de beurt
-
-Voorstel voor de eerste proef is één `realtime-turn-engine` per spraaksessie, als Python-module binnen de FastAPI-backend. De ASR-engine levert spraakobservaties en transcriptrevisies. De turnmodule beheert wie de beurt heeft en legt het eindpunt van de gebruikersbeurt op de audiotijdlijn vast. Een ASR-segment kan al bevestigd zijn terwijl die beurt nog openstaat. De gesprekscontroller voert de acties uit en beheert de context, modelstreams en afspeelbuffer.
-
-De module krijgt events met tijdstempels voor spraakovergangen, verstreken stilte en afspeelstatus. Dezelfde eventreeks kan met vaste regels en met een timing-LLM worden afgespeeld. Smart Turn kan later uit recente audio inschatten of de gebruiker klaar is. Bij Hugging Face beheert een aparte tracker ook dan de beurtstatus en het heropenen van de beurt. [Smart Turn en turn tracker](https://github.com/huggingface/speech-to-speech#smart-turn-endpointing)
-
-| Actie | Wat de controller doet |
+| Action | What the controller does |
 | --- | --- |
-| `wait` | Houdt de microfoon open en geeft het volgende relevante event door. |
-| `start_answer` | Start Gemma zodra ASR de tekst tot de gekozen beurtgrens heeft verwerkt. |
-| `resume` | Hervat het gepauzeerde antwoord op dezelfde afspeelpositie. |
-| `yield` | Annuleert het actieve antwoord en leegt de afspeelbuffer. |
+| `wait` | Keeps the microphone open and forwards the next relevant event. |
+| `start_answer` | Starts the response model once ASR has processed the speech up to the chosen turn boundary. |
+| `resume` | Resumes the paused reply from the same playback position. |
+| `yield` | Cancels the active reply and clears the playback buffer. |
 
-De turnmodule geeft één timingaanvraag tegelijk af per sessie en koppelt die aan de versie van de beurtstatus. De controller voert de eventuele modelaanroep uit en geeft het advies terug. De module accepteert het advies zolang de versie actueel is en de actie bij de toestand past. Als de gebruiker intussen verder praat, kan een eerder advies om al te antwoorden vervallen. De audio-opname loopt door.
+The turn engine issues at most one timing request at a time per session and associates it with
+the current version of the turn state. The controller makes the model call and returns the
+advice. The turn engine applies it if the version is still current and the action fits the
+state. If the user keeps speaking, advice to start answering may expire. Recording continues
+throughout.
 
-## Onderbreken en context bewaren
+## Interruptions and conversation history
 
-Bij nieuwe spraak tijdens een antwoord vraagt de turnmodule direct om pauze. Op basis van de timingbeslissing vraagt de module daarna om hervatten of afbreken. Bij afbreken maakt de controller het antwoord ongeldig op basis van zijn ID, leegt hij de afspeelbuffer en annuleert hij de lopende LLM- en TTS-streams. De speler verwerpt late audio van dat antwoord.
+When the user starts speaking during a reply, the turn engine immediately requests a pause.
+Its timing decision determines whether playback resumes or the reply is cancelled. On
+cancellation, the controller invalidates the response ID, clears the playback buffer, and
+cancels the active LLM and TTS streams. The player drops any late audio for that response.
 
-Als de gebruiker tijdens een antwoord een getypt bericht verstuurt, breekt de controller de lopende reactie af en begint hij de nieuwe beurt. De controller bewaart van een afgebroken antwoord de tekst die al was getoond of afgespeeld en markeert het bericht als afgebroken. Gemma krijgt die tekst en de eerdere gebruikersbeurten mee als context. Voor de eerste proef bevestigt de speler TTS per volledig afgespeeld fragment. Bij een onderbreking midden in een fragment kan gesproken tekst daardoor buiten de context vallen als die ook nog niet in de chat is getoond.
+A typed message sent during a reply cancels the active reply and starts a new turn. The
+controller keeps the text that was shown or spoken and marks the reply as interrupted. The
+next model call includes that text and the earlier user turns. In the first prototype, the
+player reports completion for each fully played TTS segment. After an interruption in the
+middle of a segment, words the user heard may be missing from the context if they had yet to
+appear in the chat.
 
-## Vergelijkbare systemen
+## Design references
 
-- **ChatGPT Voice (OpenAI)** gebruikte voor Standard Voice spraakherkenning, een tekstmodel en spraaksynthese. GPT-Live verwerkt spraak rechtstreeks, met het tempo en de intonatie die daarin hoorbaar zijn. Het model kan tegelijk luisteren en spreken. Zoeken en redeneren kunnen ondertussen naar een apart model. Voor de chatweergave zet de applicatieserver de doorlopende spraak om in tekstberichten waarvan het nieuwste nog kan wijzigen. [Standard Voice](https://help.openai.com/en/articles/20001638-retiring-advanced-and-standard-voice-in-chatgpt) · [Engineeringartikel over GPT-Live](https://openai.com/index/continuous-voice-interaction-with-gpt-live/)
-- **Claude Voice (Anthropic)** luistert in handsfreemodus door, reageert op natuurlijke pauzes en stopt als de gebruiker weer begint te spreken. De gebruiker kan Haiku, Sonnet of Opus als antwoordmodel kiezen. De productpublicaties laten open welke ASR-, TTS- en timingtechniek de app gebruikt. Het Claude Cookbook toont een voorbeeld voor een eigen assistent met ElevenLabs voor ASR en TTS en Claude voor de antwoordtekst. [Voice mode in Claude](https://claude.com/resources/articles/think-through-hard-problems-in-voice-mode) · [Handsfree en onderbreken](https://support.claude.com/en/articles/11101966-use-voice-mode) · [Claude Cookbook](https://platform.claude.com/cookbook/third-party-elevenlabs-low-latency-stt-claude-tts)
-- **OpenAI Realtime API** geeft met `semantic_vad` meer ruimte voor een pauze als de woorden op een onafgemaakte gedachte wijzen. Dat is een referentie voor de proef met ASR-preview. Bij een onderbreking via WebSocket meldt de client met `conversation.item.truncate` hoeveel audio is afgespeeld. De gesprekscontext wordt daar afgekapt. [Semantic VAD](https://developers.openai.com/api/docs/guides/realtime-vad#semantic-vad) · [Onderbreken en afkappen](https://developers.openai.com/api/docs/guides/realtime-conversations#interruption-and-truncation)
-- **Hugging Face Speech to Speech** koppelt losse VAD-, ASR-, LLM- en TTS-backends. Smart Turn v3.2 beoordeelt uit audio of de gebruiker klaar is en kan verwerking starten terwijl de beurt nog heropenbaar is. Bij een mogelijke onderbreking verlaagt de browser het afspeelvolume. Bij bevestigde spraak annuleert de server standaard het antwoord en leegt de client de afspeelbuffer. Generatienummers houden late uitvoer van afgebroken antwoorden tegen. Via WebSocket meldt de browser de afgespeelde duur terug voor de gesprekshistorie. [Smart Turn](https://github.com/huggingface/speech-to-speech#smart-turn-endpointing) · [Barge-in en annulering](https://github.com/huggingface/speech-to-speech/blob/main/src/speech_to_speech/api/openai_realtime/README.md#interruption-handling) · [Browserdemo en afspeelcontrole](https://github.com/huggingface/speech-to-speech/blob/main/demo/README.md#faster-interruptions)
+- **LLM Workbench** is the reference for the message list, status display, and composer. Its
+  `#chat` workflow sends with Enter, adds a line break with Shift+Enter, and lets input methods
+  finish composing characters. It restores drafts after a failed send and renders assistant
+  Markdown with `markdown-it` and DOMPurify.
+- **Omni Translate** is the reference for serving the frontend from FastAPI and for the
+  full-height mobile layout. Its audio path illustrates PCM over WebSocket, `vad_state` events,
+  and acknowledgements when playback finishes. Its desktop shell uses `spa-foundation`.
+- **ChatGPT Voice** used speech recognition, a text model, and synthesis in Standard Voice.
+  GPT-Live processes speech directly and can listen while speaking. It can delegate search and
+  reasoning to a separate model. The application server converts continuous speech to chat
+  messages, with the latest message still open to revision.
+  [Standard Voice](https://help.openai.com/en/articles/20001638-retiring-advanced-and-standard-voice-in-chatgpt) · [GPT-Live engineering article](https://openai.com/index/continuous-voice-interaction-with-gpt-live/)
+- **Claude Voice** keeps listening in hands-free mode, responds to natural pauses, and stops
+  when the user starts speaking again. Users can choose Haiku, Sonnet, or Opus to generate
+  replies. The Claude Cookbook shows a separate example that uses ElevenLabs for ASR and TTS
+  and Claude for replies.
+  [Voice mode in Claude](https://claude.com/resources/articles/think-through-hard-problems-in-voice-mode) · [Hands-free voice and interruptions](https://support.claude.com/en/articles/11101966-use-voice-mode) · [Claude Cookbook](https://platform.claude.com/cookbook/third-party-elevenlabs-low-latency-stt-claude-tts)
+- **OpenAI Realtime API** uses `semantic_vad` to allow a longer pause when the words suggest an
+  unfinished thought. This is a reference for testing provisional transcripts. On WebSocket
+  interruption, the client reports how much audio played using `conversation.item.truncate`,
+  and the server truncates the item in the conversation history.
+  [Semantic VAD](https://developers.openai.com/api/docs/guides/realtime-vad#semantic-vad) · [Interruption and truncation](https://developers.openai.com/api/docs/guides/realtime-conversations#interruption-and-truncation)
+- **Hugging Face Speech to Speech** connects separate VAD, ASR, LLM, and TTS backends. Smart
+  Turn v3.2 estimates from audio whether the user has finished. A separate tracker owns turn
+  state and can reopen a turn after processing has started. During a possible interruption,
+  the browser lowers playback volume. Once new speech is confirmed, the default behaviour
+  cancels the reply and clears playback. Generation IDs discard late output from cancelled
+  replies. Over WebSocket, the browser reports how much audio played for use in the history.
+  [Smart Turn](https://github.com/huggingface/speech-to-speech#smart-turn-endpointing) · [Interruption handling](https://github.com/huggingface/speech-to-speech/blob/main/src/speech_to_speech/api/openai_realtime/README.md#interruption-handling) · [Browser playback](https://github.com/huggingface/speech-to-speech/blob/main/demo/README.md#faster-interruptions)
 
-  De Realtime Engine koppelt een WebSocket- of WebRTC-client per sessie aan een `PipelineUnit` met eigen wachtrijen, beurtstatus en annulering. `RealtimeService` verwerkt de audio en bevestigt de ASR-revisie in de gesprekshistorie voordat hij de LLM aanroept. De interface kan zowel voorlopige als definitieve transcripttekst terugsturen. In onze opzet beheert de chatbackend de verbinding en gebruikt hij `realtime-asr-engine` en de gesprekscontroller. [Architectuur en berichten](https://github.com/huggingface/speech-to-speech/blob/main/src/speech_to_speech/api/openai_realtime/README.md#realtime-engine----high-level-architecture)
+  Its Realtime Engine pairs a WebSocket or WebRTC client per session with a `PipelineUnit`
+  that has its own queues, turn state, and cancellation. `RealtimeService` processes audio and
+  commits the ASR revision to the history before calling the LLM. The interface can return
+  provisional and final transcripts.
+  [Realtime Engine architecture](https://github.com/huggingface/speech-to-speech/blob/main/src/speech_to_speech/api/openai_realtime/README.md#realtime-engine----high-level-architecture)
 
-  De client registreert functies zoals `web_search` en geeft ze aan het antwoordmodel. Kiest het model zo’n functie, dan voert de client die uit en voegt hij het resultaat aan de gesprekscontext toe. Als de uitkomst moet worden uitgesproken, vraagt de client een vervolgantwoord. De browserdemo gebruikt Serper voor webzoeken en kan een camerabeeld aan een model met vision doorgeven. [Toolprotocol](https://github.com/huggingface/speech-to-speech/blob/main/src/speech_to_speech/api/openai_realtime/README.md#tool-calling-design) · [Tools in de browserdemo](https://github.com/huggingface/speech-to-speech/blob/main/demo/README.md#tools)
+  The client registers functions like `web_search` with the model. When the model calls one, the
+  client runs it and adds its result to the conversation. The client requests a follow-up reply
+  if the result should be spoken. The browser demo uses Serper for search and can pass a camera
+  frame to a model with vision.
+  [Tool calling](https://github.com/huggingface/speech-to-speech/blob/main/src/speech_to_speech/api/openai_realtime/README.md#tool-calling-design) · [Browser demo tools](https://github.com/huggingface/speech-to-speech/blob/main/demo/README.md#tools)
 
-  Als een toolresultaat tijdens een nieuwe gebruikersbeurt binnenkomt, geeft de Python-client het meteen door en wacht hij met een aparte gesproken vervolgbeurt totdat de gebruikersbeurt is bevestigd. Een voltooid antwoord dat het resultaat al gebruikte, onderdrukt die vervolgbeurt. De engine en client herkennen het resultaat aan de `call_id`. [Afhandeling van late toolresultaten](https://github.com/huggingface/speech-to-speech/blob/main/src/speech_to_speech/api/openai_realtime/README.md#packaged-python-client-tools)
+  If a tool result arrives during a new user turn, the Python client sends it immediately and
+  waits until that turn is committed before requesting a separate spoken follow-up. A finished
+  reply that already used the result suppresses the follow-up. The engine and client track the
+  result by `call_id`.
+  [Handling late tool results](https://github.com/huggingface/speech-to-speech/blob/main/src/speech_to_speech/api/openai_realtime/README.md#packaged-python-client-tools)
 
-  Het Open WebUI-voorbeeld van Hugging Face combineert een gewone tekstchat met een live spraakgesprek. Je kunt tijdens de open verbinding een getypt bericht sturen. Het volgende gesproken antwoord gebruikt de bijgewerkte chatcontext. [Open WebUI-proef](https://github.com/huggingface/speech-to-speech/blob/main/demo/openwebui/README.md#same-call-smoke-test)
-- **LiveKit Agents** behandelt het einde van de gebruikersbeurt en een onderbreking tijdens het antwoord apart. Het kan hervatten na een valse interruptie. Een adaptieve detector gebruikt audio om overlap zoals ‘hm-hm’ van een echte onderbreking te onderscheiden. Dat is een referentie voor de proef met pauzeren en hervatten. [Beurtwisseling en onderbrekingen](https://docs.livekit.io/agents/logic/turns/) · [Adaptieve detector](https://docs.livekit.io/agents/logic/turns/adaptive-interruption-handling/)
-- **Pipecat** geeft interrupties voorrang boven wachtende tekst en audio. Gebruik die eigenschap ook voor de stopactie naar de browser. [Pipecat Frames](https://github.com/pipecat-ai/docs/blob/main/api-reference/server/frames/overview.mdx)
-- **Twilio Media Streams** kan bij telefonie de afspeelbuffer wissen met `clear`. Ook gewiste audio kan een `mark`-bevestiging geven. Een telefoonadapter moet daarom zelf bijhouden welke fragmenten door een stopactie zijn vervallen. [Twilio WebSocket-berichten](https://www.twilio.com/docs/voice/media-streams/websocket-messages#send-a-mark-message)
-- **Moshi** is een voorbeeld van een full-duplex speech-to-speech-model. Het model verwerkt de spraak van gebruiker en assistent als parallelle audiostromen. [Moshi-paper](https://arxiv.org/abs/2410.00037)
+  The Open WebUI example combines text chat with a live voice conversation. A typed message
+  sent during the call updates the context for the next spoken reply.
+  [Open WebUI example](https://github.com/huggingface/speech-to-speech/blob/main/demo/openwebui/README.md#same-call-smoke-test)
+- **LiveKit Agents** handles end-of-turn and interruption decisions independently and can resume
+  after a false interruption. Its adaptive detector uses audio to distinguish a listener's
+  brief acknowledgement from a genuine interruption.
+  [Turn handling](https://docs.livekit.io/agents/logic/turns/) · [Adaptive interruption handling](https://docs.livekit.io/agents/logic/turns/adaptive-interruption-handling/)
+- **Pipecat** prioritizes interruptions over queued text and audio. This is a reference for
+  prioritizing the browser's stop action.
+  [Pipecat frames](https://github.com/pipecat-ai/docs/blob/main/api-reference/server/frames/overview.mdx)
+- **Twilio Media Streams** can empty the playback buffer with `clear`. Cleared audio can still
+  produce a `mark` acknowledgement, so a phone adapter must track which segments it cleared.
+  [Twilio WebSocket messages](https://www.twilio.com/docs/voice/media-streams/websocket-messages#send-a-mark-message)
+- **Moshi** is a full-duplex speech-to-speech example. It processes user and assistant speech
+  as parallel audio streams.
+  [Moshi paper](https://arxiv.org/abs/2410.00037)
 
-## Starten op dc1
+## Running on dc1
 
-Na installatie van de app en de virtuele omgeving start je OmniChat met Uvicorn vanuit de checkout.
+Once the app is installed in `.venv`, start it with Uvicorn from the checkout.
 
 ```bash
 cd ~/projects/omni-chat
@@ -133,16 +216,37 @@ source .venv/bin/activate
 python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8016
 ```
 
-OmniChat gebruikt poort 8016. Die was bij de keuze vrij op dc1 en dc2. De worktrees van `translation-services` gebruiken `8030 + 100*n` voor de service en `8012 + 100*n` voor Workbench, met `n` van 1 t/m 9. [Poorttoewijzing in het worktree-script](../../translation-services/deploy/worktrees/add.sh)
+OmniChat uses port 8016, which was free on dc1 and dc2 when selected. The
+`translation-services` worktrees use `8030 + 100*n` for the service and `8012 + 100*n` for
+Workbench, with `n` from 1 to 9.
 
-Voeg op de Cloudflare-tunnel van dc1 een route toe met `http://127.0.0.1:8016` als service-URL. Open op de telefoon de HTTPS-hostnaam van die route. [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/get-started/#publish-an-application)
+Add a route to the Cloudflare tunnel on dc1 with `http://127.0.0.1:8016` as the service URL.
+Open the HTTPS hostname on the phone. [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/get-started/#publish-an-application)
 
-Dc1 haalt de app op via GitHub. Werk de checkout bij met `git pull --ff-only` en herstart daarna Uvicorn. [OmniChat op GitHub](https://github.com/Bobcat/omni-chat)
+Update the checkout on dc1 with `git pull --ff-only` and then restart Uvicorn.
+[OmniChat on GitHub](https://github.com/Bobcat/omni-chat)
 
-## Eerste proef
+## First trial
 
-1. **Dezelfde events, twee beslissers.** Speel eventreeksen met een denkpauze, een kort luistersignaal en een echte onderbreking af tegen vaste regels en tegen de timing-LLM. Laat beslissingen opzettelijk laat binnenkomen en controleer of de turnmodule ze verwerpt.
-2. **Live in de browser.** Begin met een headset. Test daarna luidsprekers met echo-onderdrukking. Het huidige capture-pad van Omni Translate vraagt `echoCancellation: false` aan. Controleer of hervatten op dezelfde plek werkt, of late audio na afbreken stil blijft en of Gemma voortbouwt op wat de gebruiker hoorde. Typ een open vraag met de spraakstand uit. Start het spraakgesprek en vraag hardop om een kortere uitleg. Stop het spraakgesprek en ga getypt verder. Controleer dat de assistent in beide richtingen voortbouwt op dezelfde gesprekshistorie. Herhaal het wisselen tussen typen en praten op een telefoon. Controleer of de invoer en de knoppen met het schermtoetsenbord open bereikbaar blijven.
-3. **Daarna meer context voor timing.** ‘Hm-hm’ en ‘stop’ kunnen bij gelijke duur dezelfde events opleveren. Gebruik zulke gevallen om te toetsen hoeveel een ASR-preview toevoegt. Actief inhaken terwijl de gebruiker nog praat is een vervolgstap.
+Use Gemma 4 26B through `llm-pool` as the first response model.
 
-Meet de tijd van spraakeinde tot eerste hoorbare antwoordaudio, van spraakstart tijdens afspelen tot stilte van de assistent en van een kort luistersignaal tot hervatten van het antwoord. Tel onterechte onderbrekingen en te vroege antwoorden. Meet ook de wachttijd van de timingaanvraag terwijl Gemma genereert. Die meting helpt bepalen welk timingmodel op je bestaande pool past.
+1. **Replay turn events.** Compare fixed rules and the timing model on a thinking pause, a brief
+   acknowledgement, and a genuine interruption. Delay decisions deliberately and check that the
+   turn engine rejects stale ones.
+2. **Try a live conversation in the browser.** Start with a headset, then test speakers with
+   echo cancellation. Check that playback resumes from the same position, late audio stays
+   silent after cancellation, and the next reply accounts for what the user heard. Ask a
+   question in text with voice mode off. Start the voice conversation and ask for a shorter
+   explanation. Stop voice mode and continue typing. Check that context carries over in both
+   directions. Repeat on a phone and check that the composer and buttons remain reachable
+   with the on-screen keyboard open.
+3. **Test provisional transcripts.** A brief “mm-hm” and “stop” can produce the same events at
+   the same duration. Use these cases to see whether a provisional transcript improves the
+   decision. The assistant interjecting while the user is still talking is a follow-up
+   experiment.
+
+Measure the time from the end of user speech to the first audible reply, from the start of
+an interruption to the assistant falling silent, and from a brief acknowledgement to resumed
+playback. Count false interruptions and replies that start too early. Measure how long timing
+requests wait while the response model is generating to see which timing model fits the
+existing pool.
