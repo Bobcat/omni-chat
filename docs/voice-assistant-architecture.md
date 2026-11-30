@@ -3,7 +3,7 @@
 OmniChat is a proposed self-hosted assistant for questions, explanations, brainstorming, and
 editing text. Users can type or talk in the same conversation and read or listen to replies.
 During live voice, a turn engine decides when to wait, answer, resume, or yield the turn.
-A timing model can advise on that decision. The conversation controller carries out the actions
+The turn engine can use an optional local classifier. The conversation controller carries out the actions
 and keeps the microphone open during playback.
 
 ## Components
@@ -22,20 +22,22 @@ flowchart LR
     end
     subgraph Backend["OmniChat backend"]
         C["Conversation controller"] <-->|"PCM, tasks, and transcripts"| ASR["realtime-asr-engine"]
-        C <-->|"Events and turn actions"| Turn["realtime-turn-engine"]
-        C <-->|"Tool calls and results"| Tools["Tool handlers (planned)"]
+        C <-->|"Events and turn actions"| Turn["realtime-turn-engine<br/>Optional local classifier (planned)"]
+        C <-->|"Tool calls and results"| Tools["Web search handler"]
     end
-    subgraph Pools["Pool services"]
+    subgraph Pools["Upstream services"]
         ASRPool["asr-pool"]
-        LLMPool["llm-pool<br/>Response model<br/>Optional timing model"]
+        LLMPool["llm-pool<br/>Response model"]
         TTS["tts-pool"]
+        Search["DeepSeek Search API"]
     end
     Mic -->|"PCM input"| C
     Chat <-->|"Typed input and reply text"| C
     C -->|"PCM and playback commands"| Player
     Player -->|"Playback status"| C
     C <--->|"ASR tasks and results"| ASRPool
-    C <--->|"Conversation, replies, and timing advice<br/>Tool calls and results (planned)"| LLMPool
+    C <--->|"Conversation, replies, and tool calls"| LLMPool
+    Tools <--->|"Query and search results"| Search
     C <--->|"Text and PCM"| TTS
     %% Keep the speakers within the browser column.
     Speakers ~~~ C
@@ -52,19 +54,24 @@ the reply text to the browser. In voice mode, it sends short segments of the sam
 
 The first prototype gives the response model the transcript and conversation history.
 
-## Proposed source tree
+## Source tree
 
 ```text
 .
 ├── app/
 │   ├── main.py                        # FastAPI, static assets, HTTP, and WebSocket
-│   ├── conversation.py                # History, ASR runner, turn actions, and tool calls
-│   ├── realtime_turn_engine.py        # Turn state, timing rules, and actions
-│   ├── tools/                         # Planned tool handlers
+│   ├── config.py                      # Defaults and machine-local voice settings
+│   ├── conversation/
+│   │   ├── controller.py              # Conversation history and reply generation
+│   │   ├── live_voice.py              # ASR, turn actions, and audio delivery
+│   │   └── realtime_turn_engine.py    # Turn state, timing rules, and actions
+│   ├── tools/
+│   │   └── web_search.py              # Search the web through the DeepSeek Search API
 │   └── upstreams/
 │       ├── asr_pool.py                # Submit ASR tasks and receive results
-│       ├── llm_pool.py                # Stream replies and request timing advice
-│       └── tts_pool.py                # Synthesize speech and stream PCM over gRPC
+│       ├── llm_pool.py                # Stream model replies
+│       ├── tts_pool.py                # Synthesize speech and stream PCM over gRPC
+│       └── tts_proto/                 # Generated tts-pool protocol messages
 ├── static/
 │   ├── index.html                     # Shared chat page for desktop and phones
 │   ├── app.css                        # Responsive chat layout and controls
@@ -76,33 +83,40 @@ The first prototype gives the response model the transcript and conversation his
 │       └── workflows/
 │           └── chat/
 │               ├── index.js           # Text input, message list, and voice button
-│               ├── audio-capture.js   # Open the microphone and send PCM
+│               ├── audio-capture.js          # Open and close the microphone
+│               ├── audio-capture.worklet.js  # Convert browser audio to PCM16
 │               └── audio-playback.js  # Play and stop audio, report playback status
+├── config/                            # Shared settings and local overrides
 ├── tests/
-│   └── test_realtime_turn_engine.py   # Test actions and late decisions with events
+│   ├── test_conversations.py          # Message length and idle conversations
+│   ├── test_playback_history.py       # Playback progress and conversation history
+│   ├── test_realtime_turn_engine.py   # Turn and interruption timing
+│   ├── test_voice_input.py            # Speech gating and ASR recovery
+│   ├── test_voice_session.py          # Spoken reply failure handling
+│   └── test_web_search.py             # Search requests and tool results
 └── pyproject.toml                     # Python dependencies, including realtime-asr-engine
 ```
 
-A typed message goes from `static/src/workflows/chat/index.js` through `api-client.js` and
-`app/main.py` to `app/conversation.py`. The controller adds the conversation history and
-requests a reply through `llm_pool.py`.
+A typed message enters through `app/main.py`. The controller in
+`app/conversation/controller.py` adds the conversation history and requests a reply through
+`app/upstreams/llm_pool.py`.
 
-For voice, PCM arrives over the same backend. `conversation.py` runs ASR tasks through
-`asr_pool.py` and passes speech observations, timers, and playback status to
-`realtime_turn_engine.py`. When the turn engine requests a reply, the controller calls
-`llm_pool.py`, sends text to `tts-pool` through `tts_pool.py`, and delivers PCM to
-`audio-playback.js`.
+The WebSocket sends microphone PCM to `app/conversation/live_voice.py`. The voice session
+dispatches ASR tasks through `app/upstreams/asr_pool.py` and passes speech and playback
+observations to the turn engine. When the user finishes speaking, the session requests a reply
+through the same controller, sends the resulting text to `tts-pool`, and streams PCM to the browser.
 
 ## Text and voice in the same conversation
 
-The first page has a message list, a text input with **Send**, and a **Start voice conversation**
-button. Sending text commits a typed turn immediately. For speech, the controller adds the
-final transcript once the turn boundary is confirmed. The browser sends each typed message
-with its conversation ID, and `app/conversation.py` keeps a shared history of typed and spoken
-turns. Incoming text fragments update a single assistant message.
+The first page has a message list, a text input with **Send**, and a **Start voice**
+button. Typed messages allow up to 16,000 characters. The browser sends each typed message
+with its conversation ID. For speech, the controller starts the reply from the final transcript.
+The controller keeps a shared history of typed and spoken turns. Incoming text fragments
+update a single assistant message. Creating a conversation clears chats idle for 24 hours.
+Chats with an open voice connection or a reply in progress stay active.
 
 In the first prototype, the voice button enables the microphone and spoken replies together.
-Users can keep typing and reading during a voice conversation. **Stop voice conversation**
+Users can keep typing and reading during a voice conversation. **Stop voice**
 closes the microphone and stops playback. The same chat stays open for typed messages.
 
 ## Desktop and mobile layout
@@ -122,7 +136,7 @@ ASR can confirm a segment while the turn is still open. The controller carries o
 and manages the conversation context, model streams, and playback buffer.
 
 The turn engine receives timestamped events for speech transitions, elapsed silence, and
-playback status. Both fixed rules and a timing model can evaluate the same event sequence.
+playback status. The first voice trial uses fixed rules.
 
 | Action | What the controller does |
 | --- | --- |
@@ -131,37 +145,84 @@ playback status. Both fixed rules and a timing model can evaluate the same event
 | `resume` | Resumes the paused reply from the same playback position. |
 | `yield` | Cancels the active reply and clears the playback buffer. |
 
-The turn engine issues at most one timing request at a time per session and associates it with
-the current version of the turn state. The controller makes the model call and returns the
-advice. The turn engine applies it if the version is still current and the action fits the
-state. If the user keeps speaking, advice to start answering may expire. Recording continues
-throughout.
+A follow-up experiment can give the turn engine a small local classifier that scores whether
+the user has finished. The turn engine uses that score along with the current speech state and
+chooses the action. The controller supplies audio observations and executes the action.
 
 ## Interruptions and conversation history
 
-When the user starts speaking during a reply, the turn engine immediately requests a pause.
-Its timing decision determines whether playback resumes or the reply is cancelled. On
-cancellation, the controller invalidates the response ID, clears the playback buffer, and
-cancels the active LLM and TTS streams. The player drops any late audio for that response.
+When the user starts speaking over a reply, the turn engine requests a pause. If the
+overlap passes, playback resumes from the same position. A confirmed interruption stops
+playback and cancels the active LLM and TTS streams.
 
-A typed message sent during a reply cancels the active reply and starts a new turn. The
-controller keeps the text that was shown or spoken and marks the reply as interrupted. The
-next model call includes that text and the earlier user turns. In the first prototype, the
-player reports completion for each fully played TTS segment. After an interruption in the
-middle of a segment, words the user heard may be missing from the context if they had yet to
-appear in the chat.
+The controller tracks the text of each TTS segment under its response ID. A segment usually
+contains one sentence. The controller sends a segment ID before its PCM and marks the end
+after its final chunk. The player reports progress as each complete segment finishes
+playing.
+
+On a confirmed interruption, the player reports that segment for the stopped response.
+The controller keeps the response record until it has applied this report. It then commits
+the text through the last fully played segment to conversation history and marks the reply
+as interrupted. When playback finishes normally, the controller commits the complete
+spoken reply. An interrupted chat bubble shows the committed text with an Interrupted
+label. A partly played segment may be repeated on continuation. If synthesis fails, the
+controller keeps the reply as text. An interruption during this fallback keeps the text
+generated so far.
+A model error discards the failed turn. The browser puts the transcript in an empty input field.
+
+```mermaid
+sequenceDiagram
+    participant Browser
+    participant Controller
+    participant Pools as LLM and TTS
+    Controller-->>Browser: Segment ID, PCM, segment end
+    Browser->>Controller: User audio overlaps playback
+    Controller-->>Browser: Pause
+    alt Brief overlap
+        Controller-->>Browser: Resume playback
+    else Confirmed interruption
+        Controller-->>Browser: Stop response
+        Controller->>Pools: Cancel response
+        Browser->>Controller: Stopped response ID and last fully played segment
+        Controller->>Controller: Commit played text and interruption
+        Controller->>Pools: Next request with updated history
+    end
+```
+
+ASR can process the new turn while the controller waits for the playback report. The next
+model request starts after the history update. This applies even if the LLM finished
+generating before the interruption. When a typed message stops playback, the browser waits
+for confirmation of the history update before sending the text request. A playback report
+applies only to its own response ID. Closing the voice connection releases the wait and
+commits any playback already confirmed for that reply.
+
+The controller marks the interrupted reply in the model input. The instructions tell the
+model how to use that stopping point. A new request takes priority. A request to wait gets
+a brief acknowledgement. When the user asks to continue, the model can pick up after the
+last complete segment, even if an acknowledgement came in between.
+
+Test an interruption during synthesis, during a sentence, and after the LLM finishes
+while audio is still queued. Check that a brief overlap resumes playback, a typed
+interruption updates history before the next answer, and a late report leaves newer
+replies untouched.
 
 ## Tool calling
 
-Tool calling is planned for a follow-up phase. `app/conversation.py` will include the available
-tool definitions when it requests a reply. When the response model calls a tool, the controller
-validates its arguments and runs the matching handler in `app/tools/`. The controller records
-the call and its result in the same conversation using the call ID, then asks the model to
-continue. The resulting reply follows the usual text or speech path.
+OmniChat offers `web_search` for typed and spoken turns when a DeepSeek key is available.
+Set `DEEPSEEK_API_KEY` in its process environment, or point `web_search.env_file`
+in `config/local.json` at a dotenv file. The process value takes precedence.
+Gemma can request one search per reply. The controller sends the query to the DeepSeek Search API
+and returns the results with their publication dates when available. Gemma receives the current
+server time for date and time questions. The search handler adds the language and any publication
+window requested by Gemma. For a time-bounded search, it removes sources dated before
+the window and keeps undated sources with an unknown publication date.
+Set `web_search.market` in `config/local.json` to give shopping queries a default country.
+The browser shows numbered source links below the streamed answer. Spoken answers can refer to sources by name.
 
-Start with one web search or local lookup in text chat. This phase requires `llm-pool` to
-carry tool definitions, structured calls, and tool results through its API.
-[Current llm-pool request fields](https://github.com/Bobcat/llm-pool#request-fields)
+The Gemma `vllm_serve` instance uses the Gemma 4 tool parser. `llm-pool` carries complete tool
+calls in the terminal streaming event. The controller supplies the result in a tool message
+for the next model request.
+[DeepSeek Search API](https://api-docs.deepseek.com/api/search/)
 
 ## Design references
 
@@ -192,8 +253,9 @@ carry tool definitions, structured calls, and tool results through its API.
   state and can reopen a turn after processing has started. During a possible interruption,
   the browser lowers playback volume. Once new speech is confirmed, the default behaviour
   cancels the reply and clears playback. Generation IDs discard late output from cancelled
-  replies. Over WebSocket, the browser reports how much audio played for use in the history.
-  [Smart Turn](https://github.com/huggingface/speech-to-speech#smart-turn-endpointing) · [Interruption handling](https://github.com/huggingface/speech-to-speech/blob/main/src/speech_to_speech/api/openai_realtime/README.md#interruption-handling) · [Browser playback](https://github.com/huggingface/speech-to-speech/blob/main/demo/README.md#faster-interruptions)
+  replies. Over WebSocket, the browser reports how much audio played. The server uses
+  that report to trim the model history to the played text.
+  [Smart Turn](https://github.com/huggingface/speech-to-speech#smart-turn-endpointing) · [Interruption handling](https://github.com/huggingface/speech-to-speech/blob/main/src/speech_to_speech/api/openai_realtime/README.md#interruption-handling) · [Browser playback](https://github.com/huggingface/speech-to-speech/blob/main/demo/README.md#faster-interruptions) · [Interrupted replies](https://github.com/huggingface/speech-to-speech/blob/main/src/speech_to_speech/api/openai_realtime/README.md#interrupted-replies)
 
   Its Realtime Engine pairs a WebSocket or WebRTC client per session with a `PipelineUnit`
   that has its own queues, turn state, and cancellation. `RealtimeService` processes audio and
@@ -261,13 +323,35 @@ Uvicorn is running on dc1.
 Update the checkout on dc1 with `git pull --ff-only` and then restart Uvicorn.
 [OmniChat on GitHub](https://github.com/Bobcat/omni-chat)
 
+## Voice settings
+
+`OMNICHAT_LLM_POOL_URL` selects the LLM pool and defaults to `http://127.0.0.1:8011`.
+`OMNICHAT_MODEL` selects the model and defaults to
+`gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve`.
+
+`config/settings.json` defines the ASR pool URL, recognition options, rolling audio windows,
+and silence interval. `config/local.json` holds machine-specific overrides, including the
+ASR pool token if needed and the path to the VAD runtime. Set `tts_pool.target` to the
+gRPC address of a running `tts-pool` to enable spoken replies. The language picker sets the
+recognition language. Synthesis receives the separate `tts_pool.language` setting. Playback
+acknowledgements keep the reply active until the queued audio has finished.
+
+```json
+{
+  "live": {
+    "rolling": {
+      "vad": { "venv": "/path/to/whisperx/.venv" }
+    }
+  }
+}
+```
+
 ## First trial
 
 Use Gemma 4 26B through `llm-pool` as the first response model.
 
-1. **Replay turn events.** Compare fixed rules and the timing model on a thinking pause, a brief
-   acknowledgement, and a genuine interruption. Delay decisions deliberately and check that the
-   turn engine rejects stale ones.
+1. **Replay turn events.** Test the fixed rules on a thinking pause, a brief acknowledgement,
+   and a genuine interruption. Use the same cases when evaluating a local classifier later.
 2. **Try a live conversation in the browser.** Start with a headset, then test speakers with
    echo cancellation. Check that playback resumes from the same position, late audio stays
    silent after cancellation, and the next reply accounts for what the user heard. Ask a
@@ -282,6 +366,5 @@ Use Gemma 4 26B through `llm-pool` as the first response model.
 
 Measure the time from the end of user speech to the first audible reply, from the start of
 an interruption to the assistant falling silent, and from a brief acknowledgement to resumed
-playback. Count false interruptions and replies that start too early. Measure how long timing
-requests wait while the response model is generating to see which timing model fits the
-existing pool.
+playback. Count false interruptions and replies that start too early. Compare the end-of-turn delay and early replies with the fixed-rule baseline if a local
+classifier is added.

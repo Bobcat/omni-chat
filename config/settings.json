@@ -1,0 +1,70 @@
+{
+  "asr_pool": {
+    "base_url": "http://127.0.0.1:8090",
+    "token": "",
+    "timeout_s": 30
+  },
+  "tts_pool": {
+    "target": "",
+    "model": "nanovllm_voxcpm",
+    "language": "",
+    "preset": "",
+    "reference_dir": "",
+    "timeout_s": 60
+  },
+  "web_search": {
+    "env_file": "",
+    "market": ""
+  },
+  "live": {
+    "asr": {
+      "language": null,
+      "asr_backend": "whisperx",
+      "beam_size": 5,
+      "vad_filter": true,
+      "align_enabled": false,
+      "diarize_enabled": false,
+      "chunk_size": 10
+    },
+    "timing": {
+      "turn_silence_ms": 560,
+      "interrupt_ms": 560,
+      "vad_window_ms": 320,
+      "emit_min_ms": 120
+    },
+    "rolling": {
+      "min_infer_audio_ms": 500,
+      "min_new_audio_ms": 500,
+      "force_commit_repeats": 3,
+      "max_uncommitted_ms": 30000,
+      "pacing": {
+        "base_emit_ms": 250,
+        "startup": {
+          "duration_ms": 1200,
+          "emit_ms": 100,
+          "min_infer_audio_ms": 250,
+          "min_new_audio_ms": 200
+        }
+      },
+      "vad": {
+        "enabled": true,
+        "venv": "",
+        "threshold": 0.35,
+        "min_speech_ms": 120,
+        "max_speech_duration_s": 12.0,
+        "hangover_ms": 600
+      },
+      "single_segment_commit_min_ms": 12000,
+      "hard_clip_keep_tail_ms": 5000,
+      "max_decode_window_ms": 12000,
+      "buffer_trim_threshold_ms": 30000,
+      "buffer_trim_drop_ms": 20000,
+      "speech_gate": {
+        "silence_enter_ms": 900,
+        "rearm_hits": 2,
+        "rearm_window_ms": 500,
+        "force_commit_silence_ms": 1200
+      }
+    }
+  }
+}

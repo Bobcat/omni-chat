@@ -97,6 +97,16 @@ h1 {
   white-space: pre-wrap;
 }
 
+.message-sources {
+  margin: 0.65rem 0 0;
+  padding-inline-start: 1.5rem;
+  font-size: 0.85rem;
+}
+
+.message-sources a {
+  color: var(--accent);
+}
+
 .composer {
   border-top: 1px solid var(--line);
   background: var(--bg);
@@ -171,4 +181,35 @@ button:disabled {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+.voice-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin-top: 0.55rem;
+}
+
+#voice-language {
+  min-height: 44px;
+  padding-inline: 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
+  background: var(--surface);
+  color: var(--accent);
+  font: inherit;
+}
+
+#voice-toggle {
+  background: var(--surface);
+  color: var(--accent);
+}
+
+#voice-toggle[aria-pressed="true"] {
+  background: var(--accent);
+  color: white;
+}
+
+#voice-preview {
+  font-style: italic;
 }

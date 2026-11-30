@@ -42,8 +42,8 @@ export async function* streamMessage(conversationId, text) {
         if (event.type === "error") {
           throw new Error(event.message);
         }
-        if (event.type === "delta") {
-          yield event.text;
+        if (["delta", "searching", "sources"].includes(event.type)) {
+          yield event;
         }
         newline = buffered.indexOf("\n");
       }
@@ -52,4 +52,11 @@ export async function* streamMessage(conversationId, text) {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
+}
+
+export function openVoiceSocket(conversationId, language) {
+  const url = new URL(`/api/conversations/${conversationId}/voice`, window.location.href);
+  url.searchParams.set("language", language);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return new WebSocket(url);
 }

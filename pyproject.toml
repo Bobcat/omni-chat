@@ -11,6 +11,11 @@ dependencies = [
     "fastapi>=0.110",
     "httpx>=0.27",
     "uvicorn>=0.30",
+    "websockets>=12",
+    "grpcio>=1.83",
+    "protobuf>=7.35.1",
+    "python-dotenv>=1.0",
+    "realtime-asr-engine @ git+https://github.com/Bobcat/realtime-asr-engine.git@476f48cba70f6a05aad102dbcc926a4319ac4ba0",
 ]
 
 [tool.setuptools.packages.find]
