@@ -1,8 +1,9 @@
-async function post(path, body) {
+async function post(path, body, signal) {
   const response = await fetch(path, {
     method: "POST",
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
@@ -19,8 +20,8 @@ export async function createConversation() {
   return id;
 }
 
-export async function* streamMessage(conversationId, text) {
-  const response = await post(`/api/conversations/${conversationId}/messages`, { text });
+export async function* streamMessage(conversationId, text, signal) {
+  const response = await post(`/api/conversations/${conversationId}/messages`, { text }, signal);
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffered = "";
 
@@ -42,7 +43,7 @@ export async function* streamMessage(conversationId, text) {
         if (event.type === "error") {
           throw new Error(event.message);
         }
-        if (["delta", "searching", "sources"].includes(event.type)) {
+        if (["delta", "tool_call"].includes(event.type)) {
           yield event;
         }
         newline = buffered.indexOf("\n");

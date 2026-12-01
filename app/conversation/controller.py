@@ -11,6 +11,7 @@ from app.tools.web_search import (
     VOICE_SEARCH_CITATIONS,
     WEB_SEARCH_INSTRUCTIONS,
     WEB_SEARCH_TOOL,
+    MalformedSearchArguments,
     WebSearch,
     WebSearchError,
 )
@@ -93,7 +94,6 @@ class Conversation:
         chunks = []
         if response_id is not None:
             self.playback = SpokenReply(response_id, user, text_chunks=chunks)
-        sources = []
         search = self.web_search
         tool_instructions = ""
         if search is not None:
@@ -128,16 +128,29 @@ class Conversation:
                 if search is None or not tools:
                     raise PoolError("llm-pool requested an unavailable tool.")
                 call_id, arguments = self._web_search_call(calls)
+                activity = {"type": "tool_call", "id": call_id, "name": WEB_SEARCH_TOOL["function"]["name"]}
 
-                yield {"type": "searching"}
                 try:
-                    sources = await search.search(arguments)
+                    request = search.prepare(arguments)
+                    yield {
+                        **activity, "status": "started",
+                        "arguments": request.arguments, "query": request.query,
+                    }
+                    sources = await search.search(request)
                     result = {"results": [
                         {"number": index, **asdict(source)}
                         for index, source in enumerate(sources, 1)
                     ]}
+                    yield {
+                        **activity, "status": "completed", "sources": [
+                            {"title": source.title, "url": source.url} for source in sources
+                        ],
+                    }
                 except WebSearchError as exc:
                     result = {"error": str(exc)}
+                    yield {**activity, "status": "failed", "error": result["error"]}
+                    if isinstance(exc, MalformedSearchArguments):
+                        raise PoolError(str(exc)) from exc
 
                 messages.extend((
                     {"role": "assistant", "content": "".join(chunks), "tool_calls": calls},
@@ -152,10 +165,6 @@ class Conversation:
                 raise PoolError("The model returned an empty reply.")
             if response_id is None:
                 self.messages.extend((user, {"role": "assistant", "content": reply}))
-            if sources:
-                yield {"type": "sources", "sources": [
-                    {"title": source.title, "url": source.url} for source in sources
-                ]}
             terminal = {"type": "done"}
         except (asyncio.CancelledError, GeneratorExit):
             partial = "".join(chunks)

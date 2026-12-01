@@ -5,77 +5,106 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>OmniChat</title>
   <link rel="stylesheet" href="/static/foundation/spa-foundation/css/base.css">
+  <link rel="stylesheet" href="/static/foundation/spa-foundation/css/shell.css">
+  <link rel="stylesheet" href="/static/foundation/spa-foundation/css/preset-modern.css">
   <link rel="stylesheet" href="/static/app.css">
+  <script defer src="/static/vendor/markdown-it-14.3.0.min.js"></script>
+  <script defer src="/static/vendor/dompurify-3.4.12.min.js"></script>
   <script type="module" src="/static/src/app.js"></script>
 </head>
 <body>
-  <div class="app-shell">
-    <header class="app-header">
-      <div class="column">
-        <h1>OmniChat</h1>
-      </div>
-    </header>
-    <main id="chat" class="chat" aria-label="Chat">
-      <section class="chat-log" aria-label="Conversation" tabindex="0">
-        <div id="messages" class="column messages">
-          <p id="empty-chat" class="empty-chat">Start a conversation</p>
+  <div class="app-container">
+    <aside id="sidebar" class="sidebar" aria-label="Main navigation">
+      <div class="sidebar-header">
+        <div class="sidebar-brand">
+          <span class="sidebar-brand-title wordmark"><strong>Omni</strong>Chat</span>
         </div>
+        <button id="sidebar-toggle" class="icon-btn" type="button" aria-label="Expand sidebar" aria-controls="sidebar-content" aria-expanded="false" title="Expand sidebar">
+          <span class="toggle-icon sidebar-dock-icon" aria-hidden="true"></span>
+        </button>
+      </div>
+      <nav id="sidebar-content" class="sidebar-content" aria-label="Chat navigation">
+        <ul class="nav-links">
+          <li>
+            <button id="new-chat" type="button" aria-label="New conversation" title="New conversation">
+              <span class="new-chat-icon" aria-hidden="true">+</span>
+              <span class="link-text">New</span>
+            </button>
+          </li>
+        </ul>
+      </nav>
+    </aside>
+    <div class="sidebar-scrim" aria-hidden="true"></div>
+    <main id="chat" class="main-content chat" aria-label="Chat">
+      <section class="chat-log" aria-label="Conversation" tabindex="0">
+        <div id="messages" class="column messages"></div>
       </section>
       <div class="composer">
         <div class="column">
-          <p id="voice-preview" class="chat-status"></p>
-          <p id="chat-status" class="chat-status" role="status"></p>
+          <div class="composer-feedback">
+            <p id="voice-preview" class="chat-status"></p>
+            <p id="chat-status" class="chat-status" role="status"></p>
+          </div>
           <form id="message-form">
             <label for="message" class="visually-hidden">Message</label>
-            <textarea id="message" name="message" rows="2" placeholder="Message OmniChat" maxlength="16000" required></textarea>
-            <button type="submit" disabled>Send</button>
+            <textarea id="message" name="message" rows="1" placeholder="Message OmniChat" maxlength="16000" required></textarea>
+            <div class="composer-controls">
+              <div class="voice-controls" role="group" aria-label="Voice controls">
+                <button id="voice-toggle" class="composer-button" type="button" aria-pressed="false" aria-label="Use voice mode" title="Use voice mode">
+                  <span class="voice-wave" aria-hidden="true"><span></span></span>
+                </button>
+                <label class="voice-language-picker">
+                  <span class="visually-hidden">Spoken language</span>
+                  <select id="voice-language">
+                      <option value="auto">Auto detect</option>
+                      <option value="af">Afrikaans</option>
+                      <option value="ar">Arabic</option>
+                      <option value="bn">Bengali</option>
+                      <option value="bg">Bulgarian</option>
+                      <option value="zh">Chinese</option>
+                      <option value="hr">Croatian</option>
+                      <option value="cs">Czech</option>
+                      <option value="da">Danish</option>
+                      <option value="nl">Dutch</option>
+                      <option value="en">English</option>
+                      <option value="fi">Finnish</option>
+                      <option value="fr">French</option>
+                      <option value="de">German</option>
+                      <option value="el">Greek</option>
+                      <option value="he">Hebrew</option>
+                      <option value="hi">Hindi</option>
+                      <option value="hu">Hungarian</option>
+                      <option value="id">Indonesian</option>
+                      <option value="it">Italian</option>
+                      <option value="ja">Japanese</option>
+                      <option value="ko">Korean</option>
+                      <option value="ms">Malay</option>
+                      <option value="no">Norwegian</option>
+                      <option value="fa">Persian</option>
+                      <option value="pl">Polish</option>
+                      <option value="pt">Portuguese</option>
+                      <option value="ro">Romanian</option>
+                      <option value="ru">Russian</option>
+                      <option value="sk">Slovak</option>
+                      <option value="es">Spanish</option>
+                      <option value="sw">Swahili</option>
+                      <option value="sv">Swedish</option>
+                      <option value="tl">Tagalog</option>
+                      <option value="ta">Tamil</option>
+                      <option value="th">Thai</option>
+                      <option value="tr">Turkish</option>
+                      <option value="uk">Ukrainian</option>
+                      <option value="ur">Urdu</option>
+                      <option value="vi">Vietnamese</option>
+                  </select>
+                  <span class="language-chevron" aria-hidden="true"></span>
+                </label>
+              </div>
+              <button id="send-message" class="composer-button send-button" type="submit" aria-label="Send message" title="Send message" hidden disabled>
+                <span aria-hidden="true">↑</span>
+              </button>
+            </div>
           </form>
-          <div class="voice-controls">
-            <button id="voice-toggle" type="button" aria-pressed="false">Start voice</button>
-            <label class="visually-hidden" for="voice-language">Spoken language</label>
-            <select id="voice-language">
-              <option value="auto">Auto detect</option>
-              <option value="af">Afrikaans</option>
-              <option value="ar">Arabic</option>
-              <option value="bn">Bengali</option>
-              <option value="bg">Bulgarian</option>
-              <option value="zh">Chinese</option>
-              <option value="hr">Croatian</option>
-              <option value="cs">Czech</option>
-              <option value="da">Danish</option>
-              <option value="nl">Dutch</option>
-              <option value="en">English</option>
-              <option value="fi">Finnish</option>
-              <option value="fr">French</option>
-              <option value="de">German</option>
-              <option value="el">Greek</option>
-              <option value="he">Hebrew</option>
-              <option value="hi">Hindi</option>
-              <option value="hu">Hungarian</option>
-              <option value="id">Indonesian</option>
-              <option value="it">Italian</option>
-              <option value="ja">Japanese</option>
-              <option value="ko">Korean</option>
-              <option value="ms">Malay</option>
-              <option value="no">Norwegian</option>
-              <option value="fa">Persian</option>
-              <option value="pl">Polish</option>
-              <option value="pt">Portuguese</option>
-              <option value="ro">Romanian</option>
-              <option value="ru">Russian</option>
-              <option value="sk">Slovak</option>
-              <option value="es">Spanish</option>
-              <option value="sw">Swahili</option>
-              <option value="sv">Swedish</option>
-              <option value="tl">Tagalog</option>
-              <option value="ta">Tamil</option>
-              <option value="th">Thai</option>
-              <option value="tr">Turkish</option>
-              <option value="uk">Ukrainian</option>
-              <option value="ur">Urdu</option>
-              <option value="vi">Vietnamese</option>
-            </select>
-          </div>
         </div>
       </div>
     </main>
