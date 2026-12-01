@@ -1,3 +1,8 @@
+import {
+  bindMobileSidebarDismiss,
+  createShellPersistence,
+  ShellState,
+} from "../foundation/spa-foundation/index.js";
 import { mountChat } from "./workflows/chat/index.js";
 
 const viewport = window.visualViewport;
@@ -17,4 +22,50 @@ if (viewport) {
   updateViewport();
 }
 
-mountChat(document.querySelector("#chat"));
+const chat = document.querySelector("#chat");
+const { newConversation } = mountChat(chat);
+const sidebar = document.querySelector("#sidebar");
+const sidebarToggle = document.querySelector("#sidebar-toggle");
+const sidebarContent = document.querySelector("#sidebar-content");
+const mobile = matchMedia("(max-width: 600px)");
+const shellState = new ShellState();
+const persistence = createShellPersistence({
+  storageKey: "omni-chat.shell",
+  shellState,
+  getPreset: () => "modern",
+  getRoundedSidebar: () => false,
+});
+
+function renderSidebar(open) {
+  const restoreFocus = mobile.matches && !open && sidebarContent.contains(document.activeElement);
+  const label = open ? "Collapse sidebar" : "Expand sidebar";
+  sidebar.classList.toggle("expanded", open);
+  sidebarToggle.setAttribute("aria-expanded", String(open));
+  sidebarToggle.setAttribute("aria-label", label);
+  sidebarToggle.title = label;
+  chat.inert = mobile.matches && open;
+  if (restoreFocus) sidebarToggle.focus();
+}
+
+function restoreSidebar() {
+  const open = !mobile.matches && persistence.resolve({ sidebarOpen: true }).sidebarOpen;
+  if (!shellState.setSidebarOpen(open, "viewport")) renderSidebar(open);
+}
+
+shellState.subscribe(({ next, reason }) => {
+  renderSidebar(next.sidebarOpen);
+  if (!mobile.matches && reason === "toggleSidebar") persistence.save();
+});
+bindMobileSidebarDismiss(shellState, sidebar);
+sidebarToggle.addEventListener("click", () => shellState.toggleSidebar());
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && mobile.matches && shellState.getSnapshot().sidebarOpen) {
+    shellState.setSidebarOpen(false, "escape");
+  }
+});
+document.querySelector("#new-chat").addEventListener("click", () => {
+  if (mobile.matches) shellState.setSidebarOpen(false, "newConversation");
+  newConversation();
+});
+mobile.addEventListener("change", restoreSidebar);
+restoreSidebar();

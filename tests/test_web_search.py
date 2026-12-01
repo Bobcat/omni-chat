@@ -75,8 +75,18 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(searches, [{
             "query": f"Python docs pathlib lang:en after:{cutoff}", "count": 5
         }])
-        self.assertEqual([event["type"] for event in events], ["searching", "delta", "sources", "done"])
-        self.assertEqual(events[2]["sources"], [
+        self.assertEqual([event["type"] for event in events], ["tool_call", "tool_call", "delta", "done"])
+        self.assertEqual(events[0], {
+            "type": "tool_call",
+            "id": "call_1",
+            "name": "web_search",
+            "status": "started",
+            "arguments": json.loads(tool_call["function"]["arguments"]),
+            "query": searches[0]["query"],
+        })
+        self.assertEqual(events[1]["id"], "call_1")
+        self.assertEqual(events[1]["status"], "completed")
+        self.assertEqual(events[1]["sources"], [
             {"title": "pathlib", "url": "https://docs.python.org/3/library/pathlib.html"},
             {"title": "Undated page", "url": "https://example.com/undated"},
             {"title": "Unknown date", "url": "https://example.com/unknown"},
@@ -85,7 +95,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         if spoken:
             self.assertIn("Keep URLs and citation numbers out of the spoken text", replies[1]["instructions"])
             self.assertNotIn("supplied numbers", replies[1]["instructions"])
-            self.assertEqual(events[1]["text"], "Zie de Python-documentatie.")
+            self.assertEqual(events[2]["text"], "Zie de Python-documentatie.")
         self.assertNotIn("tools", replies[1])
         self.assertEqual(replies[1]["messages"][-2]["tool_calls"], [tool_call])
         tool_result = replies[1]["messages"][-1]
@@ -108,4 +118,79 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             transport=httpx.MockTransport(unexpected_request),
         ) as client:
             with self.assertRaisesRegex(WebSearchError, "invalid"):
-                await WebSearch(client).search('{"query":" ","language":"en"}')
+                await WebSearch(client).search(WebSearch.prepare('{"query":" ","language":"en"}'))
+
+    async def test_incomplete_tool_call_stops_before_search_and_model_followup(self):
+        requests = []
+
+        def llm_pool(request):
+            requests.append(json.loads(request.content))
+            return stream(("response.completed", {"tool_calls": [{
+                "id": "call_incomplete",
+                "type": "function",
+                "function": {
+                    "name": "web_search",
+                    "arguments": '{"language": "nl", "query": "weerverwachting',
+                },
+            }]}))
+
+        def deepseek(request):
+            self.fail(f"Unexpected request to {request.url.path}")
+
+        async with (
+            httpx.AsyncClient(
+                base_url="https://api.deepseek.com", transport=httpx.MockTransport(deepseek),
+            ) as search_client,
+            httpx.AsyncClient(
+                base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool),
+            ) as llm_client,
+        ):
+            conversation = Conversation(web_search=WebSearch(search_client))
+            pool = LLMPool(llm_client, "gemma")
+            events = [event async for event in conversation.reply(pool, "Zoek dit op.")]
+
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(events, [
+            {
+                "type": "tool_call", "id": "call_incomplete", "name": "web_search",
+                "status": "failed", "error": "The model returned an invalid web search request.",
+            },
+            {"type": "error", "message": "The model returned an invalid web search request."},
+        ])
+
+    async def test_empty_and_failed_searches_still_complete_the_reply(self):
+        first_reply = stream(("response.completed", {"tool_calls": [{
+            "id": "call_no_results",
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "arguments": '{"query":"Python docs pathlib","language":"en"}',
+            },
+        }]}))
+        final_reply = stream(
+            ("response.output_text.delta", {"delta": "Ik kon het niet verifiëren."}),
+            ("response.completed", {}),
+        )
+        for status, response, fields in [
+            ("completed", httpx.Response(200, json={"results": []}), {"sources": []}),
+            ("failed", httpx.Response(503), {"error": "The search service could not return results."}),
+        ]:
+            with self.subTest(status=status):
+                replies = iter((first_reply, final_reply))
+                async with (
+                    httpx.AsyncClient(
+                        base_url="https://api.deepseek.com", transport=httpx.MockTransport(lambda _: response),
+                    ) as search_client,
+                    httpx.AsyncClient(
+                        base_url="http://llm-pool", transport=httpx.MockTransport(lambda _: next(replies)),
+                    ) as llm_client,
+                ):
+                    conversation = Conversation(web_search=WebSearch(search_client))
+                    pool = LLMPool(llm_client, "gemma")
+                    events = [event async for event in conversation.reply(pool, "Zoek dit op.")]
+
+                self.assertEqual(events[1], {
+                    "type": "tool_call", "id": "call_no_results", "name": "web_search",
+                    "status": status, **fields,
+                })
+                self.assertEqual([event["type"] for event in events[2:]], ["delta", "done"])

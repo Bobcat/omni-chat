@@ -76,13 +76,16 @@ The first prototype gives the response model the transcript and conversation his
 │   ├── index.html                     # Shared chat page for desktop and phones
 │   ├── app.css                        # Responsive chat layout and controls
 │   ├── foundation/
-│   │   └── spa-foundation/            # Base styles
+│   │   └── spa-foundation/            # Vendored shell, presets, router, dialogs, and icons
+│   ├── vendor/                        # Markdown parser and HTML sanitizer
 │   └── src/
-│       ├── app.js                     # Mount the chat workflow
+│       ├── app.js                     # Sidebar and chat workflow mounting
 │       ├── api-client.js              # HTTP and WebSocket messages
 │       └── workflows/
 │           └── chat/
 │               ├── index.js           # Text input, message list, and voice button
+│               ├── markdown.js        # Safe rendering of typed chat replies
+│               ├── tool-activity.js   # Tool calls and source links
 │               ├── audio-capture.js          # Open and close the microphone
 │               ├── audio-capture.worklet.js  # Convert browser audio to PCM16
 │               └── audio-playback.js  # Play and stop audio, report playback status
@@ -108,24 +111,35 @@ through the same controller, sends the resulting text to `tts-pool`, and streams
 
 ## Text and voice in the same conversation
 
-The first page has a message list, a text input with **Send**, and a **Start voice**
-button. Typed messages allow up to 16,000 characters. The browser sends each typed message
+The message composer includes a send arrow, a voice-mode button, and a spoken language
+picker. The send arrow appears when there is a draft. Typed messages allow up to 16,000
+characters. The browser sends each typed message
 with its conversation ID. For speech, the controller starts the reply from the final transcript.
-The controller keeps a shared history of typed and spoken turns. Incoming text fragments
-update a single assistant message. Creating a conversation clears chats idle for 24 hours.
+The controller keeps a shared history of typed and spoken turns. Typed replies render as
+sanitized Markdown while they stream. Spoken replies appear as plain text with playback
+tracking. Creating a conversation clears chats idle for 24 hours.
 Chats with an open voice connection or a reply in progress stay active.
 
 In the first prototype, the voice button enables the microphone and spoken replies together.
-Users can keep typing and reading during a voice conversation. **Stop voice**
-closes the microphone and stops playback. The same chat stays open for typed messages.
+Users can keep typing and reading during a voice conversation. The status shows when the
+assistant is speaking with the microphone on. The stop button closes the microphone and
+stops playback. The same chat stays open for typed messages.
 
 ## Desktop and mobile layout
 
 OmniChat serves one responsive chat page on desktop and phones. `static/index.html` loads the
-base styles from `spa-foundation`. `static/src/app.js` mounts the chat workflow, and
-`api-client.js` connects it to a local conversation on the FastAPI backend. The message list
-scrolls within the available screen height. The text input, **Send**, and the voice button stay
-together at the bottom and remain accessible with the on-screen keyboard open.
+`spa-foundation` base, shell, and modern preset. `static/src/app.js` uses its `ShellState` and
+mobile sidebar binding. The vendored package matches Omni Translate and includes route and
+dialog modules for future views. `api-client.js` connects the chat workflow to a local
+conversation on the FastAPI backend. The message list
+scrolls within the available screen height. The composer sits in the middle of an empty
+desktop chat and moves to the bottom after the first message. On mobile it stays at the
+bottom, including when the on-screen keyboard opens.
+
+The desktop sidebar remembers its last state. Collapsing it leaves a narrow strip with the
+docking icon and **New**. On mobile the docking icon opens the sidebar from the header.
+**New** clears the page, stops the active voice session, and cancels any ongoing text reply.
+The next typed or spoken turn starts a separate conversation.
 
 ## Turn taking
 
@@ -211,17 +225,20 @@ replies untouched.
 OmniChat offers `web_search` for typed and spoken turns when a DeepSeek key is available.
 Set `DEEPSEEK_API_KEY` in its process environment, or point `web_search.env_file`
 in `config/local.json` at a dotenv file. The process value takes precedence.
-Gemma can request one search per reply. The controller sends the query to the DeepSeek Search API
+The controller runs one search per reply when the model requests it. It sends the query to the DeepSeek Search API
 and returns the results with their publication dates when available. Gemma receives the current
 server time for date and time questions. The search handler adds the language and any publication
 window requested by Gemma. For a time-bounded search, it removes sources dated before
 the window and keeps undated sources with an unknown publication date.
 Set `web_search.market` in `config/local.json` to give shopping queries a default country.
-The browser shows numbered source links below the streamed answer. Spoken answers can refer to sources by name.
+The browser shows the tool status, arguments, and effective query in the reply's
+Tool activity block. It lists numbered source links below completed replies.
+Spoken answers can refer to sources by name.
 
-The Gemma `vllm_serve` instance uses the Gemma 4 tool parser. `llm-pool` carries complete tool
-calls in the terminal streaming event. The controller supplies the result in a tool message
-for the next model request.
+The Gemma `vllm_serve` instance uses the Gemma 4 tool parser. `llm-pool` sends tool
+calls in the terminal streaming event. The controller validates the arguments
+before it runs a search or adds the call to the next model request. The next
+request includes the tool result and generates the reply.
 [DeepSeek Search API](https://api-docs.deepseek.com/api/search/)
 
 ## Design references

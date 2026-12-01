@@ -1,6 +1,8 @@
 import { createConversation, openVoiceSocket, streamMessage } from "../../api-client.js";
 import { openAudioCapture } from "./audio-capture.js";
 import { AudioPlayback } from "./audio-playback.js";
+import { renderAssistantMarkdown } from "./markdown.js";
+import { appendReplySources, interruptToolCalls, updateToolCall } from "./tool-activity.js";
 
 const VOICE_LANGUAGE_KEY = "omni-chat.voice-language";
 
@@ -26,48 +28,32 @@ function appendMessage(list, role, value) {
   const message = document.createElement("article");
   message.className = `message ${role}`;
   const label = document.createElement("p");
-  label.className = "message-role";
+  label.className = "message-role visually-hidden";
   label.textContent = role === "user" ? "You" : "Assistant";
-  const paragraph = document.createElement("p");
-  paragraph.className = "message-text";
+  const content = document.createElement("div");
+  content.className = "message-text";
   const text = document.createTextNode(value);
-  paragraph.append(text);
-  message.append(label, paragraph);
+  content.append(text);
+  message.append(label, content);
   list.append(message);
-  return { message, text };
-}
-
-function appendSources(message, sources) {
-  const list = document.createElement("ol");
-  list.className = "message-sources";
-  list.setAttribute("aria-label", "Sources");
-  for (const { title, url } of sources) {
-    const item = document.createElement("li");
-    const link = document.createElement("a");
-    link.href = url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.textContent = title;
-    item.append(link);
-    list.append(item);
-  }
-  message.append(list);
+  return { message, text, content };
 }
 
 export function mountChat(root) {
   const log = root.querySelector(".chat-log");
   const messages = root.querySelector("#messages");
-  const empty = root.querySelector("#empty-chat");
   const form = root.querySelector("#message-form");
   const input = form.querySelector("#message");
-  const send = form.querySelector("button");
+  const send = form.querySelector("#send-message");
   const status = root.querySelector("#chat-status");
   const desktop = matchMedia("(pointer: fine)");
   const voiceToggle = root.querySelector("#voice-toggle");
   const preview = root.querySelector("#voice-preview");
   const voiceLanguage = root.querySelector("#voice-language");
   voiceLanguage.value = initialVoiceLanguage(voiceLanguage);
+  updateVoiceLanguageTitle();
   voiceLanguage.addEventListener("change", () => {
+    updateVoiceLanguageTitle();
     try {
       localStorage.setItem(VOICE_LANGUAGE_KEY, voiceLanguage.value);
     } catch {
@@ -75,20 +61,41 @@ export function mountChat(root) {
     }
   });
   let conversation;
-  let sending = false;
+  let sending = null;
   let voice = null;
   let voiceReply = null;
 
   function getConversation() {
-    conversation ??= createConversation().catch((error) => {
-      conversation = null;
+    if (conversation) return conversation;
+    const pending = createConversation().catch((error) => {
+      if (conversation === pending) conversation = null;
       throw error;
     });
+    conversation = pending;
     return conversation;
   }
 
   function updateSend() {
-    send.disabled = sending || voiceReply !== null || !input.value.trim();
+    send.hidden = !input.value.trim();
+    send.disabled = Boolean(sending || voiceReply !== null || send.hidden);
+  }
+
+  function updateVoiceLanguageTitle() {
+    voiceLanguage.title = `Spoken language: ${voiceLanguage.selectedOptions[0].textContent}`;
+  }
+
+  function setVoiceControls(active) {
+    const label = active ? "Stop voice mode" : "Use voice mode";
+    voiceToggle.setAttribute("aria-label", label);
+    voiceToggle.setAttribute("aria-pressed", String(active));
+    voiceToggle.title = label;
+    voiceLanguage.disabled = active;
+  }
+
+  function markInterrupted(reply) {
+    const label = reply.message.querySelector(".message-role");
+    label.textContent = "Assistant · Interrupted";
+    label.classList.remove("visually-hidden");
   }
 
   function setStatus(text, error = false) {
@@ -104,9 +111,7 @@ export function mountChat(root) {
     session?.playback?.close();
     session?.socket?.close();
     preview.textContent = "";
-    voiceToggle.setAttribute("aria-pressed", "false");
-    voiceToggle.textContent = "Start voice";
-    voiceLanguage.disabled = false;
+    setVoiceControls(false);
     finishInterruptedReply();
     if (!sending || message) setStatus(message, error);
     updateSend();
@@ -114,12 +119,12 @@ export function mountChat(root) {
 
   function finishInterruptedReply() {
     if (!voiceReply) return;
-    if (!voiceReply.reply.text.data.trim()) {
+    interruptToolCalls(voiceReply.reply);
+    if (!voiceReply.reply.text.data.trim() && !voiceReply.reply.toolActivity) {
       voiceReply.user.message.remove();
       voiceReply.reply.message.remove();
-      empty.hidden = messages.querySelector(".message") !== null;
     } else {
-      voiceReply.reply.message.querySelector(".message-role").textContent = "Assistant · Interrupted";
+      markInterrupted(voiceReply.reply);
     }
     voiceReply = null;
   }
@@ -155,7 +160,6 @@ export function mountChat(root) {
         preview.textContent = event.text;
         break;
       case "spoken_turn":
-        empty.hidden = true;
         if (event.audio) session.playback.begin(event.response_id);
         voiceReply = {
           responseId: event.response_id,
@@ -171,25 +175,23 @@ export function mountChat(root) {
         setStatus("Generating a reply…");
         updateSend();
         break;
-      case "searching":
-        if (voiceReply) setStatus("Searching the web…");
-        break;
-      case "sources":
-        if (voiceReply) appendSources(voiceReply.reply.message, event.sources);
+      case "tool_call":
+        if (voiceReply) updateReply(() => updateToolCall(voiceReply.reply, event));
         break;
       case "delta":
         if (voiceReply) {
-          appendReplyText(voiceReply.reply, event.text);
+          updateReply(() => voiceReply.reply.text.appendData(event.text));
         }
         break;
       case "done":
+        if (voiceReply) updateReply(() => appendReplySources(voiceReply.reply));
         voiceReply = null;
         if (!session.playback.format && !status.classList.contains("error")) setStatus("Listening…");
         updateSend();
         break;
       case "audio_format":
         session.playback.configure(event);
-        if (!sending) setStatus("Speaking…");
+        if (!sending) setStatus("Speaking · mic on");
         break;
       case "audio_segment_end":
         session.playback.segmentEnd(event);
@@ -199,9 +201,11 @@ export function mountChat(root) {
         break;
       case "playback_pause":
         session.playback.pause(event.response_id);
+        if (!sending) setStatus("Listening…");
         break;
       case "playback_resume":
         session.playback.resume(event.response_id);
+        if (!sending && session.playback.format) setStatus("Speaking · mic on");
         break;
       case "interrupted": {
         const reply = session.playbackReply;
@@ -223,9 +227,10 @@ export function mountChat(root) {
         if (reply?.responseId !== event.response_id) break;
         session.playback.clear(event.response_id);
         if (event.interrupted) {
-          if (event.text.trim()) {
-            reply.reply.text.data = event.text;
-            reply.reply.message.querySelector(".message-role").textContent = "Assistant · Interrupted";
+          interruptToolCalls(reply.reply);
+          reply.reply.text.data = event.text;
+          if (event.text.trim() || reply.reply.toolActivity) {
+            markInterrupted(reply.reply);
           } else {
             reply.reply.message.remove();
           }
@@ -247,10 +252,14 @@ export function mountChat(root) {
       case "error":
         if (voiceReply) {
           if (!input.value.trim()) input.value = voiceReply.user.text.data;
-          voiceReply.user.message.remove();
-          voiceReply.reply.message.remove();
+          if (voiceReply.reply.toolActivity) {
+            interruptToolCalls(voiceReply.reply);
+            voiceReply.reply.text.data = "";
+          } else {
+            voiceReply.user.message.remove();
+            voiceReply.reply.message.remove();
+          }
           voiceReply = null;
-          empty.hidden = messages.querySelector(".message") !== null;
         }
         setStatus(event.message, true);
         updateSend();
@@ -279,9 +288,7 @@ export function mountChat(root) {
     }
     const session = { socket: null, ready: false, stopCapture: null, playback: null };
     voice = session;
-    voiceToggle.setAttribute("aria-pressed", "true");
-    voiceToggle.textContent = "Stop voice";
-    voiceLanguage.disabled = true;
+    setVoiceControls(true);
     setStatus("Starting voice…");
 
     try {
@@ -323,9 +330,9 @@ export function mountChat(root) {
     }
   });
 
-  function appendReplyText(reply, fragment) {
+  function updateReply(update) {
     const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
-    reply.text.appendData(fragment);
+    update();
     if (follow) log.scrollTop = log.scrollHeight;
   }
 
@@ -345,50 +352,83 @@ export function mountChat(root) {
       return;
     }
 
-    sending = true;
+    const request = new AbortController();
+    sending = request;
     input.value = "";
     input.readOnly = true;
     updateSend();
     status.classList.remove("error");
     status.textContent = "Generating a reply…";
-    empty.hidden = true;
     const user = appendMessage(messages, "user", text);
     const reply = appendMessage(messages, "assistant", "");
+    reply.content.classList.add("message-markdown");
     log.scrollTop = log.scrollHeight;
+
+    let answer = "";
+    let renderFrame = null;
+    const renderReply = () => {
+      renderFrame = null;
+      if (!request.signal.aborted) {
+        updateReply(() => reply.content.replaceChildren(renderAssistantMarkdown(answer)));
+      }
+    };
 
     try {
       await commitPlaybackBeforeSending(voice);
+      request.signal.throwIfAborted();
       const id = await getConversation();
-      let searching = false;
-      for await (const event of streamMessage(id, text)) {
-        if (event.type === "searching") {
-          searching = true;
-          setStatus("Searching the web…");
-        } else if (event.type === "sources") {
-          appendSources(reply.message, event.sources);
+      for await (const event of streamMessage(id, text, request.signal)) {
+        request.signal.throwIfAborted();
+        if (event.type === "tool_call") {
+          updateReply(() => updateToolCall(reply, event));
         } else {
-          if (searching) {
-            searching = false;
-            setStatus("Generating a reply…");
-          }
-          appendReplyText(reply, event.text);
+          answer += event.text;
+          renderFrame ??= requestAnimationFrame(renderReply);
         }
       }
+      request.signal.throwIfAborted();
+      if (renderFrame !== null) {
+        cancelAnimationFrame(renderFrame);
+        renderReply();
+      }
+      updateReply(() => appendReplySources(reply));
       setStatus(voice?.ready ? "Listening…" : "");
     } catch (error) {
-      user.message.remove();
-      reply.message.remove();
-      empty.hidden = messages.querySelector(".message") !== null;
+      if (request.signal.aborted) return;
+      if (reply.toolActivity) {
+        interruptToolCalls(reply);
+        reply.content.replaceChildren();
+      } else {
+        user.message.remove();
+        reply.message.remove();
+      }
       input.value = draft;
       status.classList.add("error");
       status.textContent = error.message;
     } finally {
-      sending = false;
-      input.readOnly = false;
-      updateSend();
-      if (desktop.matches) {
-        input.focus({ preventScroll: true });
+      if (renderFrame !== null) cancelAnimationFrame(renderFrame);
+      if (sending === request) {
+        sending = null;
+        input.readOnly = false;
+        updateSend();
+        if (desktop.matches) {
+          input.focus({ preventScroll: true });
+        }
       }
     }
   });
+
+  function newConversation() {
+    sending?.abort();
+    sending = null;
+    conversation = null;
+    input.value = "";
+    input.readOnly = false;
+    stopVoice();
+    messages.replaceChildren();
+    log.scrollTop = 0;
+    if (desktop.matches) input.focus({ preventScroll: true });
+  }
+
+  return { newConversation };
 }
