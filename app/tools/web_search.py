@@ -77,6 +77,17 @@ class WebSearchError(RuntimeError):
     pass
 
 
+class MalformedSearchArguments(WebSearchError):
+    pass
+
+
+INVALID_SEARCH_REQUEST = "The model returned an invalid web search request."
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant {value}")
+
+
 class WebSearch:
     def __init__(self, client: httpx.AsyncClient, *, market: str = ""):
         self.client = client
@@ -85,8 +96,14 @@ class WebSearch:
     @staticmethod
     def prepare(arguments: str) -> SearchRequest:
         try:
-            payload = json.loads(arguments)
-            if not isinstance(payload, dict) or payload.keys() - {"query", "language", "recent_days"}:
+            payload = json.loads(arguments, parse_constant=_reject_json_constant)
+        except ValueError as exc:
+            raise MalformedSearchArguments(INVALID_SEARCH_REQUEST) from exc
+        if not isinstance(payload, dict):
+            raise MalformedSearchArguments(INVALID_SEARCH_REQUEST)
+
+        try:
+            if payload.keys() - {"query", "language", "recent_days"}:
                 raise ValueError("invalid search arguments")
             query, language = payload.get("query"), payload.get("language")
             days = payload.get("recent_days")
@@ -97,7 +114,7 @@ class WebSearch:
             if days is not None and (type(days) is not int or not 1 <= days <= 365):
                 raise ValueError("invalid publication window")
         except ValueError as exc:
-            raise WebSearchError("The model returned an invalid web search request.") from exc
+            raise WebSearchError(INVALID_SEARCH_REQUEST) from exc
 
         since = date.today() - timedelta(days=days) if days is not None else None
         search_query = f"{query.strip()} lang:{language}"

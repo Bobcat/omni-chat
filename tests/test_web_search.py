@@ -194,3 +194,46 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                     "status": status, **fields,
                 })
                 self.assertEqual([event["type"] for event in events[2:]], ["delta", "done"])
+
+    async def test_schema_invalid_tool_call_can_continue_without_search(self):
+        requests = []
+        call = {
+            "id": "call_invalid_language",
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "arguments": '{"query":"weersverwachting","language":"nl-NL"}',
+            },
+        }
+
+        def llm_pool(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                return stream(("response.completed", {"tool_calls": [call]}))
+            return stream(
+                ("response.output_text.delta", {"delta": "Ik kon het niet verifiëren."}),
+                ("response.completed", {}),
+            )
+
+        def deepseek(request):
+            self.fail(f"Unexpected request to {request.url.path}")
+
+        async with (
+            httpx.AsyncClient(
+                base_url="https://api.deepseek.com", transport=httpx.MockTransport(deepseek),
+            ) as search_client,
+            httpx.AsyncClient(
+                base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool),
+            ) as llm_client,
+        ):
+            conversation = Conversation(web_search=WebSearch(search_client))
+            pool = LLMPool(llm_client, "gemma")
+            events = [event async for event in conversation.reply(pool, "Zoek dit op.")]
+
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(events[0]["status"], "failed")
+        self.assertEqual([event["type"] for event in events], ["tool_call", "delta", "done"])
+        self.assertEqual(requests[1]["messages"][-2]["tool_calls"], [call])
+        tool_result = requests[1]["messages"][-1]
+        self.assertEqual(tool_result["tool_call_id"], call["id"])
+        self.assertEqual(json.loads(tool_result["content"]), {"error": events[0]["error"]})

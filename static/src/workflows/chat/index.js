@@ -92,9 +92,9 @@ export function mountChat(root) {
     voiceLanguage.disabled = active;
   }
 
-  function markInterrupted(reply) {
+  function markReply(reply, outcome) {
     const label = reply.message.querySelector(".message-role");
-    label.textContent = "Assistant · Interrupted";
+    label.textContent = `Assistant · ${outcome}`;
     label.classList.remove("visually-hidden");
   }
 
@@ -124,7 +124,7 @@ export function mountChat(root) {
       voiceReply.user.message.remove();
       voiceReply.reply.message.remove();
     } else {
-      markInterrupted(voiceReply.reply);
+      markReply(voiceReply.reply, "Interrupted");
     }
     voiceReply = null;
   }
@@ -230,7 +230,7 @@ export function mountChat(root) {
           interruptToolCalls(reply.reply);
           reply.reply.text.data = event.text;
           if (event.text.trim() || reply.reply.toolActivity) {
-            markInterrupted(reply.reply);
+            markReply(reply.reply, "Interrupted");
           } else {
             reply.reply.message.remove();
           }
@@ -255,6 +255,7 @@ export function mountChat(root) {
           if (voiceReply.reply.toolActivity) {
             interruptToolCalls(voiceReply.reply);
             voiceReply.reply.text.data = "";
+            markReply(voiceReply.reply, "Failed");
           } else {
             voiceReply.user.message.remove();
             voiceReply.reply.message.remove();
@@ -398,6 +399,7 @@ export function mountChat(root) {
       if (reply.toolActivity) {
         interruptToolCalls(reply);
         reply.content.replaceChildren();
+        markReply(reply, "Failed");
       } else {
         user.message.remove();
         reply.message.remove();

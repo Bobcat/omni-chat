@@ -13,6 +13,18 @@ markdown.renderer.rules.link_open = (tokens, index, options, environment, render
   return renderer.renderToken(tokens, index, options);
 };
 
+markdown.renderer.rules.image = (tokens, index, options, environment, renderer) => {
+  const image = tokens[index];
+  const { escapeHtml } = markdown.utils;
+  const label = escapeHtml(renderer.renderInlineAsText(image.children, options, environment) || "Image");
+  const precedingLink = tokens.slice(0, index).findLast(
+    (token) => token.type === "link_open" || token.type === "link_close"
+  );
+  if (precedingLink?.type === "link_open") return label;
+  const href = escapeHtml(image.attrGet("src"));
+  return `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+};
+
 export function renderAssistantMarkdown(text) {
   return window.DOMPurify.sanitize(markdown.render(text), {
     ALLOWED_TAGS: CHAT_MARKDOWN_TAGS,

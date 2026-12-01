@@ -11,6 +11,7 @@ from app.tools.web_search import (
     VOICE_SEARCH_CITATIONS,
     WEB_SEARCH_INSTRUCTIONS,
     WEB_SEARCH_TOOL,
+    MalformedSearchArguments,
     WebSearch,
     WebSearchError,
 )
@@ -131,15 +132,10 @@ class Conversation:
 
                 try:
                     request = search.prepare(arguments)
-                except WebSearchError as exc:
-                    yield {**activity, "status": "failed", "error": str(exc)}
-                    raise PoolError(str(exc)) from exc
-
-                yield {
-                    **activity, "status": "started",
-                    "arguments": request.arguments, "query": request.query,
-                }
-                try:
+                    yield {
+                        **activity, "status": "started",
+                        "arguments": request.arguments, "query": request.query,
+                    }
                     sources = await search.search(request)
                     result = {"results": [
                         {"number": index, **asdict(source)}
@@ -153,6 +149,8 @@ class Conversation:
                 except WebSearchError as exc:
                     result = {"error": str(exc)}
                     yield {**activity, "status": "failed", "error": result["error"]}
+                    if isinstance(exc, MalformedSearchArguments):
+                        raise PoolError(str(exc)) from exc
 
                 messages.extend((
                     {"role": "assistant", "content": "".join(chunks), "tool_calls": calls},
