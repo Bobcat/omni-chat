@@ -3,11 +3,13 @@ from collections.abc import AsyncGenerator
 from contextlib import aclosing
 import json
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from time import monotonic
 from typing import Any
 
 from app.tools.web_search import (
     TEXT_SEARCH_CITATIONS,
+    TEXT_FOLLOW_UP_CITATIONS,
     VOICE_SEARCH_CITATIONS,
     WEB_SEARCH_INSTRUCTIONS,
     WEB_SEARCH_TOOL,
@@ -98,19 +100,20 @@ class Conversation:
             if index in self._interrupted else message
             for index, message in enumerate(self.messages)
         ]
-        messages.append(user)
+        clock = datetime.now().astimezone().isoformat(timespec="seconds")
+        messages.append({**user, "content": (
+            f"Current server date and time at the start of this turn: {clock}.\n\n{text}"
+        )})
         chunks = []
         if response_id is not None:
             self.playback = SpokenReply(response_id, user, text_chunks=chunks)
         search = self.web_search
-        tool_instructions = ""
-        if search is not None:
-            tool_instructions = VOICE_SEARCH_CITATIONS if spoken else TEXT_SEARCH_CITATIONS
-            if search.market:
-                tool_instructions += (
-                    f" The default shopping market is {search.market}."
-                    " A country requested by the user takes precedence."
-                )
+        market_instructions = ""
+        if search is not None and search.market:
+            market_instructions = (
+                f" The default shopping market is {search.market}."
+                " A country requested by the user takes precedence."
+            )
         try:
             loop = asyncio.get_running_loop()
             deadline = search_deadline = None
@@ -123,7 +126,18 @@ class Conversation:
                     and (search_deadline is None or loop.time() < search_deadline)
                 )
                 tools = [WEB_SEARCH_TOOL] if can_search else []
-                instructions = WEB_SEARCH_INSTRUCTIONS + tool_instructions if tools else tool_instructions
+                citation_instructions = ""
+                if search is not None:
+                    if spoken:
+                        citation_instructions = VOICE_SEARCH_CITATIONS
+                    elif self.messages and next_source == 1:
+                        citation_instructions = TEXT_FOLLOW_UP_CITATIONS
+                    else:
+                        citation_instructions = TEXT_SEARCH_CITATIONS
+                instructions = (
+                    (WEB_SEARCH_INSTRUCTIONS if tools else "")
+                    + citation_instructions + market_instructions
+                )
                 if search is not None and not tools:
                     instructions += (
                         " The search phase is over. Answer with the available evidence."

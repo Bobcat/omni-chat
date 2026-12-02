@@ -134,7 +134,7 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
 
         class Pool:
             async def stream_reply(self, messages, **kwargs):
-                if messages[-1]["content"] == "Volgende vraag.":
+                if messages[-1]["content"].endswith("\n\nVolgende vraag."):
                     yield "Nieuw antwoord."
                     return
                 yield "Ik kijk even. Een ogenblik. "

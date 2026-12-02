@@ -54,6 +54,11 @@ WEB_SEARCH_INSTRUCTIONS = (
 TEXT_SEARCH_CITATIONS = (
     " Cite only results returned for this reply by their supplied numbers, such as [1]."
 )
+TEXT_FOLLOW_UP_CITATIONS = (
+    " Only tool results after the latest user message can be cited. If no sources were returned after"
+    " that message, answer in plain prose without numbered citations. An earlier answer's bracketed"
+    " numbers are not sources."
+)
 VOICE_SEARCH_CITATIONS = (
     " Refer to sources by name in the spoken answer when useful."
     " Keep URLs and citation numbers out of the spoken text. The chat displays source links."
