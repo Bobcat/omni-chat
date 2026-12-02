@@ -48,14 +48,16 @@ The controller records each assistant tool-call message and its matching results
 in the turn's working history. It records text from that model round once. A tool
 failure or invalid schema field becomes a tool result, so the model can use the
 other results. A malformed batch, such as truncated JSON or duplicate call IDs,
-ends the round before the batch enters model history.
+ends the turn before the batch enters model history.
 
-Each turn allows four tool calls and 60 seconds for model and search work. Each
-search has an eight-second limit. The controller stops search work at 40 seconds
-to leave time for the final response. A model round that has already started
-streaming text can keep streaming until the turn deadline. When the search budget
-runs out, the controller asks for an answer from the available evidence. One slow
-lookup can time out while successful lookups remain usable.
+The first model round uses the normal llm-pool stream timeout. The first valid
+tool batch starts a 60-second budget for the remaining model and search work.
+Each turn allows four tool calls, and each search has an eight-second limit.
+Search work stops 40 seconds into the budget to leave time for the final response.
+A model round that has already started streaming text can keep streaming until
+the deadline. When the search budget runs out, the controller asks for an answer
+from the available evidence. One slow lookup can time out while successful
+lookups remain usable.
 
 ## Tool activity, sources, and voice
 
@@ -63,7 +65,8 @@ The controller publishes the existing tool activity events against the same
 assistant reply throughout the turn. The browser updates each row by call ID.
 Source numbers are unique within the answer and follow tool-call order within
 each batch. The results sent to the model and the links below the answer use the
-same numbers, even when parallel calls finish out of order.
+same numbers, even when parallel calls finish out of order. Lists inside tool
+rows are unnumbered.
 
 Keep direct answers and user-facing text streaming through the existing audio path.
 A short acknowledgement can play while tools run. Tool arguments, results, and

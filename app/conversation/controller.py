@@ -113,13 +113,15 @@ class Conversation:
                 )
         try:
             loop = asyncio.get_running_loop()
-            deadline = loop.time() + REPLY_TIMEOUT_S
-            search_deadline = deadline - FINAL_REPLY_RESERVE_S
+            deadline = search_deadline = None
             remaining_calls = MAX_TOOL_CALLS
             seen_ids: set[str] = set()
             next_source = 1
             while True:
-                can_search = search is not None and remaining_calls > 0 and loop.time() < search_deadline
+                can_search = (
+                    search is not None and remaining_calls > 0
+                    and (search_deadline is None or loop.time() < search_deadline)
+                )
                 tools = [WEB_SEARCH_TOOL] if can_search else []
                 instructions = WEB_SEARCH_INSTRUCTIONS + tool_instructions if tools else tool_instructions
                 if search is not None and not tools:
@@ -140,7 +142,7 @@ class Conversation:
                     async with aclosing(upstream) as events:
                         while True:
                             delta_deadline = search_deadline if tools and not round_chunks else deadline
-                            if loop.time() >= delta_deadline:
+                            if delta_deadline is not None and loop.time() >= delta_deadline:
                                 raise TimeoutError
                             async with asyncio.timeout_at(delta_deadline):
                                 chunk = await anext(events, None)
@@ -153,7 +155,7 @@ class Conversation:
                             chunks.append(chunk)
                             yield {"type": "delta", "text": chunk}
                 except TimeoutError:
-                    if not tools or round_chunks or loop.time() >= deadline:
+                    if deadline is None or not tools or round_chunks or loop.time() >= deadline:
                         raise
                     remaining_calls = 0
                     continue
@@ -182,6 +184,9 @@ class Conversation:
                         else:
                             batch.append((activity, request, None))
 
+                if search_deadline is None:
+                    deadline = loop.time() + REPLY_TIMEOUT_S
+                    search_deadline = deadline - FINAL_REPLY_RESERVE_S
                 round_text = "".join(round_chunks)
                 if round_text.strip():
                     chunks.append("\n\n")

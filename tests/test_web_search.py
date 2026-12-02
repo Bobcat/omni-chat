@@ -377,29 +377,64 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events, [{"type": "error", "message": "llm-pool repeated a tool call ID."}])
         self.assertEqual(conversation.messages, [])
 
-    async def test_search_cutoff_closes_silent_round_and_requests_final_answer(self):
+    async def test_direct_answer_does_not_use_tool_deadline(self):
+        for search in (None, WebSearch(None)):
+            with self.subTest(search_enabled=search is not None):
+                requests = []
+
+                async def llm_pool(request):
+                    requests.append(json.loads(request.content))
+                    await asyncio.sleep(0.03)
+                    return stream(
+                        ("response.output_text.delta", {"delta": "Hallo."}),
+                        ("response.completed", {}),
+                    )
+
+                async with httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client:
+                    conversation = Conversation(web_search=search)
+                    with patch.multiple("app.conversation.controller", REPLY_TIMEOUT_S=0.02, FINAL_REPLY_RESERVE_S=0.01):
+                        events = [event async for event in conversation.reply(LLMPool(llm_client, "gemma"), "Hoi.")]
+
+                self.assertEqual(len(requests), 1)
+                self.assertEqual("tools" in requests[0], search is not None)
+                self.assertEqual(events, [{"type": "delta", "text": "Hallo."}, {"type": "done"}])
+
+    async def test_search_cutoff_starts_after_first_batch_and_closes_silent_later_round(self):
         requests = []
         cancelled = asyncio.Event()
 
         async def llm_pool(request):
             requests.append(json.loads(request.content))
             if len(requests) == 1:
+                await asyncio.sleep(0.12)
+                return stream(("response.completed", {"tool_calls": [search_call("weather", "weer")]}))
+            if len(requests) == 2:
                 try:
                     await asyncio.Event().wait()
                 finally:
                     cancelled.set()
             return stream(
-                ("response.output_text.delta", {"delta": "Ik kon het niet verifiëren."}),
+                ("response.output_text.delta", {"delta": "Regen [1]."}),
                 ("response.completed", {}),
             )
 
-        async with httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client:
-            conversation = Conversation(web_search=WebSearch(None))
+        def deepseek(request):
+            return httpx.Response(200, json={"results": [
+                {"title": "Weer", "url": "https://example.com/weather", "summary": "Regen"},
+            ]})
+
+        async with (
+            httpx.AsyncClient(base_url="http://search", transport=httpx.MockTransport(deepseek)) as search_client,
+            httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client,
+        ):
+            conversation = Conversation(web_search=WebSearch(search_client))
             pool = LLMPool(llm_client, "gemma")
-            with patch.multiple("app.conversation.controller", REPLY_TIMEOUT_S=1.0, FINAL_REPLY_RESERVE_S=0.98):
-                events = [event async for event in conversation.reply(pool, "Zoek dit op.")]
+            with patch.multiple("app.conversation.controller", REPLY_TIMEOUT_S=1.0, FINAL_REPLY_RESERVE_S=0.9):
+                async with asyncio.timeout(2):
+                    events = [event async for event in conversation.reply(pool, "Zoek dit op.")]
 
         self.assertTrue(cancelled.is_set())
         self.assertEqual(events[-1], {"type": "done"})
-        self.assertIn("tools", requests[0])
-        self.assertNotIn("tools", requests[1])
+        self.assertEqual(["tools" in request for request in requests], [True, True, False])
+        self.assertEqual(requests[-1]["messages"][-1]["tool_call_id"], "weather")
+        self.assertEqual(json.loads(requests[-1]["messages"][-1]["content"])["results"][0]["number"], 1)
