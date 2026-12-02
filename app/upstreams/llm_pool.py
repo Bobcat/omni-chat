@@ -68,6 +68,7 @@ class LLMPool:
         }
         if tools:
             payload["tools"] = tools
+            payload["parallel_tool_calls"] = True
         try:
             async with self.client.stream("POST", "/v1/responses", json=payload) as response:
                 response.raise_for_status()

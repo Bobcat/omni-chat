@@ -45,9 +45,8 @@ function appendSources(parent, sources, label) {
 
 export function appendReplySources(reply) {
   if (!reply.toolActivity) return;
-  for (const { sources } of reply.toolActivity.calls.values()) {
-    if (sources?.length) appendSources(reply.message, sources, "Sources");
-  }
+  const sources = Array.from(reply.toolActivity.calls.values()).flatMap((call) => call.sources ?? []);
+  if (sources.length) appendSources(reply.message, sources, "Sources");
 }
 
 export function updateToolCall(reply, event) {

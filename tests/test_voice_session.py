@@ -8,6 +8,7 @@ import grpc
 
 from app.conversation.controller import Conversation
 from app.conversation.live_voice import VoiceSession
+from app.tools.web_search import WebSearch
 from app.upstreams.llm_pool import PoolError
 from app.upstreams.tts_proto import tts_pb2
 
@@ -16,12 +17,16 @@ class TestSocket:
     def __init__(self):
         self.incoming = asyncio.Queue()
         self.outgoing = asyncio.Queue()
+        self.audio = []
 
     async def receive(self):
         return await self.incoming.get()
 
     async def send_json(self, event):
         self.outgoing.put_nowait(event)
+
+    async def send_bytes(self, data):
+        self.audio.append(data)
 
     async def wait_for(self, kind):
         async with asyncio.timeout(2):
@@ -113,3 +118,81 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         await socket.wait_for("playback_committed")
         self.assertEqual(chat.messages, [])
         self.assertIsNone(chat.playback)
+
+    async def test_barge_in_cancels_parallel_searches_and_speech(self):
+        queries = ("weer", "wedstrijd")
+        searching = {query: asyncio.Event() for query in queries}
+        cancelled = set()
+
+        async def search(request):
+            query = request.arguments["query"]
+            searching[query].set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.add(query)
+
+        class Pool:
+            async def stream_reply(self, messages, **kwargs):
+                if messages[-1]["content"] == "Volgende vraag.":
+                    yield "Nieuw antwoord."
+                    return
+                yield "Ik kijk even. Een ogenblik. "
+                yield [
+                    {"id": query, "type": "function", "function": {"name": "web_search", "arguments": json.dumps({
+                        "query": query, "language": "nl",
+                    })}}
+                    for query in queries
+                ]
+
+        speaking = asyncio.Event()
+        stopped_speech = asyncio.Event()
+
+        class Speech:
+            async def speak(self, text, consumer):
+                yield tts_pb2.SynthesisEvent(started=tts_pb2.Started(sample_rate_hz=16000, channel_count=1))
+                yield tts_pb2.SynthesisEvent(audio_chunk=tts_pb2.AudioChunk(pcm=b"\x01\x00"))
+                if text == "Een ogenblik.":
+                    speaking.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        stopped_speech.set()
+
+        socket = TestSocket()
+        chat = Conversation(web_search=WebSearch(None))
+        session = VoiceSession(socket, chat, None, Pool(), SimpleNamespace(
+            turn_silence_ms=560, interrupt_ms=560,
+        ), Speech())
+        with patch.object(chat.web_search, "search", side_effect=search):
+            session.response_id = "first"
+            session.reply = asyncio.create_task(session._reply("Zoek dit op.", "first"))
+            try:
+                async with asyncio.timeout(2):
+                    for started in (*searching.values(), speaking):
+                        await started.wait()
+                chat.mark_played("first", 1)
+                await session._overlap(b"\x01\x00", True)
+                session.audio_ms += 560
+                with patch.object(session, "_begin_turn"):
+                    await session._overlap(b"\x01\x00", True)
+            finally:
+                if session.reply is not None:
+                    session.reply.cancel()
+                    await asyncio.gather(session.reply, return_exceptions=True)
+
+        await session._control({
+            "type": "playback_stopped", "response_id": "first", "played_through": 1,
+        })
+        self.assertEqual(cancelled, set(queries))
+        self.assertTrue(stopped_speech.is_set())
+        self.assertEqual(chat.messages[-1]["content"], "Ik kijk even.")
+        await socket.wait_for("interrupted")
+        await socket.wait_for("playback_committed")
+        self.assertTrue(socket.outgoing.empty())
+        self.assertEqual(len(socket.audio), 2)
+
+        session.response_id = "next"
+        self.assertTrue(await session._reply("Volgende vraag.", "next"))
+        self.assertEqual(await socket.wait_for("delta"), {"type": "delta", "text": "Nieuw antwoord."})
+        self.assertEqual(len(socket.audio), 3)
