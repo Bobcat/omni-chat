@@ -1,6 +1,8 @@
+import asyncio
 from datetime import date, timedelta
 import json
 import unittest
+from unittest.mock import patch
 
 import httpx
 
@@ -13,6 +15,14 @@ def stream(*events):
     return httpx.Response(200, text="".join(
         f"event: {name}\ndata: {json.dumps(payload)}\n\n" for name, payload in events
     ))
+
+
+def search_call(call_id, query):
+    return {
+        "id": call_id, "type": "function", "function": {
+            "name": "web_search", "arguments": json.dumps({"query": query, "language": "nl"}),
+        },
+    }
 
 
 class WebSearchTests(unittest.IsolatedAsyncioTestCase):
@@ -96,7 +106,8 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Keep URLs and citation numbers out of the spoken text", replies[1]["instructions"])
             self.assertNotIn("supplied numbers", replies[1]["instructions"])
             self.assertEqual(events[2]["text"], "Zie de Python-documentatie.")
-        self.assertNotIn("tools", replies[1])
+        self.assertTrue(all(reply["parallel_tool_calls"] for reply in replies))
+        self.assertEqual(replies[1]["tools"], replies[0]["tools"])
         self.assertEqual(replies[1]["messages"][-2]["tool_calls"], [tool_call])
         tool_result = replies[1]["messages"][-1]
         self.assertEqual(tool_result["tool_call_id"], "call_1")
@@ -125,7 +136,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
 
         def llm_pool(request):
             requests.append(json.loads(request.content))
-            return stream(("response.completed", {"tool_calls": [{
+            return stream(("response.completed", {"tool_calls": [search_call("valid", "wedstrijd"), {
                 "id": "call_incomplete",
                 "type": "function",
                 "function": {
@@ -237,3 +248,193 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         tool_result = requests[1]["messages"][-1]
         self.assertEqual(tool_result["tool_call_id"], call["id"])
         self.assertEqual(json.loads(tool_result["content"]), {"error": events[0]["error"]})
+
+    async def test_parallel_searches_and_later_round_keep_model_order(self):
+        requests = []
+        completed = []
+        second_finished = asyncio.Event()
+        first_round = [search_call("weather", "weer"), search_call("fixture", "wedstrijd")]
+        later_round = [search_call("venue", "stadion")]
+
+        def llm_pool(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                return stream(
+                    ("response.output_text.delta", {"delta": "Ik kijk het na."}),
+                    ("response.completed", {"tool_calls": first_round}),
+                )
+            if len(requests) == 2:
+                return stream(("response.completed", {"tool_calls": later_round}))
+            return stream(
+                ("response.output_text.delta", {"delta": "Het regent [1]. De wedstrijd is thuis [2][3]."}),
+                ("response.completed", {}),
+            )
+
+        async def deepseek(request):
+            query = json.loads(request.content)["query"].split()[0]
+            if query == "weer":
+                await asyncio.wait_for(second_finished.wait(), timeout=1)
+            elif query == "wedstrijd":
+                second_finished.set()
+            completed.append(query)
+            return httpx.Response(200, json={"results": [
+                {"title": query, "url": f"https://example.com/{query}", "summary": query},
+            ]})
+
+        async with (
+            httpx.AsyncClient(base_url="http://search", transport=httpx.MockTransport(deepseek)) as search_client,
+            httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client,
+        ):
+            conversation = Conversation(web_search=WebSearch(search_client))
+            pool = LLMPool(llm_client, "gemma")
+            events = [event async for event in conversation.reply(pool, "Zoek beide op.")]
+
+        self.assertEqual(completed, ["wedstrijd", "weer", "stadion"])
+        self.assertEqual(events[-1], {"type": "done"})
+        self.assertEqual([(event["id"], event["status"]) for event in events if event["type"] == "tool_call"], [
+            ("weather", "started"), ("fixture", "started"),
+            ("weather", "completed"), ("fixture", "completed"),
+            ("venue", "started"), ("venue", "completed"),
+        ])
+        history = requests[2]["messages"]
+        self.assertEqual([message["content"] for message in history if message["role"] == "assistant"], [
+            "Ik kijk het na.", "",
+        ])
+        self.assertEqual([message["tool_call_id"] for message in history if message["role"] == "tool"], [
+            "weather", "fixture", "venue",
+        ])
+        self.assertEqual([
+            (result["number"], result["title"])
+            for message in history if message["role"] == "tool"
+            for result in json.loads(message["content"])["results"]
+        ], [(1, "weer"), (2, "wedstrijd"), (3, "stadion")])
+        self.assertEqual(conversation.messages[-1]["content"], (
+            "Ik kijk het na.\n\nHet regent [1]. De wedstrijd is thuis [2][3]."
+        ))
+
+    async def test_search_timeout_preserves_other_results_and_budget_ends_search(self):
+        requests, searches = [], []
+        calls = [search_call(query, query) for query in ("slow", "fast", "excess")]
+
+        def llm_pool(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                return stream(("response.completed", {"tool_calls": calls}))
+            return stream(
+                ("response.output_text.delta", {"delta": "Ik kon één resultaat verifiëren."}),
+                ("response.completed", {}),
+            )
+
+        async def deepseek(request):
+            query = json.loads(request.content)["query"].split()[0]
+            searches.append(query)
+            if query == "slow":
+                await asyncio.Event().wait()
+            return httpx.Response(200, json={"results": [
+                {"title": "Fast", "url": "https://example.com/fast", "summary": "Fast"},
+            ]})
+
+        async with (
+            httpx.AsyncClient(base_url="http://search", transport=httpx.MockTransport(deepseek)) as search_client,
+            httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client,
+        ):
+            pool = LLMPool(llm_client, "gemma")
+            conversation = Conversation(web_search=WebSearch(search_client))
+            with patch.multiple("app.conversation.controller", MAX_TOOL_CALLS=2, SEARCH_TIMEOUT_S=0.02):
+                events = [event async for event in conversation.reply(pool, "Zoek dit op.")]
+
+        self.assertCountEqual(searches, ["slow", "fast"])
+        self.assertEqual(events[-1], {"type": "done"})
+        self.assertNotIn("tools", requests[1])
+        self.assertNotIn("parallel_tool_calls", requests[1])
+        self.assertIn("The search phase is over", requests[1]["instructions"])
+        results = {
+            message["tool_call_id"]: json.loads(message["content"])
+            for message in requests[1]["messages"] if message["role"] == "tool"
+        }
+        self.assertEqual(list(results), ["slow", "fast", "excess"])
+        self.assertEqual(results["slow"], {"error": "The search timed out."})
+        self.assertEqual(results["fast"]["results"][0]["number"], 1)
+        self.assertEqual(results["excess"], {"error": "The search budget for this reply was reached."})
+
+    async def test_duplicate_tool_ids_reject_batch_before_search(self):
+        def llm_pool(request):
+            return stream(("response.completed", {"tool_calls": [
+                search_call("duplicate", "weer"), search_call("duplicate", "wedstrijd"),
+            ]}))
+
+        def deepseek(request):
+            self.fail(f"Unexpected request to {request.url.path}")
+
+        async with (
+            httpx.AsyncClient(base_url="http://search", transport=httpx.MockTransport(deepseek)) as search_client,
+            httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client,
+        ):
+            conversation = Conversation(web_search=WebSearch(search_client))
+            pool = LLMPool(llm_client, "gemma")
+            events = [event async for event in conversation.reply(pool, "Zoek beide op.")]
+
+        self.assertEqual(events, [{"type": "error", "message": "llm-pool repeated a tool call ID."}])
+        self.assertEqual(conversation.messages, [])
+
+    async def test_direct_answer_does_not_use_tool_deadline(self):
+        for search in (None, WebSearch(None)):
+            with self.subTest(search_enabled=search is not None):
+                requests = []
+
+                async def llm_pool(request):
+                    requests.append(json.loads(request.content))
+                    await asyncio.sleep(0.03)
+                    return stream(
+                        ("response.output_text.delta", {"delta": "Hallo."}),
+                        ("response.completed", {}),
+                    )
+
+                async with httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client:
+                    conversation = Conversation(web_search=search)
+                    with patch.multiple("app.conversation.controller", REPLY_TIMEOUT_S=0.02, FINAL_REPLY_RESERVE_S=0.01):
+                        events = [event async for event in conversation.reply(LLMPool(llm_client, "gemma"), "Hoi.")]
+
+                self.assertEqual(len(requests), 1)
+                self.assertEqual("tools" in requests[0], search is not None)
+                self.assertEqual(events, [{"type": "delta", "text": "Hallo."}, {"type": "done"}])
+
+    async def test_search_cutoff_starts_after_first_batch_and_closes_silent_later_round(self):
+        requests = []
+        cancelled = asyncio.Event()
+
+        async def llm_pool(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                await asyncio.sleep(0.12)
+                return stream(("response.completed", {"tool_calls": [search_call("weather", "weer")]}))
+            if len(requests) == 2:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+            return stream(
+                ("response.output_text.delta", {"delta": "Regen [1]."}),
+                ("response.completed", {}),
+            )
+
+        def deepseek(request):
+            return httpx.Response(200, json={"results": [
+                {"title": "Weer", "url": "https://example.com/weather", "summary": "Regen"},
+            ]})
+
+        async with (
+            httpx.AsyncClient(base_url="http://search", transport=httpx.MockTransport(deepseek)) as search_client,
+            httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client,
+        ):
+            conversation = Conversation(web_search=WebSearch(search_client))
+            pool = LLMPool(llm_client, "gemma")
+            with patch.multiple("app.conversation.controller", REPLY_TIMEOUT_S=1.0, FINAL_REPLY_RESERVE_S=0.9):
+                async with asyncio.timeout(2):
+                    events = [event async for event in conversation.reply(pool, "Zoek dit op.")]
+
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(events[-1], {"type": "done"})
+        self.assertEqual(["tools" in request for request in requests], [True, True, False])
+        self.assertEqual(requests[-1]["messages"][-1]["tool_call_id"], "weather")
+        self.assertEqual(json.loads(requests[-1]["messages"][-1]["content"])["results"][0]["number"], 1)

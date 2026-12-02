@@ -12,10 +12,18 @@ from app.tools.web_search import (
     WEB_SEARCH_INSTRUCTIONS,
     WEB_SEARCH_TOOL,
     MalformedSearchArguments,
+    SearchRequest,
+    SearchResult,
     WebSearch,
     WebSearchError,
 )
 from app.upstreams.llm_pool import INTERRUPTED_MARKER, LLMPool, PoolError
+
+
+MAX_TOOL_CALLS = 4
+REPLY_TIMEOUT_S = 60
+FINAL_REPLY_RESERVE_S = 20
+SEARCH_TIMEOUT_S = 8
 
 
 @dataclass
@@ -97,68 +105,139 @@ class Conversation:
         search = self.web_search
         tool_instructions = ""
         if search is not None:
-            citations = VOICE_SEARCH_CITATIONS if spoken else TEXT_SEARCH_CITATIONS
-            tool_instructions = WEB_SEARCH_INSTRUCTIONS + citations
+            tool_instructions = VOICE_SEARCH_CITATIONS if spoken else TEXT_SEARCH_CITATIONS
             if search.market:
                 tool_instructions += (
                     f" The default shopping market is {search.market}."
                     " A country requested by the user takes precedence."
                 )
         try:
-            rounds = ([WEB_SEARCH_TOOL], []) if search is not None else ([],)
-            for tools in rounds:
+            loop = asyncio.get_running_loop()
+            deadline = search_deadline = None
+            remaining_calls = MAX_TOOL_CALLS
+            seen_ids: set[str] = set()
+            next_source = 1
+            while True:
+                can_search = (
+                    search is not None and remaining_calls > 0
+                    and (search_deadline is None or loop.time() < search_deadline)
+                )
+                tools = [WEB_SEARCH_TOOL] if can_search else []
+                instructions = WEB_SEARCH_INSTRUCTIONS + tool_instructions if tools else tool_instructions
+                if search is not None and not tools:
+                    instructions += (
+                        " The search phase is over. Answer with the available evidence."
+                        " State which facts remain unverified."
+                    )
                 calls = []
+                round_chunks = []
                 upstream = pool.stream_reply(
                     messages,
                     spoken=spoken,
                     interrupted=bool(self._interrupted),
                     tools=tools,
-                    tool_instructions=tool_instructions,
+                    tool_instructions=instructions,
                 )
-                async with aclosing(upstream) as events:
-                    async for chunk in events:
-                        if isinstance(chunk, str):
+                try:
+                    async with aclosing(upstream) as events:
+                        while True:
+                            delta_deadline = search_deadline if tools and not round_chunks else deadline
+                            if delta_deadline is not None and loop.time() >= delta_deadline:
+                                raise TimeoutError
+                            async with asyncio.timeout_at(delta_deadline):
+                                chunk = await anext(events, None)
+                            if chunk is None:
+                                break
+                            if not isinstance(chunk, str):
+                                calls = chunk
+                                break
+                            round_chunks.append(chunk)
                             chunks.append(chunk)
                             yield {"type": "delta", "text": chunk}
-                        else:
-                            calls = chunk
+                except TimeoutError:
+                    if deadline is None or not tools or round_chunks or loop.time() >= deadline:
+                        raise
+                    remaining_calls = 0
+                    continue
 
                 if not calls:
                     break
                 if search is None or not tools:
                     raise PoolError("llm-pool requested an unavailable tool.")
-                call_id, arguments = self._web_search_call(calls)
-                activity = {"type": "tool_call", "id": call_id, "name": WEB_SEARCH_TOOL["function"]["name"]}
-
-                try:
-                    request = search.prepare(arguments)
-                    yield {
-                        **activity, "status": "started",
-                        "arguments": request.arguments, "query": request.query,
-                    }
-                    sources = await search.search(request)
-                    result = {"results": [
-                        {"number": index, **asdict(source)}
-                        for index, source in enumerate(sources, 1)
-                    ]}
-                    yield {
-                        **activity, "status": "completed", "sources": [
-                            {"title": source.title, "url": source.url} for source in sources
-                        ],
-                    }
-                except WebSearchError as exc:
-                    result = {"error": str(exc)}
-                    yield {**activity, "status": "failed", "error": result["error"]}
-                    if isinstance(exc, MalformedSearchArguments):
+                batch = []
+                for index, call in enumerate(calls):
+                    call_id, arguments = self._web_search_call(call)
+                    if call_id in seen_ids:
+                        raise PoolError("llm-pool repeated a tool call ID.")
+                    seen_ids.add(call_id)
+                    activity = {"type": "tool_call", "id": call_id, "name": WEB_SEARCH_TOOL["function"]["name"]}
+                    try:
+                        request = search.prepare(arguments)
+                    except MalformedSearchArguments as exc:
+                        yield {**activity, "status": "failed", "error": str(exc)}
                         raise PoolError(str(exc)) from exc
+                    except WebSearchError as exc:
+                        batch.append((activity, None, str(exc)))
+                    else:
+                        if index >= remaining_calls:
+                            batch.append((activity, None, "The search budget for this reply was reached."))
+                        else:
+                            batch.append((activity, request, None))
 
-                messages.extend((
-                    {"role": "assistant", "content": "".join(chunks), "tool_calls": calls},
-                    {"role": "tool", "tool_call_id": call_id, "content": json.dumps(result, ensure_ascii=False)},
-                ))
-                if chunks:
+                if search_deadline is None:
+                    deadline = loop.time() + REPLY_TIMEOUT_S
+                    search_deadline = deadline - FINAL_REPLY_RESERVE_S
+                round_text = "".join(round_chunks)
+                if round_text.strip():
                     chunks.append("\n\n")
                     yield {"type": "delta", "text": "\n\n"}
+                remaining_calls = max(0, remaining_calls - len(batch))
+
+                tasks = {}
+                results = {}
+                try:
+                    for activity, request, error in batch:
+                        call_id = activity["id"]
+                        if request is None:
+                            results[call_id] = {"error": error}
+                            yield {**activity, "status": "failed", "error": error}
+                        else:
+                            tasks[call_id] = asyncio.create_task(self._run_search(search, request, search_deadline))
+                            yield {
+                                **activity, "status": "started",
+                                "arguments": request.arguments, "query": request.query,
+                            }
+
+                    # Keep citation numbers in call order even if searches finish out of order.
+                    for activity, _, _ in batch:
+                        call_id = activity["id"]
+                        if call_id not in tasks:
+                            continue
+                        sources, error = await tasks[call_id]
+                        if error is not None:
+                            results[call_id] = {"error": error}
+                            yield {**activity, "status": "failed", "error": error}
+                        else:
+                            results[call_id] = {"results": [
+                                {"number": index, **asdict(source)}
+                                for index, source in enumerate(sources, next_source)
+                            ]}
+                            next_source += len(sources)
+                            yield {**activity, "status": "completed", "sources": [
+                                {"title": source.title, "url": source.url} for source in sources
+                            ]}
+                finally:
+                    if tasks:
+                        for task in tasks.values():
+                            if not task.done():
+                                task.cancel()
+                        await asyncio.gather(*tasks.values(), return_exceptions=True)
+
+                messages.append({"role": "assistant", "content": round_text, "tool_calls": calls})
+                messages.extend({
+                    "role": "tool", "tool_call_id": call["id"],
+                    "content": json.dumps(results[call["id"]], ensure_ascii=False),
+                } for call in calls)
 
             reply = "".join(chunks)
             if not reply.strip():
@@ -171,10 +250,11 @@ class Conversation:
             if response_id is None and spoken and partial.strip():
                 self.messages.extend((user, {"role": "assistant", "content": partial}))
             raise
-        except PoolError as exc:
+        except (PoolError, TimeoutError) as exc:
             if response_id is not None:
                 self.playback = None
-            terminal = {"type": "error", "message": str(exc)}
+            message = "The reply took too long." if isinstance(exc, TimeoutError) else str(exc)
+            terminal = {"type": "error", "message": message}
         finally:
             self._replying = False
             self.last_activity = monotonic()
@@ -182,19 +262,33 @@ class Conversation:
         yield terminal
 
     @staticmethod
-    def _web_search_call(calls: list[dict[str, Any]]) -> tuple[str, str]:
+    async def _run_search(
+        search: WebSearch, request: SearchRequest, deadline: float,
+    ) -> tuple[list[SearchResult], str | None]:
+        now = asyncio.get_running_loop().time()
+        if now >= deadline:
+            return [], "The search timed out."
         try:
-            call, = calls
+            async with asyncio.timeout_at(min(deadline, now + SEARCH_TIMEOUT_S)):
+                return await search.search(request), None
+        except TimeoutError:
+            return [], "The search timed out."
+        except WebSearchError as exc:
+            return [], str(exc)
+
+    @staticmethod
+    def _web_search_call(call: dict[str, Any]) -> tuple[str, str]:
+        try:
             function = call["function"]
             call_id, arguments = call["id"], function["arguments"]
             if (
                 call["type"] == "function"
                 and function["name"] == WEB_SEARCH_TOOL["function"]["name"]
                 and isinstance(call_id, str)
-                and bool(call_id)
+                and call_id.strip()
                 and isinstance(arguments, str)
             ):
                 return call_id, arguments
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError):
             pass
         raise PoolError("llm-pool requested an invalid web search.")

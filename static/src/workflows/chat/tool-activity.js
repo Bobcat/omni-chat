@@ -26,8 +26,8 @@ function appendToolActivity(content) {
   return { summary, rows, calls: new Map() };
 }
 
-function appendSources(parent, sources, label) {
-  const list = document.createElement("ol");
+function appendSources(parent, sources, label, tag = "ol") {
+  const list = document.createElement(tag);
   list.className = "message-sources";
   list.setAttribute("aria-label", label);
   for (const { title, url } of sources) {
@@ -45,9 +45,8 @@ function appendSources(parent, sources, label) {
 
 export function appendReplySources(reply) {
   if (!reply.toolActivity) return;
-  for (const { sources } of reply.toolActivity.calls.values()) {
-    if (sources?.length) appendSources(reply.message, sources, "Sources");
-  }
+  const sources = Array.from(reply.toolActivity.calls.values()).flatMap((call) => call.sources ?? []);
+  if (sources.length) appendSources(reply.message, sources, "Sources");
 }
 
 export function updateToolCall(reply, event) {
@@ -78,7 +77,7 @@ export function updateToolCall(reply, event) {
     call.sources = event.sources;
     const count = event.sources.length;
     label = count ? `${count} ${count === 1 ? "result" : "results"}` : "No results";
-    if (count) appendSources(call.details, event.sources, "Search results");
+    if (count) appendSources(call.details, event.sources, "Search results", "ul");
   }
   if (event.error) {
     const message = document.createElement("p");
