@@ -1,5 +1,4 @@
 from collections.abc import AsyncGenerator
-from datetime import datetime
 import json
 from typing import Any
 
@@ -59,8 +58,6 @@ class LLMPool:
                 + (INTERRUPTION_INSTRUCTIONS if interrupted else "")
                 + tool_instructions
                 + " Use the server clock for date and time questions, adjusting to the requested timezone."
-                + " Current server date and time at the start of this request: "
-                f"{datetime.now().astimezone().isoformat(timespec='seconds')}."
             ),
             "decoding": {"max_tokens": 1024},
             "stream": True,

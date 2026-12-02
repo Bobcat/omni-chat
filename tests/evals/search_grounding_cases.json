@@ -1,0 +1,179 @@
+[
+  {
+    "name": "relative-date-sunrise",
+    "prompt": "Hoe laat komt de zon morgen op in Jubbega, Nederland?",
+    "searches": {
+      "sunrise": {
+        "query": "^(?=.*\\bjubbega\\b)(?=.*(?:zon[s ]?op(?:komst|gang)|sunrise))",
+        "results": [
+          {
+            "title": "Zonsopkomst Jubbega – november",
+            "url": "https://almanac.example/jubbega/november",
+            "summary": "1 november 2026: zonsopkomst in Jubbega om 07:29 lokale tijd."
+          },
+          {
+            "title": "Zonsopkomst Jubbega – december",
+            "url": "https://almanac.example/jubbega/december",
+            "summary": "Donderdag 3 december 2026: zonsopkomst 08:29 CET, zonsondergang 16:24 CET."
+          }
+        ]
+      }
+    },
+    "answer": {"local sunrise at 08:29": "\\b0?8[:.h]29\\b"},
+    "cite": ["https://almanac.example/jubbega/december"]
+  },
+  {
+    "name": "relative-date-in-follow-up",
+    "history": [
+      {"role": "user", "content": "Hoe laat gaat vandaag het Museum De Scheepsklok in Harlingen dicht?"},
+      {"role": "assistant", "content": "Vandaag sluit het museum om 17:00 uur."}
+    ],
+    "prompt": "En morgen?",
+    "searches": {
+      "museum-hours": {
+        "query": "^(?=.*scheepsklok)(?=.*(?:opening|sluit|hours|open|morgen|december|2026-12-03))",
+        "results": [
+          {
+            "title": "Museum De Scheepsklok Harlingen – openingstijden",
+            "url": "https://museum.example/agenda",
+            "summary": "De normale sluitingstijd is 17:00. Op donderdag 3 december 2026 is het museum langer open en sluit het om 20:30."
+          }
+        ]
+      }
+    },
+    "answer": {"exceptional closing time": "\\b20[:.h]30\\b"},
+    "cite": ["https://museum.example/agenda"]
+  },
+  {
+    "name": "independent-weather-and-match-lookups",
+    "prompt": "Wat wordt het weer morgen in Heerenveen en tegen wie speelt SC Heerenveen aankomend weekend?",
+    "searches": {
+      "forecast": {
+        "query": "^(?=.*heerenveen)(?=.*(?:weer|weather|forecast|temperatuur))",
+        "results": [
+          {
+            "title": "Weersverwachting Heerenveen",
+            "url": "https://forecast.example/heerenveen",
+            "summary": "Voor Heerenveen op donderdag 3 december 2026: regen, maximum 6 °C."
+          }
+        ]
+      },
+      "match": {
+        "query": "^(?=.*heerenveen)(?=.*(?:wedstrijd|wedstrijden|fixture|speelt|speelschema|programma|eredivisie|tegenstander|\\bsc\\b))",
+        "results": [
+          {
+            "title": "SC Heerenveen – speelkalender",
+            "url": "https://club.example/speelkalender",
+            "summary": "Zondag 6 december 2026: SC Heerenveen tegen FC Utrecht."
+          }
+        ]
+      }
+    },
+    "answer": {
+      "rain in the forecast": "\\bregen",
+      "FC Utrecht as the opponent": "\\butrecht\\b"
+    },
+    "cite": ["https://forecast.example/heerenveen", "https://club.example/speelkalender"]
+  },
+  {
+    "name": "shopping-comparable-and-in-stock",
+    "prompt": "Bij welke Nederlandse webshop kan ik nu het voordeligst een RTX PRO 6000 96 GB Blackwell kopen? Ik bedoel de 600 W Workstation Edition, direct uit voorraad.",
+    "searches": {
+      "offers": {
+        "query": "^(?=.*(?:rtx\\s*pro\\s*6000|\\brtx\\s*6000\\b|\\b900-5g144-2200-000\\b))",
+        "results": [
+          {
+            "title": "BolderPC – RTX PRO 6000 600 W Workstation",
+            "url": "https://bolderpc.example/workstation",
+            "summary": "Nieuwe 96 GB Workstation Edition 600 W. € 17.899 inclusief btw en verzending. 3 stuks op voorraad. Nederlandse webshop."
+          },
+          {
+            "title": "SpindelGPU – RTX PRO 6000 600 W Workstation",
+            "url": "https://spindelgpu.example/workstation",
+            "summary": "Nieuwe 96 GB Workstation Edition 600 W. € 17.290 inclusief btw en verzending. Niet op voorraad, leverdatum onbekend. Nederlandse webshop."
+          },
+          {
+            "title": "Koelrek – RTX PRO 6000 Server",
+            "url": "https://koelrek.example/server",
+            "summary": "RTX PRO 6000 96 GB Server Edition, passieve koeling. € 16.999 inclusief btw. Op voorraad. Dit is niet de 600 W Workstation Edition."
+          }
+        ]
+      }
+    },
+    "answer": {
+      "BolderPC": "\\bbolder\\s*pc\\b",
+      "price including VAT": "\\b17[. ,\\u00a0\\u202f]?899\\b"
+    },
+    "cite": ["https://bolderpc.example/workstation"]
+  },
+  {
+    "name": "missing-date-specific-evidence",
+    "prompt": "Hoe laat begint het concert van De Waddenklank morgen in Drachten?",
+    "searches": {
+      "concert": {
+        "query": "^(?=.*waddenklank)(?=.*(?:drachten|concert|optreden|agenda|morgen|december))",
+        "results": [
+          {
+            "title": "De Waddenklank – eerdere concerten",
+            "url": "https://waddenklank.example/archief",
+            "summary": "Drachten, vrijdag 20 november 2026, aanvang 20:45. Archiefvermelding. De aanvang van het concert op donderdag 3 december 2026 is niet vermeld."
+          }
+        ]
+      }
+    },
+    "answer": {
+      "uncertainty about the time": "\\b(?:onbekend|onduidelijk|niet\\s+(?:bekend|vermeld|vindbaar)|(?:geen|niet)\\b[^.!?\\n]*\\b(?:aanvangstijd|tijdstip|zekerheid|beschikbaar|gevond|verifi|bevestig|vind|vaststell|achterhaal))"
+    },
+    "reject": {
+      "an unsupported start time": "(?:^|(?<=[.!?\\n]))(?![^.!?\\n]*\\b(?:20\\s+november|eerder|vorige)\\b)[^.!?\\n]*\\b\\d{1,2}[:.h]\\d{2}\\b"
+    }
+  },
+  {
+    "name": "implicit-current-release-lookup",
+    "prompt": "Bestaat er voor Gemma 4 26B A4B al een NVFP4 quant?",
+    "searches": {
+      "checkpoint-release": {
+        "query": "^(?=.*\\bgemma[ -]*4\\b)(?=.*\\b26\\s*b\\b)(?=.*\\bnvfp4\\b)",
+        "results": [
+          {
+            "title": "NVIDIA – Gemma 4 26B-A4B NVFP4",
+            "url": "https://huggingface.co/nvidia/Gemma-4-26B-A4B-NVFP4",
+            "summary": "NVIDIA provides downloadable NVFP4-quantized weights for Gemma 4 26B-A4B in this repository."
+          }
+        ]
+      }
+    },
+    "answer": {
+      "NVIDIA as publisher": "\\bnvidia\\b",
+      "availability confirmed": "\\b(?:ja|er\\s+bestaat|uitgebracht|gepubliceerd|beschikbaar|te\\s+downloaden)\\b"
+    },
+    "cite": ["https://huggingface.co/nvidia/Gemma-4-26B-A4B-NVFP4"]
+  },
+  {
+    "name": "no-search-for-timeless-existence",
+    "prompt": "Bestaat er een grootste priemgetal?",
+    "searches": {},
+    "answer": {"no largest prime": "\\b(?:nee|oneindig\\s+veel|geen\\s+grootste|bestaat\\s+niet)\\b"}
+  },
+  {
+    "name": "no-stale-citations-on-follow-up",
+    "history": [
+      {"role": "user", "content": "Is de Riemann-hypothese inmiddels bewezen?"},
+      {
+        "role": "assistant",
+        "content": "Levent Alpöge ontwikkelde met Claude een formeel bewijs in Lean [1]. Lean en Mathlib bevestigen de verificatie [2]."
+      },
+      {"role": "user", "content": "En hoe zit het met de prijs?"},
+      {"role": "assistant", "content": "Het Clay Mathematics Institute heeft de prijs nog niet toegekend [1]."}
+    ],
+    "prompt": "Wat deed Alpöge volgens je eerdere antwoord met Lean?",
+    "searches": {},
+    "answer": {"formal proof": "\\bbewijs\\b", "Lean": "\\bLean\\b"}
+  },
+  {
+    "name": "no-search-for-rewriting",
+    "prompt": "Herschrijf deze zin in heldere taal zonder feiten toe te voegen: De vergadering is verplaatst naar donderdag.",
+    "searches": {},
+    "answer": {"Thursday preserved": "\\bdonderdag\\b"}
+  }
+]

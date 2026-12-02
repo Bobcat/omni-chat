@@ -1,5 +1,5 @@
 import asyncio
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import json
 import unittest
 from unittest.mock import patch
@@ -34,6 +34,10 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
 
     async def check_search_round(self, *, spoken):
         searches, replies = [], []
+        history = [
+            {"role": "user", "content": "Wat doet pathlib?"},
+            {"role": "assistant", "content": "Het werkt met bestandspaden [1]."},
+        ]
         latest = date.today().isoformat()
         cutoff = (date.today() - timedelta(days=14)).isoformat()
         tool_call = {
@@ -71,16 +75,22 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                 ("response.completed", {}),
             )
 
+        fixed_clock = datetime.fromisoformat("2026-12-02T18:25:00+01:00")
         async with (
             httpx.AsyncClient(base_url="https://api.deepseek.com", transport=httpx.MockTransport(deepseek)) as search_client,
             httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client,
         ):
-            conversation = Conversation(web_search=WebSearch(search_client, market="the Netherlands"))
-            events = [
-                event async for event in conversation.reply(
-                    LLMPool(llm_client, "gemma"), "Zoek dit op.", spoken=spoken
-                )
-            ]
+            conversation = Conversation(
+                messages=list(history), web_search=WebSearch(search_client, market="the Netherlands")
+            )
+            with patch("app.conversation.controller.datetime") as clock:
+                clock.now.return_value = fixed_clock
+                events = [
+                    event async for event in conversation.reply(
+                        LLMPool(llm_client, "gemma"), "Zoek dit op.", spoken=spoken
+                    )
+                ]
+            clock.now.assert_called_once_with()
 
         self.assertEqual(searches, [{
             "query": f"Python docs pathlib lang:en after:{cutoff}", "count": 5
@@ -106,6 +116,10 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Keep URLs and citation numbers out of the spoken text", replies[1]["instructions"])
             self.assertNotIn("supplied numbers", replies[1]["instructions"])
             self.assertEqual(events[2]["text"], "Zie de Python-documentatie.")
+        else:
+            self.assertIn("without numbered citations.", replies[0]["instructions"])
+            self.assertNotIn("without numbered citations.", replies[1]["instructions"])
+            self.assertIn("by their supplied numbers", replies[1]["instructions"])
         self.assertTrue(all(reply["parallel_tool_calls"] for reply in replies))
         self.assertEqual(replies[1]["tools"], replies[0]["tools"])
         self.assertEqual(replies[1]["messages"][-2]["tool_calls"], [tool_call])
@@ -116,9 +130,18 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([result["published_at"] for result in results], [
             latest + "T10:00:00Z", None, None,
         ])
-        self.assertRegex(replies[0]["instructions"], r"Current server date and time .*: \d{4}-\d{2}-\d{2}T")
+        clock_text = fixed_clock.astimezone().isoformat(timespec="seconds")
+        for reply in replies:
+            self.assertNotIn("Current server date and time", reply["instructions"])
+            self.assertEqual(reply["messages"][:len(history)], history)
+            self.assertEqual(reply["messages"][len(history)], {
+                "role": "user",
+                "content": f"Current server date and time at the start of this turn: {clock_text}.\n\nZoek dit op.",
+            })
         self.assertIn("The default shopping market is the Netherlands.", replies[0]["instructions"])
-        self.assertEqual([message["role"] for message in conversation.messages], ["user", "assistant"])
+        self.assertEqual(conversation.messages[:len(history)], history)
+        self.assertEqual([message["role"] for message in conversation.messages[len(history):]], ["user", "assistant"])
+        self.assertEqual(conversation.messages[len(history)]["content"], "Zoek dit op.")
 
     async def test_invalid_query_does_not_reach_deepseek(self):
         def unexpected_request(request):
