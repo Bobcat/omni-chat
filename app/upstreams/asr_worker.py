@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 import shutil
 
 
@@ -62,6 +63,21 @@ class ASRWorker:
             return False
         shutil.rmtree(withdrawn, ignore_errors=True)
         return True
+
+    def prune_inactive(self, active_ids: set[str]) -> None:
+        # The worker owns running jobs. Remove their copies only after they move to done/error.
+        for location in ("inbox", "done", "error"):
+            for path in (self.queue / location).iterdir():
+                job_id = path.name.removeprefix(".tmp_") if location == "inbox" else path.name
+                if job_id in active_ids or not re.fullmatch(r"omnichat_[0-9a-f]{32}", job_id):
+                    continue
+                if location == "inbox" and path.name == job_id:
+                    self.withdraw(job_id)
+                else:
+                    try:
+                        shutil.rmtree(path)
+                    except FileNotFoundError:
+                        pass
 
     @staticmethod
     def read_srt(job: WorkerJob) -> str:

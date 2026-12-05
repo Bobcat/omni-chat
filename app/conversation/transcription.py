@@ -71,8 +71,12 @@ class Transcriptions:
         return self.audio_root / f"{attachment_id}.mp3"
 
     def queue_timeout(self) -> float:
-        active = len(self.store.active_transcriptions())
-        return 120 + self.pool_timeout * (active // 2 + 1)
+        active = self.store.active_transcriptions()
+        longest_run = max(
+            (self.run_timeout(job["duration_ms"]) for job in active),
+            default=self.pool_timeout,
+        )
+        return 120 + longest_run * (len(active) // 2 + 1)
 
     def run_timeout(self, duration_ms: int) -> float:
         return 120 + max(self.pool_timeout, duration_ms / 8_000)
@@ -151,6 +155,10 @@ class Transcriptions:
                 cutoff = job["run_deadline"] or job["queue_deadline"]
                 if now >= cutoff:
                     self.store.finish_transcription(job_id, error="The transcription worker could not be reached.")
+
+        # A timed-out job or one from a deleted chat may still be running at the worker.
+        active_ids = {job["id"] for job in self.store.active_transcriptions()}
+        await asyncio.to_thread(self.worker.prune_inactive, active_ids)
 
     async def status(self, job: dict) -> dict:
         result = {key: value for key, value in job.items() if key != "transcript"}

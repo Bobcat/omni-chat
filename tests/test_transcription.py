@@ -165,8 +165,8 @@ class TranscriptionWorkflowTests(unittest.TestCase):
         self.other.post("/api/conversations")
         self.assertEqual(self.other.post(self.base + "/attachments?name=audio.mp3", content=b"x").status_code, 404)
 
-    def attach(self):
-        with patch("app.main.mp3_duration", return_value=2400):
+    def attach(self, duration_ms=2400):
+        with patch("app.main.mp3_duration", return_value=duration_ms):
             response = self.client.post(self.base + "/attachments?name=opname.mp3", content=b"fake MP3")
         self.assertEqual(response.status_code, 201)
         return response.json()["id"]
@@ -219,6 +219,7 @@ class TranscriptionWorkflowTests(unittest.TestCase):
         (running / "status.json").write_text('{"state":"done"}')
         running.rename(running.parent.parent / "done" / job_id)
         asyncio.run(self.service.tick())
+        self.assertIsNone(self.service.worker.find(job_id))
         download = self.client.get(path + "/download")
         self.assertEqual(download.text, "The first line.\nA second line.\n42\n")
         self.assertIn("opname.txt", download.headers["content-disposition"])
@@ -228,6 +229,52 @@ class TranscriptionWorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.get(path).json()["summary"], "A concise summary.")
         restored = self.client.get(self.base).json()
         self.assertEqual(restored["jobs"][0]["turn_id"], restored["turns"][0]["id"])
+
+    def test_queue_allowance_includes_runtime_of_long_jobs_ahead(self):
+        two_hours = 2 * 60 * 60 * 1000
+        self.send(self.attach(two_hours))
+        self.send(self.attach(two_hours))
+        self.send(self.attach())
+        jobs = self.store.active_transcriptions()
+        self.assertEqual(len(jobs), 3)
+        allowance = jobs[-1]["queue_deadline"] - time()
+        self.assertGreater(allowance, self.service.run_timeout(two_hours))
+
+    def test_deleted_chat_withdraws_queued_worker_copy(self):
+        attachment = self.attach()
+        events = self.send(attachment)
+        job_id = next(event["job_id"] for event in events if event.get("status") == "accepted")
+        asyncio.run(self.service.tick())
+        worker = self.service.worker
+        self.assertEqual(worker.find(job_id).location, "inbox")
+        self.assertEqual(self.other.delete(self.base).status_code, 404)
+        asyncio.run(self.service.tick())
+        self.assertEqual(worker.find(job_id).location, "inbox")
+
+        self.assertEqual(self.client.delete(self.base).status_code, 204)
+        asyncio.run(self.service.tick())
+        self.assertFalse(self.service.audio_path(attachment).exists())
+        self.assertIsNone(worker.find(job_id))
+
+    def test_deleted_running_job_is_pruned_only_after_worker_finishes(self):
+        events = self.send(self.attach())
+        job_id = next(event["job_id"] for event in events if event.get("status") == "accepted")
+        asyncio.run(self.service.tick())
+        queue = self.service.worker.queue
+        running = queue / "running" / job_id
+        (queue / "inbox" / job_id).rename(running)
+        self.assertEqual(self.client.delete(self.base).status_code, 204)
+
+        restarted = Transcriptions(ChatStore(self.store.path), ASRWorker(queue), self.pool)
+        asyncio.run(restarted.tick())
+        self.assertTrue((running / "input/audio.mp3").exists())
+        error = queue / "error" / job_id
+        running.rename(error)
+        other_job = queue / "error" / "another_worker_job"
+        other_job.mkdir()
+        asyncio.run(restarted.tick())
+        self.assertFalse(error.exists())
+        self.assertTrue(other_job.exists())
 
     def test_adopt_running_and_do_not_resubmit_lost_job(self):
         attachment = self.attach()
