@@ -1,6 +1,6 @@
-async function post(path, body, signal) {
+async function request(path, { method = "GET", body, signal } = {}) {
   const response = await fetch(path, {
-    method: "POST",
+    method,
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
@@ -14,14 +14,41 @@ async function post(path, body, signal) {
   return response;
 }
 
-export async function createConversation() {
-  const response = await post("/api/conversations");
+export async function listModels() {
+  const response = await request("/api/models", { signal: AbortSignal.timeout(6000) });
+  return response.json();
+}
+
+export async function createConversation(model) {
+  const response = await request("/api/conversations", {
+    method: "POST", body: model ? { model } : undefined,
+  });
   const { id } = await response.json();
   return id;
 }
 
+export async function listConversations() {
+  const response = await request("/api/conversations");
+  return response.json();
+}
+
+export async function getConversation(id, signal) {
+  const response = await request("/api/conversations/" + id, { signal });
+  return response.json();
+}
+
+export async function deleteConversation(id) {
+  await request("/api/conversations/" + id, { method: "DELETE" });
+}
+
+export async function selectConversationModel(id, model) {
+  await request(`/api/conversations/${id}/model`, { method: "PUT", body: { model } });
+}
+
 export async function* streamMessage(conversationId, text, signal) {
-  const response = await post(`/api/conversations/${conversationId}/messages`, { text }, signal);
+  const response = await request(`/api/conversations/${conversationId}/messages`, {
+    method: "POST", body: { text }, signal,
+  });
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffered = "";
 

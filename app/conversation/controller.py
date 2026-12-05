@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable, Iterable
 from contextlib import aclosing
 import json
 from dataclasses import asdict, dataclass, field
@@ -7,19 +7,11 @@ from datetime import datetime
 from time import monotonic
 from typing import Any
 
+from app import prompts
 from app.tools.web_search import (
-    TEXT_SEARCH_CITATIONS,
-    TEXT_FOLLOW_UP_CITATIONS,
-    VOICE_SEARCH_CITATIONS,
-    WEB_SEARCH_INSTRUCTIONS,
-    WEB_SEARCH_TOOL,
-    MalformedSearchArguments,
-    SearchRequest,
-    SearchResult,
-    WebSearch,
-    WebSearchError,
+    WEB_SEARCH_TOOL, MalformedSearchArguments, SearchRequest, SearchResult, WebSearch, WebSearchError,
 )
-from app.upstreams.llm_pool import INTERRUPTED_MARKER, LLMPool, PoolError
+from app.upstreams.llm_pool import LLMPool, PoolError
 
 
 MAX_TOOL_CALLS = 4
@@ -32,6 +24,7 @@ SEARCH_TIMEOUT_S = 8
 class SpokenReply:
     response_id: str
     user: dict[str, str]
+    tool_activity: list[dict[str, Any]]
     segments: list[str] = field(default_factory=list)
     played_through: int = 0
     audio_finished: bool = False
@@ -39,23 +32,53 @@ class SpokenReply:
     text_chunks: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class ChatTurn:
+    user: str
+    assistant: str
+    model: str
+    tool_activity: list[dict[str, Any]]
+    interrupted: bool = False
+
+
 @dataclass
 class Conversation:
     messages: list[dict[str, str]] = field(default_factory=list)
     web_search: WebSearch | None = field(default=None, kw_only=True)
+    model: str = field(default="", kw_only=True)
+    save_turn: Callable[[ChatTurn], None] | None = field(default=None, kw_only=True)
     playback: SpokenReply | None = field(default=None, init=False)
     last_activity: float = field(default_factory=monotonic, init=False)
     voice_connections: int = field(default=0, init=False)
     _interrupted: set[int] = field(default_factory=set, init=False)
     _replying: bool = field(default=False, init=False)
 
+    @property
+    def active(self) -> bool:
+        return self.voice_connections > 0 or self._replying or self.playback is not None
+
     def idle_before(self, cutoff: float) -> bool:
-        return (
-            self.last_activity < cutoff
-            and self.voice_connections == 0
-            and not self._replying
-            and self.playback is None
-        )
+        return self.last_activity < cutoff and not self.active
+
+    def restore(self, turns: Iterable[ChatTurn]) -> None:
+        for turn in turns:
+            self._append_history(turn)
+
+    def _append_history(self, turn: ChatTurn) -> None:
+        self.messages.extend((
+            {"role": "user", "content": turn.user},
+            {"role": "assistant", "content": turn.assistant},
+        ))
+        if turn.interrupted:
+            self._interrupted.add(len(self.messages) - 1)
+
+    def _commit(
+        self, user: str, assistant: str, activity: list[dict[str, Any]], *, interrupted: bool = False,
+    ) -> None:
+        turn = ChatTurn(user, assistant, self.model, activity, interrupted)
+        if self.save_turn is not None:
+            self.save_turn(turn)
+        self._append_history(turn)
 
     def mark_played(self, response_id: str, segment: int) -> None:
         playback = self.playback
@@ -75,10 +98,8 @@ class Conversation:
             text = "".join(playback.text_chunks)
         else:
             text = " ".join(playback.segments[:playback.played_through])
-        self.messages.extend((playback.user, {"role": "assistant", "content": text}))
-        if interrupted:
-            self._interrupted.add(len(self.messages) - 1)
         self.playback = None
+        self._commit(playback.user["content"], text, playback.tool_activity, interrupted=interrupted)
         return text
 
     async def reply(
@@ -96,24 +117,27 @@ class Conversation:
         self._replying = True
         user = {"role": "user", "content": text}
         messages: list[dict[str, Any]] = [
-            {**message, "content": f"{message['content']}\n\n{INTERRUPTED_MARKER}".strip()}
+            {**message, "content": f"{message['content']}\n\n{prompts.INTERRUPTED_MARKER}".strip()}
             if index in self._interrupted else message
             for index, message in enumerate(self.messages)
         ]
         clock = datetime.now().astimezone().isoformat(timespec="seconds")
-        messages.append({**user, "content": (
-            f"Current server date and time at the start of this turn: {clock}.\n\n{text}"
+        messages.append({**user, "content": prompts.DEFAULT_TURN_CLOCK_TEMPLATE.format(
+            clock=clock, text=text,
         )})
         chunks = []
+        tool_activity: list[dict[str, Any]] = []
+
+        def remember_tool(event: dict[str, Any]) -> dict[str, Any]:
+            tool_activity.append(event)
+            return event
+
         if response_id is not None:
-            self.playback = SpokenReply(response_id, user, text_chunks=chunks)
+            self.playback = SpokenReply(response_id, user, tool_activity, text_chunks=chunks)
         search = self.web_search
         market_instructions = ""
         if search is not None and search.market:
-            market_instructions = (
-                f" The default shopping market is {search.market}."
-                " A country requested by the user takes precedence."
-            )
+            market_instructions = prompts.DEFAULT_SHOPPING_MARKET_TEMPLATE.format(market=search.market)
         try:
             loop = asyncio.get_running_loop()
             deadline = search_deadline = None
@@ -129,24 +153,22 @@ class Conversation:
                 citation_instructions = ""
                 if search is not None:
                     if spoken:
-                        citation_instructions = VOICE_SEARCH_CITATIONS
+                        citation_instructions = prompts.DEFAULT_VOICE_SEARCH_CITATIONS
                     elif self.messages and next_source == 1:
-                        citation_instructions = TEXT_FOLLOW_UP_CITATIONS
+                        citation_instructions = prompts.DEFAULT_TEXT_FOLLOW_UP_CITATIONS
                     else:
-                        citation_instructions = TEXT_SEARCH_CITATIONS
+                        citation_instructions = prompts.DEFAULT_TEXT_SEARCH_CITATIONS
                 instructions = (
-                    (WEB_SEARCH_INSTRUCTIONS if tools else "")
+                    (prompts.DEFAULT_WEB_SEARCH_INSTRUCTIONS if tools else "")
                     + citation_instructions + market_instructions
                 )
                 if search is not None and not tools:
-                    instructions += (
-                        " The search phase is over. Answer with the available evidence."
-                        " State which facts remain unverified."
-                    )
+                    instructions += prompts.DEFAULT_SEARCH_FINISHED_INSTRUCTIONS
                 calls = []
                 round_chunks = []
                 upstream = pool.stream_reply(
                     messages,
+                    model=self.model or None,
                     spoken=spoken,
                     interrupted=bool(self._interrupted),
                     tools=tools,
@@ -188,7 +210,7 @@ class Conversation:
                     try:
                         request = search.prepare(arguments)
                     except MalformedSearchArguments as exc:
-                        yield {**activity, "status": "failed", "error": str(exc)}
+                        yield remember_tool({**activity, "status": "failed", "error": str(exc)})
                         raise PoolError(str(exc)) from exc
                     except WebSearchError as exc:
                         batch.append((activity, None, str(exc)))
@@ -214,13 +236,13 @@ class Conversation:
                         call_id = activity["id"]
                         if request is None:
                             results[call_id] = {"error": error}
-                            yield {**activity, "status": "failed", "error": error}
+                            yield remember_tool({**activity, "status": "failed", "error": error})
                         else:
                             tasks[call_id] = asyncio.create_task(self._run_search(search, request, search_deadline))
-                            yield {
+                            yield remember_tool({
                                 **activity, "status": "started",
                                 "arguments": request.arguments, "query": request.query,
-                            }
+                            })
 
                     # Keep citation numbers in call order even if searches finish out of order.
                     for activity, _, _ in batch:
@@ -230,16 +252,16 @@ class Conversation:
                         sources, error = await tasks[call_id]
                         if error is not None:
                             results[call_id] = {"error": error}
-                            yield {**activity, "status": "failed", "error": error}
+                            yield remember_tool({**activity, "status": "failed", "error": error})
                         else:
                             results[call_id] = {"results": [
                                 {"number": index, **asdict(source)}
                                 for index, source in enumerate(sources, next_source)
                             ]}
                             next_source += len(sources)
-                            yield {**activity, "status": "completed", "sources": [
+                            yield remember_tool({**activity, "status": "completed", "sources": [
                                 {"title": source.title, "url": source.url} for source in sources
-                            ]}
+                            ]})
                 finally:
                     if tasks:
                         for task in tasks.values():
@@ -257,12 +279,12 @@ class Conversation:
             if not reply.strip():
                 raise PoolError("The model returned an empty reply.")
             if response_id is None:
-                self.messages.extend((user, {"role": "assistant", "content": reply}))
+                self._commit(text, reply, tool_activity)
             terminal = {"type": "done"}
         except (asyncio.CancelledError, GeneratorExit):
             partial = "".join(chunks)
             if response_id is None and spoken and partial.strip():
-                self.messages.extend((user, {"role": "assistant", "content": partial}))
+                self._commit(text, partial, tool_activity)
             raise
         except (PoolError, TimeoutError) as exc:
             if response_id is not None:

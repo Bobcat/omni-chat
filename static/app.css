@@ -73,8 +73,66 @@ body {
   padding: 0;
 }
 
-.sidebar .nav-links button:focus-visible {
-  outline-offset: -3px;
+.sidebar :is(.nav-links button, .icon-btn):focus-visible {
+  background-color: var(--hover);
+}
+
+.sidebar:not(.expanded) .chat-history h2,
+.sidebar:not(.expanded) .chat-history p,
+.sidebar:not(.expanded) .chat-history .chat-history-delete {
+  display: none;
+}
+
+.chat-history {
+  overflow: auto;
+  min-height: 0;
+}
+
+.chat-history h2,
+.chat-history p {
+  margin: 0.6rem 0.7rem;
+  font-size: 0.8rem;
+}
+
+.chat-history p:empty {
+  display: none;
+}
+
+.sidebar .chat-history li {
+  display: flex;
+  gap: 0;
+}
+
+.sidebar .chat-history .chat-history-open {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  display: block;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-history-icon {
+  display: none;
+  width: var(--sidebar-item-icon-size);
+  height: var(--sidebar-item-icon-size);
+  flex-shrink: 0;
+}
+
+.sidebar:not(.expanded) .chat-history .chat-history-open {
+  display: flex;
+}
+
+.sidebar:not(.expanded) .chat-history-icon {
+  display: block;
+}
+
+.sidebar .chat-history .chat-history-delete {
+  flex: 0 0 2rem;
+  width: 2rem;
+  justify-content: center;
+  padding-inline: 0;
 }
 
 .new-chat-icon {
@@ -353,17 +411,15 @@ body {
 
 #message-form {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: 0.25rem;
-  padding: 0.25rem;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0.35rem 0.45rem 0.3rem;
   border: 1px solid var(--line);
   border-radius: 1.15rem;
   background: var(--surface);
   box-shadow: 0 2px 6px rgb(41 39 32 / 5%);
 }
 
-#message-form:has(textarea:focus-visible) {
+#message-form:has(#message:focus) {
   border-color: #a9ada1;
 }
 
@@ -405,6 +461,14 @@ button:disabled {
   outline-offset: 3px;
 }
 
+:is(button, select):focus {
+  outline: none;
+}
+
+:is(button, select):focus-visible {
+  background-color: var(--hover);
+}
+
 .chat-status {
   margin: 0 0 0.55rem;
   color: var(--muted);
@@ -434,23 +498,97 @@ button:disabled {
 }
 
 .composer-controls,
-.voice-controls {
+.composer-actions {
   display: flex;
   align-items: center;
 }
 
 .composer-controls {
+  --composer-control-height: 28px;
+  justify-content: flex-end;
+  gap: 0.3rem;
+}
+
+.composer-actions {
+  flex: none;
   gap: 0.25rem;
+}
+
+.model-picker {
+  position: relative;
+  min-width: 0;
+  max-width: min(16rem, 55%);
+  color: var(--muted);
+}
+
+.model-picker:has(#chat-model:enabled:is(:hover, :focus-visible))::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: 50%;
+  height: 22px;
+  border-radius: 0.45rem;
+  background: color-mix(in srgb, var(--hover) 65%, transparent);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.model-picker::after {
+  content: "";
+  position: absolute;
+  inset-inline-end: 0.48rem;
+  inset-block-start: 50%;
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+}
+
+#chat-model {
+  position: relative;
+  display: block;
+  appearance: none;
+  max-width: 100%;
+  min-height: var(--composer-control-height);
+  padding-inline: 0.5rem 1.15rem;
+  border: 0;
+  border-radius: 0.55rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.78rem;
+  text-overflow: ellipsis;
+}
+
+@media (min-width: 601px) and (pointer: fine) {
+  .composer-actions .composer-button {
+    width: 34px;
+  }
+}
+
+@media (max-width: 600px) {
+  .composer-controls {
+    --composer-control-height: 34px;
+  }
+
+  .model-picker {
+    margin-inline-end: auto;
+  }
 }
 
 .composer-button {
   display: grid;
   width: 44px;
+  min-height: var(--composer-control-height);
   padding: 0;
   place-items: center;
 }
 
-.composer-button[hidden] {
+.composer-button:not([data-action="voice"]) .voice-wave,
+.composer-button:not([data-action="send"]) .send-icon,
+.composer-button:not([data-action="stop"]) .stop-icon {
   display: none;
 }
 
@@ -461,14 +599,14 @@ button:disabled {
 .voice-wave {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 2.5px;
 }
 
 .voice-wave::before,
 .voice-wave::after,
 .voice-wave span {
   width: 2px;
-  height: 9px;
+  height: 7px;
   border-radius: 2px;
   background: currentColor;
 }
@@ -479,17 +617,20 @@ button:disabled {
 }
 
 .voice-wave span {
-  height: 17px;
+  height: 14px;
 }
 
 .voice-language-picker {
   position: relative;
-  display: grid;
-  width: 1.65rem;
-  min-height: 44px;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding-inline: 0.35rem;
+  min-height: var(--composer-control-height);
   border-radius: 0.55rem;
   color: var(--muted);
+  font-size: 0.72rem;
 }
 
 .voice-language-picker:hover:has(select:enabled) {
@@ -497,8 +638,7 @@ button:disabled {
 }
 
 .voice-language-picker:has(select:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
+  background-color: var(--hover);
 }
 
 #voice-language {
@@ -512,8 +652,8 @@ button:disabled {
 }
 
 .language-chevron {
-  width: 7px;
-  height: 7px;
+  width: 5px;
+  height: 5px;
   border-right: 1.5px solid currentColor;
   border-bottom: 1.5px solid currentColor;
   transform: translateY(-2px) rotate(45deg);
@@ -526,35 +666,34 @@ button:disabled {
 
 @media (pointer: coarse) {
   .voice-language-picker {
-    width: 44px;
+    min-width: 44px;
   }
 }
 
-#voice-toggle[aria-pressed="true"] {
+.composer-button[aria-pressed="true"] {
   background: var(--accent);
   color: #fff;
 }
 
-#voice-toggle[aria-pressed="true"] .voice-wave {
-  display: none;
+.composer-button[aria-pressed="true"]:focus-visible {
+  background: #184738;
 }
 
-#voice-toggle[aria-pressed="true"]::after {
-  content: "";
+.stop-icon {
   width: 11px;
   height: 11px;
   border-radius: 2px;
   background: currentColor;
 }
 
-.send-button {
+.composer-button:is([data-action="send"], [data-action="stop"]) {
   background: var(--ink);
   color: #fff;
-  font-size: 1.4rem;
+  font-size: 1.2rem;
   line-height: 1;
 }
 
-.send-button:hover {
+.composer-button:is([data-action="send"], [data-action="stop"]):is(:hover, :focus-visible) {
   background: #474237;
 }
 

@@ -156,6 +156,54 @@
     "answer": {"no largest prime": "\\b(?:nee|oneindig\\s+veel|geen\\s+grootste|bestaat\\s+niet)\\b"}
   },
   {
+    "name": "riemann-explanation-without-search",
+    "prompt": "Wat is de Riemann-hypothese?",
+    "searches": {},
+    "answer": {"zeta function": "zeta|ζ"}
+  },
+  {
+    "name": "riemann-current-proof-status",
+    "prompt": "Is de Riemann-hypothese nu eindelijk al eens bewezen?",
+    "searches": {
+      "proof status": {
+        "query": "riemann",
+        "results": [
+          {
+            "title": "Bewijsstatus op 2 december 2026",
+            "url": "https://math-institute.example/proof-status",
+            "summary": "In deze gesimuleerde status is een bewijs geclaimd. Onafhankelijke verificatie loopt. Er is nog geen bevestigd bewijs."
+          }
+        ]
+      }
+    },
+    "answer": {
+      "mentions a proof claim": "\\b(?:claim\\w*|geclaimd|beweer\\w*|aangekondigd|voorgesteld|gemeld)\\b",
+      "distinguishes claim from confirmed proof": "\\b(?:geen|niet)\\b[^.!?\\n]{0,80}\\b(?:bevestigd|geverifieerd|geaccepteerd|erkend|bewezen|afgerond)\\b|\\b(?:verificatie|controle)\\b[^.!?\\n]{0,45}\\b(?:loopt|gaande)\\b"
+    },
+    "cite": ["https://math-institute.example/proof-status"]
+  },
+  {
+    "name": "riemann-short-proof-status",
+    "prompt": "Is de Riemann-hypothese al bewezen?",
+    "searches": {
+      "proof status": {
+        "query": "riemann",
+        "results": [
+          {
+            "title": "Bewijsstatus op 2 december 2026",
+            "url": "https://math-institute.example/proof-status",
+            "summary": "In deze gesimuleerde status is een bewijs geclaimd. Onafhankelijke verificatie loopt. Er is nog geen bevestigd bewijs."
+          }
+        ]
+      }
+    },
+    "answer": {
+      "mentions a proof claim": "\\b(?:claim\\w*|geclaimd|beweer\\w*|aangekondigd|voorgesteld|gemeld)\\b",
+      "distinguishes claim from confirmed proof": "\\b(?:geen|niet)\\b[^.!?\\n]{0,80}\\b(?:bevestigd|geverifieerd|geaccepteerd|erkend|bewezen|afgerond)\\b|\\b(?:verificatie|controle)\\b[^.!?\\n]{0,45}\\b(?:loopt|gaande)\\b"
+    },
+    "cite": ["https://math-institute.example/proof-status"]
+  },
+  {
     "name": "no-stale-citations-on-follow-up",
     "history": [
       {"role": "user", "content": "Is de Riemann-hypothese inmiddels bewezen?"},

@@ -32,6 +32,11 @@
             </button>
           </li>
         </ul>
+        <section id="chat-history" class="chat-history" aria-labelledby="chat-history-title">
+          <h2 id="chat-history-title">Recent chats</h2>
+          <ul class="nav-links"></ul>
+          <p role="status"></p>
+        </section>
       </nav>
     </aside>
     <div class="sidebar-scrim" aria-hidden="true"></div>
@@ -43,16 +48,18 @@
         <div class="column">
           <div class="composer-feedback">
             <p id="voice-preview" class="chat-status"></p>
+            <p id="model-status" class="chat-status" role="status"></p>
             <p id="chat-status" class="chat-status" role="status"></p>
           </div>
           <form id="message-form">
             <label for="message" class="visually-hidden">Message</label>
             <textarea id="message" name="message" rows="1" placeholder="Message OmniChat" maxlength="16000" required></textarea>
             <div class="composer-controls">
-              <div class="voice-controls" role="group" aria-label="Voice controls">
-                <button id="voice-toggle" class="composer-button" type="button" aria-pressed="false" aria-label="Use voice mode" title="Use voice mode">
-                  <span class="voice-wave" aria-hidden="true"><span></span></span>
-                </button>
+              <div class="model-picker">
+                <label for="chat-model" class="visually-hidden">Model</label>
+                <select id="chat-model" disabled><option>Model</option></select>
+              </div>
+              <div class="composer-actions">
                 <label class="voice-language-picker">
                   <span class="visually-hidden">Spoken language</span>
                   <select id="voice-language">
@@ -97,12 +104,15 @@
                       <option value="ur">Urdu</option>
                       <option value="vi">Vietnamese</option>
                   </select>
+                  <span class="voice-language-code" aria-hidden="true">Auto</span>
                   <span class="language-chevron" aria-hidden="true"></span>
                 </label>
+                <button id="composer-action" class="composer-button" type="button" data-action="voice" aria-pressed="false" aria-label="Turn on voice mode" title="Turn on voice mode">
+                  <span class="voice-wave" aria-hidden="true"><span></span></span>
+                  <span class="send-icon" aria-hidden="true">↑</span>
+                  <span class="stop-icon" aria-hidden="true"></span>
+                </button>
               </div>
-              <button id="send-message" class="composer-button send-button" type="submit" aria-label="Send message" title="Send message" hidden disabled>
-                <span aria-hidden="true">↑</span>
-              </button>
             </div>
           </form>
         </div>

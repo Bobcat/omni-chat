@@ -1,0 +1,125 @@
+"""Opt-in Chromium check with simulated streams and microphone input.
+
+Run with Playwright installed: python tests/browser/composer_actions.py
+"""
+
+from argparse import ArgumentParser
+import json
+
+from playwright.sync_api import expect, sync_playwright
+
+
+MOCK_MESSAGES = """
+const fetchFromApp = window.fetch;
+window.fetch = (input, options) => {
+  const path = new URL(input, location.href).pathname;
+  if (path === '/api/conversations') {
+    return Promise.resolve(Response.json(options.method === 'POST' ? {id: 'composer-test'} : []));
+  }
+  if (path === '/api/conversations/composer-test/messages') {
+    const stream = new ReadableStream({start(controller) {
+      const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
+      push({type: 'delta', text: 'Partial reply'});
+      window.completeReply = () => { push({type: 'done'}); controller.close(); };
+      options.signal.addEventListener('abort', () => {
+        window.replyAborted = true;
+        controller.error(options.signal.reason);
+      }, {once: true});
+    }});
+    return Promise.resolve(new Response(stream));
+  }
+  return fetchFromApp(input, options);
+};
+"""
+
+
+def check_composer(browser, url, mobile):
+    page = browser.new_page(
+        viewport={"width": 390 if mobile else 1440, "height": 850},
+        is_mobile=mobile, has_touch=mobile, permissions=["microphone"],
+    )
+    errors = []
+    sockets = []
+
+    def connect_voice(socket):
+        sockets.append(socket)
+
+        def receive(payload):
+            if not isinstance(payload, str):
+                return
+            event = json.loads(payload)
+            if event["type"] == "cancel_reply":
+                socket.send(json.dumps({"type": "interrupted", "response_id": event["response_id"]}))
+
+        socket.on_message(receive)
+        socket.send(json.dumps({"type": "voice_ready"}))
+
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route_web_socket("**/voice?*", connect_voice)
+    page.add_init_script(MOCK_MESSAGES)
+    page.goto(url, wait_until="domcontentloaded")
+    expect(page.locator(".composer-actions button")).to_have_count(1)
+    action = page.locator("#composer-action")
+    draft = page.locator("#message")
+    expect(action).to_have_accessible_name("Turn on voice mode")
+
+    draft.fill("Typed prompt")
+    expect(action).to_have_accessible_name("Send message")
+    action.click()
+    expect(page.get_by_text("Partial reply")).to_be_visible()
+    expect(draft).to_have_value("")
+    expect(action).to_have_accessible_name("Stop reply")
+    assert action.locator(".stop-icon").is_visible()
+    action.click()
+    page.wait_for_function("window.replyAborted === true")
+    expect(draft).to_have_value("Typed prompt")
+    expect(action).to_have_accessible_name("Send message")
+    action.click()
+    expect(page.get_by_text("Partial reply")).to_be_visible()
+    page.evaluate("window.completeReply()")
+    expect(action).to_have_accessible_name("Turn on voice mode")
+
+    action.click()
+    expect(page.get_by_text("Listening…")).to_be_visible()
+    expect(action).to_have_accessible_name("Turn off voice mode")
+    expect(action.locator(".voice-wave")).to_be_visible()
+    expect(action.locator(".stop-icon")).to_be_hidden()
+    draft.fill("Type while listening")
+    expect(action).to_have_accessible_name("Send message")
+    draft.clear()
+    expect(action).to_have_accessible_name("Turn off voice mode")
+
+    socket = sockets[0]
+    socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-1", "text": "Spoken prompt", "audio": False}))
+    expect(action).to_have_accessible_name("Stop reply")
+    action.click()
+    expect(action).to_have_accessible_name("Turn off voice mode")
+    expect(page.get_by_text("Listening…")).to_be_visible()
+
+    socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-2", "text": "Spoken again", "audio": True}))
+    expect(action).to_have_accessible_name("Stop reply")
+    socket.send(json.dumps({"type": "done"}))
+    expect(action).to_have_accessible_name("Stop reply")
+    socket.send(json.dumps({"type": "audio_end", "response_id": "voice-2"}))
+    expect(action).to_have_accessible_name("Turn off voice mode")
+    socket.send(json.dumps({"type": "playback_committed", "response_id": "voice-2", "interrupted": False, "text": ""}))
+    action.click()
+    expect(action).to_have_accessible_name("Turn on voice mode")
+    assert not errors, errors
+    page.close()
+
+
+if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--url", default="http://127.0.0.1:8016/")
+    parser.add_argument("--chromium")
+    args = parser.parse_args()
+    with sync_playwright() as playwright:
+        chromium = playwright.chromium.launch(
+            executable_path=args.chromium,
+            args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
+        )
+        for mobile in (False, True):
+            check_composer(chromium, args.url, mobile)
+            print(f"{'Mobile' if mobile else 'Desktop'}: one action, text and voice stop only during replies")
+        chromium.close()

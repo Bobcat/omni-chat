@@ -4,6 +4,7 @@ import {
   ShellState,
 } from "../foundation/spa-foundation/index.js";
 import { mountChat } from "./workflows/chat/index.js";
+import { mountChatHistory } from "./workflows/chat/history.js";
 
 const viewport = window.visualViewport;
 if (viewport) {
@@ -23,7 +24,7 @@ if (viewport) {
 }
 
 const chat = document.querySelector("#chat");
-const { newConversation } = mountChat(chat);
+const { newConversation, restoreConversation } = mountChat(chat, (id) => history.refresh(id));
 const sidebar = document.querySelector("#sidebar");
 const sidebarToggle = document.querySelector("#sidebar-toggle");
 const sidebarContent = document.querySelector("#sidebar-content");
@@ -34,6 +35,13 @@ const persistence = createShellPersistence({
   shellState,
   getPreset: () => "modern",
   getRoundedSidebar: () => false,
+});
+const history = mountChatHistory(document.querySelector("#chat-history"), {
+  openChat: (saved) => {
+    if (mobile.matches) shellState.setSidebarOpen(false, "openConversation");
+    restoreConversation(saved);
+  },
+  newChat: newConversation,
 });
 
 function renderSidebar(open) {
@@ -64,8 +72,10 @@ document.addEventListener("keydown", (event) => {
   }
 });
 document.querySelector("#new-chat").addEventListener("click", () => {
+  history.cancelOpen();
   if (mobile.matches) shellState.setSidebarOpen(false, "newConversation");
   newConversation();
 });
 mobile.addEventListener("change", restoreSidebar);
 restoreSidebar();
+history.refresh();

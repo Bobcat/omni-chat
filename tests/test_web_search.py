@@ -380,6 +380,51 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results["fast"]["results"][0]["number"], 1)
         self.assertEqual(results["excess"], {"error": "The search budget for this reply was reached."})
 
+    async def test_raw_tool_frames_after_search_are_not_streamed_or_saved(self):
+        frames = [
+            "<tool_ca", "ll>\n<func", "tion=web_search>\n<parameter=query>extra</parameter>",
+            "</function></tool_ca", "ll><tool_call>\n<function=web_search>",
+            "</function></tool_call>",
+        ]
+        for answer in ("De goedkoopste geverifieerde optie is € 17.899 [1].", ""):
+            with self.subTest(answer=answer):
+                requests, searches = [], []
+
+                def llm_pool(request):
+                    requests.append(json.loads(request.content))
+                    if len(requests) == 1:
+                        calls = [search_call(str(i), f"winkel {i}") for i in range(4)]
+                        return stream(("response.completed", {"tool_calls": calls}))
+                    self.assertNotIn("tools", requests[-1])
+                    return stream(
+                        *(("response.output_text.delta", {"delta": piece}) for piece in [*frames, answer]),
+                        ("response.completed", {}),
+                    )
+
+                def deepseek(request):
+                    searches.append(json.loads(request.content)["query"])
+                    return httpx.Response(200, json={"results": [
+                        {"title": "Webshop", "url": "https://example.com/gpu", "summary": "€ 17.899"},
+                    ]})
+
+                async with (
+                    httpx.AsyncClient(base_url="http://search", transport=httpx.MockTransport(deepseek)) as search_client,
+                    httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client,
+                ):
+                    pool = LLMPool(llm_client, "qwen")
+                    chat = Conversation(web_search=WebSearch(search_client))
+                    events = [event async for event in chat.reply(pool, "Vergelijk de winkels.")]
+
+                self.assertEqual(len(searches), 4)
+                self.assertEqual(len(requests), 2)
+                self.assertEqual("".join(e["text"] for e in events if e["type"] == "delta"), answer)
+                if answer:
+                    self.assertEqual(events[-1], {"type": "done"})
+                    self.assertEqual(chat.messages[-1], {"role": "assistant", "content": answer})
+                else:
+                    self.assertEqual(events[-1]["type"], "error")
+                    self.assertEqual(chat.messages, [])
+
     async def test_duplicate_tool_ids_reject_batch_before_search(self):
         def llm_pool(request):
             return stream(("response.completed", {"tool_calls": [
