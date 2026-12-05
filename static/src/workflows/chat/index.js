@@ -37,6 +37,44 @@ function initialVoiceLanguage(select) {
   return "auto";
 }
 
+function appendMessageCopy(message, value) {
+  if (!value.trim()) return;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "message-copy";
+  const label = message.classList.contains("user") ? "Copy message" : "Copy response";
+  button.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M7 16H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v2"/>
+    <rect x="7" y="7" width="14" height="14" rx="3"/>
+  </svg><svg class="message-copy-check" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="m5 12 4 4L19 6"/>
+  </svg>`;
+  function setLabel(text) {
+    button.setAttribute("aria-label", text);
+    button.title = text;
+  }
+  setLabel(label);
+  let reset;
+  button.addEventListener("click", async () => {
+    clearTimeout(reset);
+    try {
+      await navigator.clipboard.writeText(value);
+      button.dataset.copied = "";
+      setLabel("Copied");
+    } catch {
+      delete button.dataset.copied;
+      setLabel("Could not copy");
+    }
+    reset = setTimeout(() => {
+      delete button.dataset.copied;
+      setLabel(label);
+    }, 1400);
+  });
+  message.append(button);
+}
+
 function appendMessage(list, role, value) {
   const message = document.createElement("article");
   message.className = `message ${role}`;
@@ -48,6 +86,7 @@ function appendMessage(list, role, value) {
   const text = document.createTextNode(value);
   content.append(text);
   message.append(label, content);
+  if (role === "user") appendMessageCopy(message, value);
   list.append(message);
   return { message, text, content };
 }
@@ -263,6 +302,7 @@ export function mountChat(root, onHistoryChange) {
       voiceReply.reply.message.remove();
     } else {
       markReply(voiceReply.reply, "Interrupted");
+      appendMessageCopy(voiceReply.reply.message, voiceReply.reply.text.data);
     }
     voiceReply = null;
   }
@@ -323,7 +363,10 @@ export function mountChat(root, onHistoryChange) {
         }
         break;
       case "done":
-        if (voiceReply) updateReply(() => appendReplySources(voiceReply.reply));
+        if (voiceReply) updateReply(() => {
+          appendReplySources(voiceReply.reply);
+          if (!session.playbackReply) appendMessageCopy(voiceReply.reply.message, voiceReply.reply.text.data);
+        });
         voiceReply = null;
         if (!session.playbackReply) onHistoryChange(conversationId);
         if (!session.playback.format && !status.classList.contains("error")) setStatus("Listening…");
@@ -375,6 +418,7 @@ export function mountChat(root, onHistoryChange) {
             reply.reply.message.remove();
           }
         }
+        updateReply(() => appendMessageCopy(reply.reply.message, reply.reply.text.data));
         if (voiceReply === reply) voiceReply = null;
         reply.confirm(true);
         session.playbackReply = null;
@@ -579,7 +623,10 @@ export function mountChat(root, onHistoryChange) {
         cancelAnimationFrame(renderFrame);
         renderReply();
       }
-      updateReply(() => appendReplySources(reply));
+      updateReply(() => {
+        appendReplySources(reply);
+        appendMessageCopy(reply.message, answer);
+      });
       onHistoryChange(id);
       setStatus(voice?.ready ? "Listening…" : "");
     } catch (error) {
@@ -595,6 +642,7 @@ export function mountChat(root, onHistoryChange) {
       if (accepted && sending === request) {
         reply.content.replaceChildren(renderAssistantMarkdown(answer));
         appendReplySources(reply);
+        appendMessageCopy(reply.message, answer);
         onHistoryChange(id);
         setStatus(request.signal.aborted ? "Reply stopped. Audio transcription is still running." : error.message,
           !request.signal.aborted);
@@ -667,6 +715,7 @@ export function mountChat(root, onHistoryChange) {
       }
       appendReplySources(reply);
       for (const job of turnJobs) tasks.watch(id, job, reply);
+      appendMessageCopy(reply.message, turn.assistant);
     }
     log.scrollTop = log.scrollHeight;
     onHistoryChange(id);

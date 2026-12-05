@@ -207,7 +207,60 @@ body {
 }
 
 .message {
+  position: relative;
   overflow-wrap: anywhere;
+}
+
+.message:has(> .message-copy) {
+  margin-block-end: 0.4rem;
+}
+
+.message-copy {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-start: 0;
+  display: grid;
+  place-items: center;
+  width: 1.375rem;
+  height: 1.375rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.35rem;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+}
+
+.user > .message-copy {
+  inset-inline: auto 0;
+}
+
+.message-copy:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .message:hover > .message-copy {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .message-copy:hover {
+    background: var(--hover);
+  }
+}
+
+.message-copy svg {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
+.message-copy:not([data-copied]) .message-copy-check,
+.message-copy[data-copied] svg:first-child {
+  display: none;
 }
 
 .message.assistant {

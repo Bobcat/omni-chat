@@ -25,14 +25,25 @@ window.fetch = (input, options) => {
     }));
   }
   if (path === '/api/conversations') {
-    return Promise.resolve(Response.json(options.method === 'POST' ? {id: 'composer-test'} : []));
+    return Promise.resolve(Response.json(options.method === 'POST'
+      ? {id: 'composer-test'} : [{id: 'saved-copy', title: 'Saved copy'}]));
+  }
+  if (path === '/api/conversations/saved-copy') {
+    return Promise.resolve(Response.json({
+      id: 'saved-copy', model: 'test-gemma',
+      turns: [{id: 1, user: 'Saved prompt', assistant: 'Saved **reply**.', tool_activity: []}],
+    }));
   }
   if (path === '/api/conversations/composer-test/messages') {
     window.lastMessage = JSON.parse(options.body);
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
       push({type: 'delta', text: 'Partial reply'});
-      window.completeReply = () => { push({type: 'done'}); controller.close(); };
+      window.completeReply = () => {
+        push({type: 'delta', text: ' **Done**.'});
+        push({type: 'done'});
+        controller.close();
+      };
       options.signal.addEventListener('abort', () => {
         window.replyAborted = true;
         controller.error(options.signal.reason);
@@ -51,7 +62,8 @@ window.fetch = (input, options) => {
 def check_composer(browser, url, mobile):
     page = browser.new_page(
         viewport={"width": 360 if mobile else 1440, "height": 850},
-        is_mobile=mobile, has_touch=mobile, permissions=["microphone"],
+        is_mobile=mobile, has_touch=mobile,
+        permissions=["microphone", "clipboard-read", "clipboard-write"],
     )
     errors = []
     sockets = []
@@ -100,8 +112,33 @@ def check_composer(browser, url, mobile):
     expect(action).to_have_accessible_name("Send message")
     action.click()
     expect(page.get_by_text("Partial reply")).to_be_visible()
+    expect(page.locator(".message.assistant > .message-copy")).to_have_count(0)
     page.evaluate("window.completeReply()")
     expect(action).to_have_accessible_name("Turn on voice mode")
+
+    user = page.locator(".message.user")
+    assistant = page.locator(".message.assistant")
+    user_copy = user.locator(".message-copy")
+    assistant_copy = assistant.locator(".message-copy")
+    expect(user_copy).to_have_css("opacity", "0")
+    expect(assistant_copy).to_have_css("opacity", "0")
+    if not mobile:
+        for message, button, other, value, right_aligned in (
+            (user, user_copy, assistant_copy, "Typed prompt", True),
+            (assistant, assistant_copy, user_copy, "Partial reply **Done**.", False),
+        ):
+            message.hover()
+            expect(button).to_have_css("opacity", "1")
+            expect(other).to_have_css("opacity", "0")
+            box, icon = message.bounding_box(), button.bounding_box()
+            assert abs(icon["y"] - (box["y"] + box["height"])) < 1
+            x_offset = box["x"] - icon["x"]
+            if right_aligned:
+                x_offset += box["width"] - icon["width"]
+            assert abs(x_offset) < 1
+            button.click()
+            expect(button).to_have_accessible_name("Copied")
+            assert page.evaluate("navigator.clipboard.readText()") == value
 
     action.click()
     expect(page.get_by_text("Listening…")).to_be_visible()
@@ -135,6 +172,13 @@ def check_composer(browser, url, mobile):
     expect(reasoning).to_have_value("")
     model.select_option("test-plain")
     expect(reasoning).to_be_hidden()
+    if not mobile:
+        page.get_by_role("button", name="Saved copy", exact=True).click()
+        expect(page.get_by_text("Saved prompt", exact=True)).to_be_visible()
+        assistant.hover()
+        assistant_copy.click()
+        expect(assistant_copy).to_have_accessible_name("Copied")
+        assert page.evaluate("navigator.clipboard.readText()") == "Saved **reply**."
     assert not errors, errors
     page.close()
 
@@ -151,5 +195,5 @@ if __name__ == "__main__":
         )
         for mobile in (False, True):
             check_composer(chromium, args.url, mobile)
-            print(f"{'Mobile' if mobile else 'Desktop'}: model-specific effort, text and voice controls")
+            print(f"{'Mobile' if mobile else 'Desktop'}: composer controls and message copy")
         chromium.close()
