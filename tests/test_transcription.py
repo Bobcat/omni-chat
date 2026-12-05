@@ -1,0 +1,260 @@
+import asyncio
+import json
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+from time import time
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from app.conversation.controller import ChatTurn, Conversation
+from app.conversation.store import ChatStore
+from app.conversation.transcription import Transcriptions, transcript_text
+from app.main import app
+from app.tools.contract import Deferred
+from app.tools.transcribe_audio import TranscribeAudio
+from app.tools.web_search import SearchResult, WebSearch
+from app.upstreams.asr_worker import ASRWorker
+from app.upstreams.llm_pool import PoolError
+
+
+SRT = "1\n00:00:00,000 --> 00:00:01,000\nThe first line.\nA second line.\n\n2\n00:00:02,000 --> 00:00:03,000\n42\n"
+
+
+def call(name, id_, **args):
+    return {"id": id_, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+
+
+class StubSearch:
+    market = ""
+    prepare = staticmethod(WebSearch.prepare)
+
+    async def search(self, request):
+        return [SearchResult(request.query, "https://example.test/", "Evidence")]
+
+
+class StubPool:
+    model = "test-model"
+
+    def __init__(self, replies=()):
+        self.replies = list(replies)
+        self.requests = []
+
+    async def stream_reply(self, messages, **kwargs):
+        self.requests.append((list(messages), kwargs))
+        reply = self.replies.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        yield reply
+
+
+class DeferredToolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mixed_batch_keeps_search_budget_and_call_order(self):
+        calls = [call("web_search", f"search-{i}", query=f"question {i}", language="en") for i in range(4)]
+        calls.insert(2, call("transcribe_audio", "audio", attachment_id="attachment"))
+        pool = StubPool([calls, "The audio job is queued."])
+        conversation = Conversation(web_search=StubSearch())
+        audio = TranscribeAudio("attachment", lambda: Deferred("job", "pending"))
+        events = [event async for event in conversation.reply(pool, "Look up both and transcribe", extra_tools=[audio])]
+        self.assertEqual(events[-1], {"type": "done"})
+        results, request = pool.requests[-1]
+        outputs = [m for m in results if m["role"] == "tool"]
+        self.assertEqual([o["tool_call_id"] for o in outputs], [c["id"] for c in calls])
+        self.assertEqual([json.loads(o["content"])["results"][0]["number"] for o in outputs if o["tool_call_id"] != "audio"], [1, 2, 3, 4])
+        self.assertEqual(request["tools"], [])
+
+    async def test_late_first_token_retries_without_any_tool_once(self):
+        class LatePool(StubPool):
+            async def stream_reply(self, messages, **kwargs):
+                self.requests.append((messages, kwargs))
+                round_number = len(self.requests)
+                if round_number == 1:
+                    yield [call("web_search", "id-1", query="weather", language="en")]
+                elif round_number == 2:
+                    await asyncio.sleep(.2)
+                else:
+                    yield "An answer with the available evidence."
+
+        pool = LatePool()
+        conversation = Conversation(web_search=StubSearch())
+        audio = TranscribeAudio("attachment", lambda: Deferred("job", "pending"))
+        with patch.multiple("app.conversation.controller", REPLY_TIMEOUT_S=.5, FINAL_REPLY_RESERVE_S=.45):
+            events = [event async for event in conversation.reply(pool, "Look it up", extra_tools=[audio])]
+        self.assertEqual(len(pool.requests), 3)
+        self.assertEqual(pool.requests[-1][1]["tools"], [])
+        self.assertEqual(events[-1], {"type": "done"})
+
+    async def test_closing_reply_after_acceptance_finishes_deferred_turn_once(self):
+        turns = []
+
+        def finish(turn):
+            turns.append(turn)
+            return turn
+
+        pool = StubPool([[call("transcribe_audio", "audio", attachment_id="attachment")]])
+        conversation = Conversation()
+        events = conversation.reply(pool, "Transcribe it", extra_tools=[
+            TranscribeAudio("attachment", lambda: Deferred("job", "pending")),
+        ], finish_deferred=finish)
+        async for event in events:
+            if event.get("status") == "accepted":
+                break
+        await events.aclose()
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(conversation.messages[0]["content"], "Transcribe it")
+
+
+class TranscriptionWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.pool = StubPool()
+        self.store = ChatStore(self.root / "chat.sqlite3")
+        for key in ("chat_store", "transcription", "llm_pool", "conversations", "web_search"):
+            previous = getattr(app.state, key, None)
+            self.addCleanup(setattr, app.state, key, previous)
+        self.service = Transcriptions(self.store, ASRWorker(self.root / "queue"), self.pool)
+        app.state.chat_store = self.store
+        app.state.transcription = self.service
+        app.state.llm_pool = self.pool
+        app.state.conversations = {}
+        app.state.web_search = None
+        self.client = TestClient(app, base_url="https://omni.test", headers={"Origin": "https://omni.test"})
+        self.other = TestClient(app, base_url="https://omni.test", headers={"Origin": "https://omni.test"})
+        self.addCleanup(self.client.close)
+        self.addCleanup(self.other.close)
+        self.base = "/api/conversations/" + self.client.post("/api/conversations").json()["id"]
+        self.other.post("/api/conversations")
+        self.assertEqual(self.other.post(self.base + "/attachments?name=audio.mp3", content=b"x").status_code, 404)
+
+    def attach(self):
+        with patch("app.main.mp3_duration", return_value=2400):
+            response = self.client.post(self.base + "/attachments?name=opname.mp3", content=b"fake MP3")
+        self.assertEqual(response.status_code, 201)
+        return response.json()["id"]
+
+    def send(self, attachment, final="The job is queued."):
+        self.pool.replies.extend([[call("transcribe_audio", "audio-call", attachment_id=attachment)], final])
+        response = self.client.post(self.base + "/messages", json={"text": "Transcribe this", "attachment_id": attachment})
+        self.assertEqual(response.status_code, 200)
+        return [json.loads(line) for line in response.text.splitlines()]
+
+    def test_attachment_to_download_and_summary_in_original_turn(self):
+        attachment = self.attach()
+        events = self.send(attachment, PoolError("Model stopped"))
+        self.assertEqual(events[-1]["type"], "error")
+        job_id = next(event["job_id"] for event in events if event.get("status") == "accepted")
+        path = self.base + "/jobs/" + job_id
+        first = self.client.get(self.base).json()
+        self.assertEqual(len(first["turns"]), 1)
+        self.assertEqual(first["turns"][0]["id"], first["jobs"][0]["turn_id"])
+        self.assertEqual(first["turns"][0]["assistant"], "Audio transcription was queued.")
+        self.assertEqual(self.other.get(path).status_code, 404)
+        self.assertEqual(self.other.get(path + "/download").status_code, 404)
+        self.assertEqual(self.client.get(path + "/download").status_code, 404)
+        self.assertNotIn("transcript", self.client.get(path).json())
+        self.pool.replies.append("Yes, we can continue chatting.")
+        follow_up = self.client.post(self.base + "/messages", json={"text": "Can we keep chatting?"})
+        self.assertIn("Yes, we can continue chatting.", follow_up.text)
+        self.assertEqual(len(self.client.get(self.base).json()["turns"]), 2)
+        asyncio.run(self.service.tick())
+        job = self.service.worker.find(job_id)
+        self.assertEqual(job.location, "inbox")
+        self.assertEqual((job.path / "input/audio.mp3").read_bytes(), b"fake MP3")
+
+        running = job.path.parent.parent / "running" / job_id
+        job.path.rename(running)
+        (running / "status.json").write_text(json.dumps({
+            "state": "running", "asr_progress": .42, "asr_eta_remaining_s": 45,
+        }))
+        status = self.client.get(path).json()
+        self.assertEqual((status["progress"], status["eta_remaining_s"]), (.42, 45))
+        app.state.conversations = {}
+        self.service = Transcriptions(ChatStore(self.store.path), ASRWorker(self.root / "queue"), self.pool)
+        app.state.transcription = self.service
+        asyncio.run(self.service.tick())
+        self.assertFalse(job.path.exists())
+        self.assertEqual(self.client.get(self.base).json()["jobs"][0]["id"], job_id)
+
+        (running / "artifacts").mkdir()
+        (running / "artifacts/output.srt").write_text(SRT)
+        (running / "status.json").write_text('{"state":"done"}')
+        running.rename(running.parent.parent / "done" / job_id)
+        asyncio.run(self.service.tick())
+        download = self.client.get(path + "/download")
+        self.assertEqual(download.text, "The first line.\nA second line.\n42\n")
+        self.assertIn("opname.txt", download.headers["content-disposition"])
+        job = self.store.next_transcript_to_summarize()
+        self.pool.replies.append("A concise summary.")
+        self.store.finish_transcription_summary(job_id, asyncio.run(self.service._summarize(job)))
+        self.assertEqual(self.client.get(path).json()["summary"], "A concise summary.")
+        restored = self.client.get(self.base).json()
+        self.assertEqual(restored["jobs"][0]["turn_id"], restored["turns"][0]["id"])
+
+    def test_adopt_running_and_do_not_resubmit_lost_job(self):
+        attachment = self.attach()
+        events = self.send(attachment)
+        job_id = next(event["job_id"] for event in events if event.get("status") == "accepted")
+        worker = self.service.worker
+        (worker.queue / "inbox" / f".tmp_{job_id}").mkdir()
+        job = worker.submit(job_id, self.service.audio_path(attachment), 2400)
+        running = worker.queue / "running" / job_id
+        job.path.rename(running)
+        asyncio.run(self.service.tick())
+        self.assertFalse(job.path.exists())
+        self.assertEqual(self.store.active_transcriptions()[0]["state"], "submitted")
+        running.rename(self.root / "lost")
+        asyncio.run(self.service.tick())
+        asyncio.run(self.service.tick())
+        self.assertFalse(job.path.exists())
+        self.assertEqual(self.client.get(self.base + "/jobs/" + job_id).json()["state"], "failed")
+
+    def test_queue_deadline_withdraws_only_unclaimed_job(self):
+        attachment = self.attach()
+        events = self.send(attachment)
+        job_id = next(event["job_id"] for event in events if event.get("status") == "accepted")
+        asyncio.run(self.service.tick())
+        with sqlite3.connect(self.store.path) as db:
+            db.execute("UPDATE transcription_jobs SET queue_deadline = ?", (time() - 1,))
+        asyncio.run(self.service.tick())
+        self.assertIsNone(self.service.worker.find(job_id))
+        self.assertEqual(self.client.get(self.base + "/jobs/" + job_id).json()["state"], "failed")
+
+    def test_same_attachment_starts_only_one_job(self):
+        attachment = self.attach()
+        self.send(attachment)
+        self.send(attachment)
+        self.assertEqual(len(self.client.get(self.base).json()["jobs"]), 1)
+
+    def test_worker_claim_at_queue_deadline_gets_separate_runtime(self):
+        attachment = self.attach()
+        events = self.send(attachment)
+        job_id = next(event["job_id"] for event in events if event.get("status") == "accepted")
+        asyncio.run(self.service.tick())
+        queue = self.service.worker.queue
+        with sqlite3.connect(self.store.path) as db:
+            db.execute("UPDATE transcription_jobs SET queue_deadline = ?", (time() - 1,))
+
+        original_withdraw = self.service.worker.withdraw
+
+        def claim_first(id_):
+            (queue / "inbox" / id_).rename(queue / "running" / id_)
+            return original_withdraw(id_)
+
+        with patch.object(self.service.worker, "withdraw", side_effect=claim_first):
+            asyncio.run(self.service.tick())
+        asyncio.run(self.service.tick())
+        job = self.store.active_transcriptions()[0]
+        self.assertEqual(job["state"], "submitted")
+        self.assertGreater(job["run_deadline"], time())
+        with sqlite3.connect(self.store.path) as db:
+            db.execute("UPDATE transcription_jobs SET run_deadline = ?", (time() - 1,))
+        asyncio.run(self.service.tick())
+        self.assertEqual(self.client.get(self.base + "/jobs/" + job_id).json()["error"], "The transcription timed out.")
+        self.assertEqual(self.service.worker.find(job_id).location, "running")
+
+    def test_subtitle_conversion_keeps_lines_and_numbers_spoken(self):
+        self.assertEqual(transcript_text(SRT), "The first line.\nA second line.\n42\n")

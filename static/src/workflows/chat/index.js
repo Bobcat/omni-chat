@@ -1,10 +1,12 @@
 import {
-  createConversation, listModels, openVoiceSocket, selectConversationModel, streamMessage,
+  createConversation, getConversation as readConversation, listModels, openVoiceSocket,
+  selectConversationModel, streamMessage, uploadAudio,
 } from "../../api-client.js";
 import { openAudioCapture } from "./audio-capture.js";
 import { AudioPlayback } from "./audio-playback.js";
 import { renderAssistantMarkdown } from "./markdown.js";
 import { appendReplySources, interruptToolCalls, updateToolCall } from "./tool-activity.js";
+import { transcriptionCards } from "./transcription.js";
 
 const VOICE_LANGUAGE_KEY = "omni-chat.voice-language";
 const MODEL_LABELS = new Map([
@@ -51,6 +53,10 @@ export function mountChat(root, onHistoryChange) {
   const form = root.querySelector("#message-form");
   const input = form.querySelector("#message");
   const action = form.querySelector("#composer-action");
+  const attachAudio = form.querySelector("#attach-audio");
+  const audioFile = form.querySelector("#audio-file");
+  const audioSelection = form.querySelector("#audio-selection");
+  const tasks = transcriptionCards(updateReply);
   const status = root.querySelector("#chat-status");
   const desktop = matchMedia("(pointer: fine)");
   const preview = root.querySelector("#voice-preview");
@@ -78,6 +84,21 @@ export function mountChat(root, onHistoryChange) {
   let availableModels = [];
   let readingModels = false;
   let modelChange = null;
+  let audio = null;
+
+  function selectAudio(selection) {
+    audio = selection;
+    audioSelection.hidden = !audio;
+    audioSelection.querySelector("span").textContent = audio?.file.name ?? "";
+  }
+
+  attachAudio.addEventListener("click", () => audioFile.click());
+  audioFile.addEventListener("change", () => {
+    if (audioFile.files[0]) selectAudio({ file: audioFile.files[0] });
+    audioFile.value = "";
+  });
+  audioSelection.querySelector("button").addEventListener("click", () => selectAudio(null));
+
   function activeVoiceReply() {
     const playback = voice?.playbackReply;
     return voiceReply ?? (playback?.finishing ? null : playback);
@@ -96,6 +117,7 @@ export function mountChat(root, onHistoryChange) {
     else action.removeAttribute("aria-pressed");
     voiceLanguage.disabled = Boolean(voice);
     modelSelect.disabled = Boolean(sending || voice || modelChange || !availableModels.length);
+    attachAudio.disabled = Boolean(sending || voice);
   }
 
   function renderModels() {
@@ -470,23 +492,27 @@ export function mountChat(root, onHistoryChange) {
     event.preventDefault();
     const draft = input.value;
     const text = draft.trim();
-    if (!text || sending || modelChange || activeVoiceReply() || voice?.closing) {
+    const selection = audio;
+    if (!text || sending || modelChange || activeVoiceReply() || voice?.closing || (selection && voice)) {
       return;
     }
 
     const request = new AbortController();
     sending = request;
+    selectAudio(null);
     input.value = "";
     input.readOnly = true;
     updateAction();
     status.classList.remove("error");
-    status.textContent = "Generating a reply…";
+    status.textContent = selection ? "Uploading audio…" : "Generating a reply…";
     const user = appendMessage(messages, "user", text);
     const reply = appendMessage(messages, "assistant", "");
     reply.content.classList.add("message-markdown");
     log.scrollTop = log.scrollHeight;
 
     let answer = "";
+    let id = null;
+    let accepted = false;
     let renderFrame = null;
     const renderReply = () => {
       renderFrame = null;
@@ -498,12 +524,21 @@ export function mountChat(root, onHistoryChange) {
     try {
       await settleVoicePlayback(voice);
       request.signal.throwIfAborted();
-      const id = await getConversation();
-      for await (const event of streamMessage(id, text, request.signal)) {
+      id = await getConversation();
+      if (selection && !selection.id) {
+        const uploaded = await uploadAudio(id, selection.file, request.signal);
+        selection.id = uploaded.id;
+      }
+      request.signal.throwIfAborted();
+      setStatus("Generating a reply…");
+      for await (const event of streamMessage(id, text, request.signal, selection?.id)) {
         request.signal.throwIfAborted();
-        if (event.type === "tool_call") {
+        if (event.type === "tool_call" && event.job_id) {
+          accepted = true;
+          tasks.watch(id, { id: event.job_id, name: selection?.file.name, state: "pending" }, reply);
+        } else if (event.type === "tool_call" && event.name !== "transcribe_audio") {
           updateReply(() => updateToolCall(reply, event));
-        } else {
+        } else if (event.type === "delta") {
           answer += event.text;
           renderFrame ??= requestAnimationFrame(renderReply);
         }
@@ -517,11 +552,29 @@ export function mountChat(root, onHistoryChange) {
       onHistoryChange(id);
       setStatus(voice?.ready ? "Listening…" : "");
     } catch (error) {
+      if (!accepted && id && selection?.id && sending === request) {
+        const saved = await readConversation(id, AbortSignal.timeout(3000)).catch(() => null);
+        if (sending !== request) return;
+        const job = saved?.jobs?.find(({ attachment_id }) => attachment_id === selection.id);
+        if (job) {
+          accepted = true;
+          tasks.watch(id, job, reply);
+        }
+      }
+      if (accepted && sending === request) {
+        reply.content.replaceChildren(renderAssistantMarkdown(answer));
+        appendReplySources(reply);
+        onHistoryChange(id);
+        setStatus(request.signal.aborted ? "Reply stopped. Audio transcription is still running." : error.message,
+          !request.signal.aborted);
+        return;
+      }
       if (request.signal.aborted) {
         if (sending === request) {
           user.message.remove();
           reply.message.remove();
           input.value = draft;
+          selectAudio(selection);
           setStatus(voice?.ready ? "Listening…" : "Reply stopped.");
         }
         return;
@@ -535,6 +588,7 @@ export function mountChat(root, onHistoryChange) {
         reply.message.remove();
       }
       input.value = draft;
+      selectAudio(selection);
       status.classList.add("error");
       status.textContent = error.message;
       void refreshModels();
@@ -551,7 +605,7 @@ export function mountChat(root, onHistoryChange) {
     }
   });
 
-  function replaceConversation(id, turns, model) {
+  function replaceConversation(id, turns, model, jobs = []) {
     sending?.abort();
     sending = null;
     conversation = id === null ? null : Promise.resolve(id);
@@ -559,6 +613,8 @@ export function mountChat(root, onHistoryChange) {
     selectedModel = model;
     modelChange = null;
     input.value = "";
+    selectAudio(null);
+    tasks.clear();
     input.readOnly = false;
     stopVoice();
     renderModels();
@@ -566,16 +622,20 @@ export function mountChat(root, onHistoryChange) {
     messages.replaceChildren();
     for (const turn of turns) {
       appendMessage(messages, "user", turn.user);
-      if (!turn.assistant && !turn.tool_activity.length) continue;
+      const turnJobs = jobs.filter((job) => job.turn_id === turn.id);
+      if (!turn.assistant && !turn.tool_activity.length && !turnJobs.length) continue;
       const reply = appendMessage(messages, "assistant", "");
       reply.content.classList.add("message-markdown");
       reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant));
-      for (const event of turn.tool_activity) updateToolCall(reply, event);
+      for (const event of turn.tool_activity) {
+        if (event.name !== "transcribe_audio") updateToolCall(reply, event);
+      }
       if (turn.interrupted) {
         interruptToolCalls(reply);
         markReply(reply, "Interrupted");
       }
       appendReplySources(reply);
+      for (const job of turnJobs) tasks.watch(id, job, reply);
     }
     log.scrollTop = log.scrollHeight;
     onHistoryChange(id);
@@ -584,6 +644,6 @@ export function mountChat(root, onHistoryChange) {
 
   return {
     newConversation: () => replaceConversation(null, [], null),
-    restoreConversation: (chat) => replaceConversation(chat.id, chat.turns, chat.model),
+    restoreConversation: (chat) => replaceConversation(chat.id, chat.turns, chat.model, chat.jobs),
   };
 }

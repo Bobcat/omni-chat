@@ -1,5 +1,6 @@
+import asyncio
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from hashlib import blake2s
 import logging
 import json
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 from time import monotonic
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import grpc
@@ -18,12 +20,17 @@ from pydantic import BaseModel
 from starlette.requests import HTTPConnection
 from starlette.types import Receive, Scope, Send
 
+from app import prompts
 from app.config import VoiceSettings, load_deepseek_key, load_settings
 from app.conversation.controller import ChatTurn, Conversation
 from app.conversation.live_voice import VoiceSession
 from app.conversation.store import GUEST_AGE_S, ChatStore
+from app.conversation.transcription import MAX_AUDIO_BYTES, Transcriptions, mp3_duration
+from app.tools.contract import Deferred, ToolError
+from app.tools.transcribe_audio import TranscribeAudio
 from app.tools.web_search import WebSearch
 from app.upstreams.asr_pool import ASRPool, ASRPoolError
+from app.upstreams.asr_worker import ASRWorker
 from app.upstreams.llm_pool import LLMPool, PoolError
 from app.upstreams.tts_pool import TTSPool
 
@@ -36,6 +43,7 @@ logger = logging.getLogger(__name__)
 
 class MessageRequest(BaseModel):
     text: str
+    attachment_id: UUID | None = None
 
 
 class ModelChoice(BaseModel):
@@ -85,10 +93,23 @@ async def lifespan(app: FastAPI):
         data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
         db_path = os.environ.get("OMNICHAT_CHAT_DB") or data_home / "omni-chat/chats.sqlite3"
         app.state.chat_store = ChatStore(Path(db_path).expanduser())
-        yield
+        app.state.transcription = None
+        if queue := os.environ.get("OMNICHAT_TRANSCRIPTION_QUEUE"):
+            app.state.transcription = Transcriptions(
+                app.state.chat_store, ASRWorker(Path(queue).expanduser()), app.state.llm_pool,
+                pool_timeout=float(os.environ.get("OMNICHAT_TRANSCRIPTION_POOL_TIMEOUT_S", "300")),
+            )
+            task = asyncio.create_task(app.state.transcription.run())
+        try:
+            yield
+        finally:
+            if app.state.transcription is not None:
+                await app.state.transcription.close()
+                await task
 
 
 app = FastAPI(title="OmniChat", lifespan=lifespan)
+app.state.transcription = None
 app.mount("/assets/{revision}", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -100,6 +121,8 @@ def home() -> HTMLResponse:
             stat = path.stat()
             revision.update(f"{path.relative_to(STATIC_DIR)}:{stat.st_mtime_ns}:{stat.st_size}\n".encode())
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    if getattr(app.state, "transcription", None) is not None:
+        html = html.replace("data-audio-upload hidden", "data-audio-upload")
     return HTMLResponse(
         html.replace("/static/", f"/assets/{revision.hexdigest()}/"),
         headers={"Cache-Control": "no-store"},
@@ -214,6 +237,8 @@ async def get_conversation(conversation_id: UUID, request: Request, response: Re
         **chat,
         "model": chat["model"] or request.app.state.llm_pool.model,
         "turns": [asdict(turn) for turn in request.app.state.chat_store.turns(owner, str(conversation_id))],
+        **({"jobs": request.app.state.chat_store.transcription_jobs(str(conversation_id))}
+           if request.app.state.transcription is not None else {}),
     }
 
 
@@ -241,10 +266,84 @@ async def delete_conversation(conversation_id: UUID, request: Request) -> Respon
     conversation = state.conversations.get(conversation_id)
     if conversation is not None and conversation.active:
         raise HTTPException(409, "Stop the active reply or voice session before deleting this chat.")
+    audio_ids = state.chat_store.audio_ids(str(conversation_id)) if state.transcription is not None else []
     if not state.chat_store.delete_chat(owner, str(conversation_id)):
         raise HTTPException(404, "Chat not found.")
     state.conversations.pop(conversation_id, None)
+    for attachment_id in audio_ids:
+        state.transcription.audio_path(attachment_id).unlink(missing_ok=True)
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+
+def require_transcription(request: Request) -> Transcriptions:
+    transcription = request.app.state.transcription
+    if transcription is None:
+        raise HTTPException(404, "Audio transcription is not configured.")
+    return transcription
+
+
+@app.post("/api/conversations/{conversation_id}/attachments", status_code=201)
+async def upload_audio(
+    conversation_id: UUID, request: Request, name: str = Query(min_length=1, max_length=255),
+) -> Response:
+    require_same_origin(request)
+    owner, _ = require_chat(request, conversation_id)
+    transcription = require_transcription(request)
+    name = Path(name.replace("\\", "/")).name
+    if not name.lower().endswith(".mp3"):
+        raise HTTPException(415, "Attach an MP3 file.")
+    length = request.headers.get("content-length", "")
+    if length.isdecimal() and int(length) > MAX_AUDIO_BYTES:
+        raise HTTPException(413, "MP3 files can be up to 128 MiB.")
+    attachment_id = str(uuid4())
+    path = transcription.audio_path(attachment_id)
+    stored = False
+    size = 0
+    try:
+        with path.open("xb") as audio:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_AUDIO_BYTES:
+                    raise HTTPException(413, "MP3 files can be up to 128 MiB.")
+                audio.write(chunk)
+        try:
+            duration = await mp3_duration(path)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except (OSError, TimeoutError) as exc:
+            raise HTTPException(503, "The audio file could not be inspected.") from exc
+        stored = transcription.store.add_audio(owner, str(conversation_id), attachment_id, name, duration)
+        if not stored:
+            raise HTTPException(404, "Chat not found.")
+    finally:
+        if not stored:
+            path.unlink(missing_ok=True)
+    return Response(json.dumps({"id": attachment_id, "name": name}), status_code=201,
+                    media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/conversations/{conversation_id}/jobs/{job_id}")
+async def get_transcription(conversation_id: UUID, job_id: str, request: Request, response: Response) -> dict:
+    require_chat(request, conversation_id)
+    transcription = require_transcription(request)
+    job = transcription.store.transcription_job(str(conversation_id), job_id)
+    if job is None:
+        raise HTTPException(404, "Transcription job not found.")
+    response.headers["Cache-Control"] = "no-store"
+    return await transcription.status(job)
+
+
+@app.get("/api/conversations/{conversation_id}/jobs/{job_id}/download")
+async def download_transcript(conversation_id: UUID, job_id: str, request: Request) -> Response:
+    require_chat(request, conversation_id)
+    transcription = require_transcription(request)
+    job = transcription.store.transcription_job(str(conversation_id), job_id)
+    if job is None or job["state"] != "completed":
+        raise HTTPException(404, "Transcript not available.")
+    name = quote(Path(job["name"]).stem + ".txt", safe="")
+    return Response(job["transcript"], media_type="text/plain", headers={
+        "Cache-Control": "no-store", "Content-Disposition": f"attachment; filename*=UTF-8''{name}",
+    })
 
 
 @app.post("/api/conversations/{conversation_id}/messages")
@@ -260,8 +359,57 @@ async def send_message(
         raise HTTPException(422, "Enter a message.")
     conversation = live_chat(request.app.state, owner, conversation_id, chat["model"])
     conversation.last_activity = monotonic()
+    transcription = request.app.state.transcription
+    chat_id = str(conversation_id)
+    attachment_id = str(message.attachment_id) if message.attachment_id is not None else None
+    handlers = []
+    notes = []
+    turn_id = None
+
+    def accept() -> Deferred:
+        nonlocal turn_id
+        try:
+            job_id, state, new_turn_id = transcription.store.accept_transcription(
+                owner, chat_id, attachment_id,
+                ChatTurn(text, prompts.DEFAULT_TRANSCRIPTION_ACCEPTED, conversation.model, []),
+                transcription.queue_timeout(),
+            )
+        except (ValueError, sqlite3.Error) as exc:
+            raise ToolError("The transcription job could not be saved.") from exc
+        if new_turn_id is not None:
+            turn_id = new_turn_id
+        return Deferred(job_id, state)
+
+    def finish_deferred(turn: ChatTurn) -> ChatTurn | None:
+        nonlocal turn_id
+        if turn_id is None:
+            return None
+        turn = replace(turn, id=turn_id, assistant=turn.assistant or prompts.DEFAULT_TRANSCRIPTION_ACCEPTED)
+        turn_id = None
+        try:
+            transcription.store.finish_transcription_turn(owner, chat_id, turn.id, turn)
+        except sqlite3.Error:
+            logger.exception("Could not finalize the reply linked to a transcription")
+        return turn
+
+    if attachment_id is not None:
+        transcription = require_transcription(request)
+        if transcription.store.audio(owner, chat_id, attachment_id) is None:
+            raise HTTPException(404, "Audio attachment not found.")
+        handlers.append(TranscribeAudio(attachment_id, accept))
+        notes.append(f"Audio attachment ID for this message: {attachment_id}.")
+    if transcription is not None:
+        for job in transcription.store.transcription_jobs(chat_id)[-3:]:
+            note = f"Audio job for attachment {job['attachment_id']}: {job['state']}."
+            if job["summary"]:
+                note += f" Transcript summary: {job['summary'][:1000]}"
+            notes.append(note)
+
     async def lines():
-        async with aclosing(conversation.reply(request.app.state.llm_pool, text)) as events:
+        async with aclosing(conversation.reply(
+            request.app.state.llm_pool, text, extra_tools=handlers, turn_notes="\n".join(notes),
+            finish_deferred=finish_deferred if handlers else None,
+        )) as events:
             async for event in events:
                 yield json.dumps(event, ensure_ascii=False) + "\n"
 

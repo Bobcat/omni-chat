@@ -503,6 +503,59 @@ button:disabled {
   align-items: center;
 }
 
+#attach-audio {
+  margin-right: auto;
+  background: transparent;
+  border: 0;
+  border-radius: .45rem;
+  color: inherit;
+  font: inherit;
+  font-size: 1.15rem;
+  min-width: 2rem;
+  min-height: 1.75rem;
+}
+
+#attach-audio:hover:not(:disabled) {
+  background: rgb(127 127 127 / .1);
+}
+
+.audio-selection:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  margin: 0 .75rem .25rem;
+  max-width: calc(100% - 1.5rem);
+  font-size: .82rem;
+}
+
+.audio-selection span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-selection button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.transcription-card {
+  display: grid;
+  gap: .35rem;
+  width: min(100%, 27rem);
+  margin-top: .5rem;
+  padding: .65rem .8rem;
+  border: 1px solid rgb(127 127 127 / .25);
+  border-radius: .65rem;
+  font-size: .85rem;
+  overflow-wrap: anywhere;
+}
+
+.transcription-card p { margin: 0; white-space: pre-wrap; }
+.transcription-card progress { width: 100%; }
+
 .composer-controls {
   --composer-control-height: 28px;
   justify-content: flex-end;

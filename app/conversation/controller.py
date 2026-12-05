@@ -2,15 +2,14 @@ import asyncio
 from collections.abc import AsyncGenerator, Callable, Iterable
 from contextlib import aclosing
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime
 from time import monotonic
 from typing import Any
 
 from app import prompts
-from app.tools.web_search import (
-    WEB_SEARCH_TOOL, MalformedSearchArguments, SearchRequest, SearchResult, WebSearch, WebSearchError,
-)
+from app.tools.contract import Deferred, MalformedToolArguments, ReplyTool, ToolError
+from app.tools.web_search import SearchTurn, WebSearch
 from app.upstreams.llm_pool import LLMPool, PoolError
 
 
@@ -39,6 +38,7 @@ class ChatTurn:
     model: str
     tool_activity: list[dict[str, Any]]
     interrupted: bool = False
+    id: int | None = None
 
 
 @dataclass
@@ -109,6 +109,9 @@ class Conversation:
         *,
         spoken: bool = False,
         response_id: str | None = None,
+        extra_tools: Iterable[ReplyTool] = (),
+        turn_notes: str = "",
+        finish_deferred: Callable[[ChatTurn], ChatTurn | None] | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
         if self._replying or self.playback is not None:
             yield {"type": "error", "message": "A reply is already in progress."}
@@ -123,7 +126,7 @@ class Conversation:
         ]
         clock = datetime.now().astimezone().isoformat(timespec="seconds")
         messages.append({**user, "content": prompts.DEFAULT_TURN_CLOCK_TEMPLATE.format(
-            clock=clock, text=text,
+            clock=clock, text=f"{turn_notes}\n\n{text}" if turn_notes else text,
         )})
         chunks = []
         tool_activity: list[dict[str, Any]] = []
@@ -132,38 +135,39 @@ class Conversation:
             tool_activity.append(event)
             return event
 
+        def finish_accepted() -> bool:
+            if finish_deferred is None:
+                return False
+            accepted = finish_deferred(ChatTurn(text, "".join(chunks), self.model, tool_activity))
+            if accepted is None:
+                return False
+            self._append_history(accepted)
+            return True
+
         if response_id is not None:
             self.playback = SpokenReply(response_id, user, tool_activity, text_chunks=chunks)
-        search = self.web_search
-        market_instructions = ""
-        if search is not None and search.market:
-            market_instructions = prompts.DEFAULT_SHOPPING_MARKET_TEMPLATE.format(market=search.market)
+        handlers = list(extra_tools)
+        if self.web_search is not None:
+            handlers.insert(0, SearchTurn(
+                self.web_search, spoken=spoken, follow_up=bool(self.messages),
+                budget=MAX_TOOL_CALLS, timeout=SEARCH_TIMEOUT_S,
+            ))
         try:
             loop = asyncio.get_running_loop()
-            deadline = search_deadline = None
-            remaining_calls = MAX_TOOL_CALLS
+            deadline = tool_deadline = None
+            tools_closed = False
             seen_ids: set[str] = set()
-            next_source = 1
             while True:
-                can_search = (
-                    search is not None and remaining_calls > 0
-                    and (search_deadline is None or loop.time() < search_deadline)
+                tools_closed |= tool_deadline is not None and loop.time() >= tool_deadline
+                available = {
+                    handler.definition["function"]["name"]: handler for handler in handlers
+                    if not tools_closed and handler.available
+                }
+                tools = [handler.definition for handler in available.values()]
+                instructions = "".join(
+                    handler.instructions(handler.definition["function"]["name"] in available)
+                    for handler in handlers
                 )
-                tools = [WEB_SEARCH_TOOL] if can_search else []
-                citation_instructions = ""
-                if search is not None:
-                    if spoken:
-                        citation_instructions = prompts.DEFAULT_VOICE_SEARCH_CITATIONS
-                    elif self.messages and next_source == 1:
-                        citation_instructions = prompts.DEFAULT_TEXT_FOLLOW_UP_CITATIONS
-                    else:
-                        citation_instructions = prompts.DEFAULT_TEXT_SEARCH_CITATIONS
-                instructions = (
-                    (prompts.DEFAULT_WEB_SEARCH_INSTRUCTIONS if tools else "")
-                    + citation_instructions + market_instructions
-                )
-                if search is not None and not tools:
-                    instructions += prompts.DEFAULT_SEARCH_FINISHED_INSTRUCTIONS
                 calls = []
                 round_chunks = []
                 upstream = pool.stream_reply(
@@ -177,7 +181,7 @@ class Conversation:
                 try:
                     async with aclosing(upstream) as events:
                         while True:
-                            delta_deadline = search_deadline if tools and not round_chunks else deadline
+                            delta_deadline = tool_deadline if tools and not round_chunks else deadline
                             if delta_deadline is not None and loop.time() >= delta_deadline:
                                 raise TimeoutError
                             async with asyncio.timeout_at(delta_deadline):
@@ -193,75 +197,69 @@ class Conversation:
                 except TimeoutError:
                     if deadline is None or not tools or round_chunks or loop.time() >= deadline:
                         raise
-                    remaining_calls = 0
+                    tools_closed = True
                     continue
 
                 if not calls:
                     break
-                if search is None or not tools:
-                    raise PoolError("llm-pool requested an unavailable tool.")
                 batch = []
-                for index, call in enumerate(calls):
-                    call_id, arguments = self._web_search_call(call)
+                for call in calls:
+                    call_id, name, arguments = self._tool_call(call)
+                    handler = available.get(name)
+                    if handler is None:
+                        raise PoolError("llm-pool requested an unavailable tool.")
                     if call_id in seen_ids:
                         raise PoolError("llm-pool repeated a tool call ID.")
                     seen_ids.add(call_id)
-                    activity = {"type": "tool_call", "id": call_id, "name": WEB_SEARCH_TOOL["function"]["name"]}
+                    activity = {"type": "tool_call", "id": call_id, "name": name}
                     try:
-                        request = search.prepare(arguments)
-                    except MalformedSearchArguments as exc:
+                        prepared = handler.prepare(arguments)
+                    except MalformedToolArguments as exc:
                         yield remember_tool({**activity, "status": "failed", "error": str(exc)})
                         raise PoolError(str(exc)) from exc
-                    except WebSearchError as exc:
-                        batch.append((activity, None, str(exc)))
+                    except ToolError as exc:
+                        batch.append((activity, handler, None, str(exc)))
                     else:
-                        if index >= remaining_calls:
-                            batch.append((activity, None, "The search budget for this reply was reached."))
-                        else:
-                            batch.append((activity, request, None))
+                        batch.append((activity, handler, prepared, None))
 
-                if search_deadline is None:
+                if tool_deadline is None:
                     deadline = loop.time() + REPLY_TIMEOUT_S
-                    search_deadline = deadline - FINAL_REPLY_RESERVE_S
+                    tool_deadline = deadline - FINAL_REPLY_RESERVE_S
                 round_text = "".join(round_chunks)
                 if round_text.strip():
                     chunks.append("\n\n")
                     yield {"type": "delta", "text": "\n\n"}
-                remaining_calls = max(0, remaining_calls - len(batch))
 
                 tasks = {}
                 results = {}
                 try:
-                    for activity, request, error in batch:
+                    for activity, _, prepared, error in batch:
                         call_id = activity["id"]
-                        if request is None:
+                        if prepared is None:
                             results[call_id] = {"error": error}
                             yield remember_tool({**activity, "status": "failed", "error": error})
                         else:
-                            tasks[call_id] = asyncio.create_task(self._run_search(search, request, search_deadline))
+                            tasks[call_id] = asyncio.create_task(prepared.run(tool_deadline))
                             yield remember_tool({
-                                **activity, "status": "started",
-                                "arguments": request.arguments, "query": request.query,
+                                **activity, "status": "started", **prepared.activity,
                             })
 
-                    # Keep citation numbers in call order even if searches finish out of order.
-                    for activity, _, _ in batch:
+                    for activity, handler, _, _ in batch:
                         call_id = activity["id"]
                         if call_id not in tasks:
                             continue
-                        sources, error = await tasks[call_id]
-                        if error is not None:
-                            results[call_id] = {"error": error}
-                            yield remember_tool({**activity, "status": "failed", "error": error})
+                        try:
+                            result = handler.finish(await tasks[call_id])
+                        except ToolError as exc:
+                            results[call_id] = {"error": str(exc)}
+                            yield remember_tool({**activity, "status": "failed", "error": str(exc)})
                         else:
-                            results[call_id] = {"results": [
-                                {"number": index, **asdict(source)}
-                                for index, source in enumerate(sources, next_source)
-                            ]}
-                            next_source += len(sources)
-                            yield remember_tool({**activity, "status": "completed", "sources": [
-                                {"title": source.title, "url": source.url} for source in sources
-                            ]})
+                            if isinstance(result, Deferred):
+                                results[call_id] = {"job_id": result.job_id, "state": result.state}
+                                yield remember_tool({**activity, "status": "accepted", "job_id": result.job_id})
+                            else:
+                                results[call_id] = result.payload
+                                yield remember_tool({**activity, "status": "completed", **result.activity})
                 finally:
                     if tasks:
                         for task in tasks.values():
@@ -276,17 +274,20 @@ class Conversation:
                 } for call in calls)
 
             reply = "".join(chunks)
-            if not reply.strip():
+            accepted = finish_accepted()
+            if not reply.strip() and not accepted:
                 raise PoolError("The model returned an empty reply.")
-            if response_id is None:
+            if response_id is None and not accepted:
                 self._commit(text, reply, tool_activity)
             terminal = {"type": "done"}
         except (asyncio.CancelledError, GeneratorExit):
             partial = "".join(chunks)
-            if response_id is None and spoken and partial.strip():
+            accepted = finish_accepted()
+            if not accepted and response_id is None and spoken and partial.strip():
                 self._commit(text, partial, tool_activity)
             raise
         except (PoolError, TimeoutError) as exc:
+            finish_accepted()
             if response_id is not None:
                 self.playback = None
             message = "The reply took too long." if isinstance(exc, TimeoutError) else str(exc)
@@ -298,33 +299,19 @@ class Conversation:
         yield terminal
 
     @staticmethod
-    async def _run_search(
-        search: WebSearch, request: SearchRequest, deadline: float,
-    ) -> tuple[list[SearchResult], str | None]:
-        now = asyncio.get_running_loop().time()
-        if now >= deadline:
-            return [], "The search timed out."
-        try:
-            async with asyncio.timeout_at(min(deadline, now + SEARCH_TIMEOUT_S)):
-                return await search.search(request), None
-        except TimeoutError:
-            return [], "The search timed out."
-        except WebSearchError as exc:
-            return [], str(exc)
-
-    @staticmethod
-    def _web_search_call(call: dict[str, Any]) -> tuple[str, str]:
+    def _tool_call(call: dict[str, Any]) -> tuple[str, str, str]:
         try:
             function = call["function"]
-            call_id, arguments = call["id"], function["arguments"]
+            call_id, name, arguments = call["id"], function["name"], function["arguments"]
             if (
                 call["type"] == "function"
-                and function["name"] == WEB_SEARCH_TOOL["function"]["name"]
+                and isinstance(name, str)
+                and name.strip()
                 and isinstance(call_id, str)
                 and call_id.strip()
                 and isinstance(arguments, str)
             ):
-                return call_id, arguments
+                return call_id, name, arguments
         except (KeyError, TypeError):
             pass
-        raise PoolError("llm-pool requested an invalid web search.")
+        raise PoolError("llm-pool requested an invalid tool call.")

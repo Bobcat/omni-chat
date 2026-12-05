@@ -43,6 +43,27 @@ class ChatStore:
                     interrupted INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS turns_chat ON turns(chat_id, id);
+                CREATE TABLE IF NOT EXISTS audio_attachments (
+                    id TEXT PRIMARY KEY,
+                    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                    name TEXT NOT NULL,
+                    duration_ms INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS transcription_jobs (
+                    id TEXT PRIMARY KEY,
+                    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                    attachment_id TEXT NOT NULL UNIQUE REFERENCES audio_attachments(id) ON DELETE CASCADE,
+                    turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+                    state TEXT NOT NULL DEFAULT 'pending',
+                    created_at REAL NOT NULL,
+                    queue_deadline REAL NOT NULL,
+                    run_deadline REAL,
+                    transcript TEXT,
+                    error TEXT,
+                    summary TEXT,
+                    summary_failed INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS transcription_jobs_chat ON transcription_jobs(chat_id, turn_id);
             """)
             if "model" not in {column["name"] for column in db.execute("PRAGMA table_info(chats)")}:
                 db.execute("ALTER TABLE chats ADD COLUMN model TEXT")
@@ -108,7 +129,7 @@ class ChatStore:
             return [
                 ChatTurn(
                     row["user_text"], row["assistant_text"], row["model"],
-                    json.loads(row["tool_activity"]), bool(row["interrupted"]),
+                    json.loads(row["tool_activity"]), bool(row["interrupted"]), row["id"],
                 )
                 for row in db.execute("""
                     SELECT turns.* FROM turns JOIN chats ON chats.id = turns.chat_id
@@ -117,21 +138,133 @@ class ChatStore:
             ]
 
     def save_turn(self, owner_id: str, chat_id: str, turn: ChatTurn) -> None:
-        title = " ".join(turn.user.split())[:80]
         with self._connect() as db:
-            updated = db.execute("""
+            self._insert_turn(db, owner_id, chat_id, turn)
+
+    @staticmethod
+    def _insert_turn(db: sqlite3.Connection, owner_id: str, chat_id: str, turn: ChatTurn) -> int:
+        title = " ".join(turn.user.split())[:80]
+        updated = db.execute("""
                 UPDATE chats SET title = COALESCE(title, ?), updated_at = ?
                 WHERE owner_id = ? AND id = ?
-            """, (title, datetime.now(timezone.utc).isoformat(), owner_id, chat_id))
-            if not updated.rowcount:
-                raise sqlite3.IntegrityError("Chat no longer exists.")
+        """, (title, datetime.now(timezone.utc).isoformat(), owner_id, chat_id))
+        if not updated.rowcount:
+            raise sqlite3.IntegrityError("Chat no longer exists.")
+        return db.execute("""
+            INSERT INTO turns (chat_id, user_text, assistant_text, model, tool_activity, interrupted)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (
+            chat_id, turn.user, turn.assistant, turn.model,
+            json.dumps(turn.tool_activity, ensure_ascii=False), turn.interrupted,
+        )).lastrowid
+
+    def add_audio(self, owner_id: str, chat_id: str, attachment_id: str, name: str, duration_ms: int) -> bool:
+        with self._connect() as db:
+            result = db.execute("""
+                INSERT INTO audio_attachments (id, chat_id, name, duration_ms)
+                SELECT ?, id, ?, ? FROM chats WHERE owner_id = ? AND id = ?
+            """, (attachment_id, name, duration_ms, owner_id, chat_id))
+            return bool(result.rowcount)
+
+    def audio(self, owner_id: str, chat_id: str, attachment_id: str) -> dict | None:
+        with self._connect() as db:
+            row = db.execute("""
+                SELECT audio_attachments.* FROM audio_attachments JOIN chats ON chats.id = audio_attachments.chat_id
+                WHERE chats.owner_id = ? AND chats.id = ? AND audio_attachments.id = ?
+            """, (owner_id, chat_id, attachment_id)).fetchone()
+            return dict(row) if row is not None else None
+
+    def audio_ids(self, chat_id: str) -> list[str]:
+        with self._connect() as db:
+            return [row["id"] for row in db.execute("SELECT id FROM audio_attachments WHERE chat_id = ?", (chat_id,))]
+
+    def accept_transcription(
+        self, owner_id: str, chat_id: str, attachment_id: str, turn: ChatTurn, queue_timeout: float,
+    ) -> tuple[str, str, int | None]:
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            attachment = db.execute("""
+                SELECT jobs.id AS job_id, jobs.state FROM audio_attachments AS audio
+                JOIN chats ON chats.id = audio.chat_id
+                LEFT JOIN transcription_jobs AS jobs ON jobs.attachment_id = audio.id
+                WHERE chats.owner_id = ? AND chats.id = ? AND audio.id = ?
+            """, (owner_id, chat_id, attachment_id)).fetchone()
+            if attachment is None:
+                raise ValueError("Audio attachment not found in this chat.")
+            if attachment["job_id"] is not None:
+                return attachment["job_id"], attachment["state"], None
+            turn_id = self._insert_turn(db, owner_id, chat_id, turn)
+            job_id = f"omnichat_{uuid4().hex}"
+            now = time()
             db.execute("""
-                INSERT INTO turns (chat_id, user_text, assistant_text, model, tool_activity, interrupted)
+                INSERT INTO transcription_jobs (id, chat_id, attachment_id, turn_id, created_at, queue_deadline)
                 VALUES (?, ?, ?, ?, ?, ?)
-            """, (
-                chat_id, turn.user, turn.assistant, turn.model,
-                json.dumps(turn.tool_activity, ensure_ascii=False), turn.interrupted,
-            ))
+            """, (job_id, chat_id, attachment_id, turn_id, now, now + queue_timeout))
+            return job_id, "pending", turn_id
+
+    def finish_transcription_turn(self, owner_id: str, chat_id: str, turn_id: int, turn: ChatTurn) -> None:
+        with self._connect() as db:
+            db.execute("""
+                UPDATE turns SET assistant_text = ?, tool_activity = ?, interrupted = ?
+                WHERE id = ? AND chat_id = ? AND EXISTS (SELECT 1 FROM chats WHERE id = ? AND owner_id = ?)
+            """, (turn.assistant, json.dumps(turn.tool_activity, ensure_ascii=False), turn.interrupted,
+                  turn_id, chat_id, chat_id, owner_id))
+
+    def transcription_jobs(self, chat_id: str) -> list[dict]:
+        with self._connect() as db:
+            return [dict(row) for row in db.execute("""
+                SELECT jobs.id, jobs.turn_id, jobs.attachment_id, jobs.state, jobs.error,
+                       jobs.summary, jobs.summary_failed, audio.name
+                FROM transcription_jobs AS jobs JOIN audio_attachments AS audio ON audio.id = jobs.attachment_id
+                WHERE jobs.chat_id = ? ORDER BY jobs.turn_id
+            """, (chat_id,))]
+
+    def transcription_job(self, chat_id: str, job_id: str) -> dict | None:
+        with self._connect() as db:
+            row = db.execute("""
+                SELECT jobs.id, jobs.turn_id, jobs.attachment_id, jobs.state, jobs.error,
+                       jobs.summary, jobs.summary_failed, jobs.transcript, audio.name
+                FROM transcription_jobs AS jobs JOIN audio_attachments AS audio ON audio.id = jobs.attachment_id
+                WHERE jobs.chat_id = ? AND jobs.id = ?
+            """, (chat_id, job_id)).fetchone()
+            return dict(row) if row is not None else None
+
+    def active_transcriptions(self) -> list[dict]:
+        with self._connect() as db:
+            return [dict(row) for row in db.execute("""
+                SELECT jobs.id, jobs.attachment_id, jobs.state, jobs.queue_deadline, jobs.run_deadline, audio.duration_ms
+                FROM transcription_jobs AS jobs JOIN audio_attachments AS audio ON audio.id = jobs.attachment_id
+                WHERE jobs.state IN ('pending', 'submitted') ORDER BY jobs.created_at
+            """)]
+
+    def mark_submitted(self, job_id: str, run_deadline: float | None = None) -> None:
+        with self._connect() as db:
+            db.execute("""
+                UPDATE transcription_jobs SET state = 'submitted', run_deadline = COALESCE(run_deadline, ?)
+                WHERE id = ? AND state IN ('pending', 'submitted')
+            """, (run_deadline, job_id))
+
+    def finish_transcription(self, job_id: str, *, transcript: str | None = None, error: str | None = None) -> None:
+        with self._connect() as db:
+            db.execute("""
+                UPDATE transcription_jobs SET state = ?, transcript = ?, error = ?
+                WHERE id = ? AND state IN ('pending', 'submitted')
+            """, ("completed" if error is None else "failed", transcript, error, job_id))
+
+    def next_transcript_to_summarize(self) -> dict | None:
+        with self._connect() as db:
+            row = db.execute("""
+                SELECT jobs.id, jobs.transcript, turns.user_text, turns.model
+                FROM transcription_jobs AS jobs JOIN turns ON turns.id = jobs.turn_id
+                WHERE jobs.state = 'completed' AND jobs.summary IS NULL AND NOT jobs.summary_failed
+                ORDER BY jobs.created_at LIMIT 1
+            """).fetchone()
+            return dict(row) if row is not None else None
+
+    def finish_transcription_summary(self, job_id: str, summary: str | None) -> None:
+        with self._connect() as db:
+            db.execute("UPDATE transcription_jobs SET summary = ?, summary_failed = ? WHERE id = ?",
+                       (summary, summary is None, job_id))
 
     def delete_chat(self, owner_id: str, chat_id: str) -> bool:
         with self._connect() as db:
