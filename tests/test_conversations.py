@@ -342,7 +342,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
             (gemma, {}, {"max_tokens": 1024}),
             (gemma, {"thinking": "disabled"}, {"max_tokens": 1024}),
             (gemma, {"thinking": "enabled"}, {"max_tokens": 4096}),
-            (qwen, {}, {"max_tokens": 1024, "temperature": 1.0, "top_p": 0.95, "top_k": 20}),
+            (qwen, {}, {"max_tokens": 4096, "temperature": 1.0, "top_p": 0.95, "top_k": 20}),
             (qwen, {"reasoning_effort": "none"}, {
                 "max_tokens": 1024, "temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5,
             }),
@@ -358,6 +358,17 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
                     payload = calls[-1]
                     self.assertEqual(payload["decoding"], expected_decoding)
                     self.assertEqual({key: payload[key] for key in ("thinking", "reasoning_effort") if key in payload}, kwargs)
+
+    async def test_output_limit_without_answer_explains_why(self):
+        response = (
+            'event: response.reasoning_text.delta\ndata: {"delta":"Still thinking."}\n\n'
+            'event: response.completed\ndata: {"finish_reason":"length"}\n\n'
+        )
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, text=response))
+        async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
+            pool = LLMPool(client, "test-model")
+            with self.assertRaisesRegex(PoolError, "used its output limit before answering"):
+                await anext(pool.stream_reply([{"role": "user", "content": "Hi"}], thinking="enabled"))
 
     async def test_selected_model_is_sent_and_never_retried_on_default(self):
         calls = []

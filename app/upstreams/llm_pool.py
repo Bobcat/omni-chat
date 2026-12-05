@@ -112,7 +112,12 @@ class LLMPool:
         reasoning_effort: str | None = None,
     ) -> AsyncGenerator[str | list[dict[str, Any]], None]:
         model = model or self.model
-        thinking_requested = thinking == "enabled" or reasoning_effort not in (None, "none")
+        # Qwen 4 also thinks at high effort when the client sends no override.
+        thinking_requested = (
+            thinking == "enabled"
+            or reasoning_effort not in (None, "none")
+            or (model == _QWEN_4 and thinking is None and reasoning_effort is None)
+        )
         payload = {
             "model": model,
             "messages": messages,
@@ -178,6 +183,11 @@ class LLMPool:
                                     yield tail
                                 if text_filter.discarded and not has_answer_text and not calls:
                                     raise PoolError("The model tried to call a tool instead of answering.")
+                            if not has_answer_text and not calls and completed.get("finish_reason") == "length":
+                                raise PoolError(
+                                    "The model used its output limit before answering. "
+                                    "Try a lower thinking setting or a shorter request."
+                                )
                             if calls:
                                 yield calls
                             return
