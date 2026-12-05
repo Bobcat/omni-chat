@@ -72,7 +72,6 @@ class _ToolTextFilter:
         return self.pending
 
 
-_GEMMA_4 = "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
 _QWEN_4 = "qwen4-35b-a3b-nvfp4"
 
 
@@ -113,6 +112,7 @@ class LLMPool:
         reasoning_effort: str | None = None,
     ) -> AsyncGenerator[str | list[dict[str, Any]], None]:
         model = model or self.model
+        thinking_requested = thinking == "enabled" or reasoning_effort not in (None, "none")
         payload = {
             "model": model,
             "messages": messages,
@@ -123,15 +123,13 @@ class LLMPool:
                 + tool_instructions
                 + prompts.DEFAULT_CLOCK_INSTRUCTIONS
             ),
-            "decoding": {"max_tokens": 1024},
+            # vLLM counts reasoning against the same limit as the answer.
+            "decoding": {"max_tokens": 4096 if thinking_requested else 1024},
             "stream": True,
             "allow_remote": False,
             "fairness_key": "omni-chat",
         }
-        if model == _GEMMA_4:
-            # https://ai.google.dev/gemma/docs/core/model_card_4
-            payload["decoding"].update(temperature=1.0, top_p=0.95, top_k=64)
-        elif model == _QWEN_4:
+        if model == _QWEN_4:
             # https://huggingface.co/Qwen/Qwen4-35B-A3B#api-usage
             if reasoning_effort == "none":
                 payload["decoding"].update(temperature=0.7, top_p=0.8, top_k=20, presence_penalty=1.5)

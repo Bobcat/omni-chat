@@ -152,7 +152,7 @@ export function mountChat(root, onHistoryChange) {
     reasoningSelect.dataset.model = model ?? "";
     reasoningSelect.dataset.field = efforts.length ? "reasoning_effort" : "thinking";
     reasoningSelect.replaceChildren(
-      new Option("Thinking", ""),
+      new Option("Default", ""),
       ...values.map((value) => new Option(REASONING_LABELS.get(value) ?? value, value)),
     );
     reasoningSelect.value = values.includes(previous) ? previous : "";

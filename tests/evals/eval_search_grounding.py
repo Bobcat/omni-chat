@@ -2,9 +2,12 @@
 
     .venv/bin/python -m unittest discover -s tests/evals -p 'eval_*.py'
 
-Set OMNICHAT_EVAL_PROFILE to "baseline" or "google" and OMNICHAT_EVAL_TRIALS
-to a positive integer to narrow the run. Both profiles run three times by
-default. OMNICHAT_LLM_POOL_URL and OMNICHAT_MODEL select the running model.
+Set OMNICHAT_EVAL_PROFILE to "baseline" or "google" for fixed sampling,
+or "model" to keep the app's sampling. The default runs both fixed profiles
+three times each.
+OMNICHAT_EVAL_TRIALS sets the trial count. OMNICHAT_LLM_POOL_URL and
+OMNICHAT_MODEL select the running model. Use OMNICHAT_EVAL_THINKING or
+OMNICHAT_EVAL_REASONING_EFFORT to set an advertised thinking control.
 Search hits are synthetic. This measures tool use and selected answer facts,
 not the quality of live search or every claim in the answer.
 """

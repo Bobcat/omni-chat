@@ -338,23 +338,26 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
 
         gemma = "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
         qwen = "qwen4-35b-a3b-nvfp4"
+        variants = (
+            (gemma, {}, {"max_tokens": 1024}),
+            (gemma, {"thinking": "disabled"}, {"max_tokens": 1024}),
+            (gemma, {"thinking": "enabled"}, {"max_tokens": 4096}),
+            (qwen, {}, {"max_tokens": 1024, "temperature": 1.0, "top_p": 0.95, "top_k": 20}),
+            (qwen, {"reasoning_effort": "none"}, {
+                "max_tokens": 1024, "temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5,
+            }),
+            (qwen, {"reasoning_effort": "xhigh"}, {"max_tokens": 4096, "temperature": 1.0, "top_p": 0.95, "top_k": 20}),
+            ("other", {}, {"max_tokens": 1024}),
+        )
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer)) as client:
             pool = LLMPool(client, gemma)
-            for model, kwargs in (
-                (gemma, {"thinking": "disabled"}), (qwen, {"reasoning_effort": "none"}),
-                (qwen, {"reasoning_effort": "high"}), ("other", {}),
-            ):
+            for model, kwargs, expected_decoding in variants:
                 async for _ in pool.stream_reply([{"role": "user", "content": "Hi"}], model=model, **kwargs):
                     pass
-        self.assertEqual(calls[0]["thinking"], "disabled")
-        self.assertEqual(calls[0]["decoding"], {"max_tokens": 1024, "temperature": 1.0, "top_p": 0.95, "top_k": 64})
-        self.assertEqual(calls[1]["reasoning_effort"], "none")
-        self.assertEqual(calls[1]["decoding"], {
-            "max_tokens": 1024, "temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5,
-        })
-        self.assertEqual(calls[2]["reasoning_effort"], "high")
-        self.assertEqual(calls[2]["decoding"], {"max_tokens": 1024, "temperature": 1.0, "top_p": 0.95, "top_k": 20})
-        self.assertEqual(calls[3]["decoding"], {"max_tokens": 1024})
+                with self.subTest(model=model, controls=kwargs):
+                    payload = calls[-1]
+                    self.assertEqual(payload["decoding"], expected_decoding)
+                    self.assertEqual({key: payload[key] for key in ("thinking", "reasoning_effort") if key in payload}, kwargs)
 
     async def test_selected_model_is_sent_and_never_retried_on_default(self):
         calls = []
