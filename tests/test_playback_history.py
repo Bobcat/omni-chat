@@ -3,14 +3,14 @@ import unittest
 
 from app.conversation.controller import Conversation
 from app.conversation.live_voice import VoiceSession
-from app.upstreams.llm_pool import INTERRUPTED_MARKER
+from app.prompts import INTERRUPTED_MARKER
 
 
 class TestPool:
     def __init__(self):
         self.calls = []
 
-    async def stream_reply(self, messages, *, spoken, interrupted, tools=None, tool_instructions=''):
+    async def stream_reply(self, messages, *, spoken, interrupted, model=None, tools=None, tool_instructions=''):
         self.calls.append((messages, spoken, interrupted))
         yield "Eerst dit. Daarna dat."
 

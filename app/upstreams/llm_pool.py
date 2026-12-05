@@ -4,35 +4,72 @@ from typing import Any
 
 import httpx
 
-
-ASSISTANT_INSTRUCTIONS = (
-    "You are OmniChat, a helpful general-purpose assistant. "
-    "Use the user's language unless asked otherwise."
-)
-VOICE_INSTRUCTIONS = (
-    " Your reply will be spoken aloud. Follow the language of the conversation unless "
-    "the user asks for another language. Start with the answer and use natural spoken "
-    "sentences in plain text. Avoid Markdown, decorative punctuation, emojis, and stage "
-    "directions. Use words for symbols that need to be spoken. Be brief by default "
-    "and give the full answer when the user asks for a story or more detail."
-)
-
-
-INTERRUPTED_MARKER = "[Playback interrupted]"
-INTERRUPTION_INSTRUCTIONS = (
-    f" {INTERRUPTED_MARKER} marks a reply that ended early during voice mode. "
-    "Answer a new question or follow a new request, even if the user also told you to stop "
-    "the earlier reply. If they only ask you to stop or wait, acknowledge briefly and wait. "
-    "If they ask to continue, or briefly acknowledge immediately after interrupting, "
-    "continue from the relevant interruption marker. The preceding assistant text contains "
-    "the fully played segments or the text displayed after synthesis failed. Do not repeat "
-    "or recap it, even after an intervening acknowledgement. Do not include the interruption "
-    "marker in your reply."
-)
+from app import prompts
 
 
 class PoolError(RuntimeError):
     pass
+
+
+class _ToolTextFilter:
+    """Keep raw Qwen tool frames out of streamed text after a tool round."""
+
+    _OPEN = "<tool_call>"
+    _FUNCTION = "<function="
+    _CLOSE = "</tool_call>"
+
+    def __init__(self) -> None:
+        self.pending = ""
+        self.in_frame = False
+        self.discarded = False
+
+    @staticmethod
+    def _partial_marker(text: str, marker: str) -> str:
+        for size in range(min(len(text), len(marker) - 1), 0, -1):
+            if text.endswith(marker[:size]):
+                return text[-size:]
+        return ""
+
+    def feed(self, delta: str) -> str:
+        text = self.pending + delta
+        self.pending = ""
+        output = []
+        while text:
+            if self.in_frame:
+                end = text.find(self._CLOSE)
+                if end < 0:
+                    self.pending = self._partial_marker(text, self._CLOSE)
+                    break
+                self.in_frame = False
+                text = text[end + len(self._CLOSE):]
+                continue
+
+            start = text.find(self._OPEN)
+            if start < 0:
+                self.pending = self._partial_marker(text, self._OPEN)
+                output.append(text[:-len(self.pending)] if self.pending else text)
+                break
+
+            output.append(text[:start])
+            text = text[start:]
+            after_open = text[len(self._OPEN):]
+            function = after_open.lstrip()
+            if function.startswith(self._FUNCTION):
+                self.in_frame = self.discarded = True
+                text = function[len(self._FUNCTION):]
+            elif self._FUNCTION.startswith(function):
+                self.pending = text
+                break
+            else:
+                output.append(self._OPEN)
+                text = after_open
+        return "".join(output)
+
+    def finish(self) -> str:
+        if self.in_frame or self.pending.startswith(self._OPEN):
+            self.discarded = True
+            return ""
+        return self.pending
 
 
 class LLMPool:
@@ -40,32 +77,54 @@ class LLMPool:
         self.client = client
         self.model = model
 
+    async def loaded_chat_models(self) -> list[str]:
+        try:
+            response = await self.client.get("/v1/admin/models", timeout=5.0)
+            response.raise_for_status()
+            return [
+                entry["name"] for entry in response.json()["models"]
+                if entry["is_loaded"] is True
+                and entry["resolved_backend"] not in {"anthropic_remote", "openai_remote"}
+                and "text" in entry["capabilities"]["modalities"]
+                and entry["capabilities"]["multi_turn"] is True
+                and entry["capabilities"]["tool_calling"] is True
+            ]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise PoolError("The loaded model list is unavailable.") from exc
+
     async def stream_reply(
         self,
         messages: list[dict[str, Any]],
         *,
+        model: str | None = None,
         spoken: bool = False,
         interrupted: bool = False,
         tools: list[dict[str, Any]] | None = None,
         tool_instructions: str = "",
     ) -> AsyncGenerator[str | list[dict[str, Any]], None]:
+        model = model or self.model
         payload = {
-            "model": self.model,
+            "model": model,
             "messages": messages,
             "instructions": (
-                ASSISTANT_INSTRUCTIONS
-                + (VOICE_INSTRUCTIONS if spoken else "")
-                + (INTERRUPTION_INSTRUCTIONS if interrupted else "")
+                prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
+                + (prompts.DEFAULT_VOICE_INSTRUCTIONS if spoken else "")
+                + (prompts.DEFAULT_INTERRUPTION_INSTRUCTIONS if interrupted else "")
                 + tool_instructions
-                + " Use the server clock for date and time questions, adjusting to the requested timezone."
+                + prompts.DEFAULT_CLOCK_INSTRUCTIONS
             ),
             "decoding": {"max_tokens": 1024},
             "stream": True,
+            "allow_remote": False,
             "fairness_key": "omni-chat",
         }
         if tools:
             payload["tools"] = tools
             payload["parallel_tool_calls"] = True
+        # A model can emit a tool frame as text even after its tools are withdrawn.
+        # Only structured tool_calls are executable, and raw frames are not chat text.
+        text_filter = _ToolTextFilter() if any(item["role"] == "tool" for item in messages) else None
+        has_answer_text = False
         try:
             async with self.client.stream("POST", "/v1/responses", json=payload) as response:
                 response.raise_for_status()
@@ -79,7 +138,11 @@ class LLMPool:
                             delta = json.loads(line.removeprefix("data:"))["delta"]
                             if not isinstance(delta, str):
                                 raise PoolError("llm-pool sent an invalid text fragment.")
-                            yield delta
+                            if text_filter is not None:
+                                delta = text_filter.feed(delta)
+                            has_answer_text |= bool(delta.strip())
+                            if delta:
+                                yield delta
                         elif event == "response.completed":
                             completed = json.loads(line.removeprefix("data:"))
                             if not isinstance(completed, dict):
@@ -87,12 +150,21 @@ class LLMPool:
                             calls = completed.get("tool_calls", [])
                             if not isinstance(calls, list):
                                 raise PoolError("llm-pool sent invalid tool calls.")
+                            if text_filter is not None:
+                                tail = text_filter.finish()
+                                has_answer_text |= bool(tail.strip())
+                                if tail:
+                                    yield tail
+                                if text_filter.discarded and not has_answer_text and not calls:
+                                    raise PoolError("The model tried to call a tool instead of answering.")
                             if calls:
                                 yield calls
                             return
                         elif event == "response.failed":
                             raise PoolError("llm-pool failed to generate the reply.")
         except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in {404, 409}:
+                raise PoolError(f"Model {model} is unavailable. Select a loaded model.") from exc
             raise PoolError(
                 f"llm-pool rejected the request (HTTP {exc.response.status_code})."
             ) from exc

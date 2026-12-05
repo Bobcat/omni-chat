@@ -1,27 +1,69 @@
+import asyncio
+import json
+import sqlite3
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
 from types import SimpleNamespace
 from uuid import UUID
 import unittest
 from unittest.mock import patch
 
+import httpx
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
-from app.main import CONVERSATION_IDLE_S, MAX_MESSAGE_CHARS, app
+from app.conversation.store import ChatStore
+from app.main import CONVERSATION_IDLE_S, GUEST_COOKIE, MAX_MESSAGE_CHARS, app
+from app.prompts import INTERRUPTED_MARKER
+from app.tools.web_search import SearchResult, WebSearch
+from app.upstreams.llm_pool import LLMPool, PoolError
+
+
+ORIGIN = "https://testserver"
 
 
 class TestPool:
+    model = "test-gemma"
+
+    def __init__(self):
+        self.calls = []
+        self.requested_models = []
+        self.models = [self.model, "test-qwen"]
+
+    async def loaded_chat_models(self):
+        return self.models
+
     async def stream_reply(self, messages, **kwargs):
+        self.calls.append(messages)
+        self.requested_models.append(kwargs["model"])
+        if messages[-1]["role"] == "tool":
+            yield "Antwoord met bron [1]."
+            return
+        if messages[-1]["content"].endswith("Zoek dit op."):
+            yield [{
+                "id": "test-call", "type": "function",
+                "function": {"name": "web_search", "arguments": '{"query":"test","language":"nl"}'},
+            }]
+            return
         yield "Antwoord."
+
+
+class TestSearch(WebSearch):
+    async def search(self, request):
+        return [SearchResult("Testbron", "https://example.com/test", "Bewijs voor het antwoord.")]
 
 
 class ConversationRoutesTests(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(app)
-        self.addCleanup(self.client.close)
+        self.client = self.browser()
+        self.db = Path(self.enterContext(TemporaryDirectory())) / "chats.sqlite3"
+        self.pool = TestPool()
         self.conversations = self.enterContext(patch.dict(app.state._state, {
             "conversations": {},
-            "web_search": None,
-            "llm_pool": TestPool(),
+            "chat_store": ChatStore(self.db),
+            "web_search": TestSearch(None),
+            "llm_pool": self.pool,
             "asr_pool": None,
             "tts_pool": None,
             "voice_settings": SimpleNamespace(
@@ -32,8 +74,13 @@ class ConversationRoutesTests(unittest.TestCase):
             ),
         }))["conversations"]
 
-    def new_chat(self):
-        response = self.client.post("/api/conversations")
+    def browser(self):
+        client = TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})
+        self.addCleanup(client.close)
+        return client
+
+    def new_chat(self, client=None):
+        response = (client or self.client).post("/api/conversations")
         self.assertEqual(response.status_code, 201)
         return UUID(response.json()["id"])
 
@@ -57,14 +104,210 @@ class ConversationRoutesTests(unittest.TestCase):
             await session.socket.receive()
 
         with patch("app.main.VoiceSession.run", new=run):
-            with self.client.websocket_connect(f"/api/conversations/{active}/voice") as socket:
+            with self.client.websocket_connect(f"wss://testserver/api/conversations/{active}/voice") as socket:
                 self.assertEqual(socket.receive_json()["type"], "voice_ready")
                 new = self.new_chat()
                 self.assertNotIn(idle, self.conversations)
                 self.assertIn(active, self.conversations)
                 self.assertIn(new, self.conversations)
-                expired = self.client.post(f"/api/conversations/{idle}/messages", json={"text": "Hallo"})
-                self.assertEqual(expired.status_code, 404)
-                self.assertIn("Reload the page", expired.json()["detail"])
+                self.assertEqual(self.client.delete(f"/api/conversations/{active}").status_code, 409)
+                reopened = self.client.post(f"/api/conversations/{idle}/messages", json={"text": "Hallo"})
+                self.assertEqual(reopened.status_code, 200)
         self.assertEqual(self.conversations[active].voice_connections, 0)
         self.assertGreater(self.conversations[active].last_activity, cutoff)
+
+    def test_guest_cookie_is_issued_by_server(self):
+        self.assertEqual(self.client.get("/api/conversations").json(), [])
+        response = self.client.post("/api/conversations", headers={"Cookie": GUEST_COOKIE + "=" + "g" * 43})
+        self.assertEqual(response.status_code, 201)
+        cookie = response.headers["Set-Cookie"]
+        for field in (GUEST_COOKIE + "=", "HttpOnly", "Secure", "SameSite=lax", "Path=/", "Max-Age="):
+            self.assertIn(field, cookie)
+        self.assertNotIn("Domain=", cookie)
+        self.assertNotEqual(self.client.cookies[GUEST_COOKIE], "g" * 43)
+
+    def test_guest_cannot_access_another_guests_chat_even_with_id(self):
+        other = self.browser()
+        mine = self.new_chat()
+        path = f"/api/conversations/{mine}"
+        self.assertEqual(other.get("/api/conversations").json(), [])
+        theirs = self.new_chat(other)
+        self.assertEqual([chat["id"] for chat in other.get("/api/conversations").json()], [str(theirs)])
+        self.assertEqual(other.get(path).status_code, 404)
+        self.assertEqual(other.post(f"{path}/messages", json={"text": "Hallo"}).status_code, 404)
+        self.assertEqual(other.put(f"{path}/model", json={"model": "test-qwen"}).status_code, 404)
+        self.assertEqual(other.delete(path).status_code, 404)
+        with self.assertRaises(WebSocketDisconnect) as error:
+            with other.websocket_connect(f"wss://testserver{path}/voice"):
+                self.fail("Another guest's voice connection was accepted.")
+        self.assertEqual(error.exception.code, 1008)
+        self.assertEqual(self.client.get(path).status_code, 200)
+
+    def test_foreign_origins_cannot_change_or_connect_to_owned_chat(self):
+        path = f"/api/conversations/{self.new_chat()}"
+        headers = {"Origin": "https://foreign.example"}
+        self.assertEqual(self.client.delete(path, headers=headers).status_code, 403)
+        self.assertEqual(self.client.post(f"{path}/messages", headers=headers, json={"text": "x"}).status_code, 403)
+        self.assertEqual(self.client.post("/api/conversations", headers=headers).status_code, 403)
+        self.assertEqual(self.client.put(f"{path}/model", json={"model": "test-qwen"}, headers=headers).status_code, 403)
+        with self.assertRaises(WebSocketDisconnect):
+            with self.client.websocket_connect(f"wss://testserver{path}/voice", headers=headers):
+                self.fail("A foreign origin got a voice connection.")
+
+    def test_restart_reopens_history_and_sources_and_allows_continuation(self):
+        path = f"/api/conversations/{self.new_chat()}"
+        reply = self.client.post(f"{path}/messages", json={"text": "Zoek dit op."})
+        self.assertEqual(reply.status_code, 200)
+        self.assertIn('"type": "done"', reply.text)
+
+        self.conversations.clear()
+        app.state.chat_store = ChatStore(self.db)
+        resumed = self.client.get(path)
+        self.assertEqual(resumed.headers["Cache-Control"], "no-store")
+        self.assertEqual(resumed.json()["title"], "Zoek dit op.")
+        [turn] = resumed.json()["turns"]
+        self.assertEqual(turn["user"], "Zoek dit op.")
+        self.assertEqual(turn["assistant"], "Antwoord met bron [1].")
+        self.assertEqual(turn["model"], self.pool.model)
+        self.assertEqual(turn["tool_activity"][-1]["sources"], [
+            {"title": "Testbron", "url": "https://example.com/test"},
+        ])
+        self.assertEqual(self.client.post(f"{path}/messages", json={"text": "Dank je."}).status_code, 200)
+        self.assertEqual(self.pool.calls[-1][:2], [
+            {"role": "user", "content": "Zoek dit op."},
+            {"role": "assistant", "content": "Antwoord met bron [1]."},
+        ])
+        self.assertEqual(len(self.client.get(path).json()["turns"]), 2)
+
+        self.assertEqual(self.client.delete(path).status_code, 204)
+        self.assertEqual(self.client.get("/api/conversations").json(), [])
+        self.assertEqual(self.client.get(path).status_code, 404)
+
+    def test_select_model_for_new_and_existing_chat_and_restore_it(self):
+        self.assertEqual(self.client.get("/api/models").json(), {
+            "default_model": "test-gemma", "models": ["test-gemma", "test-qwen"],
+        })
+        created = self.client.post("/api/conversations", json={"model": "test-qwen"})
+        self.assertEqual(created.status_code, 201)
+        path = f"/api/conversations/{created.json()['id']}"
+        self.assertEqual(self.client.get(path).json()["model"], "test-qwen")
+        self.assertIn('"type": "done"', self.client.post(f"{path}/messages", json={"text": "Zoek dit op."}).text)
+        self.assertEqual(self.pool.requested_models, ["test-qwen", "test-qwen"])
+        self.assertEqual(self.client.put(f"{path}/model", json={"model": "test-gemma"}).status_code, 204)
+        self.conversations.clear()
+        app.state.chat_store = ChatStore(self.db)
+        self.assertEqual(self.client.get(path).json()["model"], "test-gemma")
+        self.assertIn('"type": "done"', self.client.post(f"{path}/messages", json={"text": "Dank je."}).text)
+        self.assertEqual([turn["model"] for turn in self.client.get(path).json()["turns"]], ["test-qwen", "test-gemma"])
+        self.assertEqual(self.pool.requested_models[-1], "test-gemma")
+
+    def test_rejects_unavailable_model_and_changes_during_voice(self):
+        removed = {"model": "test-unloaded"}
+        self.assertEqual(self.client.post("/api/conversations", json=removed).status_code, 409)
+        chat_id = self.new_chat()
+        path = f"/api/conversations/{chat_id}"
+        self.assertEqual(self.client.put(f"{path}/model", json=removed).status_code, 409)
+        self.conversations[chat_id].voice_connections = 1
+        self.assertEqual(self.client.put(f"{path}/model", json={"model": "test-qwen"}).status_code, 409)
+        self.assertEqual(self.client.get(path).json()["model"], "test-gemma")
+
+    def test_old_chat_database_gains_model_column_without_losing_history(self):
+        chat_id = self.new_chat()
+        path = f"/api/conversations/{chat_id}"
+        self.client.post(f"{path}/messages", json={"text": "Oude chat."})
+        with sqlite3.connect(self.db) as db:
+            db.execute("ALTER TABLE chats DROP COLUMN model")
+        self.conversations.clear()
+        app.state.chat_store = ChatStore(self.db)
+        chat = self.client.get(path).json()
+        self.assertEqual(chat["model"], self.pool.model)
+        self.assertEqual(chat["turns"][0]["user"], "Oude chat.")
+
+    def test_resumed_voice_history_keeps_only_played_text(self):
+        path = f"/api/conversations/{self.new_chat()}"
+
+        async def run(session):
+            async for _ in session.conversation.reply(
+                self.pool, "Een gesproken vraag.", spoken=True, response_id="voice-test",
+            ):
+                pass
+            session.conversation.playback.segments.extend(("Eerst dit.", "Dit hoorde ik niet."))
+            session.conversation.mark_played("voice-test", 1)
+            session.conversation.finish_playback("voice-test", interrupted=True)
+            await session.socket.send_json({"type": "voice_ready"})
+
+        with patch("app.main.VoiceSession.run", new=run):
+            with self.client.websocket_connect(f"wss://testserver{path}/voice") as socket:
+                self.assertEqual(socket.receive_json()["type"], "voice_ready")
+
+        self.conversations.clear()
+        [turn] = self.client.get(path).json()["turns"]
+        self.assertTrue(turn["interrupted"])
+        self.assertEqual(turn["assistant"], "Eerst dit.")
+        self.assertEqual(self.client.post(f"{path}/messages", json={"text": "Ga door."}).status_code, 200)
+        self.assertEqual(self.pool.calls[-1][1]["content"], f"Eerst dit.\n\n{INTERRUPTED_MARKER}")
+
+    def test_stopped_text_only_voice_reply_reopens_as_interrupted(self):
+        path = f"/api/conversations/{self.new_chat()}"
+
+        async def run(session):
+            delta_sent = asyncio.Event()
+
+            async def stream_reply(*args, **kwargs):
+                yield "Eerst dit."
+                delta_sent.set()
+                await asyncio.Event().wait()
+
+            session.llm = SimpleNamespace(stream_reply=stream_reply)
+            session.response_id = "voice-test"
+            session.reply = asyncio.create_task(session._reply("Een gesproken vraag.", "voice-test"))
+            await asyncio.wait_for(delta_sent.wait(), timeout=1)
+            await session._interrupt()
+
+        with patch("app.main.VoiceSession.run", new=run):
+            with self.client.websocket_connect(f"wss://testserver{path}/voice") as socket:
+                self.assertFalse(socket.receive_json()["audio"])
+                self.assertEqual(socket.receive_json(), {"type": "delta", "text": "Eerst dit."})
+                self.assertEqual(socket.receive_json()["type"], "interrupted")
+
+        self.conversations.clear()
+        [turn] = self.client.get(path).json()["turns"]
+        self.assertTrue(turn["interrupted"])
+        self.assertEqual(turn["assistant"], "Eerst dit.")
+        self.assertEqual(self.client.post(f"{path}/messages", json={"text": "Ga door."}).status_code, 200)
+        self.assertEqual(self.pool.calls[-1][1]["content"], f"Eerst dit.\n\n{INTERRUPTED_MARKER}")
+
+
+class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_loaded_local_text_tool_chat_profiles_are_advertised(self):
+        capabilities = {"modalities": ["text", "image"], "multi_turn": True, "tool_calling": True}
+        base = {"resolved_backend": "vllm_serve", "is_loaded": True, "capabilities": capabilities}
+        entries = [
+            {**base, "name": "chat"},
+            {**base, "name": "unloaded", "is_loaded": False},
+            {**base, "name": "remote", "resolved_backend": "openai_remote"},
+            {**base, "name": "no-text", "capabilities": {**capabilities, "modalities": ["image"]}},
+            {**base, "name": "no-history", "capabilities": {**capabilities, "multi_turn": False}},
+            {**base, "name": "no-tools", "capabilities": {**capabilities, "tool_calling": False}},
+        ]
+
+        def admin(request):
+            self.assertEqual(request.url.path, "/v1/admin/models")
+            return httpx.Response(200, json={"models": entries})
+
+        async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(admin)) as client:
+            self.assertEqual(await LLMPool(client, "chat").loaded_chat_models(), ["chat"])
+
+    async def test_selected_model_is_sent_and_never_retried_on_default(self):
+        calls = []
+
+        def infer(request):
+            calls.append(json.loads(request.content))
+            return httpx.Response(409, json={"detail": {"code": "model_not_loaded"}})
+
+        async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer)) as client:
+            pool = LLMPool(client, "default")
+            with self.assertRaisesRegex(PoolError, "Model selected is unavailable"):
+                await anext(pool.stream_reply([{"role": "user", "content": "Hi"}], model="selected"))
+        self.assertEqual([call["model"] for call in calls], ["selected"])
+        self.assertIs(calls[0]["allow_remote"], False)
