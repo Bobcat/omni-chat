@@ -284,7 +284,7 @@ class Conversation:
         except (asyncio.CancelledError, GeneratorExit):
             partial = "".join(chunks)
             if response_id is None and spoken and partial.strip():
-                self._commit(text, partial, tool_activity)
+                self._commit(text, partial, tool_activity, interrupted=True)
             raise
         except (PoolError, TimeoutError) as exc:
             if response_id is not None:

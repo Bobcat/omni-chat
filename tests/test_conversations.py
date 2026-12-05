@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sqlite3
 from pathlib import Path
@@ -238,6 +239,36 @@ class ConversationRoutesTests(unittest.TestCase):
         with patch("app.main.VoiceSession.run", new=run):
             with self.client.websocket_connect(f"wss://testserver{path}/voice") as socket:
                 self.assertEqual(socket.receive_json()["type"], "voice_ready")
+
+        self.conversations.clear()
+        [turn] = self.client.get(path).json()["turns"]
+        self.assertTrue(turn["interrupted"])
+        self.assertEqual(turn["assistant"], "Eerst dit.")
+        self.assertEqual(self.client.post(f"{path}/messages", json={"text": "Ga door."}).status_code, 200)
+        self.assertEqual(self.pool.calls[-1][1]["content"], f"Eerst dit.\n\n{INTERRUPTED_MARKER}")
+
+    def test_stopped_text_only_voice_reply_reopens_as_interrupted(self):
+        path = f"/api/conversations/{self.new_chat()}"
+
+        async def run(session):
+            delta_sent = asyncio.Event()
+
+            async def stream_reply(*args, **kwargs):
+                yield "Eerst dit."
+                delta_sent.set()
+                await asyncio.Event().wait()
+
+            session.llm = SimpleNamespace(stream_reply=stream_reply)
+            session.response_id = "voice-test"
+            session.reply = asyncio.create_task(session._reply("Een gesproken vraag.", "voice-test"))
+            await asyncio.wait_for(delta_sent.wait(), timeout=1)
+            await session._interrupt()
+
+        with patch("app.main.VoiceSession.run", new=run):
+            with self.client.websocket_connect(f"wss://testserver{path}/voice") as socket:
+                self.assertFalse(socket.receive_json()["audio"])
+                self.assertEqual(socket.receive_json(), {"type": "delta", "text": "Eerst dit."})
+                self.assertEqual(socket.receive_json()["type"], "interrupted")
 
         self.conversations.clear()
         [turn] = self.client.get(path).json()["turns"]
