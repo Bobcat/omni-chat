@@ -54,7 +54,13 @@
           <form id="message-form">
             <label for="message" class="visually-hidden">Message</label>
             <textarea id="message" name="message" rows="1" placeholder="Message OmniChat" maxlength="16000" required></textarea>
+            <div id="audio-selection" class="audio-selection" hidden>
+              <span></span>
+              <button type="button" aria-label="Remove audio attachment" title="Remove audio attachment">×</button>
+            </div>
             <div class="composer-controls">
+              <input id="audio-file" type="file" accept=".mp3,audio/mpeg" hidden>
+              <button id="attach-audio" type="button" data-audio-upload hidden aria-label="Attach MP3" title="Attach MP3">+</button>
               <div class="model-picker">
                 <label for="chat-model" class="visually-hidden">Model</label>
                 <select id="chat-model" disabled><option>Model</option></select>

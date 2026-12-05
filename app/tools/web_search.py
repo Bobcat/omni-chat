@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+import asyncio
+from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 import json
 import re
@@ -7,6 +8,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from app import prompts
+from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ToolError
 
 
 WEB_SEARCH_TOOL = {
@@ -56,11 +58,11 @@ class SearchResult:
     published_at: str | None = None
 
 
-class WebSearchError(RuntimeError):
+class WebSearchError(ToolError):
     pass
 
 
-class MalformedSearchArguments(WebSearchError):
+class MalformedSearchArguments(WebSearchError, MalformedToolArguments):
     pass
 
 
@@ -149,3 +151,57 @@ class WebSearch:
                 published_at=published_at if isinstance(published_at, str) else None,
             ))
         return results
+
+
+class SearchTurn:
+    definition = WEB_SEARCH_TOOL
+
+    def __init__(self, search: WebSearch, *, spoken: bool, follow_up: bool, budget: int, timeout: float):
+        self.search = search
+        self.spoken = spoken
+        self.follow_up = follow_up
+        self.budget = budget
+        self.timeout = timeout
+        self.next_source = 1
+
+    @property
+    def available(self) -> bool:
+        return self.budget > 0
+
+    def instructions(self, offered: bool) -> str:
+        if self.spoken:
+            citations = prompts.DEFAULT_VOICE_SEARCH_CITATIONS
+        elif self.follow_up and self.next_source == 1:
+            citations = prompts.DEFAULT_TEXT_FOLLOW_UP_CITATIONS
+        else:
+            citations = prompts.DEFAULT_TEXT_SEARCH_CITATIONS
+        market = prompts.DEFAULT_SHOPPING_MARKET_TEMPLATE.format(market=self.search.market) if self.search.market else ""
+        if offered:
+            return prompts.DEFAULT_WEB_SEARCH_INSTRUCTIONS + citations + market
+        return citations + market + prompts.DEFAULT_SEARCH_FINISHED_INSTRUCTIONS
+
+    def prepare(self, arguments: str) -> PreparedCall:
+        allowed = self.available
+        self.budget = max(0, self.budget - 1)
+        request = self.search.prepare(arguments)
+        if not allowed:
+            raise WebSearchError("The search budget for this reply was reached.")
+
+        async def run(deadline: float) -> list[SearchResult]:
+            now = asyncio.get_running_loop().time()
+            if now >= deadline:
+                raise WebSearchError("The search timed out.")
+            try:
+                async with asyncio.timeout_at(min(deadline, now + self.timeout)):
+                    return await self.search.search(request)
+            except TimeoutError as exc:
+                raise WebSearchError("The search timed out.") from exc
+
+        return PreparedCall(run, {"arguments": request.arguments, "query": request.query})
+
+    def finish(self, sources: list[SearchResult]) -> Completed:
+        results = [{"number": index, **asdict(source)} for index, source in enumerate(sources, self.next_source)]
+        self.next_source += len(sources)
+        return Completed({"results": results}, {
+            "sources": [{"title": source.title, "url": source.url} for source in sources],
+        })

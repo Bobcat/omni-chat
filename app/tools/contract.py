@@ -1,0 +1,42 @@
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+
+class ToolError(RuntimeError):
+    pass
+
+
+class MalformedToolArguments(ToolError):
+    pass
+
+
+@dataclass(frozen=True)
+class Completed:
+    payload: dict[str, Any]
+    activity: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Deferred:
+    job_id: str
+    state: str
+
+
+@dataclass(frozen=True)
+class PreparedCall:
+    run: Callable[[float], Awaitable[Any]]
+    activity: dict[str, Any] = field(default_factory=dict)
+
+
+class ReplyTool(Protocol):
+    definition: dict[str, Any]
+
+    @property
+    def available(self) -> bool: ...
+
+    def instructions(self, offered: bool) -> str: ...
+
+    def prepare(self, arguments: str) -> PreparedCall: ...
+
+    def finish(self, result: Any) -> Completed | Deferred: ...
