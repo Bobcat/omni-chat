@@ -12,6 +12,11 @@ const VOICE_LANGUAGE_KEY = "omni-chat.voice-language";
 const MODEL_LABELS = new Map([
   ["gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve", "Gemma 4 26B"],
   ["qwen3.8-27b-nvfp4-vllm-serve", "Qwen 3.8 27B"],
+  ["qwen4-35b-a3b-nvfp4", "Qwen 4 35B"],
+]);
+const REASONING_LABELS = new Map([
+  ["none", "Off"], ["disabled", "Off"], ["enabled", "On"], ["minimal", "Minimal"],
+  ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra high"], ["max", "Max"],
 ]);
 
 function initialVoiceLanguage(select) {
@@ -63,6 +68,7 @@ export function mountChat(root, onHistoryChange) {
   const voiceLanguage = root.querySelector("#voice-language");
   const voiceLanguageCode = root.querySelector(".voice-language-code");
   const modelSelect = root.querySelector("#chat-model");
+  const reasoningSelect = root.querySelector("#chat-reasoning");
   const modelStatus = root.querySelector("#model-status");
   voiceLanguage.value = initialVoiceLanguage(voiceLanguage);
   updateVoiceLanguageTitle();
@@ -82,6 +88,7 @@ export function mountChat(root, onHistoryChange) {
   let defaultModel = null;
   let selectedModel = null;
   let availableModels = [];
+  let modelControls = {};
   let readingModels = false;
   let modelChange = null;
   let audio = null;
@@ -117,6 +124,7 @@ export function mountChat(root, onHistoryChange) {
     else action.removeAttribute("aria-pressed");
     voiceLanguage.disabled = Boolean(voice);
     modelSelect.disabled = Boolean(sending || voice || modelChange || !availableModels.length);
+    reasoningSelect.disabled = modelSelect.disabled;
     attachAudio.disabled = Boolean(sending || voice);
   }
 
@@ -132,7 +140,27 @@ export function mountChat(root, onHistoryChange) {
     }
     modelSelect.replaceChildren(...options);
     if (current) modelSelect.value = current;
+    renderReasoning(current);
     updateAction();
+  }
+
+  function renderReasoning(model) {
+    const controls = modelControls[model];
+    const efforts = controls?.reasoning_efforts ?? [];
+    const values = efforts.length ? efforts : (controls?.thinking_modes ?? []).filter((mode) => mode !== "default");
+    const previous = reasoningSelect.dataset.model === model ? reasoningSelect.value : "";
+    reasoningSelect.dataset.model = model ?? "";
+    reasoningSelect.dataset.field = efforts.length ? "reasoning_effort" : "thinking";
+    reasoningSelect.replaceChildren(
+      new Option("Default", ""),
+      ...values.map((value) => new Option(REASONING_LABELS.get(value) ?? value, value)),
+    );
+    reasoningSelect.value = values.includes(previous) ? previous : "";
+    reasoningSelect.parentElement.hidden = !values.length;
+  }
+
+  function replyControls() {
+    return reasoningSelect.value ? { [reasoningSelect.dataset.field]: reasoningSelect.value } : {};
   }
 
   async function refreshModels() {
@@ -142,9 +170,11 @@ export function mountChat(root, onHistoryChange) {
       const models = await listModels();
       defaultModel = models.default_model;
       availableModels = models.models;
+      modelControls = models.model_controls;
       modelStatus.textContent = "";
     } catch {
       availableModels = [];
+      modelControls = {};
       modelStatus.textContent = "Model list unavailable. Reload to try again.";
     } finally {
       readingModels = false;
@@ -156,6 +186,7 @@ export function mountChat(root, onHistoryChange) {
     const next = modelSelect.value;
     if (conversationId === null) {
       selectedModel = next;
+      renderReasoning(next);
       return;
     }
     const change = selectConversationModel(conversationId, next);
@@ -430,7 +461,7 @@ export function mountChat(root, onHistoryChange) {
       if (voice !== session) return;
       const id = await getConversation();
       if (voice !== session) return;
-      session.socket = openVoiceSocket(id, voiceLanguage.value);
+      session.socket = openVoiceSocket(id, voiceLanguage.value, replyControls());
       session.socket.binaryType = "arraybuffer";
       session.socket.addEventListener("message", (event) => {
         if (voice !== session) return;
@@ -531,7 +562,7 @@ export function mountChat(root, onHistoryChange) {
       }
       request.signal.throwIfAborted();
       setStatus("Generating a reply…");
-      for await (const event of streamMessage(id, text, request.signal, selection?.id)) {
+      for await (const event of streamMessage(id, text, request.signal, selection?.id, replyControls())) {
         request.signal.throwIfAborted();
         if (event.type === "tool_call" && event.job_id) {
           accepted = true;

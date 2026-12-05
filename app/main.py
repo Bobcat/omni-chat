@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 from time import monotonic
+from typing import Literal
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -16,7 +17,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.requests import HTTPConnection
 from starlette.types import Receive, Scope, Send
 
@@ -44,6 +45,8 @@ logger = logging.getLogger(__name__)
 class MessageRequest(BaseModel):
     text: str
     attachment_id: UUID | None = None
+    thinking: Literal["enabled", "disabled"] | None = None
+    reasoning_effort: str | None = Field(default=None, min_length=1, max_length=32)
 
 
 class ModelChoice(BaseModel):
@@ -179,7 +182,7 @@ def live_chat(state, owner: str, conversation_id: UUID, model: str | None) -> Co
     return conversation
 
 
-async def loaded_chat_models(pool: LLMPool) -> list[str]:
+async def loaded_chat_models(pool: LLMPool) -> dict[str, dict[str, list[str]]]:
     try:
         return await pool.loaded_chat_models()
     except PoolError as exc:
@@ -196,7 +199,24 @@ async def list_models(request: Request, response: Response) -> dict:
     pool = request.app.state.llm_pool
     models = await loaded_chat_models(pool)
     response.headers["Cache-Control"] = "no-store"
-    return {"default_model": pool.model, "models": models}
+    return {"default_model": pool.model, "models": list(models), "model_controls": models}
+
+
+async def reply_controls(
+    pool: LLMPool, model: str, thinking: str | None, reasoning_effort: str | None,
+) -> dict[str, str]:
+    if thinking is None and reasoning_effort is None:
+        return {}
+    controls = (await loaded_chat_models(pool)).get(model)
+    if controls is None:
+        raise HTTPException(409, "That model is not available for chat. Select a loaded model.")
+    if reasoning_effort is not None:
+        if thinking is not None or reasoning_effort not in controls["reasoning_efforts"]:
+            raise HTTPException(422, "That reasoning effort is not available for the selected model.")
+        return {"reasoning_effort": reasoning_effort}
+    if thinking is None or thinking not in controls["thinking_modes"]:
+        raise HTTPException(422, "That thinking mode is not available for the selected model.")
+    return {"thinking": thinking}
 
 
 @app.get("/api/conversations")
@@ -405,10 +425,19 @@ async def send_message(
                 note += f" Transcript summary: {job['summary'][:1000]}"
             notes.append(note)
 
+    model = conversation.model
+    controls = await reply_controls(
+        request.app.state.llm_pool, model, message.thinking, message.reasoning_effort,
+    )
+
     async def lines():
+        if controls and conversation.model != model:
+            yield json.dumps({"type": "error", "message": "The selected model changed. Send the message again."}) + "\n"
+            return
         async with aclosing(conversation.reply(
             request.app.state.llm_pool, text, extra_tools=handlers, turn_notes="\n".join(notes),
             finish_deferred=finish_deferred if handlers else None,
+            controls=controls,
         )) as events:
             async for event in events:
                 yield json.dumps(event, ensure_ascii=False) + "\n"
@@ -425,6 +454,8 @@ async def voice_session(
     socket: WebSocket,
     conversation_id: UUID,
     language: str | None = Query(default=None, pattern=r"^(?:auto|[a-z]{2,3})$"),
+    thinking: Literal["enabled", "disabled"] | None = None,
+    reasoning_effort: str | None = Query(default=None, min_length=1, max_length=32),
 ) -> None:
     state = socket.app.state
     result = owned_chat(socket, conversation_id) if same_origin(socket) else None
@@ -437,6 +468,12 @@ async def voice_session(
     conversation.voice_connections += 1
     try:
         await socket.accept()
+        try:
+            controls = await reply_controls(state.llm_pool, conversation.model, thinking, reasoning_effort)
+        except HTTPException as exc:
+            await socket.send_json({"type": "voice_error", "message": exc.detail})
+            await socket.close(code=1008)
+            return
         settings = state.voice_settings
         if not settings.runner.vad.enabled or not settings.runner.vad.venv:
             await socket.send_json({
@@ -449,6 +486,7 @@ async def voice_session(
         session = VoiceSession(
             socket, conversation, state.asr_pool, state.llm_pool, settings, state.tts_pool,
             language=None if language == "auto" else language or settings.language,
+            controls=controls,
         )
         await session.run()
     except WebSocketDisconnect:

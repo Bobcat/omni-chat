@@ -66,9 +66,9 @@ export function transcriptDownload(conversationId, jobId) {
   return `/api/conversations/${conversationId}/jobs/${jobId}/download`;
 }
 
-export async function* streamMessage(conversationId, text, signal, attachmentId = null) {
+export async function* streamMessage(conversationId, text, signal, attachmentId = null, controls = {}) {
   const response = await request(`/api/conversations/${conversationId}/messages`, {
-    method: "POST", body: attachmentId ? { text, attachment_id: attachmentId } : { text }, signal,
+    method: "POST", body: { text, ...controls, ...(attachmentId ? { attachment_id: attachmentId } : {}) }, signal,
   });
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffered = "";
@@ -103,9 +103,10 @@ export async function* streamMessage(conversationId, text, signal, attachmentId 
   }
 }
 
-export function openVoiceSocket(conversationId, language) {
+export function openVoiceSocket(conversationId, language, controls = {}) {
   const url = new URL(`/api/conversations/${conversationId}/voice`, window.location.href);
   url.searchParams.set("language", language);
+  for (const [key, value] of Object.entries(controls)) url.searchParams.set(key, value);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return new WebSocket(url);
 }

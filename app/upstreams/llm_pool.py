@@ -72,23 +72,30 @@ class _ToolTextFilter:
         return self.pending
 
 
+_QWEN_4 = "qwen4-35b-a3b-nvfp4"
+
+
 class LLMPool:
     def __init__(self, client: httpx.AsyncClient, model: str):
         self.client = client
         self.model = model
 
-    async def loaded_chat_models(self) -> list[str]:
+    async def loaded_chat_models(self) -> dict[str, dict[str, list[str]]]:
         try:
             response = await self.client.get("/v1/admin/models", timeout=5.0)
             response.raise_for_status()
-            return [
-                entry["name"] for entry in response.json()["models"]
+            return {
+                entry["name"]: {
+                    "thinking_modes": entry["capabilities"]["thinking_modes"],
+                    "reasoning_efforts": entry["capabilities"]["reasoning_efforts"],
+                }
+                for entry in response.json()["models"]
                 if entry["is_loaded"] is True
                 and entry["resolved_backend"] not in {"anthropic_remote", "openai_remote"}
                 and "text" in entry["capabilities"]["modalities"]
                 and entry["capabilities"]["multi_turn"] is True
                 and entry["capabilities"]["tool_calling"] is True
-            ]
+            }
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             raise PoolError("The loaded model list is unavailable.") from exc
 
@@ -101,8 +108,16 @@ class LLMPool:
         interrupted: bool = False,
         tools: list[dict[str, Any]] | None = None,
         tool_instructions: str = "",
+        thinking: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> AsyncGenerator[str | list[dict[str, Any]], None]:
         model = model or self.model
+        # Qwen 4 also thinks at high effort when the client sends no override.
+        thinking_requested = (
+            thinking == "enabled"
+            or reasoning_effort not in (None, "none")
+            or (model == _QWEN_4 and thinking is None and reasoning_effort is None)
+        )
         payload = {
             "model": model,
             "messages": messages,
@@ -113,11 +128,22 @@ class LLMPool:
                 + tool_instructions
                 + prompts.DEFAULT_CLOCK_INSTRUCTIONS
             ),
-            "decoding": {"max_tokens": 1024},
+            # vLLM counts reasoning against the same limit as the answer.
+            "decoding": {"max_tokens": 4096 if thinking_requested else 1024},
             "stream": True,
             "allow_remote": False,
             "fairness_key": "omni-chat",
         }
+        if model == _QWEN_4:
+            # https://huggingface.co/Qwen/Qwen4-35B-A3B#api-usage
+            if reasoning_effort == "none":
+                payload["decoding"].update(temperature=0.7, top_p=0.8, top_k=20, presence_penalty=1.5)
+            else:
+                payload["decoding"].update(temperature=1.0, top_p=0.95, top_k=20)
+        if thinking is not None:
+            payload["thinking"] = thinking
+        if reasoning_effort is not None:
+            payload["reasoning_effort"] = reasoning_effort
         if tools:
             payload["tools"] = tools
             payload["parallel_tool_calls"] = True
@@ -157,6 +183,11 @@ class LLMPool:
                                     yield tail
                                 if text_filter.discarded and not has_answer_text and not calls:
                                     raise PoolError("The model tried to call a tool instead of answering.")
+                            if not has_answer_text and not calls and completed.get("finish_reason") == "length":
+                                raise PoolError(
+                                    "The model used its output limit before answering. "
+                                    "Try a lower thinking setting or a shorter request."
+                                )
                             if calls:
                                 yield calls
                             return

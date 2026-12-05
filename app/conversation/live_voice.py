@@ -52,6 +52,7 @@ class VoiceSession:
         tts: TTSPool | None,
         *,
         language: str | None = None,
+        controls: dict[str, str] | None = None,
     ):
         self.socket = socket
         self.conversation = conversation
@@ -59,6 +60,7 @@ class VoiceSession:
         self.llm = llm
         self.settings = settings
         self.language = language
+        self.controls = controls
         self.tts = tts
         self.send_lock = asyncio.Lock()
         self.consumer = f"omnichat_{uuid4().hex}"
@@ -315,7 +317,8 @@ class VoiceSession:
         remainder = ""
         try:
             replies = self.conversation.reply(
-                self.llm, text, spoken=True, response_id=response_id if speech is not None else None
+                self.llm, text, spoken=True, response_id=response_id if speech is not None else None,
+                controls=self.controls,
             )
             async with aclosing(replies) as events:
                 async for event in events:

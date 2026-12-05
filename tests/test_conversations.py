@@ -29,7 +29,11 @@ class TestPool:
     def __init__(self):
         self.calls = []
         self.requested_models = []
-        self.models = [self.model, "test-qwen"]
+        self.requested_controls = []
+        self.models = {
+            self.model: {"thinking_modes": ["default", "enabled", "disabled"], "reasoning_efforts": []},
+            "test-qwen": {"thinking_modes": ["default"], "reasoning_efforts": ["none", "low", "high", "xhigh"]},
+        }
 
     async def loaded_chat_models(self):
         return self.models
@@ -37,6 +41,7 @@ class TestPool:
     async def stream_reply(self, messages, **kwargs):
         self.calls.append(messages)
         self.requested_models.append(kwargs["model"])
+        self.requested_controls.append({key: kwargs[key] for key in ("thinking", "reasoning_effort") if key in kwargs})
         if messages[-1]["role"] == "tool":
             yield "Antwoord met bron [1]."
             return
@@ -186,6 +191,7 @@ class ConversationRoutesTests(unittest.TestCase):
     def test_select_model_for_new_and_existing_chat_and_restore_it(self):
         self.assertEqual(self.client.get("/api/models").json(), {
             "default_model": "test-gemma", "models": ["test-gemma", "test-qwen"],
+            "model_controls": self.pool.models,
         })
         created = self.client.post("/api/conversations", json={"model": "test-qwen"})
         self.assertEqual(created.status_code, 201)
@@ -210,6 +216,30 @@ class ConversationRoutesTests(unittest.TestCase):
         self.conversations[chat_id].voice_connections = 1
         self.assertEqual(self.client.put(f"{path}/model", json={"model": "test-qwen"}).status_code, 409)
         self.assertEqual(self.client.get(path).json()["model"], "test-gemma")
+
+    def test_reasoning_effort_is_validated_and_applies_to_every_round(self):
+        created = self.client.post("/api/conversations", json={"model": "test-qwen"})
+        path = f"/api/conversations/{created.json()['id']}/messages"
+        for invalid in ({"reasoning_effort": "medium"}, {"thinking": "disabled", "reasoning_effort": "none"}):
+            self.assertEqual(self.client.post(path, json={"text": "Hi", **invalid}).status_code, 422)
+        self.assertFalse(self.pool.calls)
+
+        response = self.client.post(path, json={"text": "Zoek dit op.", "reasoning_effort": "none"})
+        self.assertIn('"type": "done"', response.text)
+        self.assertEqual(self.pool.requested_controls, [{"reasoning_effort": "none"}] * 2)
+
+    def test_voice_uses_the_selected_thinking_mode(self):
+        path = f"/api/conversations/{self.new_chat()}/voice"
+
+        async def run(session):
+            await session._reply("Een gesproken vraag.", "voice-test")
+
+        with patch("app.main.VoiceSession.run", new=run):
+            with self.client.websocket_connect(f"wss://testserver{path}?thinking=disabled") as socket:
+                self.assertEqual(socket.receive_json()["type"], "spoken_turn")
+                self.assertEqual(socket.receive_json()["type"], "delta")
+                self.assertEqual(socket.receive_json()["type"], "done")
+        self.assertEqual(self.pool.requested_controls, [{"thinking": "disabled"}])
 
     def test_old_chat_database_gains_model_column_without_losing_history(self):
         chat_id = self.new_chat()
@@ -280,7 +310,8 @@ class ConversationRoutesTests(unittest.TestCase):
 
 class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_loaded_local_text_tool_chat_profiles_are_advertised(self):
-        capabilities = {"modalities": ["text", "image"], "multi_turn": True, "tool_calling": True}
+        controls = {"thinking_modes": ["default"], "reasoning_efforts": ["none", "high"]}
+        capabilities = {"modalities": ["text", "image"], "multi_turn": True, "tool_calling": True, **controls}
         base = {"resolved_backend": "vllm_serve", "is_loaded": True, "capabilities": capabilities}
         entries = [
             {**base, "name": "chat"},
@@ -296,7 +327,48 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"models": entries})
 
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(admin)) as client:
-            self.assertEqual(await LLMPool(client, "chat").loaded_chat_models(), ["chat"])
+            self.assertEqual(await LLMPool(client, "chat").loaded_chat_models(), {"chat": controls})
+
+    async def test_sampling_matches_model_and_selected_reasoning_mode(self):
+        calls = []
+
+        def infer(request):
+            calls.append(json.loads(request.content))
+            return httpx.Response(200, text="event: response.completed\ndata: {}\n\n")
+
+        gemma = "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
+        qwen = "qwen4-35b-a3b-nvfp4"
+        variants = (
+            (gemma, {}, {"max_tokens": 1024}),
+            (gemma, {"thinking": "disabled"}, {"max_tokens": 1024}),
+            (gemma, {"thinking": "enabled"}, {"max_tokens": 4096}),
+            (qwen, {}, {"max_tokens": 4096, "temperature": 1.0, "top_p": 0.95, "top_k": 20}),
+            (qwen, {"reasoning_effort": "none"}, {
+                "max_tokens": 1024, "temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5,
+            }),
+            (qwen, {"reasoning_effort": "xhigh"}, {"max_tokens": 4096, "temperature": 1.0, "top_p": 0.95, "top_k": 20}),
+            ("other", {}, {"max_tokens": 1024}),
+        )
+        async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer)) as client:
+            pool = LLMPool(client, gemma)
+            for model, kwargs, expected_decoding in variants:
+                async for _ in pool.stream_reply([{"role": "user", "content": "Hi"}], model=model, **kwargs):
+                    pass
+                with self.subTest(model=model, controls=kwargs):
+                    payload = calls[-1]
+                    self.assertEqual(payload["decoding"], expected_decoding)
+                    self.assertEqual({key: payload[key] for key in ("thinking", "reasoning_effort") if key in payload}, kwargs)
+
+    async def test_output_limit_without_answer_explains_why(self):
+        response = (
+            'event: response.reasoning_text.delta\ndata: {"delta":"Still thinking."}\n\n'
+            'event: response.completed\ndata: {"finish_reason":"length"}\n\n'
+        )
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, text=response))
+        async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
+            pool = LLMPool(client, "test-model")
+            with self.assertRaisesRegex(PoolError, "used its output limit before answering"):
+                await anext(pool.stream_reply([{"role": "user", "content": "Hi"}], thinking="enabled"))
 
     async def test_selected_model_is_sent_and_never_retried_on_default(self):
         calls = []

@@ -73,11 +73,16 @@ outside chat context](https://platform.claude.com/cookbook/tool-use-context-engi
 - **Remember the last model for new chats.** Store the user's explicit model
   choice in the browser. If that model is not loaded, open new chats with the
   default without erasing the preference. Keep each saved chat's own model.
-- **Set model defaults for OmniChat.** Start with thinking off and use each
-  model maker's recommended sampling for that mode. Verify Qwen 4's
-  `reasoning_effort: "off"` through llm-pool and check which sampling fields
-  the backend supports, including `presence_penalty`. Leave other pool
-  clients' defaults alone. Add per-model user settings later if useful.
+- **Evaluate model defaults for OmniChat.** Compare modes on the same search
+  cases before changing defaults. On vLLM, Qwen 4 uses
+  `reasoning_effort: "none"` for off. In two runs per case, Qwen off skipped 7
+  of 16 required searches. High skipped none but searched on 4 of 8 prompts
+  that did not need it. Keep the default effort unchanged. The modes use
+  different model-card sampling.
+  Keep Gemma 4's pool sampling for now. With thinking off and three runs per
+  case, it passed 22 of 36 runs versus 21 with the card's sampling. Leave
+  other pool clients' defaults alone. Add persistent per-model user settings
+  later if useful.
 - **Reuse evidence from an earlier turn.** Support “what did source 2 say?”
   using the stored source and the turn it belongs to. Pass only useful
   evidence to the model. A separate read-a-page tool can test the difference

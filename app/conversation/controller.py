@@ -112,6 +112,7 @@ class Conversation:
         extra_tools: Iterable[ReplyTool] = (),
         turn_notes: str = "",
         finish_deferred: Callable[[ChatTurn], ChatTurn | None] | None = None,
+        controls: dict[str, str] | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
         if self._replying or self.playback is not None:
             yield {"type": "error", "message": "A reply is already in progress."}
@@ -177,6 +178,7 @@ class Conversation:
                     interrupted=bool(self._interrupted),
                     tools=tools,
                     tool_instructions=instructions,
+                    **(controls or {}),
                 )
                 try:
                     async with aclosing(upstream) as events:

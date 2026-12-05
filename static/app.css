@@ -574,7 +574,7 @@ button:disabled {
   color: var(--muted);
 }
 
-.model-picker:has(#chat-model:enabled:is(:hover, :focus-visible))::before {
+.model-picker:has(select:enabled:is(:hover, :focus-visible))::before {
   content: "";
   position: absolute;
   inset-inline: 0;
@@ -599,7 +599,7 @@ button:disabled {
   pointer-events: none;
 }
 
-#chat-model {
+.model-picker select {
   position: relative;
   display: block;
   appearance: none;
@@ -615,6 +615,10 @@ button:disabled {
   text-overflow: ellipsis;
 }
 
+.reasoning-picker {
+  flex: none;
+}
+
 @media (min-width: 601px) and (pointer: fine) {
   .composer-actions .composer-button {
     width: 34px;
@@ -626,7 +630,7 @@ button:disabled {
     --composer-control-height: 34px;
   }
 
-  .model-picker {
+  .model-picker:not(.reasoning-picker) {
     margin-inline-end: auto;
   }
 }
