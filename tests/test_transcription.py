@@ -7,6 +7,7 @@ from time import time
 import unittest
 from unittest.mock import patch
 
+import httpx
 from fastapi.testclient import TestClient
 
 from app.conversation.controller import ChatTurn, Conversation
@@ -17,7 +18,7 @@ from app.tools.contract import Deferred
 from app.tools.transcribe_audio import TranscribeAudio
 from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.asr_worker import ASRWorker
-from app.upstreams.llm_pool import PoolError
+from app.upstreams.llm_pool import LLMPool, PoolError
 
 
 SRT = "1\n00:00:00,000 --> 00:00:01,000\nThe first line.\nA second line.\n\n2\n00:00:02,000 --> 00:00:03,000\n42\n"
@@ -51,19 +52,53 @@ class StubPool:
 
 
 class DeferredToolTests(unittest.IsolatedAsyncioTestCase):
-    async def test_mixed_batch_keeps_search_budget_and_call_order(self):
+    async def test_mixed_batch_keeps_search_budget_and_filters_raw_tool_text(self):
         calls = [call("web_search", f"search-{i}", query=f"question {i}", language="en") for i in range(4)]
         calls.insert(2, call("transcribe_audio", "audio", attachment_id="attachment"))
-        pool = StubPool([calls, "The audio job is queued."])
+        requests = []
+        answer = "The search found evidence [1]. The audio job is queued."
+
+        def llm_pool(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                events = [("response.completed", {"tool_calls": calls})]
+            else:
+                pieces = [
+                    "<tool_ca", "ll>\n<function=web_search>\n",
+                    "<parameter=query>fifth search</parameter>\n</function></tool_call>",
+                    answer,
+                ]
+                events = [("response.output_text.delta", {"delta": piece}) for piece in pieces]
+                events.append(("response.completed", {}))
+            return httpx.Response(200, text="".join(
+                f"event: {event}\ndata: {json.dumps(data)}\n\n" for event, data in events
+            ))
+
         conversation = Conversation(web_search=StubSearch())
         audio = TranscribeAudio("attachment", lambda: Deferred("job", "pending"))
-        events = [event async for event in conversation.reply(pool, "Look up both and transcribe", extra_tools=[audio])]
+        async with httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as client:
+            pool = LLMPool(client, "test-model")
+            events = [event async for event in conversation.reply(
+                pool, "Look up both and transcribe", extra_tools=[audio], finish_deferred=lambda turn: turn,
+            )]
+
+        self.assertEqual(len(requests), 2)
+        self.assertEqual({tool["function"]["name"] for tool in requests[0]["tools"]}, {"web_search", "transcribe_audio"})
+        self.assertNotIn("tools", requests[1])
+        self.assertCountEqual(
+            [event["id"] for event in events if event.get("status") == "completed"],
+            [c["id"] for c in calls if c["id"] != "audio"],
+        )
+        self.assertEqual(
+            [(event["id"], event["job_id"]) for event in events if event.get("status") == "accepted"],
+            [("audio", "job")],
+        )
+        self.assertEqual("".join(event["text"] for event in events if event["type"] == "delta"), answer)
+        self.assertEqual(conversation.messages[-1], {"role": "assistant", "content": answer})
         self.assertEqual(events[-1], {"type": "done"})
-        results, request = pool.requests[-1]
-        outputs = [m for m in results if m["role"] == "tool"]
+        outputs = [m for m in requests[1]["messages"] if m["role"] == "tool"]
         self.assertEqual([o["tool_call_id"] for o in outputs], [c["id"] for c in calls])
         self.assertEqual([json.loads(o["content"])["results"][0]["number"] for o in outputs if o["tool_call_id"] != "audio"], [1, 2, 3, 4])
-        self.assertEqual(request["tools"], [])
 
     async def test_late_first_token_retries_without_any_tool_once(self):
         class LatePool(StubPool):
