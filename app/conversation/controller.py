@@ -284,7 +284,7 @@ class Conversation:
             partial = "".join(chunks)
             accepted = finish_accepted()
             if not accepted and response_id is None and spoken and partial.strip():
-                self._commit(text, partial, tool_activity)
+                self._commit(text, partial, tool_activity, interrupted=True)
             raise
         except (PoolError, TimeoutError) as exc:
             finish_accepted()
