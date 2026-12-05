@@ -13,10 +13,22 @@ MOCK_MESSAGES = """
 const fetchFromApp = window.fetch;
 window.fetch = (input, options) => {
   const path = new URL(input, location.href).pathname;
+  if (path === '/api/models') {
+    return Promise.resolve(Response.json({
+      default_model: 'test-gemma',
+      models: ['test-gemma', 'test-qwen', 'test-plain'],
+      model_controls: {
+        'test-gemma': {thinking_modes: ['default', 'enabled', 'disabled'], reasoning_efforts: []},
+        'test-qwen': {thinking_modes: ['default'], reasoning_efforts: ['none', 'low', 'high', 'xhigh']},
+        'test-plain': {thinking_modes: ['default'], reasoning_efforts: []},
+      },
+    }));
+  }
   if (path === '/api/conversations') {
     return Promise.resolve(Response.json(options.method === 'POST' ? {id: 'composer-test'} : []));
   }
   if (path === '/api/conversations/composer-test/messages') {
+    window.lastMessage = JSON.parse(options.body);
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
       push({type: 'delta', text: 'Partial reply'});
@@ -28,6 +40,9 @@ window.fetch = (input, options) => {
     }});
     return Promise.resolve(new Response(stream));
   }
+  if (path === '/api/conversations/composer-test/model') {
+    return Promise.resolve(new Response(null, {status: 204}));
+  }
   return fetchFromApp(input, options);
 };
 """
@@ -35,7 +50,7 @@ window.fetch = (input, options) => {
 
 def check_composer(browser, url, mobile):
     page = browser.new_page(
-        viewport={"width": 390 if mobile else 1440, "height": 850},
+        viewport={"width": 360 if mobile else 1440, "height": 850},
         is_mobile=mobile, has_touch=mobile, permissions=["microphone"],
     )
     errors = []
@@ -61,12 +76,21 @@ def check_composer(browser, url, mobile):
     expect(page.locator(".composer-actions button")).to_have_count(1)
     action = page.locator("#composer-action")
     draft = page.locator("#message")
+    model = page.locator("#chat-model")
+    reasoning = page.locator("#chat-reasoning")
     expect(action).to_have_accessible_name("Turn on voice mode")
+    expect(reasoning.locator("option")).to_have_text(["Thinking", "On", "Off"])
+    model.select_option("test-qwen")
+    expect(reasoning.locator("option")).to_have_text(["Thinking", "Off", "Low", "High", "Extra high"])
+    assert page.locator(".composer-controls").evaluate("(row) => row.scrollWidth <= row.clientWidth")
+    reasoning.select_option("high")
 
     draft.fill("Typed prompt")
     expect(action).to_have_accessible_name("Send message")
     action.click()
     expect(page.get_by_text("Partial reply")).to_be_visible()
+    assert page.evaluate("window.lastMessage.reasoning_effort") == "high"
+    expect(reasoning).to_be_disabled()
     expect(draft).to_have_value("")
     expect(action).to_have_accessible_name("Stop reply")
     assert action.locator(".stop-icon").is_visible()
@@ -90,6 +114,7 @@ def check_composer(browser, url, mobile):
     expect(action).to_have_accessible_name("Turn off voice mode")
 
     socket = sockets[0]
+    assert "reasoning_effort=high" in socket.url
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-1", "text": "Spoken prompt", "audio": False}))
     expect(action).to_have_accessible_name("Stop reply")
     action.click()
@@ -105,6 +130,11 @@ def check_composer(browser, url, mobile):
     socket.send(json.dumps({"type": "playback_committed", "response_id": "voice-2", "interrupted": False, "text": ""}))
     action.click()
     expect(action).to_have_accessible_name("Turn on voice mode")
+    model.select_option("test-gemma")
+    expect(reasoning.locator("option")).to_have_text(["Thinking", "On", "Off"])
+    expect(reasoning).to_have_value("")
+    model.select_option("test-plain")
+    expect(reasoning).to_be_hidden()
     assert not errors, errors
     page.close()
 
@@ -121,5 +151,5 @@ if __name__ == "__main__":
         )
         for mobile in (False, True):
             check_composer(chromium, args.url, mobile)
-            print(f"{'Mobile' if mobile else 'Desktop'}: one action, text and voice stop only during replies")
+            print(f"{'Mobile' if mobile else 'Desktop'}: model-specific effort, text and voice controls")
         chromium.close()

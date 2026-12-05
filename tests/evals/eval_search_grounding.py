@@ -46,7 +46,7 @@ def matches(pattern, value):
     return re.search(pattern, value, re.IGNORECASE) is not None
 
 
-async def evaluate(pool, case):
+async def evaluate(pool, case, controls=None):
     searches = []
     routes = case["searches"]
     matched = set()
@@ -76,7 +76,7 @@ async def evaluate(pool, case):
         ):
             clock.now.return_value.astimezone.return_value = CLOCK
             search_date.today.return_value = CLOCK.date()
-            events = [event async for event in conversation.reply(pool, case["prompt"])]
+            events = [event async for event in conversation.reply(pool, case["prompt"], controls=controls)]
 
     answer = "".join(event["text"] for event in events if event["type"] == "delta")
     tool_errors = [f"no matching search for {name}" for name in sorted(routes.keys() - matched)]
@@ -109,14 +109,19 @@ class SearchGroundingEvals(unittest.IsolatedAsyncioTestCase):
     async def test_search_grounding(self):
         cases = json.loads(Path(__file__).with_name("search_grounding_cases.json").read_text(encoding="utf-8"))
         selection = os.environ.get("OMNICHAT_EVAL_PROFILE", "both")
-        self.assertIn(selection, (*PROFILES, "both"))
+        self.assertIn(selection, (*PROFILES, "both", "model"))
+        controls = {
+            key: value for key in ("thinking", "reasoning_effort")
+            if (value := os.environ.get(f"OMNICHAT_EVAL_{key.upper()}"))
+        }
         trials = int(os.environ.get("OMNICHAT_EVAL_TRIALS", "3"))
         self.assertGreater(trials, 0)
         url = os.environ.get("OMNICHAT_LLM_POOL_URL", "http://127.0.0.1:8011")
         model = os.environ.get("OMNICHAT_MODEL", "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve")
 
-        print(f"\nSearch grounding with {model}, {trials} trial(s) per case", flush=True)
-        for profile, sampling in PROFILES.items():
+        print(f"\nSearch grounding with {model} {controls}, {trials} trial(s) per case", flush=True)
+        profiles = {"model": {}} if selection == "model" else PROFILES
+        for profile, sampling in profiles.items():
             if selection not in (profile, "both"):
                 continue
             start = perf_counter()
@@ -126,7 +131,7 @@ class SearchGroundingEvals(unittest.IsolatedAsyncioTestCase):
                 for case in cases:
                     for trial in range(1, trials + 1):
                         with self.subTest(profile=profile, case=case["name"], trial=trial):
-                            queries, answer, tool_errors, answer_errors = await evaluate(pool, case)
+                            queries, answer, tool_errors, answer_errors = await evaluate(pool, case, controls)
                             counts["tool"] += not tool_errors
                             counts["answer"] += not answer_errors
                             counts["both"] += not (tool_errors or answer_errors)
