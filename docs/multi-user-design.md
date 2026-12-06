@@ -16,6 +16,18 @@ OmniChat owns access, persistence and capacity limits.
 | Attachment or artifact | One chat. An artifact also points to the turn that created it. The display name is not a storage key. |
 | Run | One tool call. Its temporary files and processes are not part of the chat record. |
 
+```mermaid
+flowchart TB
+    G1["Guest A"] --> C1["Chat 1"]
+    G1 --> C2["Chat 2"]
+    G2["Guest B"] --> C3["Chat 3"]
+    C1 --> F1["result.csv<br/>File ID A"]
+    C3 --> F2["result.csv<br/>File ID B"]
+```
+
+Two files can have the same display name without colliding. Guest A can use
+File A in Chat 1, but not in Chat 2. Guest B cannot access it in any chat.
+
 Keep the existing owner check. Resolve each requested input or artifact against
 the current chat, even when the owner has access to both chats. Return not found
 for an unknown ID or a file outside that chat. Apply the same check to downloads
@@ -33,9 +45,11 @@ file cannot start a run. Hold the chat's active-reply slot through publication.
 
 Store bytes durably under a final, server-generated ID before committing the
 artifact and its originating turn in one SQLite transaction. No file moves
-after commit. Only the last successful run's validated outputs for the reply
-are eligible. The UI builds download links from committed records, not model
-text. Serve CSV as an attachment, with MIME sniffing and caching disabled.
+after commit. A later successful run replaces staged output with the same
+display name in that reply. Different names stay separate. A failed run or
+one without files changes nothing. The UI builds download links from committed
+records, not model text. Serve CSV as an attachment, with MIME sniffing and
+caching disabled.
 
 Do not publish files from failed or cancelled runs. If a reply stops before the
 artifact is committed with its turn, discard the staged file. If the commit
@@ -56,7 +70,8 @@ output in the tool result so the model does not promise a download.
 Expire files when the guest record expires or after 30 days of chat
 inactivity. Use the same metadata-first removal as explicit deletion. Skip
 active replies and file transfers. This does not erase the transcript or
-turn a private chat back into a public-web chat.
+turn a private chat back into a public-web chat. These bounds and expiry cover
+the new CSV workflow. They do not change existing MP3 attachment retention.
 
 ## Concurrent use
 
@@ -79,9 +94,11 @@ A new cookie does not reset instance limits.
    chat cannot start a second reply. A second chat can still send text while
    the owner's Python slot is occupied. Excess runs do not start.
 3. Cancel one user's run while the other's is active. Only the cancelled run
-   is torn down. It leaves no download, and the slot becomes available. Check
-   that a second successful run in one reply replaces the first run's staged
-   files. A failed retry leaves the earlier validated set unchanged.
+   is torn down. It leaves no download, and the slot becomes available. In
+   one reply, create `result.csv`, then successfully compute a statistic
+   without writing a file. The download still contains the original bytes.
+   A later successful run writing `result.csv` replaces its bytes but keeps
+   other names. A failed retry changes nothing.
 4. Crash before and after the publication commit. Before it there is no
    download and startup reclaims the bytes. After it the download works.
    Delete a chat before dispatch and verify no run starts. Delete after
