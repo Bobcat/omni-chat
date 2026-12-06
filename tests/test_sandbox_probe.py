@@ -1,8 +1,10 @@
+import hashlib
 import importlib.util
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
@@ -25,17 +27,31 @@ class SandboxProbeTests(unittest.TestCase):
     def test_wrong_version_fails_without_using_another_runtime(self):
         with tempfile.TemporaryDirectory() as workdir:
             fake = Path(workdir) / "runsc"
-            fake.touch(mode=0o700)
-            with patch.object(subprocess, "check_output", return_value="runsc version unknown\n") as launch:
+            fake.write_bytes(b"fixture")
+            fake.chmod(0o700)
+            pinned = {"runsc": hashlib.sha256(b"fixture").hexdigest()}
+            with (patch.object(self.probe, "RUNTIME_SHA256", pinned),
+                  patch.object(subprocess, "check_output", return_value="runsc version unknown\n") as launch):
                 with self.assertRaisesRegex(SystemExit, "Unexpected gVisor build"):
                     self.probe.verify_runtime(fake)
-        launch.assert_called_once_with([fake, "--version"], text=True, timeout=4)
+        launch.assert_called_once_with([fake, "--version"], stdin=subprocess.DEVNULL, text=True, timeout=4)
+
+    def test_wrong_digest_prevents_version_execution(self):
+        with tempfile.TemporaryDirectory() as workdir, patch.object(subprocess, "check_output") as launch:
+            fake = Path(workdir) / "runsc"
+            fake.write_bytes(b"not the pinned runtime")
+            fake.chmod(0o700)
+            with self.assertRaisesRegex(SystemExit, "Unexpected runtime digest"):
+                self.probe.verify_runtime(fake)
+        launch.assert_not_called()
 
     def test_inner_root_never_maps_to_host_root(self):
-        self.assertTrue(self.probe.has_root_mapping("0 1001 1\n1 165536 65536\n", 1001))
-        self.assertFalse(self.probe.has_root_mapping("0 0 4294967295\n", 1001))
-        self.assertFalse(self.probe.has_root_mapping("0 1001 1\n1 0 1\n", 1001))
-        self.assertFalse(self.probe.has_root_mapping("0 1000 1\n", 1001))
+        allowed = [(165536, 231072)]
+        self.assertTrue(self.probe.has_root_mapping("0 1001 1\n1 165536 65536\n", 1001, allowed))
+        for mapping in ("0 0 4294967295\n", "0 1001 1\n1 0 1\n", "0 1000 1\n",
+                        "0 1001 1\n", "0 1001 1\n1 1000 1\n", "0 1001 1\n1 165536 65537\n"):
+            with self.subTest(mapping=mapping):
+                self.assertFalse(self.probe.has_root_mapping(mapping, 1001, allowed))
 
     def test_fixture_has_only_fixed_mounts_and_no_privileges(self):
         workdir = Path("/tmp/omnichat-gvisor-fixtures-test/concurrent")
@@ -59,11 +75,84 @@ class SandboxProbeTests(unittest.TestCase):
             self.probe.fixture_spec(workdir, "alpha", 22)
 
     def test_wrong_hard_limit_fails(self):
-        with tempfile.TemporaryDirectory() as workdir:
-            group = Path(workdir)
-            (group / "memory.max").write_text("max\n")
-            with self.assertRaisesRegex(SystemExit, "Unexpected memory.max"):
-                self.probe.check_limits(group, {"memory.max": "167772160"})
+        for limit in ("memory.max", "memory.swap.max"):
+            with self.subTest(limit=limit), tempfile.TemporaryDirectory() as workdir:
+                group = Path(workdir)
+                (group / limit).write_text("max\n")
+                with self.assertRaisesRegex(SystemExit, f"Unexpected {limit}"):
+                    self.probe.check_limits(group, {limit: self.probe.RUN_LIMITS[limit]})
+
+    def test_launch_requires_limits_membership_and_runtime_verification(self):
+        cases = {
+            "wrong_limit": "Unexpected cpu.max",
+            "wrong_membership": "Launcher did not enter",
+            "wrong_runtime": "Unexpected runtime digest",
+            "success": None,
+        }
+        for scenario, error in cases.items():
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as workdir:
+                unit = Path(workdir)
+                group = unit / "alpha"
+                group.mkdir()
+                stage = unit / "concurrent"
+                stage.mkdir()
+                for setting, value in self.probe.RUN_LIMITS.items():
+                    (group / setting).write_text(value)
+                if scenario == "wrong_limit":
+                    (group / "cpu.max").write_text("max 100000")
+                with (
+                    patch.object(self.probe, "verify_workdir"),
+                    patch.object(self.probe, "delegated_unit", return_value=unit),
+                    patch.object(self.probe, "current_cgroup",
+                                 return_value=unit if scenario == "wrong_membership" else group),
+                    patch.object(self.probe, "verify_runtime") as verify,
+                    patch.object(self.probe, "prepare_bundle", return_value=stage / "alpha"),
+                    patch.object(self.probe.os, "execv") as launch,
+                ):
+                    if scenario == "wrong_runtime":
+                        verify.side_effect = SystemExit(error)
+                    if error:
+                        with self.assertRaisesRegex(SystemExit, error):
+                            self.probe.enter_group_and_launch(stage, "alpha", 30001)
+                        launch.assert_not_called()
+                    else:
+                        def assert_before_exec(executable, args):
+                            self.assertEqual((group / "cgroup.procs").read_text(), "0\n")
+                            verify.assert_called_once_with(self.probe.RUNSC)
+                            command = self.probe.runtime_command(stage)
+                            self.assertEqual(executable, command[0])
+                            self.assertEqual(args[:len(command)], command)
+                        launch.side_effect = assert_before_exec
+                        self.probe.enter_group_and_launch(stage, "alpha", 30001)
+                        launch.assert_called_once()
+
+    def test_main_refuses_unsafe_context_before_bootstrap(self):
+        cases = [
+            (False, 1001, [1001], "net:[2]", "python3 -I"),
+            (True, 0, [], "net:[2]", "not root"),
+            (True, 1001, [100, 1001], "net:[2]", "Unexpected runner group"),
+            (True, 1001, [1001], "net:[1]", "private network"),
+        ]
+        runner = SimpleNamespace(pw_uid=1001, pw_gid=1001)
+        with tempfile.TemporaryDirectory() as lab:
+            (Path(lab) / "host-net.txt").write_text("net:[1]\n")
+            for isolated, uid, groups, net, error in cases:
+                with (
+                    self.subTest(error=error),
+                    patch.object(self.probe.sys, "flags", SimpleNamespace(isolated=isolated)),
+                    patch.object(self.probe.sys, "argv", ["probe.py"]),
+                    patch.object(self.probe.pwd, "getpwnam", return_value=runner),
+                    patch.object(self.probe.os, "geteuid", return_value=uid),
+                    patch.object(self.probe.os, "getegid", return_value=1001),
+                    patch.object(self.probe.os, "getgroups", return_value=groups),
+                    patch.object(self.probe.os, "readlink", return_value=net),
+                    patch.object(self.probe, "verify_operator_files"),
+                    patch.object(self.probe, "LAB", Path(lab)),
+                    patch.object(subprocess, "run") as launch,
+                ):
+                    with self.assertRaisesRegex(SystemExit, error):
+                        self.probe.main()
+                    launch.assert_not_called()
 
     def test_sentry_must_be_in_its_own_cgroup(self):
         process = Mock()
@@ -85,37 +174,85 @@ class SandboxProbeTests(unittest.TestCase):
                     self.probe.verify_sentry_group(process, pidfile, group.with_name("beta"))
 
     def test_timeout_targets_only_that_fixture(self):
-        self.check_timeout_cleanup("populated 0", cleaned=True)
+        self.check_cleanup()
 
     def test_uncertain_cleanup_preserves_cgroup(self):
-        self.check_timeout_cleanup("populated 1", cleaned=False)
+        self.check_cleanup(events="populated 1")
 
-    def check_timeout_cleanup(self, events, cleaned):
+    def test_failed_runtime_delete_happens_after_the_group_is_killed(self):
+        self.check_cleanup(delete_ok=False)
+
+    def test_missing_pidfile_still_stops_the_launcher_and_group(self):
+        self.check_cleanup(startup_error=True)
+
+    def check_cleanup(self, events="populated 0", delete_ok=True, startup_error=False):
+        order = []
         group = MagicMock(spec=Path)
-        group.__truediv__.return_value.read_text.return_value = events + "\n"
+        kill_file = Mock()
+        kill_file.write_text.side_effect = lambda _: order.append("kill cgroup")
+        paths = {
+            "cgroup.kill": kill_file,
+            "cgroup.events": Mock(read_text=Mock(return_value=events + "\n")),
+            "memory.peak": Mock(is_file=Mock(return_value=False)),
+            "pids.peak": Mock(is_file=Mock(return_value=False)),
+        }
+        group.__truediv__.side_effect = paths.__getitem__
         process = Mock()
-        process.communicate.side_effect = [subprocess.TimeoutExpired("runsc", 0.4), ("", "")]
+        process.poll.return_value = None
+        process.kill.side_effect = lambda: order.append("kill launcher")
+        process.wait.side_effect = lambda **_: order.append("reap launcher")
+        process.communicate.side_effect = [
+            *([] if startup_error else [subprocess.TimeoutExpired("runsc", 0.4)]),
+            ("", ""),
+        ]
         barrier = Mock()
+        stopped = Mock()
         workdir = Path("/tmp/omnichat-gvisor-fixtures-test/timeout")
+
+        def finish_state(*_, **__):
+            order.append("delete runtime state")
+            return subprocess.CompletedProcess([], 0 if delete_ok else 1, "", "")
+
         with (
             patch.object(self.probe, "delegated_unit"),
             patch.object(self.probe, "allocate_group", return_value=group),
             patch.object(self.probe, "verify_sentry_group") as verify_sentry,
-            patch.object(subprocess, "Popen", return_value=process),
-            patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as delete,
+            patch.object(subprocess, "Popen", return_value=process) as launch,
+            patch.object(subprocess, "run", side_effect=finish_state) as delete,
+            patch.object(self.probe.time, "monotonic", side_effect=[0, 2]),
             patch("builtins.print"),
         ):
-            if cleaned:
-                self.probe.run_fixture(workdir, "alpha", 30001, barrier)
+            if startup_error:
+                verify_sentry.side_effect = SystemExit("no gVisor process to inspect")
+                error = "no gVisor process"
+            elif events != "populated 0":
+                error = "processes remain in the fixture cgroup"
+            elif not delete_ok:
+                error = "runtime state cleanup could not be confirmed"
             else:
-                with self.assertRaisesRegex(SystemExit, "processes remain in the fixture cgroup"):
-                    self.probe.run_fixture(workdir, "alpha", 30001, barrier)
+                error = None
+            if error:
+                with self.assertRaisesRegex(SystemExit, error):
+                    self.probe.run_fixture(workdir, "alpha", 30001, barrier, stopped)
+            else:
+                self.probe.run_fixture(workdir, "alpha", 30001, barrier, stopped)
 
-        self.assertEqual(verify_sentry.call_count, 2)
-        barrier.wait.assert_called_once_with(timeout=8)
-        delete.assert_called_once()
-        self.assertEqual(delete.call_args.args[0][-3:], ["delete", "--force", "alpha"])
-        if cleaned:
+        self.assertEqual(launch.call_args.args[0][:3], ["/usr/bin/python3", "-I", "-B"])
+        self.assertEqual(launch.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(order[:3], ["kill launcher", "reap launcher", "kill cgroup"])
+        kill_file.write_text.assert_called_once_with("1\n")
+        if events == "populated 0":
+            delete.assert_called_once_with(
+                [*self.probe.runtime_command(workdir), "delete", "--force", "alpha"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
+            )
+        else:
+            delete.assert_not_called()
+        if events == "populated 0" and delete_ok:
             group.rmdir.assert_called_once_with()
         else:
             group.rmdir.assert_not_called()
+        if error is None:
+            stopped.set.assert_called_once_with()
+        else:
+            stopped.set.assert_not_called()

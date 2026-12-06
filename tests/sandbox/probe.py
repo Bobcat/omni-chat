@@ -1,7 +1,7 @@
 """Opt-in gVisor probe on dc2. Run only the fixed BusyBox fixtures."""
 
 import concurrent.futures
-import grp
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,10 +20,22 @@ SCRIPT = Path(__file__).resolve()
 LAB = SCRIPT.parent
 RUNSC = LAB / "runtime" / "runsc"
 GVISOR_VERSION = "runsc version release-20261130.0"
+RUNTIME_SHA256 = {
+    "runsc": "dd4eb307fa9af2954ab8995fdbbfaa52b598b226f5ab30b2bcf33eaa37df58a2",
+    "containerd-shim-runsc-v1": "e23567f7629a4fc29522bf7f3ba409f2ea975bbf18458af5c3f6fa6cdfebd6eb",
+    "gvisor-bin/checkpointgofer": "c58ec98f1a5a9f553944e1ebe0343b0c0072c8ba3bf710488c4815fff2b95712",
+    "gvisor-bin/gvisor-proc-umounter": "b3bbbaef5ddc62084e5febd19d3acca14f3d42b2a25d8552fb40def699467019",
+    "gvisor-bin/gvisor_sentry": "68c68456240ae23d8a1ed8cfc38c2036974beab4ad72ee379000c6f0f60ce467",
+    "gvisor-bin/gvisor-sentry-prewarmer": "f042cd65806680fd109d18d588c52a97c4f56eb4270d3b2033dce74e6049e672",
+    "gvisor-bin/runsc-fd-parking": "03af90d07ea466c10ecc3e3ba839b2a59540959dd3286aea3886917cba850c11",
+    "gvisor-bin/runsc-metric-server": "bc7fa9a2340c2727253830dcfbac8443dd91d0dfb900ba856c4b0ddf6eccf532",
+    "gvisor-bin/runsc-netgofer": "6c6c315a300d6b0f45ea6878dfc99792d9bb7e90c9d48f4fedc28118f2773211",
+}
+PYTHON = ("/usr/bin/python3", "-I", "-B")
 RUNNER_NAME = "omnichat-runner"
 UNIT = "omnichat-gvisor-probe.service"
-LAB_LIMITS = {"memory.max": "402653184", "pids.max": "128", "cpu.max": "50000 100000"}
-RUN_LIMITS = {"memory.max": "167772160", "pids.max": "56", "cpu.max": "25000 100000"}
+LAB_LIMITS = {"memory.max": "402653184", "memory.swap.max": "0", "pids.max": "128", "cpu.max": "50000 100000"}
+RUN_LIMITS = {"memory.max": "167772160", "memory.swap.max": "0", "pids.max": "56", "cpu.max": "25000 100000"}
 FIXTURES = {"alpha", "beta"}
 SCENARIOS = {"concurrent", "timeout"}
 
@@ -35,30 +47,52 @@ def require(condition, message):
 
 def verify_runtime(executable):
     require(executable.is_file() and os.access(executable, os.X_OK), "gVisor unavailable")
-    lines = subprocess.check_output([executable, "--version"], text=True, timeout=4).splitlines()
+    for relative, expected in RUNTIME_SHA256.items():
+        path = executable.parent / relative
+        require(path.is_file() and not path.is_symlink(), f"Missing or invalid runtime file: {relative}")
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        require(digest == expected, f"Unexpected runtime digest: {relative}")
+    lines = subprocess.check_output([executable, "--version"], stdin=subprocess.DEVNULL,
+                                    text=True, timeout=4).splitlines()
     require(lines and lines[0] == GVISOR_VERSION, "Unexpected gVisor build")
     return lines[0]
 
 
-def has_root_mapping(text, expected_id):
+def subordinate_ranges(text, runner):
+    ranges = []
+    for line in text.splitlines():
+        owner, _, raw = line.partition(":")
+        if owner in {runner.pw_name, str(runner.pw_uid)}:
+            start, count = map(int, raw.split(":"))
+            require(start > 0 and count > 0, "Invalid subordinate range")
+            ranges.append((start, start + count))
+    return ranges
+
+
+def has_root_mapping(text, expected_id, ranges):
     rows = [tuple(map(int, row.split())) for row in text.splitlines()]
-    return (expected_id > 0 and bool(rows) and rows[0] == (0, expected_id, 1)
-            and all(len(row) == 3 and row[1] > 0 and row[2] > 0 for row in rows))
+    return (expected_id > 0 and len(rows) > 1 and rows[0] == (0, expected_id, 1)
+            and all(len(row) == 3 for row in rows)
+            and all(inside > 0 and host > 0 and count > 0
+                    and any(lo <= host and host + count <= hi for lo, hi in ranges)
+                    for inside, host, count in rows[1:]))
 
 
 def verify_inner_runner(runner):
     require(os.geteuid() == 0 and os.getegid() == 0, "Not inside the runner's user namespace")
     for kind, mapped in (("uid", runner.pw_uid), ("gid", runner.pw_gid)):
         text = Path(f"/proc/self/{kind}_map").read_text()
-        require(has_root_mapping(text, mapped), f"Invalid host {kind} mapping: {text.strip()}")
+        ranges = subordinate_ranges(Path(f"/etc/sub{kind}").read_text(), runner)
+        require(has_root_mapping(text, mapped, ranges), f"Invalid host {kind} mapping: {text.strip()}")
 
 
 def verify_operator_files():
-    sidecar_dir = LAB / "runtime" / "gvisor-bin"
-    paths = [LAB, SCRIPT, LAB / "host-net.txt", RUNSC.parent, RUNSC, sidecar_dir]
-    paths.extend(sidecar_dir.iterdir())
+    paths = [LAB, SCRIPT, LAB / "host-net.txt", RUNSC.parent, RUNSC.parent / "gvisor-bin"]
+    paths.extend(RUNSC.parent / relative for relative in RUNTIME_SHA256)
     for path in paths:
-        require(path.exists() and not path.is_symlink() and not os.access(path, os.W_OK),
+        require(not path.is_symlink() and path.exists() and path.stat().st_uid != os.geteuid()
+                and not os.access(path, os.W_OK),
                 f"Stage operator-owned read-only lab files: {path.name}")
 
 
@@ -81,6 +115,8 @@ def delegated_unit():
     require(launcher.name == "launcher" and unit.name == UNIT, "Run under the delegated lab unit")
     require(unit.stat().st_uid == os.geteuid(), "Lab cgroup is not owned by the launcher")
     check_limits(unit, LAB_LIMITS)
+    require(not any(os.access(unit / controller, os.W_OK) for controller in LAB_LIMITS),
+            "The launcher can change the unit's hard limits")
     return unit
 
 
@@ -120,6 +156,7 @@ def enter_group_and_launch(workdir, name, port):
     check_limits(group, RUN_LIMITS)
     (group / "cgroup.procs").write_text("0\n")
     require(current_cgroup() == group, "Launcher did not enter its bounded cgroup")
+    verify_runtime(RUNSC)
     bundle = prepare_bundle(workdir, name, port)
     run = [*runtime_command(workdir), "run", "--bundle", str(bundle),
            "--pid-file", str(bundle / "sentry.pid"), name]
@@ -153,7 +190,7 @@ def fixture_spec(workdir, name, port):
 set -eu
 bb=/bin/busybox
 test -r /proc/gvisor/kernel_is_gvisor
-$bb sleep {20 if expect_timeout else 3}
+$bb sleep {20 if expect_timeout else (5 if workdir.name == "timeout" else 3)}
 test "$($bb id -u)" = 65534
 $bb grep -Eq '^CapEff:[[:space:]]+0+$' /proc/self/status
 test "$($bb cat /input/{name})" = '{name}'
@@ -205,7 +242,41 @@ def prepare_bundle(workdir, name, port):
     return bundle
 
 
-def run_fixture(workdir, name, port, barrier):
+def cleanup_fixture(workdir, name, group, process):
+    # The launcher may not have entered the run cgroup or registered with runsc
+    # yet. Stop and reap it first so it cannot start a sandbox after the sweep.
+    try:
+        if process is not None:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=4)
+    finally:
+        (group / "cgroup.kill").write_text("1\n")
+
+    deadline = time.monotonic() + 1
+    while "populated 0" not in (group / "cgroup.events").read_text().splitlines():
+        require(time.monotonic() < deadline, f"{name}: processes remain in the fixture cgroup")
+        time.sleep(0.02)
+    if process is not None:
+        process.communicate(timeout=4)
+
+    peaks = []
+    for metric in ("memory.peak", "pids.peak"):
+        path = group / metric
+        if path.is_file():
+            peaks.append(f"{metric}={path.read_text().strip()}")
+    print(f"{name} cgroup empty" + (f" ({', '.join(peaks)})" if peaks else ""), flush=True)
+
+    cleanup = subprocess.run(
+        [*runtime_command(workdir), "delete", "--force", name], stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=5,
+    )
+    require(cleanup.returncode == 0,
+            f"{name}: runtime state cleanup could not be confirmed: {cleanup.stderr[-2000:]}")
+    group.rmdir()
+
+
+def run_fixture(workdir, name, port, barrier, stopped):
     bundle = workdir / name
     expect_timeout = workdir.name == "timeout" and name == "alpha"
     group = allocate_group(delegated_unit(), name)
@@ -213,8 +284,8 @@ def run_fixture(workdir, name, port, barrier):
     timed_out = False
     try:
         process = subprocess.Popen(
-            ["/usr/bin/python3", "-B", SCRIPT, "--launch", workdir, name, str(port)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [*PYTHON, SCRIPT, "--launch", workdir, name, str(port)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         verify_sentry_group(process, bundle / "sentry.pid", group)
         barrier.wait(timeout=8)
@@ -231,20 +302,17 @@ def run_fixture(workdir, name, port, barrier):
             require(lines and lines[0] == f"PASS {name}", f"{name}: fixture did not finish")
             require(len(lines) == 2 and lines[1] != Path("/proc/version").read_text().strip(),
                     f"{name}: sandbox kernel signature not distinct from host")
+            require(workdir.name != "timeout" or stopped.is_set(),
+                    "Sibling finished before the timeout cleanup was confirmed")
+            root = bundle / "rootfs"
+            require(not (root / "write" / "forbidden").exists(), "Fixture changed the read-only root")
+            require((root / "input" / name).read_bytes() == (name + "\n").encode(),
+                    "Fixture changed the read-only input")
             print(f"{lines[0]} with separate verified cgroup ({lines[1]})", flush=True)
     finally:
-        cleanup = subprocess.run(
-            [*runtime_command(workdir), "delete", "--force", name],
-            capture_output=True, text=True, timeout=5,
-        )
-        require(cleanup.returncode == 0 or "does not exist" in cleanup.stderr,
-                f"{name}: cleanup could not be confirmed: {cleanup.stderr[-2000:]}")
-        if process is not None:
-            process.communicate(timeout=4)
-        require("populated 0" in (group / "cgroup.events").read_text().splitlines(),
-                f"{name}: processes remain in the fixture cgroup")
-        group.rmdir()
+        cleanup_fixture(workdir, name, group, process)
     if timed_out:
+        stopped.set()
         print(f"PASS {name}: timeout stopped gVisor and emptied its cgroup", flush=True)
 
 
@@ -255,7 +323,7 @@ def fixtures(workdir):
         verify_runtime(workdir / "missing-runsc")
     except SystemExit as error:
         require(str(error) == "gVisor unavailable", str(error))
-        print("PASS missing runtime refused before launch", flush=True)
+        print("PASS runtime check refuses a missing path", flush=True)
     else:
         raise SystemExit("Missing runtime was accepted")
     unit = delegated_unit()
@@ -271,25 +339,33 @@ def fixtures(workdir):
             round_dir.mkdir(mode=0o700)
             (round_dir / "host-only").write_text("synthetic host-only fixture\n")
             barrier = threading.Barrier(2)
+            stopped = threading.Event()
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                 results = [
-                    pool.submit(run_fixture, round_dir, name, port, barrier)
+                    pool.submit(run_fixture, round_dir, name, port, barrier, stopped)
                     for name in sorted(FIXTURES)
                 ]
                 for result in results:
                     result.result()
+            listener.setblocking(False)
+            try:
+                peer, _ = listener.accept()
+            except BlockingIOError:
+                continue
+            peer.close()
+            raise SystemExit("A sandbox reached the outer loopback listener")
     print("PASS runtime fixture suite including concurrent calls and timeout cleanup", flush=True)
 
 
 def main():
+    require(sys.flags.isolated, "Start the probe with python3 -I")
     runner = pwd.getpwnam(RUNNER_NAME)
     if len(sys.argv) != 1:
         verify_inner_runner(runner)
     else:
         require(os.geteuid() == runner.pw_uid and os.getegid() == runner.pw_gid
                 and runner.pw_uid != 0, "Start as omnichat-runner, not root")
-        allowed_groups = {runner.pw_gid, grp.getgrnam("users").gr_gid}
-        require(set(os.getgroups()) <= allowed_groups, "Unexpected runner group")
+        require(set(os.getgroups()) <= {runner.pw_gid}, "Unexpected runner group")
         verify_operator_files()
     require(os.readlink("/proc/self/ns/net") != (LAB / "host-net.txt").read_text().strip(),
             "The lab must run in a private network namespace")
@@ -303,14 +379,14 @@ def main():
     require(len(sys.argv) == 1, "Unknown probe mode")
     delegated_unit()
     print(f"PASS separate account and private network: {verify_runtime(RUNSC)}", flush=True)
-    print("PASS host lab caps: 384 MiB, 128 processes, half a CPU", flush=True)
+    print("PASS host lab caps: 384 MiB RAM, zero swap, 128 processes, half a CPU", flush=True)
 
     with tempfile.TemporaryDirectory(prefix="omnichat-gvisor-fixtures-", dir="/tmp") as workdir:
         result = subprocess.run(
             ["/usr/bin/rootlesskit", f"--state-dir={workdir}/namespace", "--",
-             "/usr/bin/python3", "-B", SCRIPT, "--inside", workdir],
+             *PYTHON, SCRIPT, "--inside", workdir],
             env={"PATH": "/usr/bin:/bin", "HOME": runner.pw_dir, "LC_ALL": "C"},
-            timeout=38,
+            stdin=subprocess.DEVNULL, timeout=38,
         )
         raise SystemExit(result.returncode)
 

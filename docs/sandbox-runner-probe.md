@@ -4,41 +4,53 @@ This probe runs fixed BusyBox fixtures before any change to OmniChat. It
 tests the runtime boundary from the [sandbox design](sandbox-run-python-design.md).
 It is not a runner API and does not accept a script or upload from the app.
 
-## What ran on dc2
+## Exploratory run on dc2
 
-On 6 December 2026, two fixed fixtures ran under gVisor
-`release-20261130.0` on Ubuntu 24.04 and systemd 255. RootlessKit ran as the
-dedicated `omnichat-runner` user. Namespace UID 0 mapped to that non-root
-host user. The workloads ran as UID 65534 with no effective capabilities.
+On 6 December 2026, an earlier lab script ran two fixed fixtures under gVisor
+`release-20261130.0` on Ubuntu 24.04 and systemd 255. It ran as
+`omnichat-runner`. Namespace UID 0 mapped to that non-root host user. The
+workloads ran as UID 65534 with no effective capabilities. This was an
+exploratory run, not evidence for the checked-in probe.
 
 - Each run read only its own synthetic input and failed to modify it.
   Neither found the other run's file, a host-only marker or `/dev/nvidiactl`.
 - Small scratch writes worked and the bounded tmpfs rejected a larger write.
   A connection to a loopback listener outside the sandbox failed.
-- The launcher checked the host unit's CPU, memory and process limits,
-  entered a separately bounded cgroup per run, and refused a missing runtime.
-  After the runs, no fixture cgroup, staging directory or runner process
-  remained.
+- The launcher checked the host unit's CPU, RAM and process limits and entered
+  a separately bounded cgroup per run. Its runtime check refused a missing
+  path. No fixture cgroup, staging directory or runner process remained.
 
-The initial launch failed closed. With no cgroup path supplied, gVisor tried
-to configure the system cgroup tree. The probe now assigns each run to a
-child cgroup under one delegated systemd service **before** invoking gVisor.
+An earlier start under the same dedicated account failed before its workload.
+gVisor tried to configure the system cgroup tree without permission. The
+probe now enters its own delegated child cgroup **before** invoking gVisor.
 `--ignore-cgroups` disables gVisor's cgroup management, not Linux enforcement.
-The launcher checks the limits and its membership before execution.
+The launcher verifies the caps, including zero swap, and its membership.
 
-The checked-in probe extends the first successful smoke test. It checks the
-actual Sentry PID's cgroup for both active runs, then times out one sandbox
-while the other continues. **That extended path has not run on dc2 yet.**
-Dedicated-account execution needs one operator launch. Host-only tests do
-not substitute for it.
+The checked-in probe has not run live. It verifies the pinned binary and
+sidecars before each launch. It checks both Sentry PIDs, then times out one
+run while the other continues. Teardown reaps the launcher, kills its whole
+cgroup, waits for it to empty and clears runtime state. A host-only test
+cannot substitute for this run.
+
+A separate host-only check on dc2 used two synthetic child processes.
+It confirmed that `cgroup.kill` stopped one group without stopping the
+other and that both groups had zero swap. It did not start gVisor.
 
 ## Repeat the probe
 
 Use Ubuntu 24.04 with systemd 255 and cgroup v2. The host needs RootlessKit,
 `uidmap`, static BusyBox and ACL tools. Use the existing
-`omnichat-runner` account with subordinate UID and GID ranges and without
-administrative groups. Keep Ubuntu's AppArmor protection enabled. No
-container daemon or listener is needed.
+`omnichat-runner` account with subordinate UID and GID ranges and no
+supplementary groups. If Ubuntu's `adduser` added it to `users`, remove
+that membership once with `sudo deluser omnichat-runner users`. Keep
+Ubuntu's AppArmor protection enabled. No container daemon is needed.
+
+The operator uses sudo only to start the temporary systemd unit. Ubuntu's
+profile permits `/usr/bin/rootlesskit` to create a user namespace.
+`newuidmap` and `newgidmap` are setuid helpers restricted to the configured
+subordinate ranges. Do not prohibit those helpers with `NoNewPrivileges`
+on the unit. The workload itself has that restriction, no capabilities
+and a non-root UID. The runner can manage only its delegated cgroup subtree.
 
 From the repo root, stage the fixed probe and the pinned amd64 distribution
 in a private directory. The dedicated account gets read-only access.
@@ -59,30 +71,43 @@ lab=$(mktemp -d /tmp/omnichat-runner-lab.XXXXXX)
 )
 ```
 
-Start a temporary, network-isolated service. Sudo is for starting the unit,
-not for the runner or workload.
+Start a temporary, network-isolated service. Keep the log in the repo's
+local `work/` directory, outside the staging directory. Record the commit
+only after comparing the staged script with it.
 
 ```bash
 (
-  set -o pipefail
-  sudo systemd-run --unit=omnichat-gvisor-probe --wait --pipe --collect \
-    --uid=omnichat-runner --gid=omnichat-runner \
-    -p PrivateNetwork=yes -p Delegate=yes -p DelegateSubgroup=launcher \
-    -p MemoryMax=384M -p TasksMax=128 \
-    -p CPUQuota=50% -p CPUQuotaPeriodSec=100ms -p RuntimeMaxSec=55s \
-    /usr/bin/python3 -B "$lab/probe.py" 2>&1 | tee "$lab/lifecycle.log"
+  set -euo pipefail
+  commit=$(git rev-parse HEAD)
+  git show "$commit:tests/sandbox/probe.py" | cmp - "$lab/probe.py"
+  mkdir -p work
+  log=$(mktemp work/gvisor-lifecycle.XXXXXX.log)
+  {
+    printf 'Commit %s\n' "$commit"
+    sha256sum "$lab/probe.py"
+    sudo systemd-run --unit=omnichat-gvisor-probe --wait --pipe --collect \
+      --uid=omnichat-runner --gid=omnichat-runner \
+      -p PrivateNetwork=yes -p Delegate=yes -p DelegateSubgroup=launcher \
+      -p MemoryMax=384M -p MemorySwapMax=0 -p TasksMax=128 \
+      -p CPUQuota=50% -p CPUQuotaPeriodSec=100ms -p RuntimeMaxSec=55s \
+      /usr/bin/python3 -I -B "$lab/probe.py" </dev/null
+  } 2>&1 | tee "$log"
 )
 ```
 
-Expect a success line for both simultaneous fixtures, then a confirmed
-timeout cleanup for one while the other completes. Confirm the unit was
-collected and no test processes or fixture directories remain. Keep the
-log with the runtime version. Remove the staged lab directory when done.
+Require exit status 0 and `PASS runtime fixture suite including concurrent
+calls and timeout cleanup`. Check the per-run cgroup peaks, confirm that
+the unit and staging were collected, and copy the PASS lines, commit and
+digest into this record. Remove the staging directory only after saving
+the log.
 
 ## Before connecting OmniChat
 
-Finish the live lifecycle run. Then verify runner IPC and account
-permissions, IPv6 and DNS isolation, resource exhaustion, client
-disconnects, restart cleanup and unsafe output rejection as specified in
-the design. This PR does not add that protocol, install a service, migrate
-`ffprobe`, or expose `run_python`.
+Finish the live lifecycle run. Check the actual launch path with a missing
+and a mismatched runtime. Exercise resource exhaustion, including swap, and
+verify that the launcher can stop both runs at their caps. Bound output and
+runtime logs while reading them. Keep stdin detached, launcher imports
+isolated and the workload image pinned. The design also requires runner
+IPC, account permissions, IPv6 and DNS tests, client disconnects, restart
+cleanup and unsafe output rejection. This PR does not install a service,
+migrate `ffprobe`, or expose `run_python`.
