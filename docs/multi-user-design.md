@@ -26,21 +26,37 @@ The user explicitly selects the files for a turn. OmniChat passes only those
 files to the runner. Opening a chat or naming a file in a prompt does not attach
 anything. Start with one CSV attachment or one selected CSV artifact from the
 same chat. No transfer or shared library across chats in v1.
+Recheck the chat and selected input at dispatch. A deleted chat or missing
+file cannot start a run. Hold the chat's active-reply slot through publication.
 
 ## Save the result, discard the workspace
 
-Store artifact metadata in SQLite and the bytes in private application storage
-under a server-generated ID. Stage validated output before the reply finishes.
-Publish the artifact record with its originating turn in the same database
-transaction. The UI builds the download link from that record, not from model
+Store bytes durably under a final, server-generated ID before committing the
+artifact and its originating turn in one SQLite transaction. No file moves
+after commit. Only the last successful run's validated outputs for the reply
+are eligible. The UI builds download links from committed records, not model
 text. Serve CSV as an attachment, with MIME sniffing and caching disabled.
 
 Do not publish files from failed or cancelled runs. If a reply stops before the
 artifact is committed with its turn, discard the staged file. If the commit
 succeeds before the browser disconnects, reopening the turn shows the file.
-On chat deletion, revoke access with the database records first and then remove
-the bytes. Reclaim stale staging files or unreferenced blobs after crashes.
-Do not reclaim files still in use by an active turn.
+On chat deletion, collect file IDs and delete their records in the same
+transaction. Remove the bytes after commit. Keep the existing busy-chat rule
+and apply it to file writes as well. Sweep stale staging and unreferenced
+blobs before serving requests at startup, not during active uploads.
+
+## Storage and expiry
+
+Cap both CSV uploads and generated files by size and count per file, owner
+and instance, as applicable. Reserve space before keeping bytes and enforce
+the bound while streaming, also without a declared length. Include in-flight
+uploads and staged outputs. Release reservations on failure. Report rejected
+output in the tool result so the model does not promise a download.
+
+Expire files when the guest record expires or after 30 days of chat
+inactivity. Use the same metadata-first removal as explicit deletion. Skip
+active replies and file transfers. This does not erase the transcript or
+turn a private chat back into a public-web chat.
 
 ## Concurrent use
 
@@ -48,13 +64,10 @@ Keep one active reply per chat in the current single-process server. Separate
 chats can still chat while Python is busy. OmniChat allows one active Python
 run per owner. The runner allows two in total. Both reserve capacity before
 launch, including calls from the same model batch. If capacity is full,
-return a busy result without queueing. Release slots only after teardown.
-
-Keep the current busy-chat rule for deletion. Check that the chat still exists
-for that owner when publishing output. Bound retained artifact bytes and count
-per owner and in total. Set the limits before enabling the file workflow.
-A new guest cookie must not reset the total capacity or storage bounds.
-For v1 use an access-controlled test instance, not the public anonymous site.
+return a busy result without queueing across replies. Within a reply, run a
+batch's Python calls in order. Release slots only after teardown. An overdue
+runner must not keep the chat busy while the runner reconciles its slots.
+A new cookie does not reset instance limits.
 
 ## Acceptance tests
 
@@ -67,8 +80,12 @@ For v1 use an access-controlled test instance, not the public anonymous site.
    the owner's Python slot is occupied. Excess runs do not start.
 3. Cancel one user's run while the other's is active. Only the cancelled run
    is torn down. It leaves no download, and the slot becomes available. Check
-   a disconnect at publication time and confirm that a staged file never
-   appears as a download without its recorded turn.
-4. Delete a chat after a completed run. The old download no longer works and
-   the bytes are reclaimed. Force one publication or cleanup failure and
-   check that restart cleanup removes only unreferenced files.
+   that a second successful run in one reply replaces the first run's staged
+   files. A failed retry leaves the earlier validated set unchanged.
+4. Crash before and after the publication commit. Before it there is no
+   download and startup reclaims the bytes. After it the download works.
+   Delete a chat before dispatch and verify no run starts. Delete after
+   publication and verify the link stops working and bytes are reclaimed.
+5. Exceed upload or output quotas with in-flight requests. Check that excess
+   bytes are not retained, and that chat inactivity and guest expiry free
+   capacity without sweeping another request's active files.
