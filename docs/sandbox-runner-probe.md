@@ -118,13 +118,63 @@ the unit and staging were collected, and copy the PASS lines, commit and
 digest into this record. Remove the staging directory only after saving
 the log.
 
+## Fixed Python over the local socket
+
+On 7 December 2026 a temporary dc2 unit accepted one Unix socket request
+from the lab operator. The runner checked the peer's UID and used only the
+fixed arithmetic script. The request carried no code, arguments or paths.
+The runner checked the staged Python files by digest and verified the Sentry's
+cgroup. The guest checked its gVisor marker, non-root UID and GID, and zero
+effective capabilities.
+
+```text
+PASS runner verified runtime, image and host limits
+alpha cgroup empty (memory.peak=31809536, pids.peak=34)
+PASS Unix socket returned verified gVisor Python stdout: 385
+Finished with result: success
+```
+
+The reply followed cgroup cleanup and deletion of the runtime state. The unit
+exited with status 0 in 2.854 seconds. The fixture sleeps for two seconds so
+the runner can inspect the Sentry cgroup. The rest of the unit time was not
+broken down by step. This is not a Python startup benchmark.
+
+No unit, runner process or fixture directory remained. The locally retained log
+`work/gvisor-probe-logs/dc2-python-socket.AIayPa.log` records the script and
+Python inventory digests. The script digests match commit `2275ad2`.
+New logs also record the commit, the probe source status and the full Python
+inventory.
+
+The runner's private umask initially made the guest directories
+untraversable by UID 65534. The probe now sets the intended guest modes
+explicitly. The staging directories remain private and the guest root is
+read-only.
+
+To repeat this lab run, set `runtime_dir` to the verified distribution's
+`runtime` directory and run the wrapper from the repo root. It asks for sudo
+to start the temporary unit and keeps the log under `work/gvisor-probe-logs/`.
+
+```bash
+bash tests/sandbox/run-python-socket-probe.sh "$runtime_dir"
+```
+
 ## Before connecting OmniChat
 
-The live lifecycle run above is complete. Check the actual launch path with
-a missing and a mismatched runtime. Exercise resource exhaustion, including
-swap, and verify that the launcher can stop both runs at their caps. Bound
-output and runtime logs while reading them. Keep stdin detached, launcher
-imports isolated and the workload image pinned. The design also requires
-runner IPC, account permissions, IPv6 and DNS tests, client disconnects,
-restart cleanup and unsafe output rejection. This PR does not install a
-service, migrate `ffprobe`, or expose `run_python`.
+The fixed-script run used detached stdin, isolated launcher imports, a peer
+UID check and bounded launch output. Its manifest verifies the staged host
+files. It does not pin the Python build across system upgrades.
+
+Before connecting OmniChat:
+
+- Pin the workload image. Exercise missing and mismatched runtimes in the
+  live launch path.
+- Verify the separate app and runner accounts and their permissions. Test
+  the design protocol for input and output bytes and run status queries.
+- Exercise two concurrent runs at their resource caps, including swap.
+  Confirm each stops within its limits and runtime output stays bounded.
+- Test IPv6 and DNS isolation, client disconnects, restart cleanup and
+  rejection of unsafe output.
+
+The one-shot lab does not install a service, migrate `ffprobe`, or expose
+`run_python`. The [sandbox design](sandbox-run-python-design.md) defines the
+full acceptance tests.
