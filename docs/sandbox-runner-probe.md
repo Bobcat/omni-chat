@@ -178,17 +178,40 @@ socket. The unit exited with status 0 after 1.217 seconds, with no inspection
 pause. No unit, runner process or fixture directory remained. The verified
 log is `work/gvisor-probe-logs/dc2-python-socket.m4f2OO.log`.
 
-The socket accepts one request. EOF, a reset or extra request bytes trigger
+The dc2 rerun with the shared `runner/gvisor_lifecycle.py` also passed.
+It verified the Sentry, emptied the cgroup and returned `385`. The unit
+exited with status 0 after 1.217 seconds. Its staged source hashes match
+the tested working tree. See `work/gvisor-probe-logs/dc2-python-socket.CkpMon.log`.
+
+Each connection accepts one request. EOF, a reset or extra request bytes trigger
 cancellation. The runner signals its inner supervisor through a marker in
 the private work directory, outside the guest root. The inner supervisor
 reaps the launcher, empties the cgroup and deletes runtime state. No reply
 is sent to a disconnected client. The transient unit limits the full tree if
 the supervisor stalls.
 
-The regular tests cover refusal before start, deadline and cancellation
-checks in both collectors, bounded output and cleanup order. They do not
-prove cancellation on a live runtime or restart recovery for a persistent
-service.
+Run the two-job disconnect check with the same wrapper and staged runtime.
+
+```bash
+bash tests/sandbox/run-python-socket-probe.sh "$runtime_dir" --disconnect
+```
+
+Both fixed guests report readiness before the client closes the alpha
+connection. The probe requires alpha to stop on that disconnect, verifies
+that the beta cgroup is still populated after alpha is removed, and checks
+that beta returns `385` and cleans up normally. Both jobs use the same
+unit budget and separate job cgroups. The readiness reply exists only in
+this test mode.
+
+The dc2 run passed. Alpha's cgroup was removed while beta's still
+contained processes. Beta returned `385` and its cgroup was removed. The
+unit exited with status 0 after 6.360 seconds, including the fixture's
+five-second hold. No unit, runner process or fixture directory remained.
+See `work/gvisor-probe-logs/dc2-python-socket.gJWpcp.log`.
+
+The regular tests cover refusal before start, deadlines, cancellation,
+bounded output and cleanup order. The [runner restart check](sandbox-runner-recovery.md)
+tests recovery separately without a gVisor workload.
 
 ## Before connecting OmniChat
 

@@ -1,0 +1,34 @@
+[Unit]
+Description=OmniChat local runner status and recovery
+
+[Service]
+Type=exec
+User=omnichat-runner
+Group=omnichat-runner
+EnvironmentFile=/etc/omnichat-runner.conf
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/omnichat-runner.pyz
+RuntimeDirectory=omnichat-runner
+RuntimeDirectoryMode=0700
+StateDirectory=omnichat-runner
+StateDirectoryMode=0700
+UMask=0077
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+Delegate=yes
+DelegateSubgroup=launcher
+MemoryMax=384M
+MemorySwapMax=0
+TasksMax=128
+CPUQuota=50%
+CPUQuotaPeriodSec=100ms
+KillMode=control-group
+TimeoutStopSec=5s
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

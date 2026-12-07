@@ -1,0 +1,132 @@
+# Runner startup recovery
+
+The local runner has a status-only service. It does not accept a job, file or
+script. OmniChat does not connect to it yet.
+
+The service takes an exclusive lock on its private state directory. It only
+accepts startup under its delegated systemd unit, with the expected hard
+limits and no other processes in the launcher cgroup.
+
+Before opening the socket, it reconciles the runner's `run-<id>` cgroups with
+its private staging directories. For each cgroup it writes `cgroup.kill`,
+waits for `populated 0` and removes the group. It records the run ID on disk
+before deleting staging. A restart during that deletion retries it. A
+failed or incomplete recovery leaves the socket closed. The runner does
+not invoke a runtime using stale state. [Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+
+The Unix socket checks the configured app account's kernel UID before
+reading input. It accepts a bounded `status` request for one run ID. It
+reports `settled` for a run recorded during recovery. `unknown` is not
+confirmation that a run stopped. No request can select a host path or
+command.
+
+## What has been tested
+
+Regular tests cover recovery that fails or is interrupted, separate runner
+locks, the socket status contract and refusal of wrong peer credentials.
+On dc2 an unprivileged transient user unit exercised the real kernel
+cleanup against two synthetic processes. The managed job stopped, its
+cgroup and staging disappeared, and the launcher child stayed alive.
+Reopening the state preserved the settled result. This was not a crash of
+the production unit or a live gVisor workload.
+
+To repeat the kernel check, package it from the repo root and start a
+temporary user unit. This does not install a service or use sudo.
+
+```bash
+(
+  set -euo pipefail
+  test "$(systemctl --user show -p LoadState --value omnichat-runner-recovery-check.service)" = not-found
+  stage=$(mktemp -d /tmp/omnichat-recovery-smoke.XXXXXX)
+  trap 'rm -rf -- "$stage"' EXIT
+  mkdir -p "$stage/src/runner"
+  cp runner/{__init__,fixture_ipc,recovery}.py "$stage/src/runner/"
+  cp tests/sandbox/runner_recovery_check.py "$stage/src/"
+  /usr/bin/python3 -m zipapp "$stage/src" --main runner_recovery_check:main --output "$stage/check.pyz"
+  systemd-run --user --unit=omnichat-runner-recovery-check --wait --pipe --collect \
+    -p Delegate=yes -p DelegateSubgroup=launcher -p MemoryMax=128M -p MemorySwapMax=0 \
+    -p TasksMax=16 -p CPUQuota=50% -p RuntimeMaxSec=15s -p UMask=0077 -p NoNewPrivileges=yes \
+    -p RestrictAddressFamilies=AF_UNIX /usr/bin/python3 -I -B "$stage/check.pyz" </dev/null
+)
+```
+
+Run the separate-account restart check from the repo root on dc2. This
+requires sudo. It uses a temporary unit with unique state and runtime
+directories and refuses to replace an installed or running runner. It
+leaves a log under `work/gvisor-probe-logs/` and does not install a service.
+
+```bash
+bash tests/sandbox/run-runner-restart-smoke.sh
+```
+
+The check simulates a launcher crash with a synthetic job and verifies
+that the app account can query the recovered run, another account cannot
+connect, and a second restart preserves the result. It checks that the
+status service has no new privileges and cannot open IPv4 or IPv6 sockets.
+It does not launch a gVisor workload.
+
+This check passed on dc2. The app UID saw `settled` for the recovered job
+and `unknown` for a different ID after both restarts. The unrelated UID
+could not connect. The temporary unit and its directories were removed.
+See `work/gvisor-probe-logs/dc2-runner-restart.m1Oyd8.log` for the staged
+source digests and results.
+
+## Restart with a live gVisor job
+
+Run the fixed Python probe with the staged runtime and `--restart`.
+
+```bash
+bash tests/sandbox/run-python-socket-probe.sh "$runtime_dir" --restart
+```
+
+The temporary launcher exits after the fixed guest reports readiness and
+the launcher verifies its Sentry in the job cgroup. systemd stops the unit's
+process tree and starts a fresh launcher. That start only runs recovery,
+with no new privileges. It checks that the real job bundle is removed, the
+old Sentry is gone and the run is recorded as `settled`.
+
+This check passed on dc2. The unit exited successfully after 1.423 seconds
+and left no test service or staging behind. See
+`work/gvisor-probe-logs/dc2-python-socket.37FurW.log`. This tests recovery
+after systemd stops the unit's process tree. It does not show that recovery
+alone kills a live gVisor Sentry.
+
+## Handoff from the launcher to the status service
+
+Run the two-unit check from the repo root on dc2 with the staged runtime.
+
+```bash
+bash tests/sandbox/run-runner-handoff-smoke.sh "$runtime_dir"
+```
+
+The operator starts the fixed workload. The launcher writes an empty
+receipt for its fixed run ID only after the cgroup and bundle are gone.
+The status service reads that directory through a read-only mount. It
+keeps `NoNewPrivileges=yes`, accepts only Unix sockets and does not start
+the launcher. The app account cannot write receipts.
+
+This check passed on dc2. The same status process returned `unknown`
+before the launch and `settled` after cleanup. An unrelated ID remained
+`unknown`. The workload returned `385`. Both temporary units stopped.
+See `work/gvisor-probe-logs/dc2-runner-handoff.1VVsqg.log`.
+
+The lab receipt directory lives under `/run`. The two trusted services
+use the same host UID. This is a test of the handoff and the app boundary,
+not an isolation boundary between the services or a deployment design.
+
+## Before deployment
+
+The unit in `runner/omnichat-runner.service` is not installed. It expects a
+root-owned Python zipapp at `/usr/local/libexec/omnichat-runner.pyz` and the
+app's numeric UID in `/etc/omnichat-runner.conf` under
+`OMNICHAT_RUNNER_APP_UID`. Package `__init__.py`, `fixture_ipc.py`,
+`recovery.py` and `service.py` from `runner/` with the entry point
+`runner.service:main`.
+
+The fixed Python probe now uses `runner/gvisor_lifecycle.py` for the create,
+verify, start and wait sequence. The [live probe](sandbox-runner-probe.md#check-the-sentry-before-running-python)
+passed on dc2. The status unit does not package that module. A separate
+launcher still needs to provide the pinned runtime and workload image,
+bounded staging and teardown. The status service keeps `NoNewPrivileges=yes`
+and does not start RootlessKit. `ffprobe` and model code remain outside
+this phase.
