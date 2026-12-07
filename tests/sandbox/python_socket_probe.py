@@ -1,5 +1,6 @@
 """One-shot gVisor test. The socket accepts only the fixed arithmetic fixture."""
 
+import ctypes
 import hashlib
 import importlib.util
 import json
@@ -37,9 +38,12 @@ IMAGE_FILES = (
 OUTPUT_LIMIT = 65536
 DIAGNOSTIC_LIMIT = 4096
 EXPECTED_OUTPUT = "385"
+RUN_SECONDS = 10
+SUPERVISOR_SECONDS = 27
+CANCEL_NAME = "cancelled"
+PR_SET_CHILD_SUBREAPER = 36
 FIXTURE_SOURCE = """\
 import os
-import time
 
 with open("/proc/gvisor/kernel_is_gvisor", "rb"):
     pass
@@ -49,7 +53,6 @@ assert not os.path.exists("/home")
 with open("/proc/self/status") as status:
     caps = next(line for line in status if line.startswith("CapEff:"))
     assert int(caps.split()[1], 16) == 0
-time.sleep(2)
 print(sum(i * i for i in range(1, 11)))
 """
 
@@ -97,6 +100,59 @@ def python_spec(workdir):
     return config
 
 
+class FixtureCancelled(Exception):
+    pass
+
+
+def reject_cancelled(cancel_path):
+    if cancel_path.exists():
+        raise FixtureCancelled("Python fixture client disconnected")
+
+
+def adopt_detached_sentry():
+    libc = ctypes.CDLL(None, use_errno=True)
+    zero = ctypes.c_ulong(0)
+    if libc.prctl(PR_SET_CHILD_SUBREAPER, ctypes.c_ulong(1), zero, zero, zero) != 0:
+        errno = ctypes.get_errno()
+        raise OSError(errno, os.strerror(errno))
+
+
+def wait_for_sentry(pid, cancel_path):
+    deadline = time.monotonic() + RUN_SECONDS
+    while time.monotonic() < deadline:
+        reject_cancelled(cancel_path)
+        finished_pid, status = os.waitpid(pid, os.WNOHANG)
+        if finished_pid == pid:
+            code = os.waitstatus_to_exitcode(status)
+            probe.require(code == 0, f"Sentry exited with status {code}")
+            return
+        time.sleep(0.02)
+    raise SystemExit("Sentry exit deadline expired")
+
+
+def run_lifecycle(workdir, bundle, group):
+    cancel_path = workdir.parent / CANCEL_NAME
+    runtime = probe.runtime_command(workdir)
+    pidfile = bundle / "sentry.pid"
+    reject_cancelled(cancel_path)
+    # A separate runsc wait can lose the status if a short guest exits before
+    # it connects. The pinned runtime's boot process exits with the workload.
+    adopt_detached_sentry()
+    subprocess.run([*runtime, "create", "--bundle", str(bundle), "--pid-file", str(pidfile), "alpha"],
+                   stdin=subprocess.DEVNULL, check=True, timeout=RUN_SECONDS)
+    pid = probe.sentry_pid_in_group(pidfile, group)
+    probe.require(pid is not None, "No Sentry verified before Python start")
+    try:
+        exited, _ = os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        raise SystemExit("Launcher did not adopt the verified Sentry") from None
+    probe.require(exited == 0, "Sentry exited before Python start")
+    probe.check_limits(group, probe.RUN_LIMITS)
+    reject_cancelled(cancel_path)
+    subprocess.run([*runtime, "start", "alpha"], stdin=subprocess.DEVNULL, check=True, timeout=RUN_SECONDS)
+    wait_for_sentry(pid, cancel_path)
+
+
 def launch(workdir):
     probe.verify_workdir(workdir.parent)
     probe.require(workdir.name == "concurrent" and workdir.is_dir() and not workdir.is_symlink()
@@ -128,40 +184,49 @@ def launch(workdir):
             path.chmod(0o755)
     root.chmod(0o755)
     (bundle / "config.json").write_text(json.dumps(python_spec(workdir)))
-    command = [*probe.runtime_command(workdir), "run", "--bundle", str(bundle),
-               "--pid-file", str(bundle / "sentry.pid"), "alpha"]
-    os.execv(command[0], command)
+    run_lifecycle(workdir, bundle, group)
 
 
-def collect_output(process, pidfile, group):
-    deadline = time.monotonic() + 10
-    verified = False
+def read_pipes(process, seconds, *, limit=OUTPUT_LIMIT, on_tick=None):
+    deadline = time.monotonic() + seconds
     stdout = bytearray()
     stderr = bytearray()
     with selectors.DefaultSelector() as streams:
         streams.register(process.stdout, selectors.EVENT_READ, stdout)
-        streams.register(process.stderr, selectors.EVENT_READ, stderr)
-        while streams.get_map() or process.poll() is None:
+        if process.stderr is not None:
+            streams.register(process.stderr, selectors.EVENT_READ, stderr)
+        while True:
+            if on_tick is not None:
+                on_tick()
             remaining = deadline - time.monotonic()
             probe.require(remaining > 0, "Python fixture deadline expired")
-            if not verified and process.poll() is None:
-                verified = probe.sentry_in_group(pidfile, group)
-            for key, _ in streams.select(min(0.02, remaining)):
+            exited = process.poll() is not None
+            ready = streams.select(0 if exited else min(0.02, remaining))
+            if exited and not ready:
+                # The detached Sentry may still hold the pipe. Teardown will
+                # close it. Do not wait for EOF once the controller has exited.
+                return bytes(stdout), bytes(stderr)
+            for key, _ in ready:
                 buffer = key.data
-                chunk = os.read(key.fd, min(4096, OUTPUT_LIMIT + 1 - len(buffer)))
+                chunk = os.read(key.fd, min(4096, limit + 1 - len(buffer)))
                 if not chunk:
                     streams.unregister(key.fileobj)
                     continue
                 buffer.extend(chunk)
-                probe.require(len(buffer) <= OUTPUT_LIMIT, "Python fixture output limit exceeded")
+                probe.require(len(buffer) <= limit, "Python fixture output limit exceeded")
+
+
+def collect_output(process, cancel_path):
+    stdout, stderr = read_pipes(process, RUN_SECONDS, limit=OUTPUT_LIMIT,
+                                on_tick=lambda: reject_cancelled(cancel_path))
+    reject_cancelled(cancel_path)
     if process.returncode != 0:
         # This is local lab output from a fixed script, never model code.
         tail = stderr[-DIAGNOSTIC_LIMIT:].decode("utf-8", errors="replace")
         tail = "".join(char for char in tail if char.isprintable() or char in "\n\t").strip()
         raise SystemExit(f"Python fixture exited with status {process.returncode}"
                          + (f"\n{tail}" if tail else " (no stderr)"))
-    probe.require(verified, "No Python gVisor process verified in the fixture cgroup")
-    return bytes(stdout)
+    return stdout
 
 
 def run_inside(workdir):
@@ -175,13 +240,18 @@ def run_inside(workdir):
     group = probe.allocate_group(unit, "alpha")
     process = None
     fixture_error = None
+    cancelled = False
+    cancel_path = workdir / CANCEL_NAME
     try:
+        reject_cancelled(cancel_path)
         process = subprocess.Popen(
             [*probe.PYTHON, SCRIPT, "--launch", scenario],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
-        result = collect_output(process, scenario / "alpha" / "sentry.pid", group)
+        result = collect_output(process, cancel_path)
         probe.require(result == (EXPECTED_OUTPUT + "\n").encode(), "Unexpected Python fixture stdout")
+    except FixtureCancelled:
+        cancelled = True
     except BaseException as error:
         fixture_error = error
         raise
@@ -196,7 +266,11 @@ def run_inside(workdir):
             if process is not None:
                 process.stdout.close()
                 process.stderr.close()
-    sys.stdout.buffer.write(result)
+    if cancelled:
+        sys.stdout.buffer.write(b"cancelled\n")
+    else:
+        print("PASS Sentry verified before starting Python", file=sys.stderr, flush=True)
+        sys.stdout.buffer.write(result)
     sys.stdout.buffer.flush()
 
 
@@ -220,6 +294,45 @@ def check_context(inside):
     return runner
 
 
+def watch_client(connection, cancel_path):
+    if cancel_path.exists():
+        return
+    try:
+        connection.recv(1)
+    except BlockingIOError:
+        return
+    except (ConnectionResetError, ConnectionAbortedError):
+        pass
+    # EOF, reset, or any extra request bytes end this one-request session.
+    cancel_path.touch()
+
+
+def run_rootless(connection, workdir, runner, admit_before_ns):
+    cancel_path = workdir / CANCEL_NAME
+    connection.setblocking(False)
+    watch_client(connection, cancel_path)
+    if cancel_path.exists():
+        return None
+    probe.require(time.monotonic_ns() < admit_before_ns, "Fixture admission expired")
+    process = subprocess.Popen(
+        ["/usr/bin/rootlesskit", f"--state-dir={workdir}/namespace", "--",
+         *probe.PYTHON, SCRIPT, "--inside", workdir],
+        env={"PATH": "/usr/bin:/bin", "HOME": runner.pw_dir, "LC_ALL": "C"},
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    )
+    try:
+        output, _ = read_pipes(process, SUPERVISOR_SECONDS, on_tick=lambda: watch_client(connection, cancel_path))
+    except BaseException:
+        cancel_path.touch()
+        # Give the inner supervisor a bounded chance to reap and clean its
+        # cgroup. The enclosing systemd unit stops the full tree if it stalls.
+        process.wait(timeout=3)
+        raise
+    finally:
+        process.stdout.close()
+    return process.returncode, output, cancel_path.exists()
+
+
 def serve():
     runner = check_context(inside=False)
     probe.delegated_unit()
@@ -240,21 +353,23 @@ def serve():
         with connection:
             request = fixture_ipc.read_fixture_request(connection, app_uid=app_uid)
             with tempfile.TemporaryDirectory(prefix="omnichat-gvisor-fixtures-", dir="/tmp") as workdir:
-                probe.require(time.monotonic_ns() < request.admit_before_ns, "Fixture admission expired")
-                result = subprocess.run(
-                    ["/usr/bin/rootlesskit", f"--state-dir={workdir}/namespace", "--",
-                     *probe.PYTHON, SCRIPT, "--inside", workdir],
-                    env={"PATH": "/usr/bin:/bin", "HOME": runner.pw_dir, "LC_ALL": "C"},
-                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=27,
-                )
-            lines = result.stdout.decode().splitlines()
-            if result.returncode != 0:
+                result = run_rootless(connection, Path(workdir), runner, request.admit_before_ns)
+            if result is None:
+                print("Client disconnected before fixture admission", flush=True)
+                return
+            status, output, cancelled = result
+            lines = output.decode().splitlines()
+            if status != 0:
                 if lines and lines[0].startswith("alpha cgroup empty"):
                     print(lines[0], flush=True)
-                raise SystemExit(f"Python fixture failed in the runner (status {result.returncode})")
+                raise SystemExit(f"Python fixture failed in the runner (status {status})")
+            expected = {EXPECTED_OUTPUT, "cancelled"} if cancelled else {EXPECTED_OUTPUT}
             probe.require(len(lines) == 2 and lines[0].startswith("alpha cgroup empty")
-                          and lines[1] == EXPECTED_OUTPUT, "Unexpected fixture result or teardown")
+                          and lines[1] in expected, "Unexpected fixture result or teardown")
             print(lines[0], flush=True)
+            if cancelled:
+                print("Client disconnected. Fixture teardown confirmed.", flush=True)
+                return
             response = json.dumps({"run_id": request.run_id, "status": "ok", "stdout": lines[1]}).encode()
             connection.settimeout(1)
             connection.sendall(struct.pack("!I", len(response)) + response)
