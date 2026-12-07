@@ -150,7 +150,7 @@ untraversable by UID 65534. The probe now sets the intended guest modes
 explicitly. The staging directories remain private and the guest root is
 read-only.
 
-To repeat this lab run, set `runtime_dir` to the verified distribution's
+To run the current probe, set `runtime_dir` to the verified distribution's
 `runtime` directory and run the wrapper from the repo root. It asks for sudo
 to start the temporary unit and keeps the log under `work/gvisor-probe-logs/`.
 
@@ -164,11 +164,13 @@ The launch path separates `runsc create` from `runsc start`.
 The pinned gVisor release writes the Sentry PID at the end of `create`.
 The launcher checks that PID's cgroup and its limits before allowing
 `start`. The arithmetic script no longer needs a pause for inspection.
-In the pinned release a detached `runsc wait` can miss a fast exit. The
-launcher instead adopts the Sentry as a Linux child subreaper and reads
-its exit status from the kernel. It rejects a Sentry it has not adopted.
+The dc2 run at `b1581a3` failed when `runsc wait` missed a fast exit.
+See `work/gvisor-probe-logs/dc2-python-socket.ByaoxE.log`. The launcher now
+adopts the Sentry as a Linux child subreaper and reads its exit status from
+the kernel. It rejects a Sentry it has not adopted. This path has not yet
+run live on dc2.
 [OCI lifecycle](https://specs.opencontainers.org/runtime-spec/runtime/)
-[gVisor PID file](https://github.com/google/gvisor/blob/release-20261130.0/runsc/container/container.go#L359-L364)
+[gVisor PID file](https://github.com/google/gvisor/blob/release-20261130.0/runsc/container/container.go#L387-L393)
 [Linux child subreapers](https://www.man7.org/linux/man-pages/man2/PR_SET_CHILD_SUBREAPER.2const.html)
 
 The socket accepts one request. EOF, a reset or extra request bytes trigger
@@ -178,9 +180,10 @@ reaps the launcher, empties the cgroup and deletes runtime state. No reply
 is sent to a disconnected client. The transient unit limits the full tree if
 the supervisor stalls.
 
-The regular tests cover the pre-start refusal, timeout, lost client,
-bounded output and cleanup order. They do not prove cancellation on a live
-runtime or restart recovery for a persistent service.
+The regular tests cover refusal before start, deadline and cancellation
+checks in both collectors, bounded output and cleanup order. They do not
+prove cancellation on a live runtime or restart recovery for a persistent
+service.
 
 ## Before connecting OmniChat
 

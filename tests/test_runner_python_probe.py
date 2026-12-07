@@ -217,6 +217,26 @@ class PythonSocketProbeTests(unittest.TestCase):
             run.assert_called_once()
             wait_for.assert_called_once_with(1234, os.WNOHANG)
 
+    def test_sentry_wait_honors_cancel_marker_and_deadline(self):
+        for cancelled in (True, False):
+            with self.subTest(cancelled=cancelled), tempfile.TemporaryDirectory() as directory:
+                marker = Path(directory) / socket_probe.CANCEL_NAME
+                if cancelled:
+                    marker.touch()
+                with (
+                    patch.object(os, "waitpid", return_value=(0, 0)) as wait,
+                    patch.object(socket_probe.time, "monotonic", side_effect=[0, 1, 11]),
+                    patch.object(socket_probe.time, "sleep"),
+                ):
+                    if cancelled:
+                        with self.assertRaises(socket_probe.FixtureCancelled):
+                            socket_probe.wait_for_sentry(1234, marker)
+                        wait.assert_not_called()
+                    else:
+                        with self.assertRaisesRegex(SystemExit, "Sentry exit deadline expired"):
+                            socket_probe.wait_for_sentry(1234, marker)
+                        wait.assert_called_once_with(1234, os.WNOHANG)
+
     def test_output_does_not_wait_for_eof_from_detached_runtime(self):
         read_fd, write_fd = os.pipe()
         with os.fdopen(read_fd, "rb") as stdout, os.fdopen(write_fd, "wb") as writer:
@@ -250,6 +270,33 @@ class PythonSocketProbeTests(unittest.TestCase):
             process.poll.side_effect = [None, 0, 0]
             cancel = Mock(exists=Mock(return_value=False))
             socket_probe.collect_output(process, cancel)
+
+    def test_output_collection_cancels_with_an_open_pipe(self):
+        read_fd, write_fd = os.pipe()
+        with (
+            os.fdopen(read_fd, "rb") as stdout,
+            os.fdopen(write_fd, "wb"),
+            patch.object(socket_probe.time, "monotonic", side_effect=[0, 1, 11]),
+            self.assertRaises(socket_probe.FixtureCancelled),
+        ):
+            process = Mock(stdout=stdout, stderr=None, poll=Mock(return_value=None))
+            marker = Mock(exists=Mock(return_value=True))
+            socket_probe.collect_output(process, marker)
+
+    def test_collector_checks_cancel_marker_again_after_launcher_exit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / socket_probe.CANCEL_NAME
+
+            def read(*args, on_tick, **kwargs):
+                on_tick()
+                marker.touch()
+                return b"", b"launcher saw cancellation first"
+
+            with (
+                patch.object(socket_probe, "read_pipes", side_effect=read),
+                self.assertRaises(socket_probe.FixtureCancelled),
+            ):
+                socket_probe.collect_output(Mock(returncode=1), marker)
 
     def test_inner_result_follows_successful_teardown(self):
         cases = (
@@ -371,6 +418,49 @@ class PythonSocketProbeTests(unittest.TestCase):
                 self.assertIsNone(socket_probe.run_rootless(server, workdir, None, 1))
             launch.assert_not_called()
             self.assertTrue((workdir / socket_probe.CANCEL_NAME).exists())
+
+    def test_watch_client_cancels_on_extra_bytes_or_socket_reset(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / socket_probe.CANCEL_NAME
+            client, server = socket.socketpair()
+            with client, server:
+                server.setblocking(False)
+                client.sendall(b"x")
+                socket_probe.watch_client(server, marker)
+            self.assertTrue(marker.exists())
+            marker.unlink()
+            reset = Mock(recv=Mock(side_effect=ConnectionResetError))
+            socket_probe.watch_client(reset, marker)
+            self.assertTrue(marker.exists())
+
+    def test_supervisor_failure_requests_cancellation_before_waiting(self):
+        client, server = socket.socketpair()
+        with client, server, tempfile.TemporaryDirectory() as directory:
+            workdir = Path(directory)
+            marker = workdir / socket_probe.CANCEL_NAME
+            worker = Mock()
+            worker.wait.side_effect = lambda **_: self.assertTrue(marker.exists())
+            with (
+                patch.object(subprocess, "Popen", return_value=worker),
+                patch.object(socket_probe, "read_pipes", side_effect=SystemExit("outer collector failed")),
+                patch.object(socket_probe.time, "monotonic_ns", return_value=1),
+                self.assertRaisesRegex(SystemExit, "outer collector failed"),
+            ):
+                socket_probe.run_rootless(server, workdir, SimpleNamespace(pw_dir="/lab-runner"), 2)
+            self.assertTrue(marker.exists())
+            worker.wait.assert_called_once_with(timeout=3)
+            worker.stdout.close.assert_called_once_with()
+
+    def test_expired_admission_does_not_launch_rootlesskit(self):
+        client, server = socket.socketpair()
+        with client, server, tempfile.TemporaryDirectory() as directory:
+            with (
+                patch.object(socket_probe.time, "monotonic_ns", return_value=2),
+                patch.object(subprocess, "Popen") as launch,
+                self.assertRaisesRegex(SystemExit, "Fixture admission expired"),
+            ):
+                socket_probe.run_rootless(server, Path(directory), None, 2)
+            launch.assert_not_called()
 
     def test_running_client_disconnect_reaches_inner_supervisor(self):
         client, server = socket.socketpair()

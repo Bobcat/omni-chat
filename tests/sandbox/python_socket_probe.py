@@ -219,6 +219,7 @@ def read_pipes(process, seconds, *, limit=OUTPUT_LIMIT, on_tick=None):
 def collect_output(process, cancel_path):
     stdout, stderr = read_pipes(process, RUN_SECONDS, limit=OUTPUT_LIMIT,
                                 on_tick=lambda: reject_cancelled(cancel_path))
+    reject_cancelled(cancel_path)
     if process.returncode != 0:
         # This is local lab output from a fixed script, never model code.
         tail = stderr[-DIAGNOSTIC_LIMIT:].decode("utf-8", errors="replace")
