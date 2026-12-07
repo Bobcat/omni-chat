@@ -135,7 +135,7 @@ Finished with result: success
 ```
 
 The reply followed cgroup cleanup and deletion of the runtime state. The unit
-exited with status 0 in 2.854 seconds. The fixture sleeps for two seconds so
+exited with status 0 in 2.854 seconds. That fixture slept for two seconds so
 the runner can inspect the Sentry cgroup. The rest of the unit time was not
 broken down by step. This is not a Python startup benchmark.
 
@@ -157,6 +157,27 @@ to start the temporary unit and keeps the log under `work/gvisor-probe-logs/`.
 ```bash
 bash tests/sandbox/run-python-socket-probe.sh "$runtime_dir"
 ```
+
+## Check the Sentry before running Python
+
+The launch path separates `runsc create` from `runsc start`.
+The pinned gVisor release writes the Sentry PID at the end of `create`.
+The launcher checks that PID's cgroup and its limits before allowing
+`start`. The arithmetic script no longer needs a pause for inspection.
+`runsc wait` reports the workload exit status on a separate, bounded stream.
+[OCI lifecycle](https://specs.opencontainers.org/runtime-spec/runtime/)
+[gVisor PID file](https://github.com/google/gvisor/blob/release-20261130.0/runsc/container/container.go#L359-L364)
+
+The socket accepts one request. EOF, a reset or extra request bytes trigger
+cancellation. The runner signals its inner supervisor through a marker in
+the private work directory, outside the guest root. The inner supervisor
+reaps the launcher, empties the cgroup and deletes runtime state. No reply
+is sent to a disconnected client. The transient unit limits the full tree if
+the supervisor stalls.
+
+The regular tests cover the pre-start refusal, timeout, lost client,
+bounded output and cleanup order. They do not prove cancellation on a live
+runtime or restart recovery for a persistent service.
 
 ## Before connecting OmniChat
 

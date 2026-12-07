@@ -2,6 +2,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import socket
 import struct
 import subprocess
 import sys
@@ -62,12 +63,12 @@ class PythonSocketProbeTests(unittest.TestCase):
                     patch.object(probe, "delegated_unit", return_value=group.parent),
                     patch.object(probe, "current_cgroup", return_value=group),
                     patch.object(probe, "RUNSC", runtime),
-                    patch.object(probe.os, "execv") as execute,
+                    patch.object(socket_probe, "run_lifecycle") as lifecycle,
                     patch.object(probe.subprocess, "check_output") as runtime_version,
                     self.assertRaisesRegex(SystemExit, "Unexpected runtime digest" if tampered else "gVisor unavailable"),
                 ):
                     socket_probe.launch(workdir)
-                execute.assert_not_called()
+                lifecycle.assert_not_called()
                 runtime_version.assert_not_called()
                 self.assertFalse((workdir / "alpha").exists())
 
@@ -93,20 +94,20 @@ class PythonSocketProbeTests(unittest.TestCase):
                 patch.object(socket_probe, "verify_image") as verify_image,
                 patch.object(socket_probe, "IMAGE", image),
                 patch.object(socket_probe, "IMAGE_FILES", (executable,)),
-                patch.object(probe.os, "execv") as execute,
+                patch.object(socket_probe, "run_lifecycle") as lifecycle,
             ):
                 verify_image.side_effect = SystemExit("Python image digest mismatch")
                 with self.assertRaisesRegex(SystemExit, "Python image digest mismatch"):
                     socket_probe.launch(workdir)
                 self.assertFalse((workdir / "alpha").exists())
-                execute.assert_not_called()
+                lifecycle.assert_not_called()
                 verify_image.side_effect = None
                 previous = os.umask(0o077)
                 try:
                     socket_probe.launch(workdir)
                 finally:
                     os.umask(previous)
-                execute.assert_called_once()
+                lifecycle.assert_called_once_with(workdir, workdir / "alpha", group)
             bundle = workdir / "alpha"
             root = bundle / "rootfs"
             for path in (fixture_dir, workdir, bundle):
@@ -144,21 +145,76 @@ class PythonSocketProbeTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "Python image digest mismatch"):
                     socket_probe.verify_image()
 
-    def test_output_is_returned_only_for_a_verified_sentry(self):
-        for verified in (False, True):
-            with (
-                self.subTest(verified=verified),
-                pipe_with(b"385\n") as stdout,
-                pipe_with(b"") as stderr,
-                patch.object(probe, "sentry_in_group", return_value=verified),
-            ):
-                process = Mock(stdout=stdout, stderr=stderr, returncode=0)
-                process.poll.side_effect = [None, 0, 0, 0]
+    def test_create_and_verify_precede_start_and_wait(self):
+        wait_ok = b'{"id":"alpha","exitStatus":0}'
+        for verified, wait, error in (
+            (False, wait_ok, "No Sentry verified before Python start"),
+            (True, b'{"id":"alpha","exitStatus":false}', "Invalid runsc wait status"),
+            (True, b'{"id":"alpha","exitStatus":7}', "Python workload exited with status 7"),
+            (True, wait_ok, None),
+        ):
+            with self.subTest(verified=verified, wait=wait), tempfile.TemporaryDirectory() as directory:
+                workdir = Path(directory) / "concurrent"
+                bundle = workdir / "alpha"
+                group = Path("/sys/fs/cgroup/lab/alpha")
+                runtime = probe.runtime_command(workdir)
+                order = []
+
+                def check_sentry(pidfile, checked_group):
+                    self.assertEqual(pidfile, bundle / "sentry.pid")
+                    self.assertEqual(checked_group, group)
+                    order.append("verify")
+                    return verified
+
+                waiter = Mock(returncode=0, poll=Mock(return_value=0))
+                with (
+                    patch.object(probe, "sentry_in_group", side_effect=check_sentry),
+                    patch.object(probe, "check_limits", side_effect=lambda *args: order.append("limits")),
+                    patch.object(subprocess, "run", side_effect=lambda cmd, **_: order.append(cmd[len(runtime)]))
+                    as run,
+                    patch.object(subprocess, "Popen", return_value=waiter) as wait_for,
+                    patch.object(socket_probe, "read_pipes", return_value=(wait, b"")),
+                ):
+                    if error:
+                        with self.assertRaisesRegex(SystemExit, error):
+                            socket_probe.run_lifecycle(workdir, bundle, group)
+                    else:
+                        socket_probe.run_lifecycle(workdir, bundle, group)
+                create = [*runtime, "create", "--bundle", str(bundle), "--pid-file",
+                          str(bundle / "sentry.pid"), "alpha"]
+                self.assertEqual(run.call_args_list[0].args[0], create)
                 if verified:
-                    self.assertEqual(socket_probe.collect_output(process, None, None), b"385\n")
+                    self.assertEqual(order, ["create", "verify", "limits", "start"])
+                    wait_for.assert_called_once_with([*runtime, "wait", "alpha"],
+                                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
                 else:
-                    with self.assertRaisesRegex(SystemExit, "No Python gVisor process verified"):
-                        socket_probe.collect_output(process, None, None)
+                    self.assertEqual(order, ["create", "verify"])
+                    wait_for.assert_not_called()
+
+    def test_cancellation_after_create_prevents_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workdir = root / "concurrent"
+            cancelled = root / socket_probe.CANCEL_NAME
+            with (
+                patch.object(subprocess, "run", side_effect=lambda *args, **kwargs: cancelled.touch()) as run,
+                patch.object(probe, "sentry_in_group", return_value=True),
+                patch.object(probe, "check_limits"),
+                patch.object(subprocess, "Popen") as wait_for,
+                self.assertRaises(socket_probe.FixtureCancelled),
+            ):
+                socket_probe.run_lifecycle(workdir, workdir / "alpha", Path("/sys/fs/cgroup/lab/alpha"))
+            self.assertIn("create", run.call_args.args[0])
+            run.assert_called_once()
+            wait_for.assert_not_called()
+
+    def test_output_does_not_wait_for_eof_from_detached_runtime(self):
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb") as stdout, os.fdopen(write_fd, "wb") as writer:
+            writer.write(b"385\n")
+            writer.flush()
+            process = Mock(stdout=stdout, stderr=None, returncode=0, poll=Mock(return_value=0))
+            self.assertEqual(socket_probe.read_pipes(process, 1), (b"385\n", b""))
 
     def test_oversize_output_stops_collection_for_either_stream(self):
         for primary, diagnostic in ((b"x" * 17, b""), (b"", b"x" * 17)):
@@ -166,29 +222,35 @@ class PythonSocketProbeTests(unittest.TestCase):
                 self.subTest(primary=bool(primary)),
                 pipe_with(primary) as stdout,
                 pipe_with(diagnostic) as stderr,
-                patch.object(probe, "sentry_in_group", return_value=True),
                 patch.object(socket_probe, "OUTPUT_LIMIT", 16),
                 self.assertRaisesRegex(SystemExit, "output limit exceeded"),
             ):
                 process = Mock(stdout=stdout, stderr=stderr)
                 process.poll.return_value = None
-                socket_probe.collect_output(process, None, None)
+                cancel = Mock(exists=Mock(return_value=False))
+                socket_probe.collect_output(process, cancel)
 
     def test_output_collection_stops_at_deadline(self):
         with (
             pipe_with(b"385\n") as stdout,
             pipe_with(b"") as stderr,
             patch.object(socket_probe.time, "monotonic", side_effect=[0, 11, 12, 13]),
-            patch.object(probe, "sentry_in_group", return_value=True),
             self.assertRaisesRegex(SystemExit, "Python fixture deadline expired"),
         ):
             process = Mock(stdout=stdout, stderr=stderr, returncode=0)
             process.poll.side_effect = [None, 0, 0]
-            socket_probe.collect_output(process, None, None)
+            cancel = Mock(exists=Mock(return_value=False))
+            socket_probe.collect_output(process, cancel)
 
     def test_inner_result_follows_successful_teardown(self):
-        for cleanup_ok in (True, False):
-            with self.subTest(cleanup_ok=cleanup_ok), tempfile.TemporaryDirectory(
+        cases = (
+            (None, True, b"385\n"),
+            (None, False, None),
+            (socket_probe.FixtureCancelled(), True, b"cancelled\n"),
+            (SystemExit("Python fixture deadline expired"), True, None),
+        )
+        for collection_error, cleanup_ok, payload in cases:
+            with self.subTest(cleanup_ok=cleanup_ok, error=collection_error), tempfile.TemporaryDirectory(
                 prefix="omnichat-gvisor-fixtures-",
             ) as directory:
                 workdir = Path(directory)
@@ -208,15 +270,17 @@ class PythonSocketProbeTests(unittest.TestCase):
                     patch.object(probe, "delegated_unit", return_value=unit),
                     patch.object(probe, "allocate_group", return_value=group),
                     patch.object(socket_probe.subprocess, "Popen", return_value=process),
-                    patch.object(socket_probe, "collect_output", return_value=b"385\n"),
+                    patch.object(socket_probe, "collect_output", return_value=b"385\n", side_effect=collection_error),
                     patch.object(probe, "cleanup_fixture", side_effect=cleanup) as teardown,
                     patch.object(socket_probe.sys, "stdout", stdout),
+                    patch("builtins.print"),
                 ):
-                    if cleanup_ok:
+                    if payload is not None:
                         socket_probe.run_inside(workdir)
-                        stdout.buffer.write.assert_called_once_with(b"385\n")
+                        stdout.buffer.write.assert_called_once_with(payload)
                     else:
-                        with self.assertRaisesRegex(SystemExit, "fixture teardown failed"):
+                        error = "fixture teardown failed" if not cleanup_ok else str(collection_error)
+                        with self.assertRaisesRegex(SystemExit, error):
                             socket_probe.run_inside(workdir)
                         stdout.buffer.write.assert_not_called()
                 teardown.assert_called_once_with(workdir / "concurrent", "alpha", group, process, drain=False)
@@ -225,15 +289,19 @@ class PythonSocketProbeTests(unittest.TestCase):
     def test_socket_reply_requires_success_and_removed_work_directory(self):
         cleanup_line = b"alpha cgroup empty\n"
         cases = (
-            (0, cleanup_line + b"385\n", None),
-            (1, cleanup_line + b"385\n", "failed in the runner"),
-            (0, b"wrong cleanup marker\n385\n", "Unexpected fixture result or teardown"),
-            (0, b"385\n", "Unexpected fixture result or teardown"),
-            (0, cleanup_line + b"386\n", "Unexpected fixture result or teardown"),
-            (0, cleanup_line + b"385\nextra\n", "Unexpected fixture result or teardown"),
+            ((0, cleanup_line + b"385\n", False), None, True),
+            ((1, cleanup_line + b"385\n", False), "failed in the runner", False),
+            ((0, b"wrong cleanup marker\n385\n", False), "Unexpected fixture result or teardown", False),
+            ((0, b"385\n", False), "Unexpected fixture result or teardown", False),
+            ((0, cleanup_line + b"386\n", False), "Unexpected fixture result or teardown", False),
+            ((0, cleanup_line + b"385\nextra\n", False), "Unexpected fixture result or teardown", False),
+            ((0, cleanup_line + b"385\n", True), None, False),
+            ((0, cleanup_line + b"cancelled\n", True), None, False),
+            ((0, b"cancelled\n", True), "Unexpected fixture result or teardown", False),
+            (None, None, False),
         )
-        for status, output, error in cases:
-            with self.subTest(status=status, output=output):
+        for result, error, reply_expected in cases:
+            with self.subTest(result=result):
                 listener, connection = MagicMock(), MagicMock()
                 listener.__enter__.return_value = listener
                 listener.accept.return_value = connection, None
@@ -242,13 +310,12 @@ class PythonSocketProbeTests(unittest.TestCase):
                 lab.stat.return_value.st_uid = 1000
                 directories = []
 
-                def run(command, **_):
-                    if command[0] == "/usr/bin/rootlesskit":
-                        directory = Path(command[1].removeprefix("--state-dir=")).parent
-                        self.assertTrue(directory.is_dir())
-                        directories.append(directory)
-                        return subprocess.CompletedProcess(command, status, stdout=output)
-                    return subprocess.CompletedProcess(command, 0)
+                def run_rootless(client, directory, runner, deadline):
+                    self.assertIs(client, connection)
+                    self.assertEqual(deadline, request.admit_before_ns)
+                    self.assertTrue(directory.is_dir())
+                    directories.append(directory)
+                    return result
 
                 def send(frame):
                     self.assertFalse(directories[0].exists())
@@ -269,20 +336,56 @@ class PythonSocketProbeTests(unittest.TestCase):
                     patch.object(fixture_ipc, "read_fixture_request", return_value=request) as read,
                     patch.object(socket_probe.os, "umask"),
                     patch.object(socket_probe.socket, "socket", return_value=listener),
-                    patch.object(socket_probe.time, "monotonic_ns", return_value=1),
-                    patch.object(socket_probe.subprocess, "run", side_effect=run),
+                    patch.object(socket_probe, "run_rootless", side_effect=run_rootless),
+                    patch.object(socket_probe.subprocess, "run"),
                     patch("builtins.print"),
                 ):
                     if error:
                         with self.assertRaisesRegex(SystemExit, error):
                             socket_probe.serve()
-                        connection.sendall.assert_not_called()
                     else:
                         socket_probe.serve()
+                    if reply_expected:
                         connection.sendall.assert_called_once()
+                    else:
+                        connection.sendall.assert_not_called()
                 read.assert_called_once_with(connection, app_uid=1000)
                 self.assertEqual(len(directories), 1)
                 self.assertFalse(directories[0].exists())
+
+    def test_disconnect_before_admission_never_launches_rootlesskit(self):
+        client, server = socket.socketpair()
+        client.close()
+        with server, tempfile.TemporaryDirectory() as directory:
+            workdir = Path(directory)
+            with patch.object(subprocess, "Popen") as launch:
+                self.assertIsNone(socket_probe.run_rootless(server, workdir, None, 1))
+            launch.assert_not_called()
+            self.assertTrue((workdir / socket_probe.CANCEL_NAME).exists())
+
+    def test_running_client_disconnect_reaches_inner_supervisor(self):
+        client, server = socket.socketpair()
+        with client, server, tempfile.TemporaryDirectory() as directory:
+            workdir = Path(directory)
+            worker = Mock(returncode=0)
+
+            def read(process, seconds, *, on_tick):
+                self.assertIs(process, worker)
+                on_tick()
+                self.assertFalse((workdir / socket_probe.CANCEL_NAME).exists())
+                client.close()
+                on_tick()
+                with self.assertRaises(socket_probe.FixtureCancelled):
+                    socket_probe.reject_cancelled(workdir / socket_probe.CANCEL_NAME)
+                return b"alpha cgroup empty\ncancelled\n", b""
+
+            with (
+                patch.object(subprocess, "Popen", return_value=worker),
+                patch.object(socket_probe, "read_pipes", side_effect=read),
+                patch.object(socket_probe.time, "monotonic_ns", return_value=1),
+            ):
+                result = socket_probe.run_rootless(server, workdir, SimpleNamespace(pw_dir="/lab-runner"), 2)
+            self.assertEqual(result, (0, b"alpha cgroup empty\ncancelled\n", True))
 
     def test_import_loads_the_staged_module_not_an_existing_module(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -308,10 +411,10 @@ class PythonSocketProbeTests(unittest.TestCase):
             pipe_with(b"do not log stdout\n") as stdout,
             pipe_with(b"drop this prefix\nloader failed\x1b\x00\n") as stderr,
             patch.object(socket_probe, "DIAGNOSTIC_LIMIT", 16),
-            patch.object(probe, "sentry_in_group", return_value=False),
             self.assertRaises(SystemExit) as failure,
         ):
             process = Mock(stdout=stdout, stderr=stderr, returncode=127)
             process.poll.return_value = 127
-            socket_probe.collect_output(process, None, None)
+            cancel = Mock(exists=Mock(return_value=False))
+            socket_probe.collect_output(process, cancel)
         self.assertEqual(str(failure.exception), "Python fixture exited with status 127\nloader failed")
