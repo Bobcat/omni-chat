@@ -164,9 +164,12 @@ The launch path separates `runsc create` from `runsc start`.
 The pinned gVisor release writes the Sentry PID at the end of `create`.
 The launcher checks that PID's cgroup and its limits before allowing
 `start`. The arithmetic script no longer needs a pause for inspection.
-`runsc wait` reports the workload exit status on a separate, bounded stream.
+In the pinned release a detached `runsc wait` can miss a fast exit. The
+launcher instead adopts the Sentry as a Linux child subreaper and reads
+its exit status from the kernel. It rejects a Sentry it has not adopted.
 [OCI lifecycle](https://specs.opencontainers.org/runtime-spec/runtime/)
 [gVisor PID file](https://github.com/google/gvisor/blob/release-20261130.0/runsc/container/container.go#L359-L364)
+[Linux child subreapers](https://www.man7.org/linux/man-pages/man2/PR_SET_CHILD_SUBREAPER.2const.html)
 
 The socket accepts one request. EOF, a reset or extra request bytes trigger
 cancellation. The runner signals its inner supervisor through a marker in

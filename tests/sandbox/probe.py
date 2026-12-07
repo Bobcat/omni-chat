@@ -163,16 +163,16 @@ def enter_group_and_launch(workdir, name, port):
     os.execv(run[0], run)
 
 
-def sentry_in_group(pidfile, group):
+def sentry_pid_in_group(pidfile, group):
     if not pidfile.is_file():
-        return False
+        return None
     contents = pidfile.read_text().strip()
     if not contents.isdecimal() or int(contents) <= 1:
-        return False
+        return None
     proc_cgroup = (Path("/proc") / contents / "cgroup").read_text()
     relative = "/".join(group.relative_to("/sys/fs/cgroup").parts)
     require(proc_cgroup.strip() == f"0::/{relative}", f"{group.name}: gVisor process outside its cgroup")
-    return True
+    return int(contents)
 
 
 def verify_sentry_group(process, pidfile, group):
@@ -181,7 +181,7 @@ def verify_sentry_group(process, pidfile, group):
         if process.poll() is not None:
             _, stderr = process.communicate()
             raise SystemExit(f"{group.name}: stopped before inspection: {stderr[-2500:]}")
-        if sentry_in_group(pidfile, group):
+        if sentry_pid_in_group(pidfile, group) is not None:
             return
         time.sleep(0.02)
     raise SystemExit(f"{group.name}: no gVisor process to inspect")

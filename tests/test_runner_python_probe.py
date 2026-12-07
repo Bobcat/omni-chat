@@ -146,14 +146,16 @@ class PythonSocketProbeTests(unittest.TestCase):
                     socket_probe.verify_image()
 
     def test_create_and_verify_precede_start_and_wait(self):
-        wait_ok = b'{"id":"alpha","exitStatus":0}'
-        for verified, wait, error in (
-            (False, wait_ok, "No Sentry verified before Python start"),
-            (True, b'{"id":"alpha","exitStatus":false}', "Invalid runsc wait status"),
-            (True, b'{"id":"alpha","exitStatus":7}', "Python workload exited with status 7"),
-            (True, wait_ok, None),
-        ):
-            with self.subTest(verified=verified, wait=wait), tempfile.TemporaryDirectory() as directory:
+        pid = 1234
+        cases = (
+            (None, [], False, "No Sentry verified before Python start"),
+            (pid, [ChildProcessError()], False, "Launcher did not adopt the verified Sentry"),
+            (pid, [(pid, 0)], False, "Sentry exited before Python start"),
+            (pid, [(0, 0), (pid, 7 << 8)], True, "Sentry exited with status 7"),
+            (pid, [(0, 0), (pid, 0)], True, None),
+        )
+        for verified_pid, statuses, started, error in cases:
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as directory:
                 workdir = Path(directory) / "concurrent"
                 bundle = workdir / "alpha"
                 group = Path("/sys/fs/cgroup/lab/alpha")
@@ -164,16 +166,23 @@ class PythonSocketProbeTests(unittest.TestCase):
                     self.assertEqual(pidfile, bundle / "sentry.pid")
                     self.assertEqual(checked_group, group)
                     order.append("verify")
-                    return verified
+                    return verified_pid
 
-                waiter = Mock(returncode=0, poll=Mock(return_value=0))
+                def wait(target, options):
+                    self.assertEqual((target, options), (pid, os.WNOHANG))
+                    order.append("waitpid")
+                    status = statuses.pop(0)
+                    if isinstance(status, Exception):
+                        raise status
+                    return status
+
                 with (
-                    patch.object(probe, "sentry_in_group", side_effect=check_sentry),
+                    patch.object(socket_probe, "adopt_detached_sentry", side_effect=lambda: order.append("adopt")),
+                    patch.object(probe, "sentry_pid_in_group", side_effect=check_sentry),
                     patch.object(probe, "check_limits", side_effect=lambda *args: order.append("limits")),
+                    patch.object(os, "waitpid", side_effect=wait),
                     patch.object(subprocess, "run", side_effect=lambda cmd, **_: order.append(cmd[len(runtime)]))
                     as run,
-                    patch.object(subprocess, "Popen", return_value=waiter) as wait_for,
-                    patch.object(socket_probe, "read_pipes", return_value=(wait, b"")),
                 ):
                     if error:
                         with self.assertRaisesRegex(SystemExit, error):
@@ -183,13 +192,12 @@ class PythonSocketProbeTests(unittest.TestCase):
                 create = [*runtime, "create", "--bundle", str(bundle), "--pid-file",
                           str(bundle / "sentry.pid"), "alpha"]
                 self.assertEqual(run.call_args_list[0].args[0], create)
-                if verified:
-                    self.assertEqual(order, ["create", "verify", "limits", "start"])
-                    wait_for.assert_called_once_with([*runtime, "wait", "alpha"],
-                                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
-                else:
-                    self.assertEqual(order, ["create", "verify"])
-                    wait_for.assert_not_called()
+                before_start = ["adopt", "create", "verify"]
+                if verified_pid is not None:
+                    before_start.append("waitpid")
+                if started:
+                    before_start.extend(("limits", "start", "waitpid"))
+                self.assertEqual(order, before_start)
 
     def test_cancellation_after_create_prevents_start(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -198,15 +206,16 @@ class PythonSocketProbeTests(unittest.TestCase):
             cancelled = root / socket_probe.CANCEL_NAME
             with (
                 patch.object(subprocess, "run", side_effect=lambda *args, **kwargs: cancelled.touch()) as run,
-                patch.object(probe, "sentry_in_group", return_value=True),
+                patch.object(socket_probe, "adopt_detached_sentry"),
+                patch.object(probe, "sentry_pid_in_group", return_value=1234),
                 patch.object(probe, "check_limits"),
-                patch.object(subprocess, "Popen") as wait_for,
+                patch.object(os, "waitpid", return_value=(0, 0)) as wait_for,
                 self.assertRaises(socket_probe.FixtureCancelled),
             ):
                 socket_probe.run_lifecycle(workdir, workdir / "alpha", Path("/sys/fs/cgroup/lab/alpha"))
             self.assertIn("create", run.call_args.args[0])
             run.assert_called_once()
-            wait_for.assert_not_called()
+            wait_for.assert_called_once_with(1234, os.WNOHANG)
 
     def test_output_does_not_wait_for_eof_from_detached_runtime(self):
         read_fd, write_fd = os.pipe()

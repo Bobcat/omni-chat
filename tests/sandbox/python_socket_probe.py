@@ -1,5 +1,6 @@
 """One-shot gVisor test. The socket accepts only the fixed arithmetic fixture."""
 
+import ctypes
 import hashlib
 import importlib.util
 import json
@@ -40,6 +41,7 @@ EXPECTED_OUTPUT = "385"
 RUN_SECONDS = 10
 SUPERVISOR_SECONDS = 27
 CANCEL_NAME = "cancelled"
+PR_SET_CHILD_SUBREAPER = 36
 FIXTURE_SOURCE = """\
 import os
 
@@ -107,32 +109,48 @@ def reject_cancelled(cancel_path):
         raise FixtureCancelled("Python fixture client disconnected")
 
 
+def adopt_detached_sentry():
+    libc = ctypes.CDLL(None, use_errno=True)
+    zero = ctypes.c_ulong(0)
+    if libc.prctl(PR_SET_CHILD_SUBREAPER, ctypes.c_ulong(1), zero, zero, zero) != 0:
+        errno = ctypes.get_errno()
+        raise OSError(errno, os.strerror(errno))
+
+
+def wait_for_sentry(pid, cancel_path):
+    deadline = time.monotonic() + RUN_SECONDS
+    while time.monotonic() < deadline:
+        reject_cancelled(cancel_path)
+        finished_pid, status = os.waitpid(pid, os.WNOHANG)
+        if finished_pid == pid:
+            code = os.waitstatus_to_exitcode(status)
+            probe.require(code == 0, f"Sentry exited with status {code}")
+            return
+        time.sleep(0.02)
+    raise SystemExit("Sentry exit deadline expired")
+
+
 def run_lifecycle(workdir, bundle, group):
     cancel_path = workdir.parent / CANCEL_NAME
     runtime = probe.runtime_command(workdir)
     pidfile = bundle / "sentry.pid"
     reject_cancelled(cancel_path)
+    # A separate runsc wait can lose the status if a short guest exits before
+    # it connects. The pinned runtime's boot process exits with the workload.
+    adopt_detached_sentry()
     subprocess.run([*runtime, "create", "--bundle", str(bundle), "--pid-file", str(pidfile), "alpha"],
                    stdin=subprocess.DEVNULL, check=True, timeout=RUN_SECONDS)
-    probe.require(probe.sentry_in_group(pidfile, group), "No Sentry verified before Python start")
+    pid = probe.sentry_pid_in_group(pidfile, group)
+    probe.require(pid is not None, "No Sentry verified before Python start")
+    try:
+        exited, _ = os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        raise SystemExit("Launcher did not adopt the verified Sentry") from None
+    probe.require(exited == 0, "Sentry exited before Python start")
     probe.check_limits(group, probe.RUN_LIMITS)
     reject_cancelled(cancel_path)
     subprocess.run([*runtime, "start", "alpha"], stdin=subprocess.DEVNULL, check=True, timeout=RUN_SECONDS)
-
-    waiter = subprocess.Popen([*runtime, "wait", "alpha"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
-    try:
-        output, _ = read_pipes(waiter, RUN_SECONDS, limit=1024, on_tick=lambda: reject_cancelled(cancel_path))
-        probe.require(waiter.returncode == 0, "runsc wait failed")
-    finally:
-        waiter.stdout.close()
-        if waiter.poll() is None:
-            waiter.kill()
-            waiter.wait(timeout=1)
-    status = json.loads(output)
-    probe.require(isinstance(status, dict) and status.keys() == {"id", "exitStatus"}
-                  and status["id"] == "alpha" and type(status["exitStatus"]) is int,
-                  "Invalid runsc wait status")
-    probe.require(status["exitStatus"] == 0, f"Python workload exited with status {status['exitStatus']}")
+    wait_for_sentry(pid, cancel_path)
 
 
 def launch(workdir):
