@@ -1,6 +1,7 @@
 """One-shot gVisor test. The socket accepts only the fixed arithmetic fixture."""
 
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -291,15 +292,29 @@ def client():
         print(f"PASS Unix socket returned verified gVisor Python stdout: {reply['stdout']}", flush=True)
 
 
+def load_lab_module(name, *, runner_mode):
+    source = LAB / f"{name}.py"
+    owner = LAB.stat().st_uid
+    if source.is_symlink() or not source.is_file() or source.stat().st_uid != owner:
+        raise SystemExit(f"Invalid staged module: {source.name}")
+    if runner_mode and (owner == os.geteuid() or os.access(LAB, os.W_OK) or os.access(source, os.W_OK)):
+        raise SystemExit(f"Stage read-only lab files: {source.name}")
+    spec = importlib.util.spec_from_file_location(f"_omnichat_lab_{name}", source)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def main():
     if not sys.flags.isolated:
         raise SystemExit("Start the socket probe with python3 -I")
-    sys.path.append(str(LAB))
-    global fixture_ipc, probe
-    import fixture_ipc
-    import probe
-
     args = sys.argv[1:]
+    runner_mode = args not in (["--stage-image"], ["--client"])
+    global fixture_ipc, probe
+    fixture_ipc = load_lab_module("fixture_ipc", runner_mode=runner_mode)
+    probe = load_lab_module("probe", runner_mode=runner_mode)
+
     if args == ["--stage-image"]:
         probe.require(os.geteuid() == LAB.stat().st_uid != 0, "Only the lab operator can stage the image")
         stage_image()

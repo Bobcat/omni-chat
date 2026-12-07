@@ -141,7 +141,9 @@ broken down by step. This is not a Python startup benchmark.
 
 No unit, runner process or fixture directory remained. The locally retained log
 `work/gvisor-probe-logs/dc2-python-socket.AIayPa.log` records the script and
-Python inventory digests.
+Python inventory digests. The script digests match commit `2275ad2`.
+New logs also record the commit, the probe source status and the full Python
+inventory.
 
 The runner's private umask initially made the guest directories
 untraversable by UID 65534. The probe now sets the intended guest modes
@@ -158,8 +160,21 @@ bash tests/sandbox/run-python-socket-probe.sh "$runtime_dir"
 
 ## Before connecting OmniChat
 
-The lifecycle and fixed Python socket runs are complete. The socket run
-does not prove the production runner. Exercise missing and mismatched runtimes
-in the live launch path, resource exhaustion, IPv6 and DNS isolation, client
-disconnects, restart cleanup and unsafe output rejection. The one-shot lab
-does not install a service, migrate `ffprobe`, or expose `run_python`.
+The fixed-script run used detached stdin, isolated launcher imports, a peer
+UID check and bounded launch output. Its manifest verifies the staged host
+files. It does not pin the Python build across system upgrades.
+
+Before connecting OmniChat:
+
+- Pin the workload image. Exercise missing and mismatched runtimes in the
+  live launch path.
+- Verify the separate app and runner accounts and their permissions. Test
+  the design protocol for input and output bytes and run status queries.
+- Exercise two concurrent runs at their resource caps, including swap.
+  Confirm each stops within its limits and runtime output stays bounded.
+- Test IPv6 and DNS isolation, client disconnects, restart cleanup and
+  rejection of unsafe output.
+
+The one-shot lab does not install a service, migrate `ffprobe`, or expose
+`run_python`. The [sandbox design](sandbox-run-python-design.md) defines the
+full acceptance tests.

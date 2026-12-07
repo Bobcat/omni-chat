@@ -20,7 +20,15 @@ setfacl -m u:omnichat-runner:rwx -- "$lab/wire"
 
 mkdir -p work/gvisor-probe-logs
 log=$(mktemp work/gvisor-probe-logs/dc2-python-socket.XXXXXX.log)
-sha256sum "$lab"/{probe.py,python_socket_probe.py,fixture_ipc.py,python-sha256.json} | tee "$log"
+{
+  printf 'Commit %s\n' "$(git rev-parse HEAD)"
+  source_status=$(git status --porcelain=v1 -- runner/fixture_ipc.py \
+    tests/sandbox/{probe,python_socket_probe}.py tests/sandbox/run-python-socket-probe.sh)
+  printf 'Probe source status\n%s\n' "${source_status:-(clean)}"
+  sha256sum "$lab"/{probe.py,python_socket_probe.py,fixture_ipc.py,python-sha256.json}
+  printf 'Python rootfs manifest\n'
+  cat -- "$lab/python-sha256.json"
+} | tee "$log"
 printf 'Log: %s/%s\n' "$PWD" "$log"
 sudo -v
 sudo -n systemd-run --unit=omnichat-gvisor-probe --wait --pipe --collect \
