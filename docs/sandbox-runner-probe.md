@@ -26,15 +26,32 @@ probe now enters its own delegated child cgroup **before** invoking gVisor.
 `--ignore-cgroups` disables gVisor's cgroup management, not Linux enforcement.
 The launcher verifies the caps, including zero swap, and its membership.
 
-The checked-in probe has not run live. It verifies the pinned binary and
-sidecars before each launch. It checks both Sentry PIDs, then times out one
-run while the other continues. Teardown reaps the launcher, kills its whole
-cgroup, waits for it to empty and clears runtime state. A host-only test
-cannot substitute for this run.
-
 A separate host-only check on dc2 used two synthetic child processes.
 It confirmed that `cgroup.kill` stopped one group without stopping the
 other and that both groups had zero swap. It did not start gVisor.
+
+## Verified lifecycle run on dc2
+
+On 7 December 2026 the checked-in probe passed as `omnichat-runner` with
+gVisor `release-20261130.0`. The launcher verified the pinned binary and
+sidecars. Both simultaneous runs passed with separate Sentry cgroups. In
+the second scenario, alpha hit its deadline, its cgroup emptied, and beta
+then completed. The unit exited with status 0 in 9.899 seconds. No unit,
+runner process or fixture directory remained.
+
+```text
+Commit 4941a4c87d50e760eafb6d594ad2b0106466bc49
+Probe SHA-256 6b98e4859ad23b03c86c2e9118b732c9b8d60760ac339504ebe52df2019ea25f
+PASS alpha: timeout stopped gVisor and emptied its cgroup
+PASS beta with separate verified cgroup (Linux version 4.19.0-gvisor #1 SMP Sun Jan 10 15:06:54 PST 2016)
+PASS runtime fixture suite including concurrent calls and timeout cleanup
+Finished with result: success
+```
+
+The largest observed per-run cgroup peaks were 20,811,776 bytes of memory
+and 42 tasks. These are fixture measurements, not workload sizing or
+resource-exhaustion tests. The full log is retained locally at
+`work/gvisor-probe-logs/dc2-lifecycle.rTC707.log`.
 
 ## Repeat the probe
 
@@ -103,11 +120,11 @@ the log.
 
 ## Before connecting OmniChat
 
-Finish the live lifecycle run. Check the actual launch path with a missing
-and a mismatched runtime. Exercise resource exhaustion, including swap, and
-verify that the launcher can stop both runs at their caps. Bound output and
-runtime logs while reading them. Keep stdin detached, launcher imports
-isolated and the workload image pinned. The design also requires runner
-IPC, account permissions, IPv6 and DNS tests, client disconnects, restart
-cleanup and unsafe output rejection. This PR does not install a service,
-migrate `ffprobe`, or expose `run_python`.
+The live lifecycle run above is complete. Check the actual launch path with
+a missing and a mismatched runtime. Exercise resource exhaustion, including
+swap, and verify that the launcher can stop both runs at their caps. Bound
+output and runtime logs while reading them. Keep stdin detached, launcher
+imports isolated and the workload image pinned. The design also requires
+runner IPC, account permissions, IPv6 and DNS tests, client disconnects,
+restart cleanup and unsafe output rejection. This PR does not install a
+service, migrate `ffprobe`, or expose `run_python`.
