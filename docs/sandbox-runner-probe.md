@@ -167,11 +167,16 @@ The launcher checks that PID's cgroup and its limits before allowing
 The dc2 run at `b1581a3` failed when `runsc wait` missed a fast exit.
 See `work/gvisor-probe-logs/dc2-python-socket.ByaoxE.log`. The launcher now
 adopts the Sentry as a Linux child subreaper and reads its exit status from
-the kernel. It rejects a Sentry it has not adopted. This path has not yet
-run live on dc2.
+the kernel. It rejects a Sentry it has not adopted.
 [OCI lifecycle](https://specs.opencontainers.org/runtime-spec/runtime/)
 [gVisor PID file](https://github.com/google/gvisor/blob/release-20261130.0/runsc/container/container.go#L387-L393)
 [Linux child subreapers](https://www.man7.org/linux/man-pages/man2/PR_SET_CHILD_SUBREAPER.2const.html)
+
+On 7 December 2026, the live dc2 run at `8eeed94` verified the Sentry before
+starting Python. It emptied the cgroup before returning `385` over the
+socket. The unit exited with status 0 after 1.217 seconds, with no inspection
+pause. No unit, runner process or fixture directory remained. The verified
+log is `work/gvisor-probe-logs/dc2-python-socket.m4f2OO.log`.
 
 The socket accepts one request. EOF, a reset or extra request bytes trigger
 cancellation. The runner signals its inner supervisor through a marker in
