@@ -176,6 +176,55 @@ class SandboxProbeTests(unittest.TestCase):
     def test_timeout_targets_only_that_fixture(self):
         self.check_cleanup()
 
+    def test_sentry_inspection_refuses_missing_or_invalid_pid_and_exited_launcher(self):
+        cases = (
+            (None, None, "no gVisor process to inspect"),
+            ("0\n", None, "no gVisor process to inspect"),
+            (None, 1, "stopped before inspection: launcher failed"),
+        )
+        for contents, status, error in cases:
+            with self.subTest(contents=contents, status=status), tempfile.TemporaryDirectory() as workdir:
+                pidfile = Path(workdir) / "sentry.pid"
+                if contents is not None:
+                    pidfile.write_text(contents)
+                process = Mock(poll=Mock(return_value=status), communicate=Mock(return_value=("", "launcher failed")))
+                with (
+                    patch.object(self.probe.time, "monotonic", side_effect=[0, 1, 9]),
+                    patch.object(self.probe.time, "sleep"),
+                    self.assertRaisesRegex(SystemExit, error),
+                ):
+                    self.probe.verify_sentry_group(process, pidfile, Path("/sys/fs/cgroup/lab/alpha"))
+
+    def test_sibling_success_requires_confirmed_timeout_cleanup(self):
+        for confirmed in (False, True):
+            with self.subTest(confirmed=confirmed), tempfile.TemporaryDirectory() as directory:
+                workdir = Path(directory) / "timeout"
+                input_dir = workdir / "beta" / "rootfs" / "input"
+                input_dir.mkdir(parents=True)
+                (input_dir / "beta").write_text("beta\n")
+                process = Mock(returncode=0, communicate=Mock(return_value=("PASS beta\nfixture kernel\n", "")))
+                stopped = Mock(is_set=Mock(return_value=confirmed))
+                group = Path("/sys/fs/cgroup/lab/beta")
+                with (
+                    patch.object(self.probe, "delegated_unit"),
+                    patch.object(self.probe, "allocate_group", return_value=group),
+                    patch.object(self.probe, "verify_sentry_group"),
+                    patch.object(self.probe, "cleanup_fixture") as cleanup,
+                    patch.object(subprocess, "Popen", return_value=process),
+                    patch("builtins.print") as output,
+                ):
+                    if confirmed:
+                        self.probe.run_fixture(workdir, "beta", 30001, Mock(), stopped)
+                        output.assert_called_once_with(
+                            "PASS beta with separate verified cgroup (fixture kernel)", flush=True,
+                        )
+                    else:
+                        with self.assertRaisesRegex(SystemExit, "Sibling finished before the timeout cleanup"):
+                            self.probe.run_fixture(workdir, "beta", 30001, Mock(), stopped)
+                        output.assert_not_called()
+                cleanup.assert_called_once_with(workdir, "beta", group, process)
+                stopped.set.assert_not_called()
+
     def test_uncertain_cleanup_preserves_cgroup(self):
         self.check_cleanup(events="populated 1")
 
@@ -185,7 +234,13 @@ class SandboxProbeTests(unittest.TestCase):
     def test_missing_pidfile_still_stops_the_launcher_and_group(self):
         self.check_cleanup(startup_error=True)
 
-    def check_cleanup(self, events="populated 0", delete_ok=True, startup_error=False):
+    def test_reap_timeout_still_kills_cgroup_but_does_not_confirm_cleanup(self):
+        self.check_cleanup(reap_timeout=True)
+
+    def test_cleanup_failure_does_not_hide_inspection_failure(self):
+        self.check_cleanup(startup_error=True, delete_ok=False)
+
+    def check_cleanup(self, events="populated 0", delete_ok=True, startup_error=False, reap_timeout=False):
         order = []
         group = MagicMock(spec=Path)
         kill_file = Mock()
@@ -200,7 +255,13 @@ class SandboxProbeTests(unittest.TestCase):
         process = Mock()
         process.poll.return_value = None
         process.kill.side_effect = lambda: order.append("kill launcher")
-        process.wait.side_effect = lambda **_: order.append("reap launcher")
+
+        def reap_launcher(*, timeout):
+            order.append("reap launcher")
+            if reap_timeout:
+                raise subprocess.TimeoutExpired("launcher", timeout)
+
+        process.wait.side_effect = reap_launcher
         process.communicate.side_effect = [
             *([] if startup_error else [subprocess.TimeoutExpired("runsc", 0.4)]),
             ("", ""),
@@ -220,39 +281,46 @@ class SandboxProbeTests(unittest.TestCase):
             patch.object(subprocess, "Popen", return_value=process) as launch,
             patch.object(subprocess, "run", side_effect=finish_state) as delete,
             patch.object(self.probe.time, "monotonic", side_effect=[0, 2]),
-            patch("builtins.print"),
+            patch("builtins.print") as output,
         ):
             if startup_error:
                 verify_sentry.side_effect = SystemExit("no gVisor process to inspect")
-                error = "no gVisor process"
-            elif events != "populated 0":
+            error = None
+            if events != "populated 0":
                 error = "processes remain in the fixture cgroup"
             elif not delete_ok:
                 error = "runtime state cleanup could not be confirmed"
-            else:
-                error = None
-            if error:
+            elif startup_error:
+                error = "no gVisor process"
+            if reap_timeout:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    self.probe.run_fixture(workdir, "alpha", 30001, barrier, stopped)
+            elif error:
                 with self.assertRaisesRegex(SystemExit, error):
                     self.probe.run_fixture(workdir, "alpha", 30001, barrier, stopped)
             else:
                 self.probe.run_fixture(workdir, "alpha", 30001, barrier, stopped)
 
+        if startup_error and not delete_ok:
+            output.assert_any_call(
+                "alpha: fixture failed before cleanup: no gVisor process to inspect", file=sys.stderr, flush=True,
+            )
         self.assertEqual(launch.call_args.args[0][:3], ["/usr/bin/python3", "-I", "-B"])
         self.assertEqual(launch.call_args.kwargs["stdin"], subprocess.DEVNULL)
         self.assertEqual(order[:3], ["kill launcher", "reap launcher", "kill cgroup"])
         kill_file.write_text.assert_called_once_with("1\n")
-        if events == "populated 0":
+        if events == "populated 0" and not reap_timeout:
             delete.assert_called_once_with(
                 [*self.probe.runtime_command(workdir), "delete", "--force", "alpha"],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
             )
         else:
             delete.assert_not_called()
-        if events == "populated 0" and delete_ok:
+        if events == "populated 0" and delete_ok and not reap_timeout:
             group.rmdir.assert_called_once_with()
         else:
             group.rmdir.assert_not_called()
-        if error is None:
+        if error is None and not reap_timeout:
             stopped.set.assert_called_once_with()
         else:
             stopped.set.assert_not_called()

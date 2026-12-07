@@ -163,20 +163,26 @@ def enter_group_and_launch(workdir, name, port):
     os.execv(run[0], run)
 
 
+def sentry_in_group(pidfile, group):
+    if not pidfile.is_file():
+        return False
+    contents = pidfile.read_text().strip()
+    if not contents.isdecimal() or int(contents) <= 1:
+        return False
+    proc_cgroup = (Path("/proc") / contents / "cgroup").read_text()
+    relative = "/".join(group.relative_to("/sys/fs/cgroup").parts)
+    require(proc_cgroup.strip() == f"0::/{relative}", f"{group.name}: gVisor process outside its cgroup")
+    return True
+
+
 def verify_sentry_group(process, pidfile, group):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         if process.poll() is not None:
             _, stderr = process.communicate()
             raise SystemExit(f"{group.name}: stopped before inspection: {stderr[-2500:]}")
-        if pidfile.is_file():
-            contents = pidfile.read_text().strip()
-            if contents.isdecimal() and int(contents) > 1:
-                proc_cgroup = (Path("/proc") / contents / "cgroup").read_text()
-                relative = "/".join(group.relative_to("/sys/fs/cgroup").parts)
-                require(proc_cgroup.strip() == f"0::/{relative}",
-                        f"{group.name}: gVisor process outside its cgroup")
-                return
+        if sentry_in_group(pidfile, group):
+            return
         time.sleep(0.02)
     raise SystemExit(f"{group.name}: no gVisor process to inspect")
 
@@ -242,7 +248,7 @@ def prepare_bundle(workdir, name, port):
     return bundle
 
 
-def cleanup_fixture(workdir, name, group, process):
+def cleanup_fixture(workdir, name, group, process, *, drain=True):
     # The launcher may not have entered the run cgroup or registered with runsc
     # yet. Stop and reap it first so it cannot start a sandbox after the sweep.
     try:
@@ -257,7 +263,7 @@ def cleanup_fixture(workdir, name, group, process):
     while "populated 0" not in (group / "cgroup.events").read_text().splitlines():
         require(time.monotonic() < deadline, f"{name}: processes remain in the fixture cgroup")
         time.sleep(0.02)
-    if process is not None:
+    if process is not None and drain:
         process.communicate(timeout=4)
 
     peaks = []
@@ -282,6 +288,7 @@ def run_fixture(workdir, name, port, barrier, stopped):
     group = allocate_group(delegated_unit(), name)
     process = None
     timed_out = False
+    fixture_error = None
     try:
         process = subprocess.Popen(
             [*PYTHON, SCRIPT, "--launch", workdir, name, str(port)],
@@ -309,8 +316,17 @@ def run_fixture(workdir, name, port, barrier, stopped):
             require((root / "input" / name).read_bytes() == (name + "\n").encode(),
                     "Fixture changed the read-only input")
             print(f"{lines[0]} with separate verified cgroup ({lines[1]})", flush=True)
+    except BaseException as error:
+        fixture_error = error
+        raise
     finally:
-        cleanup_fixture(workdir, name, group, process)
+        try:
+            cleanup_fixture(workdir, name, group, process)
+        except BaseException:
+            if fixture_error is not None:
+                # SystemExit does not print the chained fixture error.
+                print(f"{name}: fixture failed before cleanup: {fixture_error}", file=sys.stderr, flush=True)
+            raise
     if timed_out:
         stopped.set()
         print(f"PASS {name}: timeout stopped gVisor and emptied its cgroup", flush=True)
