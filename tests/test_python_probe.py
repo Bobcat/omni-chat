@@ -41,6 +41,12 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         wire = self.lab / "wire"
         wire.mkdir(parents=True)
         self.path = wire / "probe.sock"
+        self.status_path = self.root / "control.sock"
+        self.status = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        self.status.bind(str(self.status_path))
+
+    def runner(self, uid=None):
+        return PythonProbeRunner(self.path, os.geteuid() if uid is None else uid, self.status_path, os.geteuid())
 
     @asynccontextmanager
     async def listen(self, respond, *, uid=None):
@@ -56,7 +62,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         def accept(reader, writer):
             sessions.append(asyncio.create_task(handler(reader, writer)))
 
-        runner = PythonProbeRunner(self.path, os.geteuid() if uid is None else uid)
+        runner = self.runner(uid)
         try:
             async with await asyncio.start_unix_server(accept, path=self.path):
                 yield runner
@@ -68,27 +74,29 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*sessions, return_exceptions=True)
             self.path.unlink(missing_ok=True)
 
-    def test_is_off_without_the_expected_path_and_separate_accounts(self):
-        path = "/tmp/omnichat-python-socket.Abc123/wire/fixture.sock"
-        account = SimpleNamespace(pw_uid=1001)
+    def test_is_off_without_opt_in_and_separate_accounts(self):
+        def account(name):
+            return SimpleNamespace(pw_uid={"omnichat-runner": 1001, "omnichat-status": 1002}[name])
+
         with (
-            patch("app.upstreams.python_probe.pwd.getpwnam", return_value=account),
+            patch("app.upstreams.python_probe.pwd.getpwnam", side_effect=account),
             patch("app.upstreams.python_probe.os.geteuid", return_value=1000),
         ):
-            for candidate in ("", "/run/omnichat-runner/control.sock", str(self.path), path + "/../fixture.sock"):
+            for candidate in ("", "true", str(self.path)):
                 self.assertIsNone(PythonProbeRunner.configured(candidate))
-            self.assertEqual(PythonProbeRunner.configured(path).runner_uid, 1001)
-        for uid in (0, 1001):
+            runner = PythonProbeRunner.configured("1")
+            self.assertEqual((runner.runner_uid, runner.status_uid), (1001, 1002))
+        for uid in (0, 1001, 1002):
             with (
-                patch("app.upstreams.python_probe.pwd.getpwnam", return_value=account),
+                patch("app.upstreams.python_probe.pwd.getpwnam", side_effect=account),
                 patch("app.upstreams.python_probe.os.geteuid", return_value=uid),
             ):
-                self.assertIsNone(PythonProbeRunner.configured(path))
+                self.assertIsNone(PythonProbeRunner.configured("1"))
         with patch("app.upstreams.python_probe.pwd.getpwnam", side_effect=KeyError):
-            self.assertIsNone(PythonProbeRunner.configured(path))
+            self.assertIsNone(PythonProbeRunner.configured("1"))
 
     def test_absent_socket_regular_file_and_symlink_are_unavailable(self):
-        runner = PythonProbeRunner(self.path, os.geteuid())
+        runner = self.runner()
         self.assertFalse(runner.available)
         self.path.touch()
         self.assertFalse(runner.available)
@@ -99,12 +107,12 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             self.path.symlink_to(resolved)
             self.assertFalse(runner.available)
 
-    def test_lab_and_wire_directory_cannot_be_symlinks(self):
-        runner = PythonProbeRunner(self.path, os.geteuid())
+    def test_socket_directory_cannot_be_a_symlink(self):
+        runner = self.runner()
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             listener.bind(str(self.path))
             self.assertTrue(runner.available)
-            for directory in (self.path.parent, self.lab):
+            for directory in (self.path.parent,):
                 with self.subTest(directory=directory.name):
                     moved = directory.with_name("moved-" + directory.name)
                     directory.rename(moved)
@@ -115,12 +123,12 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                         directory.unlink()
                         moved.rename(directory)
 
-    def test_lab_and_wire_directory_must_belong_to_app(self):
-        runner = PythonProbeRunner(self.path, os.geteuid())
+    def test_socket_directory_must_belong_to_its_service(self):
+        runner = self.runner()
         lstat = Path.lstat
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             listener.bind(str(self.path))
-            for foreign in (self.lab, self.path.parent):
+            for foreign in (self.path.parent, self.status_path.parent):
                 def check_owner(path):
                     info = lstat(path)
                     if path == foreign:
@@ -144,7 +152,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             tool.prepare("{}")
         runner.run.assert_not_called()
 
-    async def test_only_fixed_request_is_sent_once_and_result_is_returned(self):
+    async def test_success_releases_the_slot_for_another_fixed_request(self):
         requests = []
 
         async def respond(reader, writer):
@@ -161,10 +169,10 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(runner.available)
             deadline = asyncio.get_running_loop().time() + 30
             self.assertEqual(await runner.run(deadline), "385")
-            self.assertFalse(runner.available)
-            with self.assertRaisesRegex(ToolError, "not available"):
-                await runner.run(deadline)
-        self.assertEqual(len(requests), 1)
+            self.assertTrue(runner.available)
+            self.assertEqual(await runner.run(deadline), "385")
+        self.assertEqual(len(requests), 2)
+        self.assertNotEqual(requests[0]["run_id"], requests[1]["run_id"])
 
     async def test_wrong_peer_receives_no_request(self):
         drained = []
@@ -230,6 +238,51 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(runner.available)
                     await asyncio.wait_for(closed.wait(), timeout=1)
 
+    async def test_unknown_run_blocks_new_work_until_its_matching_status_settles(self):
+        received, closed = asyncio.Event(), asyncio.Event()
+        replies = []
+
+        async def respond(reader, writer):
+            await receive(reader)
+            received.set()
+            self.assertEqual(await reader.read(), b"")
+            closed.set()
+
+        async def status(reader, writer):
+            try:
+                request = await receive(reader)
+                self.assertEqual(request, {"op": "status", "run_id": run_id})
+                writer.write(frame(replies.pop(0)))
+                await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        self.status.close()
+        self.status_path.unlink()
+        async with self.listen(respond) as runner, await asyncio.start_unix_server(status, path=self.status_path):
+            loop = asyncio.get_running_loop()
+            task = asyncio.create_task(runner.run(loop.time() + 2))
+            try:
+                await asyncio.wait_for(received.wait(), timeout=1)
+                run_id = runner.pending
+                with self.assertRaisesRegex(ToolError, "not available"):
+                    await runner.run(loop.time() + 2)
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            await asyncio.wait_for(closed.wait(), timeout=1)
+            self.assertFalse(runner.available)
+            for record in ({"run_id": run_id, "status": "unknown"},
+                           {"run_id": "0" * 32, "status": "settled"}):
+                replies.append(record)
+                await runner.refresh()
+                self.assertFalse(runner.available)
+            replies.append({"run_id": run_id, "status": "settled"})
+            await runner.refresh()
+            self.assertTrue(runner.available)
+
     async def test_cancelling_the_conversation_closes_the_probe_socket(self):
         received, closed = asyncio.Event(), asyncio.Event()
 
@@ -259,7 +312,12 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(conversation.active)
             self.assertFalse(runner.available)
 
-    async def test_http_disconnect_closes_the_probe_socket_with_asgi_23(self):
+    async def test_http_disconnect_closes_the_probe_socket(self):
+        for version in ("2.3", "2.4"):
+            with self.subTest(version=version):
+                await self.check_http_disconnect(version)
+
+    async def check_http_disconnect(self, version):
         received, closed, disconnect = asyncio.Event(), asyncio.Event(), asyncio.Event()
         events = []
         body_sent = False
@@ -291,7 +349,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         owner, token = store.create_chat(None, chat, "test-model")
         path = f"/api/conversations/{chat}/messages"
         scope = {
-            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "type": "http", "asgi": {"version": "3.0", "spec_version": version},
             "http_version": "1.1", "method": "POST", "scheme": "https", "path": path,
             "query_string": b"", "server": ("testserver", 443),
             "headers": [(b"host", b"testserver"), (b"origin", b"https://testserver"),

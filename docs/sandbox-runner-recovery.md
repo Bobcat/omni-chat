@@ -1,16 +1,18 @@
 # Runner startup recovery
 
-The local runner has a status-only service. It does not accept a job, file or
-script. OmniChat does not connect to it yet.
+The initial runner proof used a status-only service. It did not accept a job,
+file or script. The fixed launcher now has its own recovery path and a
+separate read-only status service.
 
-The service takes an exclusive lock on its private state directory. It only
+The recovery code takes an exclusive lock on the private state directory. It only
 accepts startup under its delegated systemd unit, with the expected hard
 limits and no other processes in the launcher cgroup.
 
 Before opening the socket, it reconciles the runner's `run-<id>` cgroups with
 its private staging directories. For each cgroup it writes `cgroup.kill`,
-waits for `populated 0` and removes the group. It records the run ID on disk
-before deleting staging. A restart during that deletion retries it. A
+waits for `populated 0` and removes the group. It records a pending run ID
+before cleanup and marks it `settled` only after staging is gone. A restart
+during cleanup retries it. A
 failed or incomplete recovery leaves the socket closed. The runner does
 not invoke a runtime using stale state. [Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)
 
@@ -120,7 +122,61 @@ The lab receipt directory lives under `/run`. The two trusted services
 use the same host UID. This is a test of the handoff and the app boundary,
 not an isolation boundary between the services or a deployment design.
 
-## Before deployment
+## Fixed launcher and read-only status service
+
+The local fixed profile uses two service accounts. `omnichat-runner`
+owns the launcher and its delegated cgroup. `omnichat-status` serves the
+status socket and reads receipts from a read-only mount. Only the launcher
+admits work or cleans up its own cgroups. The app talks to both over Unix
+sockets. All three accounts must be different and non-root.
+
+The launcher reserves a run ID on disk before creating a job. It publishes
+`settled` by moving that receipt only after the cgroup and work directory
+are gone. On restart it recovers pending IDs before opening its socket.
+It refuses duplicate IDs. The fixture keeps at most 4,096 receipts without
+pruning them. The app remembers an uncertain attempt and leaves the tool
+unavailable until the status service confirms that run. It never retries
+an uncertain request. If admission was never confirmed and no receipt is
+found, the app keeps the slot blocked instead of inferring that it is safe.
+
+Each call uses a fresh offline gVisor sandbox with a pinned runtime and
+the fixed eleven-file Python image. The guest has no capabilities, uses a
+read-only root and prints the fixed result after a five-second hold. There
+is no request-supplied code, file, path or launch option.
+
+The two unit files describe the local services. For a live check, run the
+smoke wrapper on dc2 from the repo root. It needs the existing launcher
+account and the separate system account `omnichat-status` with no login.
+The wrapper starts temporary versions of the units and uses fresh state.
+It refuses to replace existing units or state and removes its own test
+assets at the end. Runtime binaries go in a temporary directory under
+`/usr/local/lib`. The sockets stay under `/run`, which can remain `noexec`.
+
+```bash
+bash tests/sandbox/run-persistent-probe-smoke.sh \
+  /tmp/omnichat-runner-lab.PeBL6K/runtime
+```
+
+The smoke check sends two successive calls, cancels a live call, and checks
+recovery after a controlled crash of the launcher. No service is installed.
+
+On dc2, two calls returned `385`, the separate status service confirmed
+cleanup after cancelling a third, and it confirmed cleanup again after
+systemd killed and restarted the launcher during a fourth. A new call
+then returned `385`. Both temporary units and their state were removed.
+See `work/gvisor-probe-logs/dc2-persistent-probe.lbYQMw.log`.
+
+The unit definitions expect root-owned `launcher.pyz`, `status.pyz`,
+`runtime/`, `image/` and `host-net.txt` under
+`/usr/local/lib/omnichat-fixed-runner/`. The smoke wrapper shows how to
+stage those exact bytes. Set `OMNICHAT_RUNNER_APP_UID` and
+`OMNICHAT_FIXED_PROFILE_DIR` in `/etc/omnichat-fixed-runner.conf`. Create
+`/var/lib/omnichat-launcher/settled` as `omnichat-runner`, private except
+for traversal by `omnichat-status`. The status unit mounts just that
+directory read-only. Do not start the older `omnichat-runner.service` with
+this pair. It belongs to the standalone recovery proof.
+
+## Earlier status-only recovery proof
 
 The unit in `runner/omnichat-runner.service` is not installed. It expects a
 root-owned Python zipapp at `/usr/local/libexec/omnichat-runner.pyz` and the
@@ -129,10 +185,7 @@ app's numeric UID in `/etc/omnichat-runner.conf` under
 `recovery.py` and `service.py` from `runner/` with the entry point
 `runner.service:main`.
 
-The fixed Python probe now uses `runner/gvisor_lifecycle.py` for the create,
-verify, start and wait sequence. The [live probe](sandbox-runner-probe.md#check-the-sentry-before-running-python)
-passed on dc2. The status unit does not package that module. A separate
-launcher still needs to provide the pinned runtime and workload image,
-bounded staging and teardown. The status service keeps `NoNewPrivileges=yes`
-and does not start RootlessKit. `ffprobe` and model code remain outside
-this phase.
+The standalone proof and the fixed launcher use the same
+`runner/gvisor_lifecycle.py` create, verify, start and wait sequence. The
+status service keeps `NoNewPrivileges=yes` and does not start RootlessKit.
+`ffprobe` and model code remain outside this phase.

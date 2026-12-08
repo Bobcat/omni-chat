@@ -1,0 +1,28 @@
+[Unit]
+Description=OmniChat read-only fixed fixture status
+After=omnichat-launcher.service
+
+[Service]
+Type=exec
+User=omnichat-status
+Group=omnichat-status
+EnvironmentFile=/etc/omnichat-fixed-runner.conf
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/omnichat-fixed-runner/status.pyz
+RuntimeDirectory=omnichat-probe-status
+RuntimeDirectoryMode=0700
+BindReadOnlyPaths=/var/lib/omnichat-launcher/settled:/run/omnichat-probe-status/receipts
+UMask=0077
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=64M
+MemorySwapMax=0
+TasksMax=8
+CPUQuota=10%
+KillMode=control-group
+TimeoutStopSec=3s
+Restart=on-failure
+RestartSec=2s

@@ -24,10 +24,10 @@ _UNIT_LIMITS = {
 }
 
 
-def _verified_unit() -> Path:
-    if Path("/proc/self/cgroup").read_text().strip() != f"0::{_GROUP_PATH}/launcher":
+def _verified_unit(group_path: str = _GROUP_PATH) -> Path:
+    if Path("/proc/self/cgroup").read_text().strip() != f"0::{group_path}/launcher":
         raise RuntimeError("Start the runner in its delegated systemd unit")
-    unit = Path(f"/sys/fs/cgroup{_GROUP_PATH}")
+    unit = Path(f"/sys/fs/cgroup{group_path}")
     if unit.stat().st_uid != os.geteuid():
         raise RuntimeError("Runner does not own its delegated cgroup")
     launcher = unit / "launcher"
@@ -48,13 +48,13 @@ def _grant_access(path: Path, app_uid: int, mode: str) -> None:
 
 
 @contextmanager
-def status_listener(runtime: Path, app_uid: int):
+def status_listener(runtime: Path, app_uid: int, *, name: str = "control.sock"):
     info = runtime.lstat()
     # The ACL for traversal adds the group execute mask on a restart.
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
             or stat.S_IMODE(info.st_mode) not in {0o700, 0o710}):
         raise RuntimeError("Runner socket directory is not private")
-    path = runtime / "control.sock"
+    path = runtime / name
     try:
         old = path.lstat()
     except FileNotFoundError:
@@ -75,12 +75,13 @@ def status_listener(runtime: Path, app_uid: int):
             path.unlink(missing_ok=True)
 
 
-def handle_status(connection: socket.socket, settled_dir: Path, app_uid: int) -> None:
+def handle_status(connection: socket.socket, settled_dir: Path, app_uid: int,
+                  *, owner_uid: int | None = None) -> None:
     try:
         run_id = fixture_ipc.read_status_request(connection, app_uid=app_uid)
     except (PermissionError, ValueError, TimeoutError, ConnectionError, RecursionError):
         return
-    settled = recovery.is_settled(settled_dir, run_id)
+    settled = recovery.is_settled(settled_dir, run_id, owner_uid=owner_uid)
     try:
         fixture_ipc.send_status(connection, run_id, settled=settled)
     except (ConnectionError, TimeoutError):

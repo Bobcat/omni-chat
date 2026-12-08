@@ -18,7 +18,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket,
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from starlette.requests import HTTPConnection
+from starlette.requests import ClientDisconnect, HTTPConnection
 from starlette.types import Receive, Scope, Send
 
 from app import prompts
@@ -57,9 +57,23 @@ class ModelChoice(BaseModel):
 
 class ReplyResponse(StreamingResponse):
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        # Close the reply and upstream stream even if sending a chunk was interrupted.
+        # A reply can be idle while waiting for a tool. Always listen for Stop
+        # rather than waiting for the next send to detect a disconnected client.
         async with aclosing(self.body_iterator):
-            await super().__call__(scope, receive, send)
+            stream = asyncio.create_task(self.stream_response(send))
+            disconnect = asyncio.create_task(self.listen_for_disconnect(receive))
+            try:
+                done, _ = await asyncio.wait((stream, disconnect), return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+            except OSError as exc:
+                raise ClientDisconnect() from exc
+            finally:
+                stream.cancel()
+                disconnect.cancel()
+                await asyncio.gather(stream, disconnect, return_exceptions=True)
+        if self.background is not None:
+            await self.background()
 
 
 @asynccontextmanager
@@ -87,7 +101,7 @@ async def lifespan(app: FastAPI):
             channel = await stack.enter_async_context(grpc.aio.insecure_channel(tts_settings["target"]))
             app.state.tts_pool = TTSPool(channel, tts_settings)
         app.state.web_search = None
-        app.state.python_probe = PythonProbeRunner.configured(os.environ.get("OMNICHAT_PYTHON_PROBE_SOCKET", ""))
+        app.state.python_probe = PythonProbeRunner.configured(os.environ.get("OMNICHAT_FIXED_PYTHON_PROBE", ""))
         if search_key := load_deepseek_key(settings["web_search"]["env_file"]):
             search_client = await stack.enter_async_context(httpx.AsyncClient(
                 base_url="https://api.deepseek.com",
@@ -387,6 +401,7 @@ async def send_message(
     attachment_id = str(message.attachment_id) if message.attachment_id is not None else None
     handlers = []
     if attachment_id is None and (probe_runner := getattr(request.app.state, "python_probe", None)) is not None:
+        await probe_runner.refresh()
         handlers.append(PythonProbe(probe_runner))
     notes = []
     turn_id = None
