@@ -264,6 +264,8 @@ class FixedServiceStartupTests(unittest.TestCase):
             def read(path):
                 if path.name.startswith("sub"):
                     return "omnichat-runner:100000:65536\n"
+                if path.name == "passwd":
+                    return "omnichat-runner:x:1001:1001::/:/usr/sbin/nologin\n"
                 return f"0 {1000 if path.name == invalid else 1001} 1\n1 100000 65536\n"
 
             with (

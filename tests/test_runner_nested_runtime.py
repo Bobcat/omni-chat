@@ -1,7 +1,10 @@
+import os
 from pathlib import Path
 import signal
+import stat
+from types import SimpleNamespace
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from runner import gvisor_lifecycle, nested_runtime
 
@@ -16,7 +19,7 @@ class NestedRuntimeTests(unittest.TestCase):
             ("0 1001 1\n1 99999 65536\n", set(), False),
         ):
             with self.subTest(rows=rows, protected=protected), patch.object(Path, "read_text", side_effect=[
-                rows, "omnichat-runner:100000:65536\n",
+                rows, "omnichat-runner:100000:65536\nother:165536:65536\n", "",
             ]):
                 if acceptable:
                     nested_runtime.verify_outer_map("uid", "omnichat-runner", 1001, protected)
@@ -24,9 +27,22 @@ class NestedRuntimeTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "Unexpected rootless UID or GID mapping"):
                         nested_runtime.verify_outer_map("uid", "omnichat-runner", 1001, protected)
 
+    def test_refuses_overlap_with_another_delegation_or_local_identity(self):
+        for kind in ("uid", "gid"):
+            for other, accounts in (("1002:165535:65536\n", ""), ("", "existing:x:165535:\n")):
+                with (
+                    self.subTest(kind=kind, other=other),
+                    patch.object(Path, "read_text", side_effect=[
+                        "0 1001 1\n1 100000 65536\n", "omnichat-runner:100000:65536\n" + other, accounts,
+                    ]),
+                    self.assertRaisesRegex(RuntimeError, "Unexpected rootless UID or GID mapping"),
+                ):
+                    nested_runtime.verify_outer_map(kind, "omnichat-runner", 1001, {0, 1000, 128})
+
     def test_never_mounts_in_the_supervisor_namespace(self):
         with (
             patch.object(nested_runtime.os, "readlink", return_value="mnt:[100]"),
+            patch.object(nested_runtime.os, "geteuid", return_value=0),
             patch.object(nested_runtime.ctypes, "CDLL") as libc,
             self.assertRaisesRegex(RuntimeError, "separate RootlessKit mount namespace"),
         ):
@@ -74,7 +90,7 @@ class NestedRuntimeTests(unittest.TestCase):
                 patch.object(nested_runtime.os, "fork", return_value=4321),
                 patch.object(nested_runtime.os, "kill") as kill,
                 patch.object(nested_runtime.os, "waitpid", return_value=(4321, 0)) as reap,
-                patch.object(Path, "write_text"), patch.object(nested_runtime, "_expect"),
+                patch.object(Path, "write_text", autospec=True) as mapping, patch.object(nested_runtime, "_expect"),
                 patch.object(nested_runtime, "_receive", return_value=nested_runtime._PID.pack(21)),
                 patch.object(nested_runtime, "verify_runtime_members", side_effect=lambda *_: checkpoint("identity")),
                 patch.object(gvisor_lifecycle, "_check_limits", side_effect=lambda *_: checkpoint("limits")),
@@ -90,3 +106,74 @@ class NestedRuntimeTests(unittest.TestCase):
                     self.assertNotIn(b"S", events)
                     kill.assert_called_once_with(4321, signal.SIGKILL)
                 reap.assert_called_once_with(4321, 0)
+                self.assertEqual(mapping.call_args_list, [
+                    call(Path("/proc/4321/uid_map"), "0 1 65536\n"),
+                    call(Path("/proc/4321/gid_map"), "0 1 65536\n"),
+                ])
+
+    def test_worker_refuses_to_create_when_isolation_check_fails(self):
+        for failed in (None, "groups", "network", "scratch", "image", "protected"):
+            libc, channel = MagicMock(), MagicMock()
+            libc.unshare.return_value = 0
+            with (
+                self.subTest(failed=failed),
+                patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
+                patch.object(nested_runtime, "_expect"),
+                patch.object(os, "setgroups") as drop,
+                patch.object(os, "setresgid"),
+                patch.object(os, "setresuid"),
+                patch.object(os, "geteuid", return_value=0),
+                patch.object(os, "getegid", return_value=0),
+                patch.object(os, "getgroups", return_value=[1] if failed == "groups" else []),
+                patch.object(nested_runtime.socket, "if_nameindex",
+                             return_value=[(1, "eth0" if failed == "network" else "lo")]),
+                patch.object(os, "statvfs", side_effect=[
+                    SimpleNamespace(f_flag=0 if failed == "scratch" else os.ST_NOEXEC),
+                    SimpleNamespace(f_flag=0 if failed == "image" else os.ST_RDONLY),
+                ]),
+                patch.object(os, "access", return_value=failed == "protected"),
+                patch.object(gvisor_lifecycle, "create_checked", return_value=21) as create,
+                patch.object(gvisor_lifecycle, "start_checked") as start,
+            ):
+                args = (channel, Path("/assets"), Path("/scratch"), Path("/cgroup"), "a" * 32, (Path("/state"),))
+                if failed is None:
+                    nested_runtime._worker(*args)
+                    create.assert_called_once()
+                    start.assert_called_once()
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "not isolated"):
+                        nested_runtime._worker(*args)
+                    create.assert_not_called()
+                    start.assert_not_called()
+                drop.assert_called_once_with([])
+                libc.unshare.assert_called_once_with(nested_runtime._CLONE_NEWUSER | nested_runtime._CLONE_NEWNET)
+
+    def test_mp3_input_requires_private_source_and_every_mount_flag(self):
+        required = os.ST_RDONLY | os.ST_NOEXEC | os.ST_NODEV | os.ST_NOSUID
+        for owner, mode, flags, should_mount in (
+            (1000, 0o444, required, False), (0, 0o644, required, False),
+            (0, 0o444, required & ~os.ST_RDONLY, True),
+            (0, 0o444, required, True),
+        ):
+            libc = MagicMock()
+            libc.mount.return_value = 0
+            with (
+                self.subTest(owner=owner, mode=mode, flags=flags),
+                patch.object(Path, "lstat", return_value=SimpleNamespace(
+                    st_mode=stat.S_IFREG | mode, st_uid=owner, st_nlink=1)),
+                patch.object(Path, "touch"),
+                patch.object(os, "statvfs", return_value=SimpleNamespace(f_flag=flags)),
+            ):
+                args = (libc, Path("/stage/input.mp3"), Path("/scratch/rootfs/input.mp3"))
+                if not should_mount or flags != required:
+                    with self.assertRaises(RuntimeError):
+                        nested_runtime._mount_input(*args)
+                else:
+                    nested_runtime._mount_input(*args)
+                if should_mount:
+                    bind, seal = libc.mount.call_args_list
+                    self.assertEqual(bind.args[3].value, nested_runtime._MS_BIND)
+                    self.assertEqual(seal.args[3].value, nested_runtime._MS_BIND | nested_runtime._MS_REMOUNT
+                                     | required)
+                else:
+                    libc.mount.assert_not_called()

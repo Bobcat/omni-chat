@@ -86,6 +86,7 @@ def _child(mode: str, run_id: str, *, mp3: bool = False) -> None:
 
 
 def _watch(connection: socket.socket, process: subprocess.Popen, *, mp3: bool = False) -> bool | dict:
+    label = "MP3" if mp3 else "Fixed"
     output = bytearray()
     diagnostics = bytearray()
     pipes = [connection, process.stdout, process.stderr]
@@ -118,21 +119,21 @@ def _watch(connection: socket.socket, process: subprocess.Popen, *, mp3: bool = 
                 pipes.remove(process.stdout)
             output.extend(chunk)
             if len(output) > _MAX_OUTPUT:
-                return failed("Fixed guest exceeded its output limit")
+                return failed(f"{label} guest exceeded its output limit")
             if not ready_logged and output.startswith(b"ready\n"):
                 ready_logged = True
-                print("MP3 guest ready" if mp3 else "Fixed guest ready", flush=True)
+                print(f"{label} guest ready", flush=True)
         if exited and not ready:
             # A detached process can still hold a pipe open. Do not wait
             # for EOF once the controller has exited and no bytes are ready.
             if process.returncode != 0:
-                return failed(f"Fixed guest launcher exited with status {process.returncode}")
+                return failed(f"{label} guest launcher exited with status {process.returncode}")
             if mp3:
                 return mp3_profile.outcome(bytes(output)) or failed("MP3 guest returned an invalid result")
             if output != b"ready\n385\n":
                 return failed("Fixed guest stdout did not match the fixture")
             return True
-    return failed("Fixed guest exceeded its deadline")
+    return failed(f"{label} guest exceeded its deadline")
 
 
 def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.FixtureRequest, app_uid: int) -> bool | dict:
@@ -151,7 +152,8 @@ def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.Fixtu
         (group / controller).write_text(value + "\n")
     gvisor_lifecycle._check_limits(group, _LIMITS)
     if time.monotonic_ns() >= request.admit_before_ns:
-        print("Fixed guest admission expired", file=sys.stderr, flush=True)
+        label = "MP3" if mp3 else "Fixed"
+        print(f"{label} guest admission expired", file=sys.stderr, flush=True)
         return False
     if select.select([connection], [], [], 0)[0]:
         return False
@@ -189,32 +191,33 @@ def _reply(connection: socket.socket, payload: dict) -> None:
 
 
 def _serve(connection: socket.socket, assets: Path, app_uid: int, *, mp3: bool = False) -> None:
+    label = "MP3" if mp3 else "Fixed"
     try:
         read_request = fixture_ipc.read_mp3_request if mp3 else fixture_ipc.read_fixture_request
         request = read_request(connection, app_uid=app_uid)
     except fixture_ipc.ExpiredFixtureRequest as expired:
-        print("Fixed request not admitted: deadline expired", file=sys.stderr, flush=True)
+        print(f"{label} request not admitted: deadline expired", file=sys.stderr, flush=True)
         _reply(connection, {"run_id": expired.run_id, "status": "not_admitted", "reason": "expired"})
         return
     except (PermissionError, ValueError, TimeoutError, ConnectionError, RecursionError):
-        print("Fixed request rejected: invalid peer or request", file=sys.stderr, flush=True)
+        print(f"{label} request rejected: invalid peer or request", file=sys.stderr, flush=True)
         return
     with _ADMISSION_LOCK:
-        if sum(1 for kind in ("pending", "settled") for _ in (STATE / kind).iterdir()) >= _MAX_RECEIPTS:
+        if not mp3 and sum(1 for kind in ("pending", "settled") for _ in (STATE / kind).iterdir()) >= _MAX_RECEIPTS:
             print("Fixed request not admitted: receipt limit reached", file=sys.stderr, flush=True)
             _reply(connection, {"run_id": request.run_id, "status": "not_admitted", "reason": "receipt_limit"})
             return
         try:
-            recovery.reserve(STATE, request.run_id)
+            recovery.reserve(STATE, request.run_id, mp3=mp3)
         except FileExistsError:
-            print("Fixed request rejected: duplicate run ID", file=sys.stderr, flush=True)
+            print(f"{label} request rejected: duplicate run ID", file=sys.stderr, flush=True)
             return
     result = _run_job(connection, assets, request, app_uid)
     # Never publish if the launcher child could not be reaped or its job
     # cgroup failed to empty. Exit instead and let systemd contain the unit.
     with _ADMISSION_LOCK:
-        recovery.settle_run(STATE, UNIT, request.run_id)
-    print("MP3 job settled" if mp3 else "Fixed job settled", flush=True)
+        recovery.settle_run(STATE, UNIT, request.run_id, mp3=mp3)
+    print(f"{label} job settled", flush=True)
     if mp3:
         _reply(connection, {"run_id": request.run_id, **(result or {"status": "unavailable"})})
     elif result:

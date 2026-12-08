@@ -143,9 +143,10 @@ the app keeps the slot blocked until the status service confirms that run.
 arrives, there is no receipt to query and the slot stays blocked until the
 app restarts. The launcher logs `Fixed request not admitted` in the journal.
 
-At the receipt limit, no new job starts and a service restart does not
-clear the limit. Do not delete individual receipts while the services are
-running. Any manual reset must stop the app, launcher and status service,
+At the receipt limit, no new fixed Python job starts and a service restart
+does not clear the limit. The MP3 profile uses only its own pending markers.
+Do not delete individual receipts while the services are running. Any
+manual reset must stop the app, launcher and status service,
 verify there are no pending jobs or work directories, and archive the whole
 state before starting a fresh instance. Receipt retention across resets is
 not part of this fixture.
@@ -156,8 +157,10 @@ read-only root and prints the fixed result after a five-second hold. There
 is no request-supplied code, file, path or launch option.
 
 RootlessKit starts the runtime inside a second user namespace. The job
-uses subordinate host UIDs and GIDs that do not overlap the app, launcher,
-or status accounts. The supervisor checks Sentry and gofer in the job
+requires an exclusive subordinate range for both UIDs and GIDs. The
+launcher checks local accounts and configured subordinate delegations for
+overlaps. Keep the range exclusive across any external identity provider.
+The supervisor checks Sentry and gofer in the job
 cgroup before letting the worker start the guest. The scratch mount is
 `noexec` and the image is sealed read-only. Both mounts are private to the
 job. The worker refuses to start if its credentials can write to launcher

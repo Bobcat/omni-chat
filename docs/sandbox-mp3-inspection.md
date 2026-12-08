@@ -49,18 +49,24 @@ and sends a bounded byte stream. The launcher checks the app UID, stages
 one private file and mounts it at `/input.mp3`. Neither filenames nor host
 paths travel through the socket. The launcher replies only after it has
 removed that job's cgroup and staging. A disconnected request closes its
-socket. Recovery removes any files left by a crash.
+socket. The runner records pending MP3 jobs for crash recovery and removes
+the record after cleanup. It does not publish an MP3 receipt. The 4,096
+receipt limit applies only to the fixed Python profile.
 
-The MP3 listener owns one inspection slot. It can run during the separate
-fixed Python job under the same launcher limits. The local end-to-end
-test sent a valid upload during a live fixed Python job. The upload
+The MP3 listener owns one inspection slot. OmniChat holds at most one
+additional upload waiting on that slot, within the same 30-second budget
+as inspection. Further concurrent uploads return 503. MP3 inspection can
+run during the separate fixed Python job under the same launcher limits.
+A fatal listener error restarts the launcher and stops both jobs. The
+local end-to-end test sent a valid upload during a live fixed Python job. The upload
 returned 201 and the Python job still returned `385`. Malformed and
 overlong files returned 422, including a file of exactly 128 MiB that
 passed the byte cap. An absent socket returned 503. Rejected uploads and
 runner staging were removed. The test used the real upload handler and
 gVisor with temporary sockets under one account. Two generated recordings,
 one CBR and one VBR, matched the reference parser at 2,429 ms. See
-`work/gvisor-probe-logs/dc2-mp3-upload.mTMjXv.log`.
+`work/gvisor-probe-logs/dc2-mp3-upload.mTMjXv.log`. That lab run used
+uncommitted code. The log records source hashes for the tested files.
 
 The host-side `ffprobe` call was removed. An unavailable or timed-out
 inspection returns 503 without saving the attachment. There is no host
@@ -92,6 +98,9 @@ The test removed rejected uploads and verified that runner staging and
 pending state were empty. Both temporary units were removed. See
 `work/gvisor-probe-logs/dc2-persistent-probe.uUgZQD.log`. The running app
 was not switched.
+
+MP3 disconnect and restart cleanup have regression tests. The system-unit
+MP3 smoke did not include a live disconnect or a launcher crash.
 
 This phase does not change the worker that transcribes an accepted upload.
 That worker and its decoder are separate from the inspection sandbox.

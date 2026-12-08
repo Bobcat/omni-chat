@@ -28,17 +28,21 @@ _PID = struct.Struct("!I")
 
 def verify_outer_map(kind: str, account_name: str, account_id: int, protected_ids: set[int]) -> None:
     rows = [tuple(map(int, row.split())) for row in Path(f"/proc/self/{kind}_map").read_text().splitlines()]
-    ranges = []
+    own, others = [], []
     for line in Path(f"/etc/sub{kind}").read_text().splitlines():
         owner, start, count = line.split(":")
-        if owner in {account_name, str(account_id)}:
-            ranges.append((int(start), int(start) + int(count)))
+        ranges = own if owner in {account_name, str(account_id)} else others
+        ranges.append((int(start), int(start) + int(count)))
     if account_id > 0 and len(rows) == 2 and rows[0] == (0, account_id, 1) and len(rows[1]) == 3:
         inner, host, count = rows[1]
         if (inner == 1 and count == _SUBORDINATE_COUNT and host > 0
-                and any(start <= host and host + count <= end for start, end in ranges)
+                and any(start <= host and host + count <= end for start, end in own)
+                and not any(start < host + count and host < end for start, end in others)
                 and not any(host <= value < host + count for value in protected_ids | {account_id})):
-            return
+            database = "/etc/passwd" if kind == "uid" else "/etc/group"
+            local_ids = (int(line.split(":")[2]) for line in Path(database).read_text().splitlines() if line)
+            if not any(host <= value < host + count for value in local_ids):
+                return
     raise RuntimeError("Unexpected rootless UID or GID mapping")
 
 

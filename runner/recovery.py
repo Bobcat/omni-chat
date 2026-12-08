@@ -74,11 +74,13 @@ def is_settled(directory: Path, run_id: str, *, owner_uid: int | None = None) ->
     return True
 
 
-def reserve(state: Path, run_id: str) -> None:
+def reserve(state: Path, run_id: str, *, mp3: bool = False) -> None:
     """Record admission durably before creating any job processes or staging."""
     if is_settled(state / "settled", run_id):
         raise FileExistsError("Run ID has already settled")
-    _reserve(state / "pending", run_id)
+    if is_settled(state / ("pending" if mp3 else "pending-mp3"), run_id):
+        raise FileExistsError("Run ID already reserved by another profile")
+    _reserve(state / ("pending-mp3" if mp3 else "pending"), run_id)
 
 
 def _run_groups(unit: Path) -> dict[str, Path]:
@@ -119,10 +121,11 @@ def stop_group(group: Path, deadline: float) -> None:
         time.sleep(min(0.02, remaining))
 
 
-def _settle(state: Path, run_id: str, group: Path | None, work: Path | None, deadline: float) -> None:
+def _settle(state: Path, run_id: str, group: Path | None, work: Path | None,
+            deadline: float, *, mp3: bool = False) -> None:
     if time.monotonic() >= deadline:
         raise RuntimeError("Runner recovery deadline expired")
-    pending = state / "pending" / run_id
+    pending = state / ("pending-mp3" if mp3 else "pending") / run_id
     settled = state / "settled"
     _require_marker(pending.lstat())
     if is_settled(settled, run_id):
@@ -135,20 +138,24 @@ def _settle(state: Path, run_id: str, group: Path | None, work: Path | None, dea
             raise RuntimeError("Runner requires symlink-safe staging removal")
         shutil.rmtree(work)
         _sync_directory(work.parent)
-    # Publish only after both the cgroup and staging are gone.
-    pending.rename(settled / run_id)
-    _sync_directory(settled)
+    # MP3 replies on the request socket and does not use a status receipt.
+    # Publish or forget admission only after both the cgroup and staging are gone.
+    if mp3:
+        pending.unlink()
+    else:
+        pending.rename(settled / run_id)
+        _sync_directory(settled)
     _sync_directory(pending.parent)
 
 
-def settle_run(state: Path, unit: Path, run_id: str) -> None:
+def settle_run(state: Path, unit: Path, run_id: str, *, mp3: bool = False) -> None:
     """Settle one admitted run without disturbing another profile's job."""
     if not valid_run_id(run_id):
         raise ValueError("invalid run ID")
     group = unit / f"{_RUN_PREFIX}{run_id}"
     work = state / "runs" / run_id
     _settle(state, run_id, group if group.exists() else None, work if work.exists() else None,
-            time.monotonic() + _RECOVERY_SECONDS)
+            time.monotonic() + _RECOVERY_SECONDS, mp3=mp3)
 
 
 def recover(state: Path, unit: Path, *, receipt_mode: int = 0o700) -> Path:
@@ -159,7 +166,8 @@ def recover(state: Path, unit: Path, *, receipt_mode: int = 0o700) -> Path:
     """
     deadline = time.monotonic() + _RECOVERY_SECONDS
     runs_dir, pending_dir, settled_dir = state / "runs", state / "pending", state / "settled"
-    for directory in (runs_dir, pending_dir):
+    mp3_dir = state / "pending-mp3"
+    for directory in (runs_dir, pending_dir, mp3_dir):
         directory.mkdir(mode=0o700, exist_ok=True)
         require_private_directory(directory)
     settled_dir.mkdir(mode=receipt_mode, exist_ok=True)
@@ -168,15 +176,20 @@ def recover(state: Path, unit: Path, *, receipt_mode: int = 0o700) -> Path:
 
     groups, runs = _run_groups(unit), _staged_runs(runs_dir)
     pending = set()
-    for receipt in pending_dir.iterdir():
-        if not valid_run_id(receipt.name):
-            raise RuntimeError("Unexpected pending receipt")
-        _require_marker(receipt.lstat())
-        pending.add(receipt.name)
+    mp3_pending = set()
+    for directory, markers in ((pending_dir, pending), (mp3_dir, mp3_pending)):
+        for receipt in directory.iterdir():
+            if not valid_run_id(receipt.name):
+                raise RuntimeError("Unexpected pending receipt")
+            _require_marker(receipt.lstat())
+            markers.add(receipt.name)
+    if pending & mp3_pending:
+        raise RuntimeError("Run ID reserved by both profiles")
+    pending |= mp3_pending
     for run_id in sorted(groups.keys() | runs.keys() | pending):
         if is_settled(settled_dir, run_id):
             raise RuntimeError("A settled run still has pending work")
         if run_id not in pending:
             _reserve(pending_dir, run_id)
-        _settle(state, run_id, groups.get(run_id), runs.get(run_id), deadline)
+        _settle(state, run_id, groups.get(run_id), runs.get(run_id), deadline, mp3=run_id in mp3_pending)
     return settled_dir

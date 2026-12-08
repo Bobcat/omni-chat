@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -70,7 +72,8 @@ class Mp3ProtocolTests(unittest.TestCase):
                 launcher._serve(runner, root, os.geteuid(), mp3=True)
                 start.assert_not_called()
                 self.assertEqual(list((state / "runs").iterdir()), [])
-                self.assertTrue(recovery.is_settled(state / "settled", _RUN_ID))
+                self.assertEqual(list((state / "pending-mp3").iterdir()), [])
+                self.assertFalse(recovery.is_settled(state / "settled", _RUN_ID))
 
     def test_settling_mp3_leaves_the_other_profile_alone(self):
         with TemporaryDirectory() as directory:
@@ -82,14 +85,15 @@ class Mp3ProtocolTests(unittest.TestCase):
             recovery.recover(state, unit, receipt_mode=0o710)
             other = "b" * 32
             for run_id in (_RUN_ID, other):
-                recovery.reserve(state, run_id)
+                recovery.reserve(state, run_id, mp3=run_id == _RUN_ID)
                 (state / "runs" / run_id).mkdir(mode=0o700)
                 (unit / f"run-{run_id}").mkdir()
             with patch.object(recovery, "stop_group", side_effect=lambda group, _: group.rmdir()) as stop:
-                recovery.settle_run(state, unit, _RUN_ID)
+                recovery.settle_run(state, unit, _RUN_ID, mp3=True)
             self.assertEqual(stop.call_args.args[0], unit / f"run-{_RUN_ID}")
             self.assertFalse((state / "runs" / _RUN_ID).exists())
-            self.assertTrue(recovery.is_settled(state / "settled", _RUN_ID))
+            self.assertFalse(recovery.is_settled(state / "settled", _RUN_ID))
+            self.assertEqual(list((state / "pending-mp3").iterdir()), [])
             self.assertTrue((state / "runs" / other).is_dir())
             self.assertTrue((state / "pending" / other).is_file())
             self.assertFalse(recovery.is_settled(state / "settled", other))
@@ -99,6 +103,7 @@ class Mp3ProtocolTests(unittest.TestCase):
             ("2.4", {"status": "ok", "duration_ms": 2400}),
             ("7200.000", {"status": "ok", "duration_ms": 7200000}),
             ("7200.001", {"status": "too_long"}),
+            ("1e308", {"status": "too_long"}),
             ("N/A", {"status": "invalid_mp3"}),
             ("NaN", {"status": "invalid_mp3"}),
         ):
@@ -108,6 +113,62 @@ class Mp3ProtocolTests(unittest.TestCase):
         self.assertEqual(mp3_profile.outcome(b"ready\n{\n\n}\nstatus 1\n"), {"status": "invalid_mp3"})
         self.assertIsNone(mp3_profile.outcome(b"ready\nstatus 127\n"))
         self.assertIsNone(mp3_profile.outcome(b"ready\nnot structured output\nstatus 0\n"))
+        self.assertIsNone(mp3_profile.outcome(b'{"format":{}}\nstatus 0\n'))
+        self.assertIsNone(mp3_profile.outcome(b'ready\n{"format":{}}\nstatus 1\n'))
+        self.assertEqual(mp3_profile.outcome(
+            b'ready\n{"format":{"format_name":"wav","duration":"2.4"}}\nstatus 0\n'), {"status": "invalid_mp3"})
+
+    def test_mp3_serves_at_python_receipt_cap_and_replies_only_after_cleanup(self):
+        for output, expected in (
+            (b'ready\n{"format":{"format_name":"mp3","duration":"2.4"}}\nstatus 0\n',
+             {"status": "ok", "duration_ms": 2400}),
+            (b"ready\ninvalid guest result\nstatus 0\n", {"status": "unavailable"}),
+        ):
+            with self.subTest(expected=expected), TemporaryDirectory() as directory:
+                root = Path(directory)
+                state, unit = root / "state", root / "unit"
+                state.mkdir(mode=0o700)
+                unit.mkdir()
+                recovery.recover(state, unit)
+                python_id = "b" * 32
+                recovery.reserve(state, python_id)
+                recovery.settle_run(state, unit, python_id)
+                (root / "out").write_bytes(output)
+                (root / "err").write_bytes(b"private test bytes")
+                client, runner = socket.socketpair()
+                with (
+                    client, runner, (root / "out").open("rb") as stdout, (root / "err").open("rb") as stderr,
+                    patch.object(launcher, "STATE", state), patch.object(launcher, "UNIT", unit),
+                    patch.object(launcher, "_MAX_RECEIPTS", 1),
+                    patch.object(launcher, "_account", return_value=SimpleNamespace(pw_dir="/not-used")),
+                    patch.object(launcher.subprocess, "Popen") as start,
+                    patch.object(recovery, "stop_group") as stop,
+                    patch.object(launcher, "_reply", wraps=launcher._reply) as reply,
+                    redirect_stderr(StringIO()) as log, redirect_stdout(StringIO()),
+                ):
+                    start.return_value.stdout = stdout
+                    start.return_value.stderr = stderr
+                    start.return_value.poll.return_value = 0
+                    start.return_value.returncode = 0
+
+                    def remove(group, _):
+                        self.assertTrue((state / "pending-mp3" / _RUN_ID).is_file())
+                        self.assertTrue((state / "runs" / _RUN_ID / "input.mp3").is_file())
+                        reply.assert_not_called()
+                        for item in group.iterdir():
+                            item.unlink()
+                        group.rmdir()
+
+                    stop.side_effect = remove
+                    client.sendall(_frame(_header()) + b"x")
+                    launcher._serve(runner, root, os.geteuid(), mp3=True)
+                    start.assert_called_once()
+                    stop.assert_called_once()
+                    reply.assert_called_once_with(runner, {"run_id": _RUN_ID, **expected})
+                    self.assertNotIn("private test bytes", log.getvalue())
+                    self.assertEqual(list((state / "pending-mp3").iterdir()), [])
+                    self.assertEqual(list((state / "runs").iterdir()), [])
+                    self.assertEqual(list((state / "settled").iterdir()), [state / "settled" / python_id])
 
     def test_wrong_ffprobe_hash_fails_closed(self):
         with TemporaryDirectory() as directory:
@@ -165,6 +226,58 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_untrusted_reply_cannot_report_success(self):
         await self._run_against(lambda req: {"run_id": req["run_id"], "status": "ok", "duration_ms": True}, error=OSError)
+
+    async def test_reply_must_match_its_run_and_bounded_duration(self):
+        for result in (
+            {"status": "ok", "duration_ms": 7_200_001},
+            {"run_id": "0" * 32, "status": "ok", "duration_ms": 2400},
+            {"run_id": "0" * 32, "status": "invalid_mp3"},
+            {"run_id": "0" * 32, "status": "too_long"},
+        ):
+            with self.subTest(result=result):
+                await self._run_against(lambda req: {"run_id": req["run_id"], **result}, error=OSError)
+
+    async def test_one_upload_waits_and_a_third_is_refused(self):
+        probe = Mp3Probe(self.path, os.geteuid())
+        first_started, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def inspect(path):
+            calls.append(path)
+            if len(calls) == 1:
+                first_started.set()
+                await release.wait()
+            return 2400
+
+        with patch.object(local_runner, "socket_exists", return_value=True), patch.object(probe, "_inspect", side_effect=inspect):
+            first = asyncio.create_task(probe.duration(self.audio))
+            await asyncio.wait_for(first_started.wait(), 1)
+            second = asyncio.create_task(probe.duration(self.root / "second"))
+            try:
+                await asyncio.sleep(0)
+                self.assertFalse(second.done())
+                with self.assertRaises(OSError):
+                    await probe.duration(self.root / "third")
+                self.assertEqual(calls, [self.audio])
+                release.set()
+                self.assertEqual(await asyncio.wait_for(asyncio.gather(first, second), 1), [2400, 2400])
+            finally:
+                first.cancel()
+                second.cancel()
+                await asyncio.gather(first, second, return_exceptions=True)
+
+    async def test_timeout_while_waiting_does_not_dispatch(self):
+        probe = Mp3Probe(self.path, os.geteuid())
+        async with probe._slot:
+            with (
+                patch.object(local_runner, "socket_exists", return_value=True),
+                patch("app.upstreams.mp3_probe._TIMEOUT_S", 0.01),
+                patch.object(probe, "_inspect") as inspect,
+                self.assertRaises(TimeoutError),
+            ):
+                await probe.duration(self.audio)
+            inspect.assert_not_called()
+        self.assertEqual(probe._in_flight, 0)
 
     async def test_invalid_audio_maps_to_input_error(self):
         await self._run_against(lambda req: {"run_id": req["run_id"], "status": "invalid_mp3"}, error=ValueError)

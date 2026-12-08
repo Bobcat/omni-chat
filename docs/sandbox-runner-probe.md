@@ -250,7 +250,8 @@ or host privileges. The nested credentials could not write a disposable
 supervisor file or the supervisor's `cgroup.procs`. Sentry and gofer ran
 under subordinate host UID `100000`, the guest returned `385`, and the
 job cgroup was removed. The writable tmpfs was `noexec`. The pinned image
-had its own read-only mount.
+had its own read-only mount. See
+`work/gvisor-probe-logs/dc2-nested-runtime-identity.sUrsIx.log` at `7cfb7f7`.
 
 Repeat the separate test from the repo root on dc2 without sudo. It uses
 the current account's subordinate IDs and a temporary delegated user unit.
