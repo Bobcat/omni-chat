@@ -55,7 +55,7 @@ class FixedLauncherTests(unittest.TestCase):
         connection = Mock()
         with (
             patch.object(launcher, "_run_job", return_value=True),
-            patch.object(recovery, "recover", side_effect=RuntimeError("cleanup failed")),
+            patch.object(recovery, "settle_run", side_effect=RuntimeError("cleanup failed")),
             self.assertRaisesRegex(RuntimeError, "cleanup failed"),
         ):
             launcher._serve(connection, Path("assets"), 1000)
@@ -114,7 +114,7 @@ class FixedLauncherTests(unittest.TestCase):
                 redirect_stderr(StringIO()),
             ):
                 request = fixture_ipc.FixtureRequest(str(index) * 32, 1)
-                self.assertFalse(launcher._run_job(server, Path("assets"), request))
+                self.assertFalse(launcher._run_job(server, Path("assets"), request, 1000))
                 launch.assert_not_called()
 
     def test_disconnected_job_marks_kills_and_reaps_live_child(self):
@@ -135,7 +135,7 @@ class FixedLauncherTests(unittest.TestCase):
             patch.object(launcher.subprocess, "Popen", return_value=process),
             patch.object(launcher, "_watch", side_effect=watch),
         ):
-            self.assertFalse(launcher._run_job(server, Path("assets"), fixture_ipc.FixtureRequest(RUN_ID, 1)))
+            self.assertFalse(launcher._run_job(server, Path("assets"), fixture_ipc.FixtureRequest(RUN_ID, 1), 1000))
         process.kill.assert_called_once()
         process.wait.assert_called_once_with(timeout=3)
         process.stdout.close.assert_called_once()
@@ -229,6 +229,38 @@ class FixedLauncherTests(unittest.TestCase):
 
 
 class FixedServiceStartupTests(unittest.TestCase):
+    def test_mp3_startup_requires_trusted_pinned_parser(self):
+        account = SimpleNamespace(pw_uid=1001, pw_gid=1001)
+        env = {"OMNICHAT_RUNNER_APP_UID": "1000", "STATE_DIRECTORY": str(launcher.STATE),
+               "RUNTIME_DIRECTORY": str(launcher.RUNTIME), "OMNICHAT_MP3_INSPECTION": "1"}
+        for reason in ("ownership", "hash"):
+            with self.subTest(reason=reason), TemporaryDirectory() as directory:
+                assets = Path(directory)
+                parser = assets / "ffprobe"
+                parser.write_bytes(b"not the pinned parser")
+                error = "untrusted ownership" if reason == "ownership" else "Pinned ffprobe asset does not match"
+                with (
+                    patch.object(launcher, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), argv=["launcher"])),
+                    patch.dict(os.environ, env, clear=True),
+                    patch.object(launcher, "_account", return_value=account),
+                    patch.object(launcher.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1002)),
+                    patch.object(launcher.pwd, "getpwuid"),
+                    patch.object(os, "geteuid", return_value=1001), patch.object(os, "getegid", return_value=1001),
+                    patch.object(os, "getgroups", return_value=[1001]),
+                    patch.object(launcher, "_verified_unit"), patch.object(launcher, "_assets", return_value=assets),
+                    patch.object(fixed_profile, "verify_assets"),
+                    patch.object(fixed_profile, "trusted_file",
+                                 side_effect=RuntimeError(error) if reason == "ownership" else None) as trust,
+                    patch.object(os, "readlink", return_value="private"),
+                    patch.object(socket, "if_nameindex", return_value=[(1, "lo")]),
+                    patch.object(Path, "read_text", return_value="host\n"),
+                    patch.object(os, "umask"),
+                    patch.object(recovery, "locked_state", side_effect=AssertionError("Runner accepted parser")),
+                    self.assertRaisesRegex(RuntimeError, error),
+                ):
+                    launcher.main()
+                trust.assert_called_once_with(parser)
+
     def test_launcher_refuses_shared_accounts_unverified_assets_and_network(self):
         account = SimpleNamespace(pw_uid=1001, pw_gid=1001)
         cases = ((1001, False, "private", ["lo"], "separate accounts"),
@@ -264,6 +296,8 @@ class FixedServiceStartupTests(unittest.TestCase):
             def read(path):
                 if path.name.startswith("sub"):
                     return "omnichat-runner:100000:65536\n"
+                if path.name == "passwd":
+                    return "omnichat-runner:x:1001:1001::/:/usr/sbin/nologin\n"
                 return f"0 {1000 if path.name == invalid else 1001} 1\n1 100000 65536\n"
 
             with (
@@ -274,12 +308,15 @@ class FixedServiceStartupTests(unittest.TestCase):
                 patch.object(recovery, "require_private_directory"),
                 patch.object(launcher.gvisor_lifecycle, "_check_limits"),
                 patch.object(os, "geteuid", return_value=0), patch.object(os, "getegid", return_value=0),
+                patch.dict(os.environ, {"OMNICHAT_RUNNER_APP_UID": "1000"}),
+                patch.object(launcher.pwd, "getpwuid", return_value=SimpleNamespace(pw_uid=1000, pw_gid=1000)),
+                patch.object(launcher.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1002, pw_gid=1002)),
                 patch.object(Path, "read_text", autospec=True, side_effect=read),
-                patch.object(fixed_profile, "stage_bundle") as stage,
+                patch.object(launcher.nested_runtime, "run") as nested,
                 self.assertRaisesRegex(RuntimeError, "Unexpected rootless UID or GID mapping"),
             ):
                 launcher._child("guest", RUN_ID)
-            stage.assert_not_called()
+            nested.assert_not_called()
 
     def test_status_checks_its_account_privileges_and_receipt_mount(self):
         accounts = {"omnichat-runner": SimpleNamespace(pw_uid=1001, pw_gid=1001),

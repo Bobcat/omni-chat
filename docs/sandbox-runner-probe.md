@@ -231,6 +231,43 @@ The fixed, opt-in UI probe does not run model code. Before adding that capabilit
 - Test IPv6 and DNS isolation, client disconnects, restart cleanup and
   rejection of unsafe output.
 
+Run the [persistent fixed probe](sandbox-runner-recovery.md#fixed-launcher-and-read-only-status-service)
+with `--identity-only` to record the host credentials of Sentry and gofer
+while one fixed guest is alive. OmniChat cannot read the private job
+cgroup. The test runs a read-only observer as `omnichat-runner` without
+giving the app access. It does not try to move processes or write runner
+state. The measurement does not prove that runtime processes cannot write
+receipts or move to another cgroup, even if they use different UIDs.
+
+On dc2, the persistent fixed probe used host UID and GID `1001` for Sentry and
+gofer, the same IDs as `omnichat-runner`. Cancellation and cleanup still
+worked. This measured shared credentials, not an escape from gVisor. The
+log for `7953a63` is `work/gvisor-probe-logs/dc2-persistent-probe.wCtLbL.log`.
+
+A separate test ran the same fixed arithmetic guest in a nested user
+namespace. It used the existing subordinate IDs and did not add accounts
+or host privileges. The nested credentials could not write a disposable
+supervisor file or the supervisor's `cgroup.procs`. Sentry and gofer ran
+under subordinate host UID `100000`, the guest returned `385`, and the
+job cgroup was removed. The writable tmpfs was `noexec`. The pinned image
+had its own read-only mount. See
+`work/gvisor-probe-logs/dc2-nested-runtime-identity.sUrsIx.log` at `7cfb7f7`.
+
+Repeat the separate test from the repo root on dc2 without sudo. It uses
+the current account's subordinate IDs and a temporary delegated user unit.
+
+```bash
+bash tests/sandbox/run-nested-runtime-identity-check.sh \
+  /tmp/omnichat-runner-lab.PeBL6K/runtime
+```
+
+The fixed launcher uses the same nested setup. Before starting Python it
+checks the Sentry and gofer identities in the job cgroup, rechecks the
+limits and checks for cancellation. The full persistent smoke also observes
+the host identities during cancellation and covers restart recovery. The
+separate user-unit test does not exercise those two services. Neither test
+accepts Python input.
+
 The one-shot lab does not install a service, migrate `ffprobe`, or expose
 `run_python`. The [sandbox design](sandbox-run-python-design.md) defines the
 full acceptance tests.

@@ -1,6 +1,7 @@
 """Exercise the fixed runner through the app client and coordinate one real crash."""
 
 import asyncio
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -25,7 +26,7 @@ async def wait_for(check, seconds: float, message: str) -> None:
         await asyncio.sleep(.1)
 
 
-async def main(signal_dir: Path) -> None:
+async def main(signal_dir: Path, identity_helper: Path, identity_only: bool) -> None:
     runner = PythonProbeRunner.configured("1")
     assert runner is not None
     loop = asyncio.get_running_loop()
@@ -56,18 +57,32 @@ async def main(signal_dir: Path) -> None:
             await runner.refresh()
             await asyncio.sleep(.1)
 
-    await normal()
-    await normal()
-    print("PASS launcher returned 385 on two successive calls", flush=True)
+    if not identity_only:
+        await normal()
+        await normal()
+        print("PASS launcher returned 385 on two successive calls", flush=True)
     task = await live_task()
-    task.cancel()
     try:
-        await task
-    except asyncio.CancelledError:
-        pass
+        assert runner.pending is not None
+        await asyncio.to_thread(
+            subprocess.run,
+            ["/usr/bin/sudo", "-n", "-u", "omnichat-runner", "--", "/usr/bin/python3", "-I", "-B",
+             identity_helper, runner.pending, str(os.geteuid())],
+            stdin=subprocess.DEVNULL, check=True, timeout=3,
+        )
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        else:
+            raise RuntimeError("Fixed guest completed before the cancellation check")
     assert not runner.available and runner.pending is not None
     await settled()
     print("PASS cancelled job settled through the separate status service", flush=True)
+    if identity_only:
+        return
 
     task = await live_task()
     (signal_dir / "crash-ready").touch(exist_ok=False)
@@ -84,4 +99,5 @@ async def main(signal_dir: Path) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main(Path(sys.argv[1])))
+    _, stage, helper, mode = sys.argv
+    asyncio.run(main(Path(stage), Path(helper), mode == "--identity-only"))

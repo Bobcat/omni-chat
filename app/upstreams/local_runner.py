@@ -1,0 +1,69 @@
+"""Authenticated, bounded messages over the local runner socket."""
+
+import asyncio
+from contextlib import asynccontextmanager
+import json
+from pathlib import Path
+import socket
+import stat
+import struct
+
+
+_FRAME = struct.Struct("!I")
+_PEER = struct.Struct("=iII")
+_MAX_REPLY_BYTES = 1024
+
+
+class RunnerIdentityError(PermissionError):
+    pass
+
+
+def socket_exists(path: Path, uid: int) -> bool:
+    try:
+        directory = path.parent.lstat()
+        info = path.lstat()
+    except OSError:
+        return False
+    return (stat.S_ISDIR(directory.st_mode) and directory.st_uid == uid
+            and stat.S_ISSOCK(info.st_mode) and info.st_uid == uid)
+
+
+@asynccontextmanager
+async def connect(path: Path, uid: int):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(peer, str(path))
+        _, peer_uid, _ = _PEER.unpack(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _PEER.size))
+        if peer_uid != uid:
+            raise RunnerIdentityError("Runner identity could not be verified")
+        yield peer
+
+
+async def _read_exact(sock: socket.socket, count: int) -> bytes:
+    loop = asyncio.get_running_loop()
+    result = bytearray()
+    while len(result) < count:
+        part = await loop.sock_recv(sock, count - len(result))
+        if not part:
+            raise ValueError("Incomplete runner reply")
+        result.extend(part)
+    return bytes(result)
+
+
+def _unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate runner reply fields")
+    return result
+
+
+async def send(peer: socket.socket, request: dict) -> None:
+    body = json.dumps(request).encode()
+    await asyncio.get_running_loop().sock_sendall(peer, _FRAME.pack(len(body)) + body)
+
+
+async def receive(peer: socket.socket):
+    size, = _FRAME.unpack(await _read_exact(peer, _FRAME.size))
+    if not 0 < size <= _MAX_REPLY_BYTES:
+        raise ValueError("Invalid runner reply size")
+    return json.loads(await _read_exact(peer, size), object_pairs_hook=_unique_fields)

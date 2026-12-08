@@ -133,7 +133,8 @@ sockets. All three accounts must be different and non-root.
 The launcher reserves a run ID on disk before creating a job. It publishes
 `settled` by moving that receipt only after the cgroup and work directory
 are gone. On restart it recovers pending IDs before opening its socket.
-It refuses duplicate IDs. The fixture keeps at most 4,096 receipts without
+It refuses IDs already pending or settled for the fixed Python profile.
+The fixture keeps at most 4,096 receipts without
 pruning them. The launcher explicitly refuses a valid request if its
 admission deadline has passed or the receipt limit has been reached. The
 app releases its slot only if the verified launcher returns a matching
@@ -143,9 +144,10 @@ the app keeps the slot blocked until the status service confirms that run.
 arrives, there is no receipt to query and the slot stays blocked until the
 app restarts. The launcher logs `Fixed request not admitted` in the journal.
 
-At the receipt limit, no new job starts and a service restart does not
-clear the limit. Do not delete individual receipts while the services are
-running. Any manual reset must stop the app, launcher and status service,
+At the receipt limit, no new fixed Python job starts and a service restart
+does not clear the limit. The MP3 profile uses only its own pending markers.
+Do not delete individual receipts while the services are running. Any
+manual reset must stop the app, launcher and status service,
 verify there are no pending jobs or work directories, and archive the whole
 state before starting a fresh instance. Receipt retention across resets is
 not part of this fixture.
@@ -154,6 +156,18 @@ Each call uses a fresh offline gVisor sandbox with a pinned runtime and
 the fixed eleven-file Python image. The guest has no capabilities, uses a
 read-only root and prints the fixed result after a five-second hold. There
 is no request-supplied code, file, path or launch option.
+
+RootlessKit starts the runtime inside a second user namespace. The job
+requires exclusive subordinate UID and GID ranges in `/etc/subuid` and
+`/etc/subgid`. Delegations supplied only by an NSS provider are not
+supported. The launcher checks those files and local accounts for
+overlaps. It cannot see identities or delegations from external
+providers. Keep the allocated ranges exclusive across those providers.
+The supervisor checks Sentry and gofer in the job
+cgroup before letting the worker start the guest. The scratch mount is
+`noexec` and the image is sealed read-only. Both mounts are private to the
+job. The worker refuses to start if its credentials can write to launcher
+state or cgroup controls.
 
 The two unit files describe the local services. For a live check, run the
 smoke wrapper on dc2 from the repo root. It needs the existing launcher
@@ -168,8 +182,9 @@ bash tests/sandbox/run-persistent-probe-smoke.sh \
   /tmp/omnichat-runner-lab.PeBL6K/runtime
 ```
 
-The smoke check sends two successive calls, cancels a live call, and checks
-recovery after a controlled crash of the launcher. No service is installed.
+The smoke check sends two successive calls, reads the host runtime identities
+during a live call, cancels that call, and checks recovery after a controlled
+crash of the launcher. No service is installed.
 The log records the commit, tracked working tree status and app and runner
 source hashes. The wrapper starts transient units with explicit properties.
 It does not run the checked-in unit files. If a browser check is requested,
@@ -188,6 +203,13 @@ That run used `e670fc5` and the earlier log format, before the refusal reply
 and the extra evidence fields. The refusal paths were verified only with
 unit tests and local Unix sockets. The gVisor and browser runs were not
 repeated for those changes.
+
+On dc2 at `7cfb7f7`, the persistent launcher used host UID and GID
+`165536` for both Sentry and gofer. Neither process used the launcher's
+UID `1001`. Two calls returned `385`, the separate status service
+confirmed that a cancelled call settled, and a call after a launcher
+crash and restart returned `385` again. Both temporary services and their
+state were removed. See `work/gvisor-probe-logs/dc2-persistent-probe.U4fxkI.log`.
 
 The unit definitions expect root-owned `launcher.pyz`, `status.pyz`,
 `runtime/`, `image/` and `host-net.txt` under

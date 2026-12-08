@@ -26,7 +26,7 @@ from app.config import VoiceSettings, load_deepseek_key, load_settings
 from app.conversation.controller import ChatTurn, Conversation
 from app.conversation.live_voice import VoiceSession
 from app.conversation.store import GUEST_AGE_S, ChatStore
-from app.conversation.transcription import MAX_AUDIO_BYTES, Transcriptions, mp3_duration
+from app.conversation.transcription import Transcriptions
 from app.tools.contract import Deferred, ToolError
 from app.tools.python_probe import PythonProbe
 from app.tools.transcribe_audio import TranscribeAudio
@@ -34,6 +34,7 @@ from app.tools.web_search import WebSearch
 from app.upstreams.asr_pool import ASRPool, ASRPoolError
 from app.upstreams.asr_worker import ASRWorker
 from app.upstreams.llm_pool import LLMPool, PoolError
+from app.upstreams.mp3_probe import MAX_AUDIO_BYTES, Mp3Probe
 from app.upstreams.python_probe import PythonProbeRunner
 from app.upstreams.tts_pool import TTSPool
 
@@ -117,6 +118,7 @@ async def lifespan(app: FastAPI):
         if queue := os.environ.get("OMNICHAT_TRANSCRIPTION_QUEUE"):
             app.state.transcription = Transcriptions(
                 app.state.chat_store, ASRWorker(Path(queue).expanduser()), app.state.llm_pool,
+                mp3_probe=Mp3Probe.configured(),
                 pool_timeout=float(os.environ.get("OMNICHAT_TRANSCRIPTION_POOL_TIMEOUT_S", "300")),
             )
             task = asyncio.create_task(app.state.transcription.run())
@@ -319,6 +321,25 @@ def require_transcription(request: Request) -> Transcriptions:
     return transcription
 
 
+async def inspect_upload(request: Request, transcription: Transcriptions, path: Path) -> int:
+    async def wait_for_disconnect():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    inspection = asyncio.create_task(transcription.inspect_audio(path))
+    disconnect = asyncio.create_task(wait_for_disconnect())
+    try:
+        await asyncio.wait({inspection, disconnect}, return_when=asyncio.FIRST_COMPLETED)
+        if disconnect.done():
+            disconnect.result()
+            raise HTTPException(499, "Upload disconnected.")
+        return inspection.result()
+    finally:
+        inspection.cancel()
+        disconnect.cancel()
+        await asyncio.gather(inspection, disconnect, return_exceptions=True)
+
+
 @app.post("/api/conversations/{conversation_id}/attachments", status_code=201)
 async def upload_audio(
     conversation_id: UUID, request: Request, name: str = Query(min_length=1, max_length=255),
@@ -344,7 +365,7 @@ async def upload_audio(
                     raise HTTPException(413, "MP3 files can be up to 128 MiB.")
                 audio.write(chunk)
         try:
-            duration = await mp3_duration(path)
+            duration = await inspect_upload(request, transcription, path)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         except (OSError, TimeoutError) as exc:

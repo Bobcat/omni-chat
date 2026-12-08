@@ -1,5 +1,7 @@
-"""One fixed, offline gVisor job at a time. This daemon owns recovery."""
+"""One offline gVisor job per fixed profile. This daemon owns recovery."""
 
+from contextlib import ExitStack
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,9 +11,10 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 
-from . import fixed_profile, fixture_ipc, gvisor_lifecycle, recovery
+from . import fixed_profile, fixture_ipc, gvisor_lifecycle, mp3_profile, nested_runtime, recovery
 from .service import _verified_unit, status_listener
 
 
@@ -25,6 +28,7 @@ _MAX_RECEIPTS = 4096
 _MAX_OUTPUT = 4096
 _RUN_TIME = 13.0
 _RECEIPT_MODE = 0o710
+_ADMISSION_LOCK = threading.Lock()
 
 
 def _require(condition, what: str) -> None:
@@ -46,7 +50,7 @@ def _account():
     return pwd.getpwnam("omnichat-runner")
 
 
-def _child(mode: str, run_id: str) -> None:
+def _child(mode: str, run_id: str, *, mp3: bool = False) -> None:
     _require(fixture_ipc.valid_run_id(run_id), "Invalid launcher run ID")
     assets = _assets()
     runner = _account()
@@ -61,32 +65,28 @@ def _child(mode: str, run_id: str) -> None:
         _require(_same_cgroup(group), "Launcher child did not enter the job cgroup")
         argv = ["/usr/bin/rootlesskit", f"--state-dir={work / 'namespace'}", "--",
                 *_PYTHON, str(assets / "launcher.pyz"), "guest", run_id]
+        if mp3:
+            argv.append("mp3")
         os.execv(argv[0], argv)
 
     _require(os.geteuid() == 0 and os.getegid() == 0 and _same_cgroup(group),
              "Expected the rootless job namespace and its job cgroup")
-    for kind, account_id in (("uid", runner.pw_uid), ("gid", runner.pw_gid)):
-        lines = Path(f"/proc/self/{kind}_map").read_text().splitlines()
-        rows = [tuple(map(int, row.split())) for row in lines]
-        ranges = []
-        for line in Path(f"/etc/sub{kind}").read_text().splitlines():
-            owner, start, count = line.split(":")
-            if owner in {runner.pw_name, str(account_id)}:
-                ranges.append((int(start), int(start) + int(count)))
-        _require(account_id != 0 and len(rows) > 1 and rows[0] == (0, account_id, 1)
-                 and all(inside > 0 and host > 0 and count > 0
-                         and any(low <= host and host + count <= high for low, high in ranges)
-                         for inside, host, count in rows[1:]), "Unexpected rootless UID or GID mapping")
-    fixed_profile.stage_bundle(assets, work)
-    runtime = fixed_profile.runtime_command(assets, work)
+    app = pwd.getpwuid(int(os.environ["OMNICHAT_RUNNER_APP_UID"]))
+    status = pwd.getpwnam("omnichat-status")
+    nested_runtime.verify_outer_map("uid", runner.pw_name, runner.pw_uid, {app.pw_uid, status.pw_uid})
+    nested_runtime.verify_outer_map("gid", runner.pw_name, runner.pw_gid, {app.pw_gid, status.pw_gid})
 
     def check_cancelled() -> None:
         _require(not (work / "cancelled").exists(), "Fixed guest was cancelled")
 
-    gvisor_lifecycle.run_checked(runtime, work, group, run_id, _LIMITS, 10, check_cancelled)
+    # This /tmp exists only in RootlessKit's mount namespace. Supervisor
+    # receipts and the cancellation marker remain in the outer state tree.
+    nested_runtime.run(assets, group, run_id, _LIMITS, os.environ["OMNICHAT_LAUNCHER_MOUNT_NS"],
+                       (STATE, STATE / "settled", work), check_cancelled, mp3=work / "input.mp3" if mp3 else None)
 
 
-def _watch(connection: socket.socket, process: subprocess.Popen) -> bool:
+def _watch(connection: socket.socket, process: subprocess.Popen, *, mp3: bool = False) -> bool | dict:
+    label = "MP3" if mp3 else "Fixed"
     output = bytearray()
     diagnostics = bytearray()
     pipes = [connection, process.stdout, process.stderr]
@@ -94,8 +94,8 @@ def _watch(connection: socket.socket, process: subprocess.Popen) -> bool:
     ready_logged = False
 
     def failed(message: str) -> bool:
-        # stderr belongs to the pinned runtime and fixed script, never IPC.
-        tail = diagnostics.decode("utf-8", errors="replace")
+        # A media parser may include upload data in its diagnostics.
+        tail = "" if mp3 else diagnostics.decode("utf-8", errors="replace")
         tail = "".join(char for char in tail if char.isprintable() or char in "\n\t").strip()
         print(message + (f"\n{tail}" if tail else ""), file=sys.stderr, flush=True)
         return False
@@ -110,51 +110,66 @@ def _watch(connection: socket.socket, process: subprocess.Popen) -> bool:
             chunk = os.read(process.stderr.fileno(), 1024)
             if not chunk:
                 pipes.remove(process.stderr)
-            diagnostics.extend(chunk)
-            del diagnostics[:-_MAX_OUTPUT]
+            if not mp3:
+                diagnostics.extend(chunk)
+                del diagnostics[:-_MAX_OUTPUT]
         if process.stdout in ready:
             chunk = os.read(process.stdout.fileno(), min(1024, _MAX_OUTPUT + 1 - len(output)))
             if not chunk:
                 pipes.remove(process.stdout)
             output.extend(chunk)
             if len(output) > _MAX_OUTPUT:
-                return failed("Fixed guest exceeded its output limit")
+                return failed(f"{label} guest exceeded its output limit")
             if not ready_logged and output.startswith(b"ready\n"):
                 ready_logged = True
-                print("Fixed guest ready", flush=True)
+                print(f"{label} guest ready", flush=True)
         if exited and not ready:
             # A detached process can still hold a pipe open. Do not wait
             # for EOF once the controller has exited and no bytes are ready.
             if process.returncode != 0:
-                return failed(f"Fixed guest launcher exited with status {process.returncode}")
+                return failed(f"{label} guest launcher exited with status {process.returncode}")
+            if mp3:
+                return mp3_profile.outcome(bytes(output)) or failed("MP3 guest returned an invalid result")
             if output != b"ready\n385\n":
                 return failed("Fixed guest stdout did not match the fixture")
             return True
-    return failed("Fixed guest exceeded its deadline")
+    return failed(f"{label} guest exceeded its deadline")
 
 
-def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.FixtureRequest) -> bool:
+def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.FixtureRequest, app_uid: int) -> bool | dict:
     run_id = request.run_id
     work = STATE / "runs" / run_id
     work.mkdir(mode=0o700)
+    mp3 = isinstance(request, fixture_ipc.Mp3Request)
+    if mp3:
+        try:
+            fixture_ipc.spool_mp3(connection, request, work / "input.mp3")
+        except (OSError, ValueError):
+            return False
     group = UNIT / f"run-{run_id}"
     group.mkdir()
     for controller, value in _LIMITS.items():
         (group / controller).write_text(value + "\n")
     gvisor_lifecycle._check_limits(group, _LIMITS)
     if time.monotonic_ns() >= request.admit_before_ns:
-        print("Fixed guest admission expired", file=sys.stderr, flush=True)
+        label = "MP3" if mp3 else "Fixed"
+        print(f"{label} guest admission expired", file=sys.stderr, flush=True)
         return False
     if select.select([connection], [], [], 0)[0]:
         return False
     # Keep both guest streams off the service's own journal socket. Only the
     # launcher publishes diagnostics, and stdout must match the fixed result.
-    process = subprocess.Popen([*_PYTHON, assets / "launcher.pyz", "attach", run_id],
+    command = [*_PYTHON, assets / "launcher.pyz", "attach", run_id]
+    if mp3:
+        command.append("mp3")
+    process = subprocess.Popen(command,
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": _account().pw_dir,
-                                    "OMNICHAT_FIXED_PROFILE_DIR": str(assets)})
+                                    "OMNICHAT_FIXED_PROFILE_DIR": str(assets),
+                                    "OMNICHAT_RUNNER_APP_UID": str(app_uid),
+                                    "OMNICHAT_LAUNCHER_MOUNT_NS": os.readlink("/proc/self/ns/mnt")})
     try:
-        return _watch(connection, process)
+        return _watch(connection, process, mp3=True) if mp3 else _watch(connection, process)
     finally:
         try:
             if process.poll() is None:
@@ -166,7 +181,7 @@ def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.Fixtu
             process.stderr.close()
 
 
-def _reply(connection: socket.socket, payload: dict[str, str]) -> None:
+def _reply(connection: socket.socket, payload: dict) -> None:
     body = json.dumps(payload).encode()
     try:
         connection.settimeout(1)
@@ -175,38 +190,71 @@ def _reply(connection: socket.socket, payload: dict[str, str]) -> None:
         pass
 
 
-def _serve(connection: socket.socket, assets: Path, app_uid: int) -> None:
+def _serve(connection: socket.socket, assets: Path, app_uid: int, *, mp3: bool = False) -> None:
+    label = "MP3" if mp3 else "Fixed"
     try:
-        request = fixture_ipc.read_fixture_request(connection, app_uid=app_uid)
+        read_request = fixture_ipc.read_mp3_request if mp3 else fixture_ipc.read_fixture_request
+        request = read_request(connection, app_uid=app_uid)
     except fixture_ipc.ExpiredFixtureRequest as expired:
-        print("Fixed request not admitted: deadline expired", file=sys.stderr, flush=True)
+        print(f"{label} request not admitted: deadline expired", file=sys.stderr, flush=True)
         _reply(connection, {"run_id": expired.run_id, "status": "not_admitted", "reason": "expired"})
         return
     except (PermissionError, ValueError, TimeoutError, ConnectionError, RecursionError):
-        print("Fixed request rejected: invalid peer or request", file=sys.stderr, flush=True)
+        print(f"{label} request rejected: invalid peer or request", file=sys.stderr, flush=True)
         return
-    if sum(1 for _ in (STATE / "settled").iterdir()) >= _MAX_RECEIPTS:
-        print("Fixed request not admitted: receipt limit reached", file=sys.stderr, flush=True)
-        _reply(connection, {"run_id": request.run_id, "status": "not_admitted", "reason": "receipt_limit"})
-        return
-    try:
-        recovery.reserve(STATE, request.run_id)
-    except FileExistsError:
-        print("Fixed request rejected: duplicate run ID", file=sys.stderr, flush=True)
-        return
-    successful = _run_job(connection, assets, request)
+    with _ADMISSION_LOCK:
+        if not mp3 and sum(1 for kind in ("pending", "settled") for _ in (STATE / kind).iterdir()) >= _MAX_RECEIPTS:
+            print("Fixed request not admitted: receipt limit reached", file=sys.stderr, flush=True)
+            _reply(connection, {"run_id": request.run_id, "status": "not_admitted", "reason": "receipt_limit"})
+            return
+        try:
+            recovery.reserve(STATE, request.run_id, mp3=mp3)
+        except FileExistsError:
+            print(f"{label} request rejected: duplicate run ID", file=sys.stderr, flush=True)
+            return
+    result = _run_job(connection, assets, request, app_uid)
     # Never publish if the launcher child could not be reaped or its job
     # cgroup failed to empty. Exit instead and let systemd contain the unit.
-    recovery.recover(STATE, UNIT, receipt_mode=_RECEIPT_MODE)
-    print("Fixed job settled", flush=True)
-    if successful:
+    with _ADMISSION_LOCK:
+        recovery.settle_run(STATE, UNIT, request.run_id, mp3=mp3)
+    print(f"{label} job settled", flush=True)
+    if mp3:
+        _reply(connection, {"run_id": request.run_id, **(result or {"status": "unavailable"})})
+    elif result:
         _reply(connection, {"run_id": request.run_id, "status": "ok", "stdout": "385"})
+
+
+def _listen(listener: socket.socket, assets: Path, app_uid: int, *, mp3: bool = False) -> None:
+    while True:
+        connection, _ = listener.accept()
+        with connection:
+            _serve(connection, assets, app_uid, mp3=mp3)
+
+
+def _listen_mp3(listener: socket.socket, assets: Path, app_uid: int) -> None:
+    try:
+        _listen(listener, assets, app_uid, mp3=True)
+    except BaseException as error:
+        # Same recovery boundary as a fatal failure in the Python listener.
+        print(f"MP3 launcher failed before settlement ({type(error).__name__})", file=sys.stderr, flush=True)
+        os._exit(1)
+
+
+def _verify_mp3_asset(assets: Path) -> None:
+    executable = assets / "ffprobe"
+    fixed_profile.trusted_file(executable)
+    with executable.open("rb") as binary:
+        _require(hashlib.file_digest(binary, "sha256").hexdigest() == mp3_profile.FFPROBE_SHA256,
+                 "Pinned ffprobe asset does not match")
 
 
 def main() -> None:
     _require(sys.flags.isolated, "Start the fixed launcher with python3 -I")
     if len(sys.argv) == 3 and sys.argv[1] in {"attach", "guest"}:
         _child(sys.argv[1], sys.argv[2])
+        return
+    if len(sys.argv) == 4 and sys.argv[1] in {"attach", "guest"} and sys.argv[3] == "mp3":
+        _child(sys.argv[1], sys.argv[2], mp3=True)
         return
 
     runner = _account()
@@ -220,6 +268,9 @@ def main() -> None:
     _verified_unit(UNIT_PATH)
     assets = _assets()
     fixed_profile.verify_assets(assets)
+    mp3 = os.environ.get("OMNICHAT_MP3_INSPECTION") == "1"
+    if mp3:
+        _verify_mp3_asset(assets)
     _require(os.readlink("/proc/self/ns/net") != (assets / "host-net.txt").read_text().strip()
              and {name for _, name in socket.if_nameindex()} == {"lo"}, "Launcher requires a private network namespace")
     os.umask(0o077)
@@ -228,9 +279,10 @@ def main() -> None:
         (UNIT / "cgroup.subtree_control").write_text("+cpu +memory +pids\n")
         _require({"cpu", "memory", "pids"} <= set((UNIT / "cgroup.subtree_control").read_text().split()),
                  "Cannot enable job cgroup controllers")
-        with status_listener(RUNTIME, app_uid, name="run.sock") as listener:
+        with ExitStack() as sockets:
+            listener = sockets.enter_context(status_listener(RUNTIME, app_uid, name="run.sock"))
+            if mp3:
+                inspection = sockets.enter_context(status_listener(RUNTIME, app_uid, name="mp3.sock"))
+                threading.Thread(target=_listen_mp3, args=(inspection, assets, app_uid), daemon=True).start()
             print("Fixed launcher ready", flush=True)
-            while True:
-                connection, _ = listener.accept()
-                with connection:
-                    _serve(connection, assets, app_uid)
+            _listen(listener, assets, app_uid)

@@ -136,6 +136,29 @@ class RunnerRecoveryTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 recovery.reserve(self.state, _RUN)
 
+    def test_mp3_crash_marker_recovers_without_a_permanent_receipt(self):
+        recovery.recover(self.state, self.unit)
+        recovery.reserve(self.state, _RUN, mp3=True)
+        with self.assertRaises(FileExistsError):
+            recovery.reserve(self.state, _RUN)
+        recovery.reserve(self.state, _OTHER)
+        with self.assertRaises(FileExistsError):
+            recovery.reserve(self.state, _OTHER, mp3=True)
+        work, group = self.stage(_RUN), self.group(_RUN)
+
+        def stop(path, _):
+            self.assertEqual(path, group)
+            self.assertTrue((self.state / "pending-mp3" / _RUN).is_file())
+            shutil.rmtree(path)
+
+        with patch.object(recovery, "stop_group", side_effect=stop):
+            settled = recovery.recover(self.state, self.unit)
+        self.assertFalse(work.exists())
+        self.assertFalse(group.exists())
+        self.assertEqual(list((self.state / "pending-mp3").iterdir()), [])
+        self.assertFalse(recovery.is_settled(settled, _RUN))
+        self.assertTrue(recovery.is_settled(settled, _OTHER))
+
     def test_refuses_unexpected_pending_entries_before_cleaning_a_job(self):
         work = self.stage(_RUN)
         with recovery.locked_state(self.state):

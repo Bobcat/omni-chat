@@ -66,6 +66,10 @@ start later. Count admitted work from reservation through teardown. Deny
 late or duplicate submissions. After a runner restart, withhold settled
 status until orphan cleanup is complete.
 
+This status contract applies to Python. MP3 inspection replies on its
+original connection after cleanup. It rejects duplicate pending IDs
+and does not retain settled IDs.
+
 Only collect files after the sandbox and its processes stop. Accept bounded
 regular files from the designated output directory. Reject symlinks, hard
 links, special files and nested paths. Validate CSV bytes with a fixed parser
@@ -99,6 +103,11 @@ enforces its own deadline. Do not release capacity on an unconfirmed stop or
 offer the affected profile again until a status query confirms that the run
 is settled. Retry the bounded check before a later reply so recovery needs no
 app restart. A stalled runner must not keep the chat busy.
+
+Define receipt retention before enabling model-generated Python. The fixed
+probe's lifetime cap is not suitable for regular use. Retain receipts
+through the admission and reconciliation windows. An expired or unknown
+receipt must not release an unresolved slot.
 
 ## Keep private file data inside OmniChat
 
