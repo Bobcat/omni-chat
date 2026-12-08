@@ -3,8 +3,12 @@ set -euo pipefail
 umask 022
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
-test "$#" -eq 1
+if [[ $# -ne 1 && ( $# -ne 2 || ${2:-} != --identity-only ) ]]; then
+  printf 'Usage: %s <staged-runtime> [--identity-only]\n' "$0" >&2
+  exit 2
+fi
 runtime=$1
+identity_only=${2:-}
 test "$(id -u)" -ne 0
 test "$(id -Gn omnichat-runner)" = omnichat-runner
 test "$(id -Gn omnichat-status)" = omnichat-status
@@ -71,6 +75,11 @@ cp runner/{__init__,fixed_profile,fixture_ipc,gvisor_lifecycle,launcher,recovery
 cp runner/{__init__,fixture_ipc,recovery,service,status}.py "$stage/status-src/runner/"
 /usr/bin/python3 -m zipapp "$stage/src" --main runner.launcher:main --output "$stage/assets/launcher.pyz"
 /usr/bin/python3 -m zipapp "$stage/status-src" --main runner.status:main --output "$stage/assets/status.pyz"
+if [[ -n $identity_only ]]; then
+  cp tests/sandbox/runtime_identity.py "$stage/src/"
+  sha256sum "$stage/src/runtime_identity.py" >>"$log"
+  /usr/bin/python3 -m zipapp "$stage/src" --main runtime_identity:main --output "$stage/assets/identity.pyz"
+fi
 readlink /proc/self/ns/net > "$stage/assets/host-net.txt"
 .venv/bin/python -B - "$runtime" "$stage/assets" <<'PY'
 import hashlib
@@ -128,7 +137,9 @@ sudo -n systemd-run --unit="$status" --no-block --collect --uid=omnichat-status 
   -p MemoryMax=64M -p MemorySwapMax=0 -p TasksMax=8 -p CPUQuota=10% -p RuntimeMaxSec=100s \
   /usr/bin/python3 -I -B "$assets/status.pyz" >>"$log" 2>&1
 
-.venv/bin/python -B -m tests.sandbox.persistent_probe_smoke "$stage" >>"$log" 2>&1 &
+client_args=("$stage")
+if [[ -n $identity_only ]]; then client_args+=("$assets/identity.pyz"); fi
+.venv/bin/python -B -m tests.sandbox.persistent_probe_smoke "${client_args[@]}" >>"$log" 2>&1 &
 client=$!
 for attempt in {1..300}; do
   if ! kill -0 "$client" 2>/dev/null; then break; fi
@@ -148,6 +159,11 @@ if (( result )); then
 fi
 tail -n 25 "$log"
 test "$result" -eq 0
+if [[ -n $identity_only ]]; then
+  rg -Fxq 'PASS recorded Sentry and gofer host identities' "$log"
+  rg -Fxq 'PASS cancelled job settled through the separate status service' "$log"
+  exit 0
+fi
 rg -Fxq 'PASS live job recovered after launcher crash, then a new job returned 385' "$log"
 if [[ -f $stage/ui-requested ]]; then
   touch -- "$stage/ui-ready"

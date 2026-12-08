@@ -232,12 +232,12 @@ The fixed, opt-in UI probe does not run model code. Before adding that capabilit
   rejection of unsafe output.
 
 Run the [persistent fixed probe](sandbox-runner-recovery.md#fixed-launcher-and-read-only-status-service)
-to record the host UIDs, GIDs and security flags of Sentry and gofer while
-the guest is alive. The test reads the exact job's cgroup and process
-metadata. It does not try to move processes or write runner state. A
-shared UID, missing process or unreadable result leaves the boundary
-unverified. Different UIDs alone do not prove that the runtime cannot
-write receipts or move to another cgroup.
+with `--identity-only` to record the host credentials of Sentry and gofer
+while one fixed guest is alive. OmniChat cannot read the private job
+cgroup. The test runs a read-only observer as `omnichat-runner` without
+giving the app access. It does not try to move processes or write runner
+state. The measurement does not prove that runtime processes cannot write
+receipts or move to another cgroup, even if they use different UIDs.
 
 The one-shot lab does not install a service, migrate `ffprobe`, or expose
 `run_python`. The [sandbox design](sandbox-run-python-design.md) defines the

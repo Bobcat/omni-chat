@@ -3,69 +3,11 @@
 import asyncio
 import os
 from pathlib import Path
-import pwd
 import subprocess
 import sys
 
 from app.tools.contract import ToolError
 from app.upstreams.python_probe import PythonProbeRunner
-from runner.fixture_ipc import valid_run_id
-from runner.launcher import UNIT_PATH
-
-
-def inspect_runtime_identity(run_id: str, *, proc: Path = Path("/proc"),
-                             cgroups: Path = Path("/sys/fs/cgroup")) -> dict[str, set[int]]:
-    """Record host credentials of the Sentry and gofer while the fixed guest holds."""
-    if not valid_run_id(run_id):
-        raise ValueError("Invalid fixture run ID")
-    group = f"{UNIT_PATH}/run-{run_id}"
-    expected = f"0::{group}"
-    identities: dict[str, set[int]] = {"sentry": set(), "gofer": set()}
-    for pid in (cgroups / group.lstrip("/") / "cgroup.procs").read_text().split():
-        if not pid.isascii() or not pid.isdecimal() or int(pid) <= 1:
-            raise ValueError("Invalid PID in fixture cgroup")
-        process = proc / pid
-        try:
-            if (process / "cgroup").read_text().strip() != expected:
-                continue
-            fields = dict(line.split(":", 1) for line in (process / "status").read_text().splitlines() if ":" in line)
-            name = fields["Name"].strip()
-            arguments = (process / "cmdline").read_bytes().split(b"\0")
-            if name == "gvisor_sentry":
-                role = "sentry"
-            elif name == "gvisor_gofer" or b"gofer" in arguments[1:]:
-                role = "gofer"
-            else:
-                continue
-            uids = tuple(map(int, fields["Uid"].split()))
-            gids = tuple(map(int, fields["Gid"].split()))
-            if len(uids) != 4 or len(gids) != 4:
-                raise ValueError("Invalid host credentials in process status")
-            caps = int(fields["CapEff"], 16)
-            seccomp, nnp = int(fields["Seccomp"]), int(fields["NoNewPrivs"])
-            if (process / "cgroup").read_text().strip() != expected:
-                continue
-        except FileNotFoundError:
-            continue
-        identities[role].update(uids)
-        print(f"Runtime identity {role} pid={pid} uid={uids} gid={gids} "
-              f"cap_eff={caps:x} seccomp={seccomp} no_new_privs={nnp}", flush=True)
-    return identities
-
-
-def report_runtime_identity(run_id: str) -> None:
-    try:
-        identities = inspect_runtime_identity(run_id)
-    except (OSError, KeyError, ValueError) as error:
-        print(f"UNVERIFIED runtime identities: {type(error).__name__}", flush=True)
-        return
-    restricted = {0, os.geteuid(), pwd.getpwnam("omnichat-runner").pw_uid, pwd.getpwnam("omnichat-status").pw_uid}
-    if any(uids & restricted for uids in identities.values()):
-        print("UNVERIFIED runtime separation: a runtime process shares a supervisor UID", flush=True)
-    elif not all(identities.values()):
-        print("UNVERIFIED runtime identities: missing Sentry or gofer", flush=True)
-    else:
-        print("OBSERVED separate runtime UIDs; write access still needs verification", flush=True)
 
 
 def ready_count() -> int:
@@ -84,7 +26,7 @@ async def wait_for(check, seconds: float, message: str) -> None:
         await asyncio.sleep(.1)
 
 
-async def main(signal_dir: Path) -> None:
+async def main(signal_dir: Path, identity_helper: Path | None = None) -> None:
     runner = PythonProbeRunner.configured("1")
     assert runner is not None
     loop = asyncio.get_running_loop()
@@ -115,13 +57,20 @@ async def main(signal_dir: Path) -> None:
             await runner.refresh()
             await asyncio.sleep(.1)
 
-    await normal()
-    await normal()
-    print("PASS launcher returned 385 on two successive calls", flush=True)
+    if identity_helper is None:
+        await normal()
+        await normal()
+        print("PASS launcher returned 385 on two successive calls", flush=True)
     task = await live_task()
     try:
-        assert runner.pending is not None
-        report_runtime_identity(runner.pending)
+        if identity_helper is not None:
+            assert runner.pending is not None
+            await asyncio.to_thread(
+                subprocess.run,
+                ["/usr/bin/sudo", "-n", "-u", "omnichat-runner", "--", "/usr/bin/python3", "-I", "-B",
+                 identity_helper, runner.pending, str(os.geteuid())],
+                stdin=subprocess.DEVNULL, check=True, timeout=3,
+            )
     finally:
         task.cancel()
         try:
@@ -133,6 +82,8 @@ async def main(signal_dir: Path) -> None:
     assert not runner.available and runner.pending is not None
     await settled()
     print("PASS cancelled job settled through the separate status service", flush=True)
+    if identity_helper is not None:
+        return
 
     task = await live_task()
     (signal_dir / "crash-ready").touch(exist_ok=False)
@@ -149,4 +100,4 @@ async def main(signal_dir: Path) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main(Path(sys.argv[1])))
+    asyncio.run(main(*(Path(argument) for argument in sys.argv[1:])))
