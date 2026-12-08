@@ -239,6 +239,31 @@ giving the app access. It does not try to move processes or write runner
 state. The measurement does not prove that runtime processes cannot write
 receipts or move to another cgroup, even if they use different UIDs.
 
+On dc2, the persistent fixed probe used host UID and GID `1001` for Sentry and
+gofer, the same IDs as `omnichat-runner`. Cancellation and cleanup still
+worked. This measured shared credentials, not an escape from gVisor. The
+log for `7953a63` is `work/gvisor-probe-logs/dc2-persistent-probe.wCtLbL.log`.
+
+A separate test ran the same fixed arithmetic guest in a nested user
+namespace. It used the existing subordinate IDs and did not add accounts
+or host privileges. The nested credentials could not write a disposable
+supervisor file or the supervisor's `cgroup.procs`. Sentry and gofer ran
+under subordinate host UID `100000`, the guest returned `385`, and the
+job cgroup was removed. The writable tmpfs was `noexec`. The pinned image
+had its own read-only mount.
+
+Repeat the separate test from the repo root on dc2 without sudo. It uses
+the current account's subordinate IDs and a temporary delegated user unit.
+
+```bash
+bash tests/sandbox/run-nested-runtime-identity-check.sh \
+  /tmp/omnichat-runner-lab.PeBL6K/runtime
+```
+
+This does not change the fixed launcher or enable Python input. The next
+step is to use the nested identity in the persistent launcher and verify
+the same separation during its cancellation and restart paths.
+
 The one-shot lab does not install a service, migrate `ffprobe`, or expose
 `run_python`. The [sandbox design](sandbox-run-python-design.md) defines the
 full acceptance tests.
