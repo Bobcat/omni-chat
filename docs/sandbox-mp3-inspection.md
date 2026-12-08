@@ -53,6 +53,11 @@ socket. The runner records pending MP3 jobs for crash recovery and removes
 the record after cleanup. It does not publish an MP3 receipt. The 4,096
 receipt limit applies only to the fixed Python profile.
 
+OmniChat generates a fresh ID for each inspection and does not retry.
+The runner refuses duplicate IDs while an inspection is pending. It
+forgets the MP3 ID after cleanup. Requests still need the authorized app
+peer and a valid admission deadline.
+
 The MP3 listener owns one inspection slot. OmniChat holds at most one
 additional upload waiting on that slot, within the same 30-second budget
 as inspection. Further concurrent uploads return 503. MP3 inspection can
@@ -80,7 +85,9 @@ to `launcher.pyz`. Package `runner/mp3_profile.py` with the launcher.
 Use the pinned binary from the lab, not `/usr/bin/ffprobe`.
 
 The persistent smoke checks the actual app, launcher and status accounts
-with transient system units. This command installs nothing and refuses
+with transient system units. It checks that two concurrent uploads finish
+through one MP3 slot, and that only the fixed Python receipt remains.
+It logs the source, launcher package and parser hashes. The command installs nothing and refuses
 to replace existing units or runner state. It needs sudo for the two
 temporary units.
 

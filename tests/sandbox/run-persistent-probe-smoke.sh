@@ -72,6 +72,10 @@ printf 'Log: %s/%s\n' "$PWD" "$log"
   git status --short --untracked-files=no
   sha256sum app/main.py app/upstreams/python_probe.py tests/sandbox/persistent_probe_smoke.py \
     tests/sandbox/run-persistent-probe-smoke.sh
+  if [[ -n $mp3 ]]; then
+    sha256sum app/conversation/transcription.py app/upstreams/{local_runner,mp3_probe}.py \
+      tests/sandbox/mp3_upload_smoke.py
+  fi
 } >>"$log"
 cp runner/{__init__,fixed_profile,fixture_ipc,gvisor_lifecycle,launcher,mp3_profile,nested_runtime,recovery,service,status}.py "$stage/src/runner/"
 cp runner/{__init__,fixture_ipc,recovery,service,status}.py "$stage/status-src/runner/"
@@ -110,6 +114,7 @@ if sys.argv[3]:
     dest.chmod(0o444)
 PY
 sha256sum "$stage/src"/runner/*.py "$stage/assets"/*.pyz >>"$log"
+if [[ -n $mp3 ]]; then sha256sum "$stage/assets/ffprobe" >>"$log"; fi
 
 sudo -v
 # Keep /run noexec. Use a disposable sibling of the deployed code directory.
@@ -155,7 +160,10 @@ if [[ -n $mp3 ]]; then
   fi
   remaining=$(sudo -n find "$state/runs" "$state/pending" "$state/pending-mp3" -mindepth 1 -maxdepth 1 -print -quit)
   test -z "$remaining"
-  tail -n 8 "$log"
+  receipts=$(sudo -n find "$state/settled" -mindepth 1 -maxdepth 1 -printf '.')
+  test "$receipts" = .
+  printf 'PASS staging is empty and only the fixed Python receipt remains\n' >>"$log"
+  tail -n 10 "$log"
   exit 0
 fi
 

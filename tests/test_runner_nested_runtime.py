@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import signal
 import stat
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, call, patch
@@ -30,14 +31,57 @@ class NestedRuntimeTests(unittest.TestCase):
     def test_refuses_overlap_with_another_delegation_or_local_identity(self):
         for kind in ("uid", "gid"):
             for other, accounts in (("1002:165535:65536\n", ""), ("", "existing:x:165535:\n")):
+                database = "/etc/passwd" if kind == "uid" else "/etc/group"
+                files = {
+                    f"/proc/self/{kind}_map": "0 1001 1\n1 100000 65536\n",
+                    f"/etc/sub{kind}": "omnichat-runner:100000:65536\n" + other,
+                    database: accounts,
+                }
                 with (
                     self.subTest(kind=kind, other=other),
-                    patch.object(Path, "read_text", side_effect=[
-                        "0 1001 1\n1 100000 65536\n", "omnichat-runner:100000:65536\n" + other, accounts,
-                    ]),
+                    patch.object(Path, "read_text", autospec=True, side_effect=lambda path: files[str(path)]),
                     self.assertRaisesRegex(RuntimeError, "Unexpected rootless UID or GID mapping"),
                 ):
                     nested_runtime.verify_outer_map(kind, "omnichat-runner", 1001, {0, 1000, 128})
+
+    def test_mp3_image_copies_only_the_profile_parser_and_seals_the_mounts(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            assets, scratch = root / "assets", root / "scratch"
+            assets.mkdir()
+            scratch.mkdir()
+            parser = assets / "ffprobe"
+            parser.write_bytes(b"not an executable")
+            source = root / "input.mp3"
+            image = scratch / "rootfs"
+            libc = MagicMock()
+            libc.mount.return_value = 0
+
+            def setup(_, bundle, *, guest):
+                (bundle / "rootfs/usr/bin").mkdir(parents=True)
+                (bundle / "config.json").touch()
+                self.assertEqual(guest, nested_runtime.mp3_profile.GUEST)
+
+            with (
+                patch.object(nested_runtime.os, "readlink", return_value="mnt:[200]"),
+                patch.object(nested_runtime.os, "geteuid", return_value=0),
+                patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
+                patch.object(nested_runtime.fixed_profile, "stage_bundle", side_effect=setup),
+                patch.object(nested_runtime, "_mount_input") as attach,
+            ):
+                nested_runtime._stage(assets, scratch, "mnt:[100]", source)
+            installed = image / "usr/bin/ffprobe"
+            self.assertEqual(installed.read_bytes(), parser.read_bytes())
+            self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o555)
+            attach.assert_called_once_with(libc, source, image / "input.mp3")
+            private, tmp, rootfs, seal = libc.mount.call_args_list
+            self.assertEqual(private.args[1], b"/")
+            self.assertEqual(private.args[3].value, nested_runtime._MS_REC | nested_runtime._MS_PRIVATE)
+            self.assertEqual(tmp.args[1], os.fsencode(scratch))
+            self.assertTrue(tmp.args[3].value & nested_runtime._MS_NOEXEC)
+            self.assertEqual(rootfs.args[1], os.fsencode(image))
+            self.assertEqual(seal.args[1], os.fsencode(image))
+            self.assertTrue(seal.args[3].value & nested_runtime._MS_RDONLY)
 
     def test_never_mounts_in_the_supervisor_namespace(self):
         with (

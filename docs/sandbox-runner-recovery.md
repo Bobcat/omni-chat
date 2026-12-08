@@ -133,7 +133,8 @@ sockets. All three accounts must be different and non-root.
 The launcher reserves a run ID on disk before creating a job. It publishes
 `settled` by moving that receipt only after the cgroup and work directory
 are gone. On restart it recovers pending IDs before opening its socket.
-It refuses duplicate IDs. The fixture keeps at most 4,096 receipts without
+It refuses IDs already pending or settled for the fixed Python profile.
+The fixture keeps at most 4,096 receipts without
 pruning them. The launcher explicitly refuses a valid request if its
 admission deadline has passed or the receipt limit has been reached. The
 app releases its slot only if the verified launcher returns a matching
@@ -157,9 +158,11 @@ read-only root and prints the fixed result after a five-second hold. There
 is no request-supplied code, file, path or launch option.
 
 RootlessKit starts the runtime inside a second user namespace. The job
-requires an exclusive subordinate range for both UIDs and GIDs. The
-launcher checks local accounts and configured subordinate delegations for
-overlaps. Keep the range exclusive across any external identity provider.
+requires exclusive subordinate UID and GID ranges in `/etc/subuid` and
+`/etc/subgid`. Delegations supplied only by an NSS provider are not
+supported. The launcher checks those files and local accounts for
+overlaps. It cannot see identities or delegations from external
+providers. Keep the allocated ranges exclusive across those providers.
 The supervisor checks Sentry and gofer in the job
 cgroup before letting the worker start the guest. The scratch mount is
 `noexec` and the image is sealed read-only. Both mounts are private to the

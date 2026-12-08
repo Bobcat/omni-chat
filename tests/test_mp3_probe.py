@@ -203,7 +203,8 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
                 request = json.loads(await reader.readexactly(size))
                 raw = await reader.readexactly(request["size"])
                 observed.set_result((request, raw))
-                writer.write(_frame(response(request)))
+                reply = response(request)
+                writer.write(reply if isinstance(reply, bytes) else _frame(reply))
                 await writer.drain()
             finally:
                 writer.close()
@@ -226,6 +227,24 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_untrusted_reply_cannot_report_success(self):
         await self._run_against(lambda req: {"run_id": req["run_id"], "status": "ok", "duration_ms": True}, error=OSError)
+
+    async def test_malformed_reply_is_runner_failure_not_invalid_input(self):
+        broken_json = struct.pack("!I", 1) + b"{"
+        await self._run_against(lambda _: broken_json, error=OSError)
+
+    async def test_empty_and_oversize_staged_uploads_do_not_contact_runner(self):
+        probe = Mp3Probe(self.path, os.geteuid())
+        with (
+            patch.object(local_runner, "socket_exists", return_value=True),
+            patch.object(local_runner, "connect") as connect,
+            patch("app.upstreams.mp3_probe.MAX_AUDIO_BYTES", 1),
+        ):
+            with self.assertRaises(OSError):
+                await probe.duration(self.audio)
+            self.audio.write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "not a readable MP3"):
+                await probe.duration(self.audio)
+            connect.assert_not_called()
 
     async def test_reply_must_match_its_run_and_bounded_duration(self):
         for result in (

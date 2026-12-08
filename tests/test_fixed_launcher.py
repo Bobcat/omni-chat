@@ -229,6 +229,38 @@ class FixedLauncherTests(unittest.TestCase):
 
 
 class FixedServiceStartupTests(unittest.TestCase):
+    def test_mp3_startup_requires_trusted_pinned_parser(self):
+        account = SimpleNamespace(pw_uid=1001, pw_gid=1001)
+        env = {"OMNICHAT_RUNNER_APP_UID": "1000", "STATE_DIRECTORY": str(launcher.STATE),
+               "RUNTIME_DIRECTORY": str(launcher.RUNTIME), "OMNICHAT_MP3_INSPECTION": "1"}
+        for reason in ("ownership", "hash"):
+            with self.subTest(reason=reason), TemporaryDirectory() as directory:
+                assets = Path(directory)
+                parser = assets / "ffprobe"
+                parser.write_bytes(b"not the pinned parser")
+                error = "untrusted ownership" if reason == "ownership" else "Pinned ffprobe asset does not match"
+                with (
+                    patch.object(launcher, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), argv=["launcher"])),
+                    patch.dict(os.environ, env, clear=True),
+                    patch.object(launcher, "_account", return_value=account),
+                    patch.object(launcher.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1002)),
+                    patch.object(launcher.pwd, "getpwuid"),
+                    patch.object(os, "geteuid", return_value=1001), patch.object(os, "getegid", return_value=1001),
+                    patch.object(os, "getgroups", return_value=[1001]),
+                    patch.object(launcher, "_verified_unit"), patch.object(launcher, "_assets", return_value=assets),
+                    patch.object(fixed_profile, "verify_assets"),
+                    patch.object(fixed_profile, "trusted_file",
+                                 side_effect=RuntimeError(error) if reason == "ownership" else None) as trust,
+                    patch.object(os, "readlink", return_value="private"),
+                    patch.object(socket, "if_nameindex", return_value=[(1, "lo")]),
+                    patch.object(Path, "read_text", return_value="host\n"),
+                    patch.object(os, "umask"),
+                    patch.object(recovery, "locked_state", side_effect=AssertionError("Runner accepted parser")),
+                    self.assertRaisesRegex(RuntimeError, error),
+                ):
+                    launcher.main()
+                trust.assert_called_once_with(parser)
+
     def test_launcher_refuses_shared_accounts_unverified_assets_and_network(self):
         account = SimpleNamespace(pw_uid=1001, pw_gid=1001)
         cases = ((1001, False, "private", ["lo"], "separate accounts"),

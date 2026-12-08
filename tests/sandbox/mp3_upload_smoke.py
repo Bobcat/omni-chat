@@ -75,13 +75,30 @@ async def exercise(directory: Path, probe: Mp3Probe, python: PythonProbeRunner, 
             assert rejected.status_code == 422 and "up to 2 hours" in rejected.text, rejected.text
             print(f"PASS {size}-byte MP3 reached the parser and the duration limit returned 422", flush=True)
 
+        uploads = [asyncio.create_task(client.post(upload, content=_FRAME * 100)) for _ in range(2)]
+        try:
+            for attempt in range(100):
+                if probe._in_flight == 2:
+                    break
+                assert not any(task.done() for task in uploads), "Uploads did not overlap"
+                await asyncio.sleep(.01)
+            else:
+                raise AssertionError("The second upload did not reach the waiting slot")
+            queued = await asyncio.gather(*uploads)
+            assert all(response.status_code == 201 for response in queued), [response.text for response in queued]
+            print("PASS two concurrent uploads completed with one MP3 inspection slot", flush=True)
+        finally:
+            for task in uploads:
+                task.cancel()
+            await asyncio.gather(*uploads, return_exceptions=True)
+
         service.mp3_probe = Mp3Probe(probe.path.with_name("absent.sock"), probe.runner_uid)
         unavailable = await client.post(upload, content=_FRAME * 100)
         assert unavailable.status_code == 503, unavailable.text
         print("PASS missing socket returned 503", flush=True)
-        attached = good.json()["id"]
-        assert store.audio_ids(chat_id) == [attached]
-        assert list(service.audio_root.iterdir()) == [service.audio_path(attached)]
+        attached = {response.json()["id"] for response in (good, *queued)}
+        assert len(attached) == 3 and set(store.audio_ids(chat_id)) == attached
+        assert set(service.audio_root.iterdir()) == {service.audio_path(item) for item in attached}
         print("PASS rejected uploads were removed", flush=True)
 
 
