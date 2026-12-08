@@ -126,8 +126,8 @@ def check_limits(group, settings):
                 f"Unexpected {controller} in {group.name}")
 
 
-def allocate_group(unit, name):
-    require(name in FIXTURES, "Unexpected fixture name")
+def allocate_group(unit, name, *, allowed=FIXTURES):
+    require(name in allowed, "Unexpected fixture name")
     group = unit / name
     group.mkdir()
     try:

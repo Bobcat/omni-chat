@@ -1,15 +1,18 @@
-"""One-shot gVisor test. The socket accepts only the fixed arithmetic fixture."""
+"""gVisor socket test that accepts only fixed arithmetic fixtures."""
 
-import ctypes
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import pwd
+import re
 import selectors
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -41,8 +44,12 @@ EXPECTED_OUTPUT = "385"
 RUN_SECONDS = 10
 SUPERVISOR_SECONDS = 27
 CANCEL_NAME = "cancelled"
-PR_SET_CHILD_SUBREAPER = 36
-FIXTURE_SOURCE = """\
+READY = b"ready\n"
+RESTART_ID = "c" * 32
+RESTART_GROUP = f"run-{RESTART_ID}"
+RESTART_EXIT = 73
+HANDOFF_ID = "d" * 32
+FIXTURE_CHECKS = """\
 import os
 
 with open("/proc/gvisor/kernel_is_gvisor", "rb"):
@@ -53,8 +60,10 @@ assert not os.path.exists("/home")
 with open("/proc/self/status") as status:
     caps = next(line for line in status if line.startswith("CapEff:"))
     assert int(caps.split()[1], 16) == 0
-print(sum(i * i for i in range(1, 11)))
 """
+FIXTURE_RESULT = "print(sum(i * i for i in range(1, 11)))\n"
+FIXTURE_SOURCE = FIXTURE_CHECKS + FIXTURE_RESULT
+HOLD_SOURCE = FIXTURE_CHECKS + 'import time\nprint("ready", flush=True)\ntime.sleep(5)\n' + FIXTURE_RESULT
 
 
 def digest(path):
@@ -91,10 +100,10 @@ def verify_image():
         probe.require(file.is_file() and digest(file) == expected, f"Python image digest mismatch: {relative}")
 
 
-def python_spec(workdir):
+def python_spec(workdir, name="alpha"):
     # Keep the read-only root, namespace set, non-root credentials and tmpfs
     # from the BusyBox probe. No interpreter options come from the socket.
-    config = probe.fixture_spec(workdir, "alpha", 30001)
+    config = probe.fixture_spec(workdir, name, 30001)
     config["process"]["args"] = ["/usr/bin/python3.12", "-I", "-B", "-S", "/fixture.py"]
     config["process"]["env"] = ["LC_ALL=C"]
     return config
@@ -109,62 +118,52 @@ def reject_cancelled(cancel_path):
         raise FixtureCancelled("Python fixture client disconnected")
 
 
-def adopt_detached_sentry():
-    libc = ctypes.CDLL(None, use_errno=True)
-    zero = ctypes.c_ulong(0)
-    if libc.prctl(PR_SET_CHILD_SUBREAPER, ctypes.c_ulong(1), zero, zero, zero) != 0:
-        errno = ctypes.get_errno()
-        raise OSError(errno, os.strerror(errno))
+def restart_state():
+    expected = Path("/var/lib") / f"omnichat-gvisor-restart-{LAB.name.rsplit('.', 1)[-1]}"
+    probe.require(os.environ.get("STATE_DIRECTORY") == str(expected), "Expected the disposable restart state directory")
+    require_private(expected)
+    return expected
 
 
-def wait_for_sentry(pid, cancel_path):
-    deadline = time.monotonic() + RUN_SECONDS
-    while time.monotonic() < deadline:
-        reject_cancelled(cancel_path)
-        finished_pid, status = os.waitpid(pid, os.WNOHANG)
-        if finished_pid == pid:
-            code = os.waitstatus_to_exitcode(status)
-            probe.require(code == 0, f"Sentry exited with status {code}")
-            return
-        time.sleep(0.02)
-    raise SystemExit("Sentry exit deadline expired")
+def require_private(path):
+    info = path.lstat()
+    probe.require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+                  and stat.S_IMODE(info.st_mode) == 0o700, "Restart staging is not private")
+
+
+def verify_workdir(workdir, name):
+    if name != RESTART_GROUP:
+        probe.verify_workdir(workdir)
+        return
+    expected = restart_state() / "runs" / RESTART_ID
+    probe.require(workdir == expected, "Expected the fixed restart work directory")
+    require_private(expected.parent)
+    require_private(expected)
 
 
 def run_lifecycle(workdir, bundle, group):
     cancel_path = workdir.parent / CANCEL_NAME
-    runtime = probe.runtime_command(workdir)
-    pidfile = bundle / "sentry.pid"
-    reject_cancelled(cancel_path)
-    # A separate runsc wait can lose the status if a short guest exits before
-    # it connects. The pinned runtime's boot process exits with the workload.
-    adopt_detached_sentry()
-    subprocess.run([*runtime, "create", "--bundle", str(bundle), "--pid-file", str(pidfile), "alpha"],
-                   stdin=subprocess.DEVNULL, check=True, timeout=RUN_SECONDS)
-    pid = probe.sentry_pid_in_group(pidfile, group)
-    probe.require(pid is not None, "No Sentry verified before Python start")
     try:
-        exited, _ = os.waitpid(pid, os.WNOHANG)
-    except ChildProcessError:
-        raise SystemExit("Launcher did not adopt the verified Sentry") from None
-    probe.require(exited == 0, "Sentry exited before Python start")
-    probe.check_limits(group, probe.RUN_LIMITS)
-    reject_cancelled(cancel_path)
-    subprocess.run([*runtime, "start", "alpha"], stdin=subprocess.DEVNULL, check=True, timeout=RUN_SECONDS)
-    wait_for_sentry(pid, cancel_path)
+        gvisor_lifecycle.run_checked(
+            probe.runtime_command(workdir), bundle, group, group.name, probe.RUN_LIMITS,
+            RUN_SECONDS, lambda: reject_cancelled(cancel_path),
+        )
+    except RuntimeError as error:
+        raise SystemExit(str(error)) from None
 
 
-def launch(workdir):
-    probe.verify_workdir(workdir.parent)
+def launch(workdir, name="alpha", hold=False):
+    verify_workdir(workdir.parent, name)
     probe.require(workdir.name == "concurrent" and workdir.is_dir() and not workdir.is_symlink()
                   and workdir.stat().st_uid == os.geteuid(), "Unexpected Python fixture directory")
-    group = probe.delegated_unit() / "alpha"
+    group = probe.delegated_unit() / name
     probe.check_limits(group, probe.RUN_LIMITS)
     (group / "cgroup.procs").write_text("0\n")
     probe.require(probe.current_cgroup() == group, "Python launcher did not enter its bounded cgroup")
     probe.verify_runtime(probe.RUNSC)
     verify_image()
 
-    bundle = workdir / "alpha"
+    bundle = workdir / name
     bundle.mkdir(mode=0o700)
     root = bundle / "rootfs"
     for relative in IMAGE_FILES:
@@ -172,10 +171,10 @@ def launch(workdir):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(IMAGE / relative, target)
         target.chmod((IMAGE / relative).stat().st_mode & 0o555)
-    for name in ("proc", "tmp", "dev"):
-        (root / name).mkdir()
+    for subdir in ("proc", "tmp", "dev"):
+        (root / subdir).mkdir()
     script = root / "fixture.py"
-    script.write_text(FIXTURE_SOURCE)
+    script.write_text(HOLD_SOURCE if hold else FIXTURE_SOURCE)
     script.chmod(0o444)
     # The runner's private umask applies to staging, not to the guest's
     # read-only root. Only the guest tree needs traversal by UID 65534.
@@ -183,11 +182,11 @@ def launch(workdir):
         if path.is_dir():
             path.chmod(0o755)
     root.chmod(0o755)
-    (bundle / "config.json").write_text(json.dumps(python_spec(workdir)))
+    (bundle / "config.json").write_text(json.dumps(python_spec(workdir, "alpha" if name == RESTART_GROUP else name)))
     run_lifecycle(workdir, bundle, group)
 
 
-def read_pipes(process, seconds, *, limit=OUTPUT_LIMIT, on_tick=None):
+def read_pipes(process, seconds, *, limit=OUTPUT_LIMIT, on_tick=None, on_ready=None):
     deadline = time.monotonic() + seconds
     stdout = bytearray()
     stderr = bytearray()
@@ -214,11 +213,14 @@ def read_pipes(process, seconds, *, limit=OUTPUT_LIMIT, on_tick=None):
                     continue
                 buffer.extend(chunk)
                 probe.require(len(buffer) <= limit, "Python fixture output limit exceeded")
+                if buffer is stdout and on_ready is not None and stdout.startswith(READY):
+                    on_ready()
+                    on_ready = None
 
 
-def collect_output(process, cancel_path):
+def collect_output(process, cancel_path, *, on_ready=None):
     stdout, stderr = read_pipes(process, RUN_SECONDS, limit=OUTPUT_LIMIT,
-                                on_tick=lambda: reject_cancelled(cancel_path))
+                                on_tick=lambda: reject_cancelled(cancel_path), on_ready=on_ready)
     reject_cancelled(cancel_path)
     if process.returncode != 0:
         # This is local lab output from a fixed script, never model code.
@@ -229,27 +231,33 @@ def collect_output(process, cancel_path):
     return stdout
 
 
-def run_inside(workdir):
-    probe.verify_workdir(workdir)
+def run_inside(workdir, name="alpha", hold=False):
+    verify_workdir(workdir, name)
     unit = probe.delegated_unit()
     (unit / "cgroup.subtree_control").write_text("+cpu +memory +pids\n")
     probe.require({"cpu", "memory", "pids"} <= set((unit / "cgroup.subtree_control").read_text().split()),
                   "Required controllers are not enabled in the delegated subtree")
     scenario = workdir / "concurrent"
     scenario.mkdir(mode=0o700)
-    group = probe.allocate_group(unit, "alpha")
+    group = probe.allocate_group(unit, name, allowed={RESTART_GROUP} if name == RESTART_GROUP else probe.FIXTURES)
     process = None
     fixture_error = None
     cancelled = False
     cancel_path = workdir / CANCEL_NAME
+
+    def forward_ready():
+        sys.stdout.buffer.write(READY)
+        sys.stdout.buffer.flush()
+
     try:
         reject_cancelled(cancel_path)
         process = subprocess.Popen(
-            [*probe.PYTHON, SCRIPT, "--launch", scenario],
+            [*probe.PYTHON, SCRIPT, "--launch", scenario, name, "hold" if hold else "quick"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
-        result = collect_output(process, cancel_path)
-        probe.require(result == (EXPECTED_OUTPUT + "\n").encode(), "Unexpected Python fixture stdout")
+        result = collect_output(process, cancel_path, on_ready=forward_ready if hold else None)
+        expected = (EXPECTED_OUTPUT + "\n").encode()
+        probe.require(result == (READY + expected if hold else expected), "Unexpected Python fixture stdout")
     except FixtureCancelled:
         cancelled = True
     except BaseException as error:
@@ -257,7 +265,7 @@ def run_inside(workdir):
         raise
     finally:
         try:
-            probe.cleanup_fixture(scenario, "alpha", group, process, drain=False)
+            probe.cleanup_fixture(scenario, name, group, process, drain=False)
         except BaseException:
             if fixture_error is not None:
                 print(f"Python fixture error before teardown: {fixture_error}", file=sys.stderr, flush=True)
@@ -270,7 +278,7 @@ def run_inside(workdir):
         sys.stdout.buffer.write(b"cancelled\n")
     else:
         print("PASS Sentry verified before starting Python", file=sys.stderr, flush=True)
-        sys.stdout.buffer.write(result)
+        sys.stdout.buffer.write(expected)
     sys.stdout.buffer.flush()
 
 
@@ -307,21 +315,25 @@ def watch_client(connection, cancel_path):
     cancel_path.touch()
 
 
-def run_rootless(connection, workdir, runner, admit_before_ns):
+def run_rootless(connection, workdir, runner, admit_before_ns, *, name="alpha", on_ready=None):
     cancel_path = workdir / CANCEL_NAME
     connection.setblocking(False)
     watch_client(connection, cancel_path)
     if cancel_path.exists():
         return None
     probe.require(time.monotonic_ns() < admit_before_ns, "Fixture admission expired")
+    environment = {"PATH": "/usr/bin:/bin", "HOME": runner.pw_dir, "LC_ALL": "C"}
+    if name == RESTART_GROUP:
+        environment["STATE_DIRECTORY"] = str(restart_state())
     process = subprocess.Popen(
         ["/usr/bin/rootlesskit", f"--state-dir={workdir}/namespace", "--",
-         *probe.PYTHON, SCRIPT, "--inside", workdir],
-        env={"PATH": "/usr/bin:/bin", "HOME": runner.pw_dir, "LC_ALL": "C"},
+         *probe.PYTHON, SCRIPT, "--inside", workdir, name, "hold" if on_ready is not None else "quick"],
+        env=environment,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
     )
     try:
-        output, _ = read_pipes(process, SUPERVISOR_SECONDS, on_tick=lambda: watch_client(connection, cancel_path))
+        output, _ = read_pipes(process, SUPERVISOR_SECONDS, on_tick=lambda: watch_client(connection, cancel_path),
+                               on_ready=on_ready)
     except BaseException:
         cancel_path.touch()
         # Give the inner supervisor a bounded chance to reap and clean its
@@ -333,9 +345,71 @@ def run_rootless(connection, workdir, runner, admit_before_ns):
     return process.returncode, output, cancel_path.exists()
 
 
-def serve():
+def send_reply(connection, reply):
+    body = json.dumps(reply).encode()
+    connection.sendall(struct.pack("!I", len(body)) + body)
+
+
+def serve_connection(connection, runner, app_uid, name="alpha", hold=False):
+    request = fixture_ipc.read_fixture_request(connection, app_uid=app_uid)
+    with tempfile.TemporaryDirectory(prefix="omnichat-gvisor-fixtures-", dir="/tmp") as workdir:
+        workdir = Path(workdir)
+
+        def send_ready():
+            cancel_path = workdir / CANCEL_NAME
+            watch_client(connection, cancel_path)
+            if not cancel_path.exists():
+                try:
+                    send_reply(connection, {"run_id": request.run_id, "status": "ready"})
+                except (ConnectionError, BlockingIOError):
+                    cancel_path.touch()
+
+        result = run_rootless(connection, workdir, runner, request.admit_before_ns,
+                              name=name, on_ready=send_ready if hold else None)
+
+    if result is None:
+        print("Client disconnected before fixture admission", flush=True)
+        return None
+    status, output, cancelled = result
+    lines = output.decode().splitlines()
+    if hold and lines[:1] == ["ready"]:
+        lines.pop(0)
+    elif hold and not cancelled:
+        raise SystemExit(f"{name}: guest did not report readiness")
+    empty = f"{name} cgroup empty"
+    if status != 0:
+        if lines and lines[0].startswith(empty):
+            print(lines[0], flush=True)
+        raise SystemExit(f"Python fixture failed in the runner (status {status})")
+    expected = {EXPECTED_OUTPUT, "cancelled"} if cancelled else {EXPECTED_OUTPUT}
+    probe.require(len(lines) == 2 and lines[0].startswith(empty)
+                  and lines[1] in expected, "Unexpected fixture result or teardown")
+    print(lines[0], flush=True)
+    if cancelled:
+        print(f"{name}: client disconnected. Fixture teardown confirmed.", flush=True)
+        return lines[1]
+    connection.settimeout(1)
+    send_reply(connection, {"run_id": request.run_id, "status": "ok", "stdout": lines[1]})
+    return "ok"
+
+
+def serve_disconnect(listener, runner, app_uid, unit):
+    with listener.accept()[0] as alpha, listener.accept()[0] as beta, ThreadPoolExecutor(2) as pool:
+        first = pool.submit(serve_connection, alpha, runner, app_uid, "alpha", True)
+        sibling = pool.submit(serve_connection, beta, runner, app_uid, "beta", True)
+        probe.require(first.result() == "cancelled", "Alpha did not stop on client disconnect")
+        events = unit / "beta" / "cgroup.events"
+        probe.require(not (unit / "alpha").exists() and events.is_file()
+                      and "populated 1" in events.read_text().splitlines(),
+                      "Beta was not still running after alpha was removed")
+        print("PASS alpha removed while beta cgroup remained populated", flush=True)
+        probe.require(sibling.result() == "ok" and not (unit / "beta").exists(),
+                      "Beta did not complete and clean up normally")
+
+
+def serve(hold=False):
     runner = check_context(inside=False)
-    probe.delegated_unit()
+    unit = probe.delegated_unit()
     probe.verify_runtime(probe.RUNSC)
     verify_image()
     app_uid = LAB.stat().st_uid
@@ -346,36 +420,101 @@ def serve():
         listener.bind(str(SOCKET_PATH))
         subprocess.run(["/usr/bin/setfacl", "-m", f"u:{app_uid}:rw", "--", SOCKET_PATH],
                        check=True, stdin=subprocess.DEVNULL, timeout=2)
-        listener.listen(1)
+        listener.listen(2 if hold else 1)
         listener.settimeout(15)
         print("PASS runner verified runtime, image and host limits", flush=True)
-        connection, _ = listener.accept()
-        with connection:
-            request = fixture_ipc.read_fixture_request(connection, app_uid=app_uid)
-            with tempfile.TemporaryDirectory(prefix="omnichat-gvisor-fixtures-", dir="/tmp") as workdir:
-                result = run_rootless(connection, Path(workdir), runner, request.admit_before_ns)
-            if result is None:
-                print("Client disconnected before fixture admission", flush=True)
-                return
-            status, output, cancelled = result
-            lines = output.decode().splitlines()
-            if status != 0:
-                if lines and lines[0].startswith("alpha cgroup empty"):
-                    print(lines[0], flush=True)
-                raise SystemExit(f"Python fixture failed in the runner (status {status})")
-            expected = {EXPECTED_OUTPUT, "cancelled"} if cancelled else {EXPECTED_OUTPUT}
-            probe.require(len(lines) == 2 and lines[0].startswith("alpha cgroup empty")
-                          and lines[1] in expected, "Unexpected fixture result or teardown")
-            print(lines[0], flush=True)
-            if cancelled:
-                print("Client disconnected. Fixture teardown confirmed.", flush=True)
-                return
-            response = json.dumps({"run_id": request.run_id, "status": "ok", "stdout": lines[1]}).encode()
-            connection.settimeout(1)
-            connection.sendall(struct.pack("!I", len(response)) + response)
+        if hold:
+            serve_disconnect(listener, runner, app_uid, unit)
+        else:
+            with listener.accept()[0] as connection:
+                serve_connection(connection, runner, app_uid)
 
 
-def client():
+def serve_restart():
+    runner = check_context(inside=False)
+    unit = probe.delegated_unit()
+    os.umask(0o077)
+    state = restart_state()
+    runs = state / "runs"
+    package = LAB / "restart-recovery.pyz"
+    probe.require(package.is_file() and not package.is_symlink()
+                  and package.stat().st_uid == LAB.stat().st_uid != os.geteuid()
+                  and not os.access(package, os.W_OK), "Expected read-only restart recovery code")
+    if runs.exists():
+        subprocess.run(["/usr/bin/setpriv", "--no-new-privs", "--", *probe.PYTHON, package, RESTART_ID],
+                       stdin=subprocess.DEVNULL, check=True, timeout=15)
+        return
+
+    probe.verify_runtime(probe.RUNSC)
+    verify_image()
+    runs.mkdir(mode=0o700)
+    workdir = runs / RESTART_ID
+    workdir.mkdir(mode=0o700)
+
+    def crash_with_running_guest():
+        group = unit / RESTART_GROUP
+        pidfile = workdir / "concurrent" / RESTART_GROUP / "sentry.pid"
+        pid = probe.sentry_pid_in_group(pidfile, group)
+        probe.require(pid is not None and "populated 1" in (group / "cgroup.events").read_text().splitlines(),
+                      "Expected the live Sentry in the restart fixture cgroup")
+        start = (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[19]
+        with (state / "crashed").open("x") as marker:
+            marker.write(f"{pid} {start}\n")
+            marker.flush()
+            os.fsync(marker.fileno())
+        print("PASS verified the live gVisor guest before crashing the launcher", flush=True)
+        os._exit(RESTART_EXIT)
+
+    manager, client_end = socket.socketpair()
+    with manager, client_end:
+        run_rootless(manager, workdir, runner, time.monotonic_ns() + 3_000_000_000,
+                     name=RESTART_GROUP, on_ready=crash_with_running_guest)
+    raise SystemExit("The restart fixture exited before verified readiness")
+
+
+def handoff_directory():
+    root = Path(os.environ.get("OMNICHAT_PROBE_HANDOFF", ""))
+    probe.require(root.parent == Path("/run") and re.fullmatch(r"omnichat-runner-handoff\.[A-Za-z0-9]{6}", root.name),
+                  "Expected a disposable handoff directory")
+    info = root.lstat()
+    probe.require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o711,
+                  "Handoff parent is not protected by root")
+    directory = root / "settled"
+    require_private(directory)
+    return directory
+
+
+def serve_handoff():
+    runner = check_context(inside=False)
+    unit = probe.delegated_unit()
+    probe.verify_runtime(probe.RUNSC)
+    verify_image()
+    os.umask(0o077)
+    directory = handoff_directory()
+    probe.require(not any(directory.iterdir()), "Expected an empty handoff directory")
+    manager, client_end = socket.socketpair()
+    with manager, client_end, tempfile.TemporaryDirectory(prefix="omnichat-gvisor-fixtures-", dir="/tmp") as work:
+        result = run_rootless(manager, Path(work), runner, time.monotonic_ns() + 3_000_000_000)
+    probe.require(result is not None, "Handoff fixture was not admitted")
+    status, output, cancelled = result
+    lines = output.decode().splitlines()
+    probe.require(status == 0 and not cancelled and len(lines) == 2
+                  and lines[0].startswith("alpha cgroup empty") and lines[1] == EXPECTED_OUTPUT
+                  and not (unit / "alpha").exists() and not Path(work).exists(),
+                  "Handoff fixture did not finish and clean up normally")
+    # Publish only after both the cgroup and private bundle are gone.
+    with (directory / HANDOFF_ID).open("xb") as marker:
+        os.fsync(marker.fileno())
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    print(f"PASS gVisor returned {lines[1]} and published settlement after cleanup", flush=True)
+
+
+@contextmanager
+def fixture_client():
     import secrets
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
@@ -395,16 +534,33 @@ def client():
                               "admit_before_ns": time.monotonic_ns() + 3_000_000_000}).encode()
         connection.settimeout(2)
         connection.sendall(struct.pack("!I", len(request)) + request)
-        deadline = time.monotonic() + 30
-        try:
-            size, = struct.unpack("!I", fixture_ipc._read_exact(connection, 4, deadline))
-            probe.require(0 < size <= 1024, "Invalid runner reply size")
-            reply = json.loads(fixture_ipc._read_exact(connection, size, deadline))
-        except (ValueError, TimeoutError, ConnectionResetError):
-            raise SystemExit("No complete reply from the Python fixture. See the runner log.") from None
-        probe.require(reply == {"run_id": run_id, "status": "ok", "stdout": EXPECTED_OUTPUT},
-                      "Unexpected runner reply")
-        print(f"PASS Unix socket returned verified gVisor Python stdout: {reply['stdout']}", flush=True)
+        yield connection, run_id
+
+
+def expect_reply(connection, expected):
+    deadline = time.monotonic() + 30
+    try:
+        size, = struct.unpack("!I", fixture_ipc._read_exact(connection, 4, deadline))
+        probe.require(0 < size <= 1024, "Invalid runner reply size")
+        reply = json.loads(fixture_ipc._read_exact(connection, size, deadline))
+    except (ValueError, TimeoutError, ConnectionResetError):
+        raise SystemExit("No complete reply from the Python fixture. See the runner log.") from None
+    probe.require(reply == expected, "Unexpected runner reply")
+
+
+def client(hold=False):
+    with fixture_client() as (alpha, alpha_id):
+        if not hold:
+            expect_reply(alpha, {"run_id": alpha_id, "status": "ok", "stdout": EXPECTED_OUTPUT})
+            print(f"PASS Unix socket returned verified gVisor Python stdout: {EXPECTED_OUTPUT}", flush=True)
+            return
+        with fixture_client() as (beta, beta_id):
+            expect_reply(alpha, {"run_id": alpha_id, "status": "ready"})
+            expect_reply(beta, {"run_id": beta_id, "status": "ready"})
+            alpha.close()
+            print("PASS both guests reported readiness before the alpha client disconnected", flush=True)
+            expect_reply(beta, {"run_id": beta_id, "status": "ok", "stdout": EXPECTED_OUTPUT})
+            print(f"PASS beta returned {EXPECTED_OUTPUT} after the alpha disconnect", flush=True)
 
 
 def load_lab_module(name, *, runner_mode):
@@ -425,22 +581,29 @@ def main():
     if not sys.flags.isolated:
         raise SystemExit("Start the socket probe with python3 -I")
     args = sys.argv[1:]
-    runner_mode = args not in (["--stage-image"], ["--client"])
-    global fixture_ipc, probe
+    runner_mode = args not in (["--stage-image"], ["--client"], ["--client", "--disconnect"])
+    global fixture_ipc, gvisor_lifecycle, probe
     fixture_ipc = load_lab_module("fixture_ipc", runner_mode=runner_mode)
+    gvisor_lifecycle = load_lab_module("gvisor_lifecycle", runner_mode=runner_mode)
     probe = load_lab_module("probe", runner_mode=runner_mode)
 
     if args == ["--stage-image"]:
         probe.require(os.geteuid() == LAB.stat().st_uid != 0, "Only the lab operator can stage the image")
         stage_image()
-    elif args == ["--client"]:
-        client()
-    elif args == ["--serve"]:
-        serve()
-    elif len(args) == 2 and args[0] in {"--inside", "--launch"}:
+    elif args in (["--client"], ["--client", "--disconnect"]):
+        client(hold=len(args) == 2)
+    elif args in (["--serve"], ["--serve", "--disconnect"]):
+        serve(hold=len(args) == 2)
+    elif args == ["--serve", "--restart"]:
+        serve_restart()
+    elif args == ["--serve", "--handoff"]:
+        serve_handoff()
+    elif (len(args) == 4 and args[0] in {"--inside", "--launch"}
+          and (args[2] in probe.FIXTURES and args[3] in {"quick", "hold"}
+               or args[2:] == [RESTART_GROUP, "hold"])):
         check_context(inside=True)
         function = run_inside if args[0] == "--inside" else launch
-        function(Path(args[1]))
+        function(Path(args[1]), args[2], args[3] == "hold")
     else:
         raise SystemExit("Unknown fixed socket probe mode")
 

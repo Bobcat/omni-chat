@@ -1,4 +1,4 @@
-"""Read a local request for the fixed Python fixture. This does not launch it."""
+"""Bounded local wire format for the runner and the fixed lab fixture."""
 
 from dataclasses import dataclass
 import json
@@ -46,8 +46,7 @@ def _unique_fields(pairs):
     return fields
 
 
-def read_fixture_request(connection: socket.socket, *, app_uid: int) -> FixtureRequest:
-    """Check OS credentials and read exactly one length-prefixed request."""
+def _read_request(connection: socket.socket, app_uid: int):
     if connection.family != socket.AF_UNIX or connection.type != socket.SOCK_STREAM:
         raise PermissionError("runner requires a Unix stream socket")
     _, uid, _ = _PEER_CREDENTIALS.unpack(
@@ -66,16 +65,40 @@ def read_fixture_request(connection: socket.socket, *, app_uid: int) -> FixtureR
     finally:
         connection.settimeout(previous_timeout)
 
-    request = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_fields)
+    return json.loads(body.decode("utf-8"), object_pairs_hook=_unique_fields)
+
+
+def valid_run_id(run_id) -> bool:
+    return isinstance(run_id, str) and _RUN_ID.fullmatch(run_id) is not None
+
+
+def read_fixture_request(connection: socket.socket, *, app_uid: int) -> FixtureRequest:
+    """Check OS credentials and read exactly one length-prefixed request."""
+    request = _read_request(connection, app_uid)
     if not isinstance(request, dict) or request.keys() != _REQUEST_FIELDS:
         raise ValueError("invalid fixture request fields")
     if request["op"] != "run" or request["profile"] != "python-fixture":
         raise ValueError("unsupported fixture request")
     run_id = request["run_id"]
-    if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
+    if not valid_run_id(run_id):
         raise ValueError("invalid fixture run ID")
     admit_before = request["admit_before_ns"]
     now = time.monotonic_ns()
     if type(admit_before) is not int or not now < admit_before <= now + _MAX_ADMISSION_NS:
         raise ValueError("invalid fixture admission deadline")
     return FixtureRequest(run_id, admit_before)
+
+
+def read_status_request(connection: socket.socket, *, app_uid: int) -> str:
+    request = _read_request(connection, app_uid)
+    if (not isinstance(request, dict) or request.keys() != {"op", "run_id"}
+            or request["op"] != "status" or not valid_run_id(request["run_id"])):
+        raise ValueError("invalid runner status request")
+    return request["run_id"]
+
+
+def send_status(connection: socket.socket, run_id: str, *, settled: bool) -> None:
+    body = json.dumps({"run_id": run_id, "status": "settled" if settled else "unknown"},
+                      separators=(",", ":")).encode("utf-8")
+    connection.settimeout(_READ_SECONDS)
+    connection.sendall(_HEADER.pack(len(body)) + body)
