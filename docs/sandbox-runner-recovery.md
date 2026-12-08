@@ -186,10 +186,13 @@ The IPC masks do not hide host Unix sockets elsewhere or enable
 model-generated Python.
 
 The [user-unit tests](sandbox-runner-probe.md#before-model-generated-python)
-observed the Python runtime at UID/GID `100000` and MP3 at `132768`. The
-separate-account system units have not yet been tested with the split.
-With the system runner's current delegation, the expected MP3 runtime
-UID and GID are `198304`.
+observed the Python runtime at UID/GID `100000` and MP3 at `132768`.
+The IPC test at `1c41619` also verified the new namespace and masks for
+both profiles. See `work/gvisor-probe-logs/dc2-runner-ipc-final.YNhjXM.log`.
+The separate-account system units have not yet been tested with either
+the identity split or the IPC masks. Repeat the persistent smoke with
+`--mp3` before using the services. With the system runner's current
+delegation, the expected MP3 runtime UID and GID are `198304`.
 
 The two unit files describe the local services. For a live check, run the
 smoke wrapper on dc2 from the repo root. It needs the existing launcher
