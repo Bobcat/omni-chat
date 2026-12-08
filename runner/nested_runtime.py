@@ -23,7 +23,10 @@ _SCRATCH = Path("/tmp")
 _MS_RDONLY, _MS_NOSUID, _MS_NODEV, _MS_NOEXEC, _MS_REMOUNT = 1, 2, 4, 8, 32
 _MS_REC, _MS_PRIVATE = 1 << 14, 1 << 18
 _MS_BIND = 1 << 12
-_CLONE_NEWUSER, _CLONE_NEWNET = 0x10000000, 0x40000000
+_CLONE_NEWIPC, _CLONE_NEWUSER, _CLONE_NEWNET = 0x08000000, 0x10000000, 0x40000000
+_HOST_IPC_DIRS = (Path("/dev/shm"), Path("/dev/mqueue"))
+_IPC_MOUNT_FLAGS = _MS_RDONLY | _MS_NOSUID | _MS_NODEV | _MS_NOEXEC
+_IPC_STAT_FLAGS = os.ST_RDONLY | os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
 _PID = struct.Struct("!I")
 
 
@@ -78,6 +81,9 @@ def _stage(assets: Path, scratch: Path, launcher_mount: str, mp3: Path | None = 
         raise RuntimeError("Staging requires the separate RootlessKit mount namespace")
     libc = ctypes.CDLL(None, use_errno=True)
     _checked(libc.mount(None, b"/", None, ctypes.c_ulong(_MS_REC | _MS_PRIVATE), None), "make mounts private")
+    for path in _HOST_IPC_DIRS:
+        _checked(libc.mount(b"tmpfs", os.fsencode(path), b"tmpfs", ctypes.c_ulong(_IPC_MOUNT_FLAGS),
+                            b"size=64k,mode=0555"), f"mask host IPC directory {path}")
     owner = _profile_start(mp3)
     _checked(libc.mount(b"tmpfs", os.fsencode(scratch), b"tmpfs", ctypes.c_ulong(_MS_NOSUID | _MS_NODEV | _MS_NOEXEC),
                         f"size=48m,mode=0700,uid={owner},gid={owner}".encode()), "mount private job scratch")
@@ -129,8 +135,10 @@ def verify_runtime_members(group: Path, sentry_pid: int, owner: int) -> None:
 
 def _worker(channel: socket.socket, assets: Path, scratch: Path, group: Path, run_id: str,
             protected: tuple[Path, ...]) -> None:
+    outer_ipc = os.readlink("/proc/self/ns/ipc")
     libc = ctypes.CDLL(None, use_errno=True)
-    _checked(libc.unshare(_CLONE_NEWUSER | _CLONE_NEWNET), "create nested user and network namespaces")
+    _checked(libc.unshare(_CLONE_NEWUSER | _CLONE_NEWNET | _CLONE_NEWIPC),
+             "create nested user, network and IPC namespaces")
     channel.sendall(b"N")
     _expect(channel, b"M", lambda: None)
     os.setgroups([])
@@ -142,6 +150,10 @@ def _worker(channel: socket.socket, assets: Path, scratch: Path, group: Path, ru
             or not os.statvfs(scratch / "rootfs").f_flag & os.ST_RDONLY
             or any(os.access(path, os.W_OK, effective_ids=True) for path in protected)):
         raise RuntimeError("Nested runtime is not isolated from supervisor files and cgroups")
+    if (os.readlink("/proc/self/ns/ipc") == outer_ipc
+            or any(os.statvfs(path).f_flag & _IPC_STAT_FLAGS != _IPC_STAT_FLAGS
+                   or any(path.iterdir()) for path in _HOST_IPC_DIRS)):
+        raise RuntimeError("Nested runtime does not have private IPC and sealed host IPC masks")
     runtime = fixed_profile.runtime_command(assets, scratch)
     sentry = gvisor_lifecycle.create_checked(runtime, scratch, group, run_id, _PHASE_SECONDS)
     # The supervisor checks this PID in the actual job cgroup before starting.

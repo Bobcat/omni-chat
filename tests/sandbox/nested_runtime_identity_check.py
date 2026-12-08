@@ -17,6 +17,8 @@ CGROUPS = Path("/sys/fs/cgroup")
 LIMITS = {"memory.max": "167772160", "memory.swap.max": "0", "pids.max": "56", "cpu.max": "25000 100000"}
 UNIT_LIMITS = {"memory.max": "402653184", "memory.swap.max": "0", "pids.max": "128", "cpu.max": "50000 100000"}
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/nonexistent"}
+IPC_DIRS = (Path("/dev/shm"), Path("/dev/mqueue"))
+IPC_OBSERVED = b"Verified private runtime IPC and sealed host masks\n"
 
 
 def nested(stage, group, outer_mount, supervisor_id, profile, run_id):
@@ -31,6 +33,19 @@ def nested(stage, group, outer_mount, supervisor_id, profile, run_id):
     outer_uid, outer_gid = (int(Path(f"/proc/self/{kind}_map").read_text().splitlines()[1].split()[1])
                             for kind in ("uid", "gid"))
     verify = nested_runtime.verify_runtime_members
+    create = gvisor_lifecycle.create_checked
+    outer_ipc = os.readlink("/proc/self/ns/ipc")
+    outer_devices = {path: path.stat().st_dev for path in IPC_DIRS}
+
+    def observe_ipc(*args):
+        assert os.readlink("/proc/self/ns/ipc") != outer_ipc
+        sealed = os.ST_RDONLY | os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
+        for path, old_device in outer_devices.items():
+            assert path.stat().st_dev != old_device
+            assert os.statvfs(path).f_flag & sealed == sealed
+            assert not any(path.iterdir())
+        print(IPC_OBSERVED.decode().rstrip(), flush=True)
+        return create(*args)
 
     def observe(group, sentry, owner):
         assert owner == expected
@@ -44,6 +59,7 @@ def nested(stage, group, outer_mount, supervisor_id, profile, run_id):
             time.sleep(.025)
 
     nested_runtime.verify_runtime_members = observe
+    gvisor_lifecycle.create_checked = observe_ipc
     nested_runtime.run(stage / "assets", group, run_id, LIMITS, outer_mount,
                        (stage / "supervisor-only",), lambda: None, mp3=mp3)
 
@@ -66,6 +82,7 @@ def check_profile(stage, unit, relative, profile, run_id):
                                        preexec_fn=attach, env=ENV)
             try:
                 observed = None
+                ipc_seen = False
                 result = bytearray()
                 deadline = time.monotonic() + 14
                 while time.monotonic() < deadline:
@@ -76,7 +93,9 @@ def check_profile(stage, unit, relative, profile, run_id):
                     line = process.stdout.readline(1024)
                     if not line:
                         break
-                    if line.startswith(b"Verified for observation "):
+                    if line == IPC_OBSERVED:
+                        ipc_seen = True
+                    elif line.startswith(b"Verified for observation "):
                         uid, gid = map(int, line.split()[-2:])
                         assert uid not in {0, os.geteuid()} and gid not in {0, os.getegid()}
                         runtime_identity.UNIT_PATH = "/" + relative
@@ -90,7 +109,8 @@ def check_profile(stage, unit, relative, profile, run_id):
                     else:
                         result.extend(line)
                         assert len(result) <= 4096
-                assert process.wait(timeout=2) == 0 and observed
+                assert process.wait(timeout=2) == 0 and observed and ipc_seen
+                print(f"PASS {profile} worker used its own IPC namespace and empty, read-only host IPC masks", flush=True)
                 if profile == "mp3":
                     assert mp3_profile.outcome(bytes(result)) == {"status": "ok", "duration_ms": 2400}, result
                     print(f"PASS MP3 used host UID/GID {observed} and returned 2400 ms", flush=True)
@@ -122,6 +142,7 @@ def control(stage):
     canary = stage / "supervisor-only"
     canary.write_text("disposable test data\n")
     canary.chmod(0o600)
+    original_devices = {path: path.stat().st_dev for path in IPC_DIRS}
     python_uid, python_gid = check_profile(stage, unit, relative, "python", "a" * 32)
     if (stage / "assets/ffprobe").is_file():
         fixture = stage / "fixture"
@@ -132,6 +153,8 @@ def control(stage):
         mp3_uid, mp3_gid = check_profile(stage, unit, relative, "mp3", "b" * 32)
         assert mp3_uid - python_uid == mp3_gid - python_gid == 32768
         print("PASS Python and MP3 ran under disjoint host UIDs and GIDs", flush=True)
+    assert {path: path.stat().st_dev for path in IPC_DIRS} == original_devices
+    print("PASS IPC mount views outside the job namespaces are unchanged", flush=True)
 
 
 def main():

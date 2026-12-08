@@ -271,7 +271,9 @@ accepts Python input.
 To also verify the separate MP3 range, pass the pinned parser. The check
 observes both profiles' Sentry and gofer identities before guest start.
 It requires the fixed Python result, the duration of a synthetic MP3,
-and removal of both job cgroups. No service is installed.
+and removal of both job cgroups. It also checks the worker's new IPC
+namespace and empty, read-only views of `/dev/shm` and `/dev/mqueue`.
+The views outside the job must remain unchanged. No service is installed.
 
 ```bash
 bash tests/sandbox/run-nested-runtime-identity-check.sh \
@@ -285,6 +287,12 @@ and both cgroups were removed. See
 `work/gvisor-probe-logs/dc2-profile-split-final.XrdCQz.log`. A separate
 user-unit run confirmed that an MP3 upload completed during a live
 Python job. See `work/gvisor-probe-logs/dc2-profile-split-overlap.kih2Nf.log`.
+
+At `1c41619`, the user-unit smoke also verified a fresh IPC namespace and
+empty, read-only masks for both profiles. Python returned `385` and MP3
+returned 2,400 ms. Both cgroups were removed, and the IPC mount views
+outside the jobs were unchanged. See
+`work/gvisor-probe-logs/dc2-runner-ipc-final.YNhjXM.log`.
 
 The one-shot lab does not install a service, migrate `ffprobe`, or expose
 `run_python`. The [sandbox design](sandbox-run-python-design.md) defines the

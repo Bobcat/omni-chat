@@ -172,15 +172,27 @@ mount is `noexec` and the image is sealed read-only. Both mounts are private to 
 job. The worker refuses to start if its credentials can write to launcher
 state or cgroup controls.
 
+Before gVisor starts, the nested worker enters a new IPC namespace. The
+job's private mount namespace also covers the host's `/dev/shm` and
+`/dev/mqueue` with empty, read-only tmpfs mounts. Both directories must
+exist on the host. The launcher refuses the job if it cannot mask them
+or verify the new namespace and mount flags. It does not change those
+mounts outside the job. See the [Linux IPC namespace
+documentation](https://www.man7.org/linux/man-pages/man7/ipc_namespaces.7.html).
+
 The profiles still share one launcher, the unit's resource budget and
 its failure domain. Jobs within one profile use the same runtime range.
-This change does not enable model-generated Python.
+The IPC masks do not hide host Unix sockets elsewhere or enable
+model-generated Python.
 
 The [user-unit tests](sandbox-runner-probe.md#before-model-generated-python)
-observed the Python runtime at UID/GID `100000` and MP3 at `132768`. The
-separate-account system units have not yet been tested with the split.
-With the system runner's current delegation, the expected MP3 runtime
-UID and GID are `198304`.
+observed the Python runtime at UID/GID `100000` and MP3 at `132768`.
+The IPC test at `1c41619` also verified the new namespace and masks for
+both profiles. See `work/gvisor-probe-logs/dc2-runner-ipc-final.YNhjXM.log`.
+The separate-account system units have not yet been tested with either
+the identity split or the IPC masks. Repeat the persistent smoke with
+`--mp3` before using the services. With the system runner's current
+delegation, the expected MP3 runtime UID and GID are `198304`.
 
 The two unit files describe the local services. For a live check, run the
 smoke wrapper on dc2 from the repo root. It needs the existing launcher
