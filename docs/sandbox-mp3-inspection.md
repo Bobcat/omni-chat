@@ -97,14 +97,19 @@ bash tests/sandbox/run-persistent-probe-smoke.sh \
   --mp3 work/mp3-sandbox-lab.msf8dQ/ffprobe
 ```
 
-On dc2 at `3e9f823`, this check passed with the separate app, launcher and
-status accounts. A valid upload returned 201 while the Python guest was
+On dc2 at `3e9f823`, the earlier smoke passed with the separate app,
+launcher and status accounts. A valid upload returned 201 while the Python guest was
 active, and the Python guest finished. Malformed and overlong MP3s
 returned 422, including the 128 MiB file. A missing socket returned 503.
 The test removed rejected uploads and verified that runner staging and
 pending state were empty. Both temporary units were removed. See
 `work/gvisor-probe-logs/dc2-persistent-probe.uUgZQD.log`. The running app
 was not switched.
+
+The extended concurrent-upload and receipt checks passed at `6cc0c57`
+under one account in a temporary user unit. See
+`work/gvisor-probe-logs/dc2-review3-mp3.QslOoS.log`. They have not yet
+run with the separate system accounts. Repeat the wrapper before rollout.
 
 MP3 disconnect and restart cleanup have regression tests. The system-unit
 MP3 smoke did not include a live disconnect or a launcher crash.

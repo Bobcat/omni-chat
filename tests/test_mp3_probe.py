@@ -36,6 +36,13 @@ def _frame(request):
 
 
 class Mp3ProtocolTests(unittest.TestCase):
+    def test_mp3_refusal_identifies_its_profile_in_the_journal(self):
+        client, runner = socket.socketpair()
+        with client, runner, redirect_stderr(StringIO()) as log:
+            client.sendall(_frame(_header(size=0)))
+            launcher._serve(runner, Path("/unused"), os.geteuid(), mp3=True)
+        self.assertIn("MP3 request rejected", log.getvalue())
+
     def test_only_bounded_audio_bytes_are_accepted(self):
         for changes in ({"path": "/test"}, {"code": "test"}, {"size": fixture_ipc.MAX_MP3_BYTES + 1},
                         {"size": True}, {"size": 0}, {"size": -1}, {"profile": "python-fixture"}):
@@ -245,6 +252,31 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "not a readable MP3"):
                 await probe.duration(self.audio)
             connect.assert_not_called()
+
+    async def test_truncated_staged_upload_closes_the_socket_without_success(self):
+        data_received = asyncio.get_running_loop().create_future()
+
+        async def handler(reader, writer):
+            try:
+                size, = struct.unpack("!I", await reader.readexactly(4))
+                request = json.loads(await reader.readexactly(size))
+                data_received.set_result((request["size"], await reader.read()))
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        send = local_runner.send
+
+        async def truncate_after_header(peer, request):
+            await send(peer, request)
+            self.audio.write_bytes(b"short")
+
+        listener = await asyncio.start_unix_server(handler, path=self.path)
+        async with listener:
+            with patch.object(local_runner, "send", side_effect=truncate_after_header):
+                with self.assertRaisesRegex(OSError, "Incomplete staged audio"):
+                    await Mp3Probe(self.path, os.geteuid()).duration(self.audio)
+            self.assertEqual(await asyncio.wait_for(data_received, 1), (10, b"short"))
 
     async def test_reply_must_match_its_run_and_bounded_duration(self):
         for result in (
