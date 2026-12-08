@@ -6,6 +6,7 @@ import socket
 import stat
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -209,3 +210,99 @@ class RunnerStatusServiceTests(unittest.TestCase):
             self.assertEqual([call.args for call in grant.call_args_list],
                              [(self.directory, uid, "--x"), (path, uid, "rw-")])
         self.assertFalse(path.exists())
+
+    def test_listener_refuses_non_private_runtime_directory(self):
+        self.directory.chmod(0o755)
+        with (
+            patch.object(service.socket, "socket") as create,
+            self.assertRaisesRegex(RuntimeError, "socket directory is not private"),
+            service.status_listener(self.directory, os.geteuid() + 1),
+        ):
+            self.fail("runner opened a socket in a non-private directory")
+        create.assert_not_called()
+
+
+class RunnerStartupTests(unittest.TestCase):
+    def test_unit_refuses_wrong_placement_population_or_limits(self):
+        group = "/system.slice/omnichat-runner.service"
+        cases = {
+            "valid": None,
+            "wrong cgroup": "delegated systemd unit",
+            "launcher peer": "Unexpected process or cgroup",
+            "unit peer": "Unexpected process or cgroup",
+            "launcher child": "Unexpected process or cgroup",
+            "wrong limit": "hard limit is missing or writable",
+            "writable limit": "hard limit is missing or writable",
+        }
+        for scenario, error in cases.items():
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                unit = root / "unit"
+                launcher = unit / "launcher"
+                launcher.mkdir(parents=True)
+                proc_cgroup = root / "self-cgroup"
+                proc_cgroup.write_text(f"0::{group}/launcher\n" if scenario != "wrong cgroup" else "0::/other\n")
+                pid = os.getpid()
+                peer = pid + 1
+                (unit / "cgroup.procs").write_text(f"{peer}\n" if scenario == "unit peer" else "")
+                launcher_pids = f"{pid}\n{peer}\n" if scenario == "launcher peer" else f"{pid}\n"
+                (launcher / "cgroup.procs").write_text(launcher_pids)
+                if scenario == "launcher child":
+                    (launcher / "child").mkdir()
+                settings = {
+                    "memory.max": "max" if scenario == "wrong limit" else "402653184",
+                    "memory.swap.max": "0",
+                    "pids.max": "128",
+                    "cpu.max": "50000 100000",
+                }
+                for name, value in settings.items():
+                    (unit / name).write_text(value + "\n")
+                paths = {"/proc/self/cgroup": proc_cgroup, f"/sys/fs/cgroup{group}": unit}
+                writable = unit / "memory.max" if scenario == "writable limit" else None
+
+                def can_write(path, mode):
+                    return path == writable and mode == os.W_OK
+
+                with (
+                    patch.object(service, "Path", side_effect=paths.__getitem__),
+                    patch.object(service.os, "access", side_effect=can_write),
+                ):
+                    if error:
+                        with self.assertRaisesRegex(RuntimeError, error):
+                            service._verified_unit()
+                    else:
+                        self.assertEqual(service._verified_unit(), unit)
+
+    def test_startup_refuses_supplemental_groups_and_invalid_app_uid(self):
+        runner_uid = 1001
+        runner = SimpleNamespace(pw_uid=runner_uid, pw_gid=runner_uid)
+        isolated = SimpleNamespace(flags=SimpleNamespace(isolated=1), argv=["runner.pyz"])
+        cases = (
+            ([runner_uid, 1002], "1234", "supplemental groups"),
+            ([runner_uid], None, "Configure the local app UID"),
+            ([runner_uid], "not-a-uid", "Configure the local app UID"),
+        )
+        for groups, app_uid, error in cases:
+            with self.subTest(groups=groups, app_uid=app_uid):
+                env = {} if app_uid is None else {"OMNICHAT_RUNNER_APP_UID": app_uid}
+                with (
+                    patch.object(service, "sys", isolated),
+                    patch.object(service.pwd, "getpwnam", return_value=runner),
+                    patch.object(service.os, "geteuid", return_value=runner_uid),
+                    patch.object(service.os, "getegid", return_value=runner_uid),
+                    patch.object(service.os, "getgroups", return_value=groups),
+                    patch.dict(service.os.environ, env, clear=True),
+                    patch.object(service, "_verified_unit") as verified,
+                    self.assertRaisesRegex(SystemExit, error),
+                ):
+                    service.startup()
+                verified.assert_not_called()
+
+    def test_serve_refuses_the_runner_uid_before_touching_state(self):
+        with (
+            patch.object(service.os, "geteuid", return_value=1001),
+            patch.object(recovery, "locked_state") as lock,
+            self.assertRaisesRegex(RuntimeError, "different non-root accounts"),
+        ):
+            service.serve(Path("state"), Path("runtime"), Path("unit"), 1001)
+        lock.assert_not_called()

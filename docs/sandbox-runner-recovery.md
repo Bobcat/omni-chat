@@ -64,6 +64,9 @@ that the app account can query the recovered run, another account cannot
 connect, and a second restart preserves the result. It checks that the
 status service has no new privileges and cannot open IPv4 or IPv6 sockets.
 It does not launch a gVisor workload.
+The startup checks accept the matching `omnichat-runner-smoke-*` directory
+pair so the test waits for recovery through the real status service without
+using the installed unit's state paths.
 
 This check passed on dc2. The app UID saw `settled` for the recovered job
 and `unknown` for a different ID after both restarts. The unrelated UID
@@ -85,11 +88,14 @@ process tree and starts a fresh launcher. That start only runs recovery,
 with no new privileges. It checks that the real job bundle is removed, the
 old Sentry is gone and the run is recorded as `settled`.
 
-This check passed on dc2. The unit exited successfully after 1.423 seconds
-and left no test service or staging behind. See
-`work/gvisor-probe-logs/dc2-python-socket.37FurW.log`. This tests recovery
-after systemd stops the unit's process tree. It does not show that recovery
-alone kills a live gVisor Sentry.
+This check passed on dc2 from clean `e2ea49f`. The journal shows that
+systemd sent `SIGKILL` to the Sentry processes after the three-second
+`SIGTERM` timeout. The 1.424 seconds reported by
+`systemd-run` is the runtime of the second instance, not the full restart.
+No test service or staging remained. See
+`work/gvisor-probe-logs/dc2-python-socket.jFActH.log`. This tests recovery
+after systemd stops the unit's process tree, not whether recovery alone
+kills a live Sentry.
 
 ## Handoff from the launcher to the status service
 

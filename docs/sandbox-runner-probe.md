@@ -178,10 +178,10 @@ socket. The unit exited with status 0 after 1.217 seconds, with no inspection
 pause. No unit, runner process or fixture directory remained. The verified
 log is `work/gvisor-probe-logs/dc2-python-socket.m4f2OO.log`.
 
-The dc2 rerun with the shared `runner/gvisor_lifecycle.py` also passed.
-It verified the Sentry, emptied the cgroup and returned `385`. The unit
-exited with status 0 after 1.217 seconds. Its staged source hashes match
-the tested working tree. See `work/gvisor-probe-logs/dc2-python-socket.CkpMon.log`.
+On 8 December 2026, the dc2 probe passed from a clean checkout of
+`e2ea49f`. It verified the Sentry, emptied the cgroup and returned `385`.
+The unit exited with status 0 after 1.200 seconds. The staged source hashes
+match the commit. See `work/gvisor-probe-logs/dc2-python-socket.GVo1Ju.log`.
 
 Each connection accepts one request. EOF, a reset or extra request bytes trigger
 cancellation. The runner signals its inner supervisor through a marker in
@@ -203,15 +203,16 @@ that beta returns `385` and cleans up normally. Both jobs use the same
 unit budget and separate job cgroups. The readiness reply exists only in
 this test mode.
 
-The dc2 run passed. Alpha's cgroup was removed while beta's still
-contained processes. Beta returned `385` and its cgroup was removed. The
-unit exited with status 0 after 6.360 seconds, including the fixture's
-five-second hold. No unit, runner process or fixture directory remained.
-See `work/gvisor-probe-logs/dc2-python-socket.gJWpcp.log`.
+The dc2 run from clean `e2ea49f` passed. Alpha's cgroup was removed while
+beta's still contained processes. Beta returned `385` and its cgroup was
+removed. The unit exited with status 0 after 6.401 seconds, including the
+fixture's five-second hold. No unit, runner process or fixture directory
+remained. See `work/gvisor-probe-logs/dc2-python-socket.1jxqvg.log`.
 
 The regular tests cover refusal before start, deadlines, cancellation,
-bounded output and cleanup order. The [runner restart check](sandbox-runner-recovery.md)
-tests recovery separately without a gVisor workload.
+bounded output and cleanup order. See the [synthetic restart check](sandbox-runner-recovery.md#what-has-been-tested)
+and the [restart with a live gVisor job](sandbox-runner-recovery.md#restart-with-a-live-gvisor-job)
+for the separate recovery tests.
 
 ## Before connecting OmniChat
 
