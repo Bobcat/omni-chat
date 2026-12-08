@@ -193,7 +193,9 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(drained, [b""])
 
     async def test_invalid_or_incomplete_response_is_an_error_without_retry(self):
-        for issue in ("wrong id", "wrong output", "extra field", "duplicate field", "early reply", "oversized", "EOF"):
+        cases = ("wrong id", "wrong output", "extra field", "duplicate field", "early reply", "oversized", "EOF",
+                 "refusal for wrong id", "unknown refusal", "extra refusal field")
+        for issue in cases:
             async def respond(reader, writer):
                 request = await receive(reader)
                 result = {"run_id": request["run_id"], "status": "ok", "stdout": "385"}
@@ -205,6 +207,12 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                     result["extra"] = "unexpected"
                 elif issue == "early reply":
                     result["status"] = "ready"
+                elif issue == "refusal for wrong id":
+                    result = {"run_id": "1" * 32, "status": "not_admitted", "reason": "expired"}
+                elif issue == "unknown refusal":
+                    result = {"run_id": request["run_id"], "status": "not_admitted", "reason": "unknown"}
+                elif issue == "extra refusal field":
+                    result = {"run_id": request["run_id"], "status": "not_admitted", "reason": "expired", "extra": True}
                 if issue == "duplicate field":
                     body = json.dumps(result).removesuffix("}").encode() + b', "stdout": "385"}'
                     writer.write(LENGTH.pack(len(body)) + body)
@@ -220,6 +228,23 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaisesRegex(ToolError, "valid result"):
                         await runner.run(asyncio.get_running_loop().time() + 2)
                     self.assertFalse(runner.available)
+
+    async def test_an_explicit_refusal_releases_the_slot_without_retry(self):
+        for reason, message in (("expired", "admission deadline"), ("receipt_limit", "receipt limit")):
+            requests = []
+
+            async def refuse(reader, writer):
+                request = await receive(reader)
+                requests.append(request)
+                writer.write(frame({"run_id": request["run_id"], "status": "not_admitted", "reason": reason}))
+                await writer.drain()
+
+            with self.subTest(reason=reason):
+                async with self.listen(refuse) as runner:
+                    with self.assertRaisesRegex(ToolError, message):
+                        await runner.run(asyncio.get_running_loop().time() + 2)
+                    self.assertTrue(runner.available)
+                self.assertEqual(len(requests), 1)
 
     async def test_timeout_closes_socket_and_disables_the_probe(self):
         closed = asyncio.Event()

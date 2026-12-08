@@ -58,7 +58,15 @@ trap 'cleanup || exit 1' EXIT
 mkdir -p "$stage/src/runner" "$stage/status-src/runner" "$stage/assets" work/gvisor-probe-logs
 log=$(mktemp work/gvisor-probe-logs/dc2-persistent-probe.XXXXXX.log)
 printf 'Log: %s/%s\n' "$PWD" "$log"
-printf 'Browser smoke directory: %s\n' "$stage" >>"$log"
+{
+  printf 'Browser smoke directory: %s\n' "$stage"
+  printf 'Commit '
+  git rev-parse HEAD
+  printf 'Tracked working tree status\n'
+  git status --short --untracked-files=no
+  sha256sum app/main.py app/upstreams/python_probe.py tests/sandbox/persistent_probe_smoke.py \
+    tests/sandbox/run-persistent-probe-smoke.sh
+} >>"$log"
 cp runner/{__init__,fixed_profile,fixture_ipc,gvisor_lifecycle,launcher,recovery,service,status}.py "$stage/src/runner/"
 cp runner/{__init__,fixture_ipc,recovery,service,status}.py "$stage/status-src/runner/"
 /usr/bin/python3 -m zipapp "$stage/src" --main runner.launcher:main --output "$stage/assets/launcher.pyz"
@@ -147,8 +155,9 @@ if [[ -f $stage/ui-requested ]]; then
     if [[ -f $stage/ui-finished ]]; then break; fi
     sleep .1
   done
-  if [[ ! -f $stage/ui-finished || ! -f $stage/ui-passed ]]; then
+  if [[ ! -f $stage/ui-finished || ! -f $stage/ui-passed || ! -s $stage/ui-events.json ]]; then
     printf 'The runner passed. The requested browser check did not confirm success.\n' | tee -a "$log" >&2
     exit 1
   fi
+  install -m 0600 -- "$stage/ui-events.json" "${log%.log}.ui-events.json"
 fi

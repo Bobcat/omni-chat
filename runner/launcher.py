@@ -166,16 +166,33 @@ def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.Fixtu
             process.stderr.close()
 
 
+def _reply(connection: socket.socket, payload: dict[str, str]) -> None:
+    body = json.dumps(payload).encode()
+    try:
+        connection.settimeout(1)
+        connection.sendall(struct.pack("!I", len(body)) + body)
+    except (ConnectionError, TimeoutError):
+        pass
+
+
 def _serve(connection: socket.socket, assets: Path, app_uid: int) -> None:
     try:
         request = fixture_ipc.read_fixture_request(connection, app_uid=app_uid)
+    except fixture_ipc.ExpiredFixtureRequest as expired:
+        print("Fixed request not admitted: deadline expired", file=sys.stderr, flush=True)
+        _reply(connection, {"run_id": expired.run_id, "status": "not_admitted", "reason": "expired"})
+        return
     except (PermissionError, ValueError, TimeoutError, ConnectionError, RecursionError):
+        print("Fixed request rejected: invalid peer or request", file=sys.stderr, flush=True)
         return
     if sum(1 for _ in (STATE / "settled").iterdir()) >= _MAX_RECEIPTS:
+        print("Fixed request not admitted: receipt limit reached", file=sys.stderr, flush=True)
+        _reply(connection, {"run_id": request.run_id, "status": "not_admitted", "reason": "receipt_limit"})
         return
     try:
         recovery.reserve(STATE, request.run_id)
     except FileExistsError:
+        print("Fixed request rejected: duplicate run ID", file=sys.stderr, flush=True)
         return
     successful = _run_job(connection, assets, request)
     # Never publish if the launcher child could not be reaped or its job
@@ -183,12 +200,7 @@ def _serve(connection: socket.socket, assets: Path, app_uid: int) -> None:
     recovery.recover(STATE, UNIT, receipt_mode=_RECEIPT_MODE)
     print("Fixed job settled", flush=True)
     if successful:
-        body = json.dumps({"run_id": request.run_id, "status": "ok", "stdout": "385"}).encode()
-        try:
-            connection.settimeout(1)
-            connection.sendall(struct.pack("!I", len(body)) + body)
-        except (ConnectionError, TimeoutError):
-            pass
+        _reply(connection, {"run_id": request.run_id, "status": "ok", "stdout": "385"})
 
 
 def main() -> None:

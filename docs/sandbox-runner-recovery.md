@@ -12,8 +12,8 @@ Before opening the socket, it reconciles the runner's `run-<id>` cgroups with
 its private staging directories. For each cgroup it writes `cgroup.kill`,
 waits for `populated 0` and removes the group. It records a pending run ID
 before cleanup and marks it `settled` only after staging is gone. A restart
-during cleanup retries it. A
-failed or incomplete recovery leaves the socket closed. The runner does
+during cleanup retries it. A failed or incomplete recovery leaves the
+socket closed. The runner does
 not invoke a runtime using stale state. [Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)
 
 The Unix socket checks the configured app account's kernel UID before
@@ -134,10 +134,19 @@ The launcher reserves a run ID on disk before creating a job. It publishes
 `settled` by moving that receipt only after the cgroup and work directory
 are gone. On restart it recovers pending IDs before opening its socket.
 It refuses duplicate IDs. The fixture keeps at most 4,096 receipts without
-pruning them. The app remembers an uncertain attempt and leaves the tool
-unavailable until the status service confirms that run. It never retries
-an uncertain request. If admission was never confirmed and no receipt is
-found, the app keeps the slot blocked instead of inferring that it is safe.
+pruning them. The launcher explicitly refuses a valid request if its
+admission deadline has passed or the receipt limit has been reached. The
+app releases its slot only if the verified launcher returns a matching
+`not_admitted` reply. It does not retry the call. For an uncertain attempt,
+the app keeps the slot blocked until the status service confirms that run.
+`unknown` is not confirmation.
+
+At the receipt limit, no new job starts and a service restart does not
+clear the limit. Do not delete individual receipts while the services are
+running. Any manual reset must stop the app, launcher and status service,
+verify there are no pending jobs or work directories, and archive the whole
+state before starting a fresh instance. Receipt retention across resets is
+not part of this fixture.
 
 Each call uses a fresh offline gVisor sandbox with a pinned runtime and
 the fixed eleven-file Python image. The guest has no capabilities, uses a
@@ -159,11 +168,19 @@ bash tests/sandbox/run-persistent-probe-smoke.sh \
 
 The smoke check sends two successive calls, cancels a live call, and checks
 recovery after a controlled crash of the launcher. No service is installed.
+The log records the commit, tracked working tree status and app and runner
+source hashes. The wrapper starts transient units with explicit properties.
+It does not run the checked-in unit files. If a browser check is requested,
+the wrapper keeps its tool events next to the log only after it passes.
 
 On dc2, two calls returned `385`, the separate status service confirmed
 cleanup after cancelling a third, and it confirmed cleanup again after
 systemd killed and restarted the launcher during a fourth. A new call
 then returned `385`. Both temporary units and their state were removed.
+After the crash, systemd waited the configured five seconds before sending
+SIGKILL to the remaining Sentry processes. Stopping the unit during a live
+job uses the same timeout. This is separate from Stop in OmniChat, which
+cancels the job through its socket without stopping the unit.
 See `work/gvisor-probe-logs/dc2-persistent-probe.lbYQMw.log`.
 
 The unit definitions expect root-owned `launcher.pyz`, `status.pyz`,

@@ -21,6 +21,10 @@ _FRAME = struct.Struct("!I")
 _PEER = struct.Struct("=iII")
 _MAX_REPLY_BYTES = 1024
 _TIMEOUT_S = 14.0
+_REFUSALS = {
+    "expired": "The fixed Python probe did not start before its admission deadline.",
+    "receipt_limit": "The fixed Python probe did not start because its receipt limit was reached.",
+}
 
 
 async def _read_exact(sock: socket.socket, count: int) -> bytes:
@@ -120,7 +124,7 @@ class PythonProbeRunner:
         run_id = secrets.token_hex(16)
         self.pending = run_id
         self._running = True
-        dispatched = completed = False
+        dispatched = definitive = False
         try:
             async with asyncio.timeout_at(limit), self._connect(self.path, self.runner_uid) as peer:
                 remaining = limit - loop.time()
@@ -131,15 +135,19 @@ class PythonProbeRunner:
                     "op": "run", "profile": "python-fixture", "run_id": run_id,
                     "admit_before_ns": time.monotonic_ns() + int(min(3.0, remaining) * 1_000_000_000),
                 })
+                for reason, message in _REFUSALS.items():
+                    if result == {"run_id": run_id, "status": "not_admitted", "reason": reason}:
+                        definitive = True
+                        raise ToolError(message)
                 if result != {"run_id": run_id, "status": "ok", "stdout": "385"}:
                     raise ValueError("Unexpected probe reply")
-                completed = True
+                definitive = True
                 return result["stdout"]
         except TimeoutError:
             raise ToolError("The fixed Python probe timed out.") from None
         except (OSError, ValueError, RecursionError):
             raise ToolError("The fixed Python probe did not return a valid result.") from None
         finally:
-            if completed or not dispatched:
+            if definitive or not dispatched:
                 self.pending = None
             self._running = False

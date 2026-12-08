@@ -23,6 +23,12 @@ class FixtureRequest:
     admit_before_ns: int
 
 
+class ExpiredFixtureRequest(ValueError):
+    def __init__(self, run_id: str):
+        super().__init__("fixture admission deadline expired")
+        self.run_id = run_id
+
+
 def _read_exact(connection: socket.socket, size: int, deadline: float) -> bytes:
     data = bytearray()
     while len(data) < size:
@@ -84,8 +90,10 @@ def read_fixture_request(connection: socket.socket, *, app_uid: int) -> FixtureR
         raise ValueError("invalid fixture run ID")
     admit_before = request["admit_before_ns"]
     now = time.monotonic_ns()
-    if type(admit_before) is not int or not now < admit_before <= now + _MAX_ADMISSION_NS:
+    if type(admit_before) is not int or not 0 < admit_before <= now + _MAX_ADMISSION_NS:
         raise ValueError("invalid fixture admission deadline")
+    if admit_before <= now:
+        raise ExpiredFixtureRequest(run_id)
     return FixtureRequest(run_id, admit_before)
 
 

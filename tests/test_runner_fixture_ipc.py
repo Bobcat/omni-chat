@@ -62,6 +62,13 @@ class FixtureIPCTests(unittest.TestCase):
                 self.assertEqual(server.gettimeout(), 4.0)
 
     @unittest.skipIf(os.geteuid() == 0, "The runner refuses root as the app")
+    def test_expired_request_has_a_validated_run_id(self):
+        payload = {**_REQUEST, "admit_before_ns": _NOW}
+        with self.assertRaises(fixture_ipc.ExpiredFixtureRequest) as refused:
+            self.read_wire(frame(json.dumps(payload).encode()))
+        self.assertEqual(refused.exception.run_id, _REQUEST["run_id"])
+
+    @unittest.skipIf(os.geteuid() == 0, "The runner refuses root as the app")
     def test_rejects_bad_requests(self):
         cases = {
             "unknown operation": {**_REQUEST, "op": "exec"},
@@ -69,7 +76,7 @@ class FixtureIPCTests(unittest.TestCase):
             "model code": {**_REQUEST, "code": "print(1)"},
             "host path": {**_REQUEST, "path": "/tmp/input"},
             "path in ID": {**_REQUEST, "run_id": "../run"},
-            "expired": {**_REQUEST, "admit_before_ns": _NOW},
+            "non-positive deadline": {**_REQUEST, "admit_before_ns": 0},
             "too far ahead": {**_REQUEST, "admit_before_ns": _NOW + 5_000_000_001},
             "non-integer deadline": {**_REQUEST, "admit_before_ns": float(_ADMIT_BEFORE)},
             "missing field": {key: value for key, value in _REQUEST.items() if key != "run_id"},

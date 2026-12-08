@@ -27,10 +27,11 @@ test instance behind the public proxy.
 Open `http://127.0.0.1:8007` and send “Voer de vaste Python-proef uit en geef de
 uitkomst.” Check that **Tool activity** shows `python_probe` as **Done**
 and the reply reports `385`. The number alone does not prove a tool ran.
-Send the same prompt again and click **Stop reply** during the guest's
-five-second hold. No new services are needed. A later text turn can offer
-the tool again after the status service confirms the previous run settled.
-A timeout or invalid reply is an error, never a retry.
+Run `journalctl -fu omnichat-launcher` in a separate terminal. In a new
+chat, send the same prompt. Wait for `Fixed guest ready` before clicking
+**Stop reply** during the guest's five-second hold. No new services are
+needed. Once the journal shows `Fixed job settled`, another text turn can
+offer the tool again. A timeout or invalid reply is an error, never a retry.
 
 OmniChat listens for `http.disconnect` independently of the ASGI version.
 Route tests cover both 2.3 and 2.4. The

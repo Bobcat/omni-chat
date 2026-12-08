@@ -136,6 +136,32 @@ class RunnerRecoveryTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 recovery.reserve(self.state, _RUN)
 
+    def test_refuses_unexpected_pending_entries_before_cleaning_a_job(self):
+        work = self.stage(_RUN)
+        with recovery.locked_state(self.state):
+            pending = self.state / "pending"
+            pending.mkdir(mode=0o700)
+            for name, mode, error in (("unexpected", 0o600, "Unexpected pending receipt"),
+                                      (_OTHER, 0o644, "Invalid runner state marker")):
+                path = pending / name
+                path.touch()
+                path.chmod(mode)
+                with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, error):
+                    recovery.recover(self.state, self.unit)
+                self.assertTrue(work.is_dir())
+                path.unlink()
+
+    def test_refuses_to_clean_pending_work_for_a_settled_id(self):
+        with recovery.locked_state(self.state):
+            recovery.recover(self.state, self.unit)
+            recovery.reserve(self.state, _RUN)
+            settled = recovery.recover(self.state, self.unit)
+            work = self.stage(_RUN)
+            with self.assertRaisesRegex(RuntimeError, "settled run still has pending work"):
+                recovery.recover(self.state, self.unit)
+            self.assertTrue(work.is_dir())
+            self.assertTrue(recovery.is_settled(settled, _RUN))
+
     def test_state_lock_refuses_a_second_runner_and_a_symlink(self):
         with recovery.locked_state(self.state):
             with self.assertRaisesRegex(RuntimeError, "already locked"), recovery.locked_state(self.state):
