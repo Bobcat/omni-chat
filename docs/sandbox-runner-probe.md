@@ -214,13 +214,13 @@ bounded output and cleanup order. See the [synthetic restart check](sandbox-runn
 and the [restart with a live gVisor job](sandbox-runner-recovery.md#restart-with-a-live-gvisor-job)
 for the separate recovery tests.
 
-## Before connecting OmniChat
+## Before model-generated Python
 
 The fixed-script run used detached stdin, isolated launcher imports, a peer
 UID check and bounded launch output. Its manifest verifies the staged host
 files. It does not pin the Python build across system upgrades.
 
-Before connecting OmniChat:
+The fixed, opt-in UI probe does not run model code. Before adding that capability:
 
 - Pin the workload image. Exercise missing and mismatched runtimes in the
   live launch path.

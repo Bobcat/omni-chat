@@ -7,7 +7,7 @@ from time import monotonic
 from types import SimpleNamespace
 from uuid import UUID
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi.testclient import TestClient
@@ -96,6 +96,44 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertEqual(failed.json()["detail"], "Messages can contain up to 16,000 characters.")
         valid = self.client.post(messages, json={"text": "x" * MAX_MESSAGE_CHARS})
         self.assertEqual(valid.status_code, 200)
+
+    def test_fixed_python_tool_is_off_by_default_and_reported_when_available(self):
+        calls = []
+
+        async def reply(messages, *, tools, **kwargs):
+            calls.append([tool["function"]["name"] for tool in tools])
+            if messages[-1]["role"] == "tool":
+                result = json.loads(messages[-1]["content"])
+                self.assertEqual(result, {"stdout": "385"})
+                yield f"Resultaat {result['stdout']}."
+            elif "python_probe" in calls[-1]:
+                yield [{"type": "function", "id": "python-test",
+                        "function": {"name": "python_probe", "arguments": "{}"}}]
+            else:
+                yield "Geen Python-proef beschikbaar."
+
+        messages = f"/api/conversations/{self.new_chat()}/messages"
+
+        def send():
+            response = self.client.post(messages, json={"text": "Voer de vaste Python-proef uit."})
+            self.assertEqual(response.status_code, 200)
+            return [json.loads(line) for line in response.text.splitlines()]
+
+        with patch.object(self.pool, "stream_reply", reply):
+            self.assertFalse(any(event["type"] == "tool_call" for event in send()))
+            self.assertNotIn("python_probe", calls[-1])
+            runner = SimpleNamespace(available=False, run=AsyncMock(return_value="385"))
+            with patch.dict(app.state._state, {"python_probe": runner}):
+                self.assertFalse(any(event["type"] == "tool_call" for event in send()))
+                self.assertNotIn("python_probe", calls[-1])
+                runner.run.assert_not_awaited()
+                runner.available = True
+                events = send()
+        self.assertEqual([event["status"] for event in events if event["type"] == "tool_call"],
+                         ["started", "completed"])
+        self.assertIn({"type": "delta", "text": "Resultaat 385."}, events)
+        self.assertNotIn("python_probe", calls[-1])
+        runner.run.assert_awaited_once()
 
     def test_new_chat_evicts_idle_conversations_and_keeps_open_voice(self):
         idle = self.new_chat()

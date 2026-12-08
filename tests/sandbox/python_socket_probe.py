@@ -350,7 +350,7 @@ def send_reply(connection, reply):
     connection.sendall(struct.pack("!I", len(body)) + body)
 
 
-def serve_connection(connection, runner, app_uid, name="alpha", hold=False):
+def serve_connection(connection, runner, app_uid, name="alpha", hold=False, *, ready_reply=True):
     request = fixture_ipc.read_fixture_request(connection, app_uid=app_uid)
     with tempfile.TemporaryDirectory(prefix="omnichat-gvisor-fixtures-", dir="/tmp") as workdir:
         workdir = Path(workdir)
@@ -359,6 +359,9 @@ def serve_connection(connection, runner, app_uid, name="alpha", hold=False):
             cancel_path = workdir / CANCEL_NAME
             watch_client(connection, cancel_path)
             if not cancel_path.exists():
+                if not ready_reply:
+                    print("PASS fixed guest is ready for the external cancellation check", flush=True)
+                    return
                 try:
                     send_reply(connection, {"run_id": request.run_id, "status": "ready"})
                 except (ConnectionError, BlockingIOError):
@@ -386,10 +389,14 @@ def serve_connection(connection, runner, app_uid, name="alpha", hold=False):
                   and lines[1] in expected, "Unexpected fixture result or teardown")
     print(lines[0], flush=True)
     if cancelled:
+        if hold and not ready_reply:
+            probe.require(lines[1] == "cancelled", "The held guest finished before the external client stopped")
         print(f"{name}: client disconnected. Fixture teardown confirmed.", flush=True)
         return lines[1]
     connection.settimeout(1)
     send_reply(connection, {"run_id": request.run_id, "status": "ok", "stdout": lines[1]})
+    if not hold and not ready_reply:
+        print("PASS sent 385 to the external client", flush=True)
     return "ok"
 
 
@@ -407,7 +414,7 @@ def serve_disconnect(listener, runner, app_uid, unit):
                       "Beta did not complete and clean up normally")
 
 
-def serve(hold=False):
+def serve(hold=False, *, external=False):
     runner = check_context(inside=False)
     unit = probe.delegated_unit()
     probe.verify_runtime(probe.RUNSC)
@@ -420,14 +427,15 @@ def serve(hold=False):
         listener.bind(str(SOCKET_PATH))
         subprocess.run(["/usr/bin/setfacl", "-m", f"u:{app_uid}:rw", "--", SOCKET_PATH],
                        check=True, stdin=subprocess.DEVNULL, timeout=2)
-        listener.listen(2 if hold else 1)
-        listener.settimeout(15)
+        disconnect_probe = hold and not external
+        listener.listen(2 if disconnect_probe else 1)
+        listener.settimeout(45 if external else 15)
         print("PASS runner verified runtime, image and host limits", flush=True)
-        if hold:
+        if disconnect_probe:
             serve_disconnect(listener, runner, app_uid, unit)
         else:
             with listener.accept()[0] as connection:
-                serve_connection(connection, runner, app_uid)
+                serve_connection(connection, runner, app_uid, hold=hold, ready_reply=not external)
 
 
 def serve_restart():
@@ -594,6 +602,8 @@ def main():
         client(hold=len(args) == 2)
     elif args in (["--serve"], ["--serve", "--disconnect"]):
         serve(hold=len(args) == 2)
+    elif args in (["--serve", "--external-client"], ["--serve", "--external-hold"]):
+        serve(hold=args[1] == "--external-hold", external=True)
     elif args == ["--serve", "--restart"]:
         serve_restart()
     elif args == ["--serve", "--handoff"]:

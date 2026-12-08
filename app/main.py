@@ -28,11 +28,13 @@ from app.conversation.live_voice import VoiceSession
 from app.conversation.store import GUEST_AGE_S, ChatStore
 from app.conversation.transcription import MAX_AUDIO_BYTES, Transcriptions, mp3_duration
 from app.tools.contract import Deferred, ToolError
+from app.tools.python_probe import PythonProbe
 from app.tools.transcribe_audio import TranscribeAudio
 from app.tools.web_search import WebSearch
 from app.upstreams.asr_pool import ASRPool, ASRPoolError
 from app.upstreams.asr_worker import ASRWorker
 from app.upstreams.llm_pool import LLMPool, PoolError
+from app.upstreams.python_probe import PythonProbeRunner
 from app.upstreams.tts_pool import TTSPool
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
@@ -85,6 +87,7 @@ async def lifespan(app: FastAPI):
             channel = await stack.enter_async_context(grpc.aio.insecure_channel(tts_settings["target"]))
             app.state.tts_pool = TTSPool(channel, tts_settings)
         app.state.web_search = None
+        app.state.python_probe = PythonProbeRunner.configured(os.environ.get("OMNICHAT_PYTHON_PROBE_SOCKET", ""))
         if search_key := load_deepseek_key(settings["web_search"]["env_file"]):
             search_client = await stack.enter_async_context(httpx.AsyncClient(
                 base_url="https://api.deepseek.com",
@@ -383,6 +386,8 @@ async def send_message(
     chat_id = str(conversation_id)
     attachment_id = str(message.attachment_id) if message.attachment_id is not None else None
     handlers = []
+    if attachment_id is None and (probe_runner := getattr(request.app.state, "python_probe", None)) is not None:
+        handlers.append(PythonProbe(probe_runner))
     notes = []
     turn_id = None
 
@@ -436,7 +441,7 @@ async def send_message(
             return
         async with aclosing(conversation.reply(
             request.app.state.llm_pool, text, extra_tools=handlers, turn_notes="\n".join(notes),
-            finish_deferred=finish_deferred if handlers else None,
+            finish_deferred=finish_deferred if attachment_id is not None else None,
             controls=controls,
         )) as events:
             async for event in events:
