@@ -3,12 +3,14 @@ set -euo pipefail
 umask 022
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
-if [[ $# -ne 1 && ( $# -ne 2 || ${2:-} != --identity-only ) ]]; then
-  printf 'Usage: %s <staged-runtime> [--identity-only]\n' "$0" >&2
+if [[ $# -ne 1 && ( $# -ne 2 || ${2:-} != --identity-only ) && ( $# -ne 3 || ${2:-} != --mp3 ) ]]; then
+  printf 'Usage: %s <staged-runtime> [--identity-only | --mp3 <pinned-ffprobe>]\n' "$0" >&2
   exit 2
 fi
 runtime=$1
-identity_only=${2:-}
+identity_only=
+if [[ ${2:-} == --identity-only ]]; then identity_only=--identity-only; fi
+mp3=${3:-}
 test "$(id -u)" -ne 0
 test "$(id -Gn omnichat-runner)" = omnichat-runner
 test "$(id -Gn omnichat-status)" = omnichat-status
@@ -71,7 +73,7 @@ printf 'Log: %s/%s\n' "$PWD" "$log"
   sha256sum app/main.py app/upstreams/python_probe.py tests/sandbox/persistent_probe_smoke.py \
     tests/sandbox/run-persistent-probe-smoke.sh
 } >>"$log"
-cp runner/{__init__,fixed_profile,fixture_ipc,gvisor_lifecycle,launcher,nested_runtime,recovery,service,status}.py "$stage/src/runner/"
+cp runner/{__init__,fixed_profile,fixture_ipc,gvisor_lifecycle,launcher,mp3_profile,nested_runtime,recovery,service,status}.py "$stage/src/runner/"
 cp runner/{__init__,fixture_ipc,recovery,service,status}.py "$stage/status-src/runner/"
 /usr/bin/python3 -m zipapp "$stage/src" --main runner.launcher:main --output "$stage/assets/launcher.pyz"
 /usr/bin/python3 -m zipapp "$stage/status-src" --main runner.status:main --output "$stage/assets/status.pyz"
@@ -79,15 +81,16 @@ cp tests/sandbox/runtime_identity.py "$stage/src/"
 sha256sum "$stage/src/runtime_identity.py" >>"$log"
 /usr/bin/python3 -m zipapp "$stage/src" --main runtime_identity:main --output "$stage/assets/identity.pyz"
 readlink /proc/self/ns/net > "$stage/assets/host-net.txt"
-.venv/bin/python -B - "$runtime" "$stage/assets" <<'PY'
+.venv/bin/python -B - "$runtime" "$stage/assets" "$mp3" <<'PY'
 import hashlib
 from pathlib import Path
 import shutil
 import sys
 
 from runner.fixed_profile import IMAGE_HASHES, RUNTIME_HASHES
+from runner.mp3_profile import FFPROBE_SHA256
 
-runtime, target = map(Path, sys.argv[1:])
+runtime, target = map(Path, sys.argv[1:3])
 for source, name, pins, mode in ((runtime, "runtime", RUNTIME_HASHES, 0o555),
                                  (Path("/"), "image", IMAGE_HASHES, 0o444)):
     for relative, expected in pins.items():
@@ -98,6 +101,13 @@ for source, name, pins, mode in ((runtime, "runtime", RUNTIME_HASHES, 0o555),
             if hashlib.file_digest(asset, "sha256").hexdigest() != expected:
                 raise SystemExit(f"Incorrect pinned asset: {name}/{relative}")
         dest.chmod(mode)
+if sys.argv[3]:
+    dest = target / "ffprobe"
+    shutil.copyfile(sys.argv[3], dest)
+    with dest.open("rb") as asset:
+        if hashlib.file_digest(asset, "sha256").hexdigest() != FFPROBE_SHA256:
+            raise SystemExit("Incorrect pinned ffprobe asset")
+    dest.chmod(0o444)
 PY
 sha256sum "$stage/src"/runner/*.py "$stage/assets"/*.pyz >>"$log"
 
@@ -116,8 +126,11 @@ sudo -n setfacl -m u:omnichat-status:--x -- "$state/settled"
 
 since=$(date +%s)
 launcher_started=1
+launcher_env=()
+if [[ -n $mp3 ]]; then launcher_env+=(--setenv=OMNICHAT_MP3_INSPECTION=1); fi
 sudo -n systemd-run --unit="$launcher" --no-block --collect --uid=omnichat-runner --gid=omnichat-runner \
   --setenv="OMNICHAT_RUNNER_APP_UID=$(id -u)" --setenv="OMNICHAT_FIXED_PROFILE_DIR=$assets" \
+  "${launcher_env[@]}" \
   -p StateDirectory=omnichat-launcher -p StateDirectoryMode=0700 \
   -p RuntimeDirectory=omnichat-launcher -p RuntimeDirectoryMode=0700 -p UMask=0077 \
   -p PrivateNetwork=yes -p PrivateTmp=yes -p ProtectHome=yes -p ProtectSystem=strict \
@@ -134,6 +147,16 @@ sudo -n systemd-run --unit="$status" --no-block --collect --uid=omnichat-status 
   -p NoNewPrivileges=yes -p RestrictAddressFamilies=AF_UNIX \
   -p MemoryMax=64M -p MemorySwapMax=0 -p TasksMax=8 -p CPUQuota=10% -p RuntimeMaxSec=100s \
   /usr/bin/python3 -I -B "$assets/status.pyz" >>"$log" 2>&1
+
+if [[ -n $mp3 ]]; then
+  if ! .venv/bin/python -B -m tests.sandbox.mp3_upload_smoke "$stage" "$since" >>"$log" 2>&1; then
+    tail -n 25 "$log" >&2
+    exit 1
+  fi
+  test -z "$(sudo -n find "$state/runs" "$state/pending" -mindepth 1 -maxdepth 1 -print -quit)"
+  tail -n 8 "$log"
+  exit 0
+fi
 
 .venv/bin/python -B -m tests.sandbox.persistent_probe_smoke "$stage" "$assets/identity.pyz" "$identity_only" >>"$log" 2>&1 &
 client=$!

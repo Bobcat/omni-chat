@@ -55,7 +55,7 @@ class FixedLauncherTests(unittest.TestCase):
         connection = Mock()
         with (
             patch.object(launcher, "_run_job", return_value=True),
-            patch.object(recovery, "recover", side_effect=RuntimeError("cleanup failed")),
+            patch.object(recovery, "settle_run", side_effect=RuntimeError("cleanup failed")),
             self.assertRaisesRegex(RuntimeError, "cleanup failed"),
         ):
             launcher._serve(connection, Path("assets"), 1000)

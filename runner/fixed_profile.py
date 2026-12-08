@@ -77,7 +77,7 @@ def runtime_command(assets: Path, work: Path) -> list[str]:
             "--platform=systrap", "--gvisor-marker-file", "--ignore-cgroups"]
 
 
-def stage_bundle(assets: Path, work: Path) -> None:
+def stage_bundle(assets: Path, work: Path, *, guest: str | None = None) -> None:
     root = work / "rootfs"
     for name in IMAGE_HASHES:
         source = assets / "image" / name
@@ -88,7 +88,7 @@ def stage_bundle(assets: Path, work: Path) -> None:
     for directory in ("proc", "tmp", "dev"):
         (root / directory).mkdir()
     script = root / "fixture.py"
-    script.write_text(GUEST)
+    script.write_text(GUEST if guest is None else guest)
     script.chmod(0o444)
     for path in (root, *root.rglob("*")):
         if path.is_dir():

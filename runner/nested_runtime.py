@@ -6,12 +6,14 @@ from pathlib import Path
 import select
 import signal
 import socket
+import shutil
+import stat
 import struct
 import time
 import traceback
 from collections.abc import Callable
 
-from . import fixed_profile, gvisor_lifecycle
+from . import fixed_profile, gvisor_lifecycle, mp3_profile
 
 
 _SUBORDINATE_COUNT = 65536
@@ -19,6 +21,7 @@ _PHASE_SECONDS = 5
 _SCRATCH = Path("/tmp")
 _MS_RDONLY, _MS_NOSUID, _MS_NODEV, _MS_NOEXEC, _MS_REMOUNT = 1, 2, 4, 8, 32
 _MS_REC, _MS_PRIVATE = 1 << 14, 1 << 18
+_MS_BIND = 1 << 12
 _CLONE_NEWUSER, _CLONE_NEWNET = 0x10000000, 0x40000000
 _PID = struct.Struct("!I")
 
@@ -45,7 +48,22 @@ def _checked(result: int, operation: str) -> None:
         raise OSError(error, f"{operation}: {os.strerror(error)}")
 
 
-def _stage(assets: Path, scratch: Path, launcher_mount: str) -> None:
+def _mount_input(libc, source: Path, destination: Path) -> None:
+    info = source.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) != 0o444):
+        raise RuntimeError("Invalid MP3 input staging")
+    destination.touch()
+    _checked(libc.mount(os.fsencode(source), os.fsencode(destination), None, ctypes.c_ulong(_MS_BIND), None),
+             "bind one inspection input")
+    flags = _MS_BIND | _MS_REMOUNT | _MS_RDONLY | _MS_NOSUID | _MS_NODEV | _MS_NOEXEC
+    _checked(libc.mount(None, os.fsencode(destination), None, ctypes.c_ulong(flags), None), "seal inspection input")
+    required = os.ST_RDONLY | os.ST_NOEXEC | os.ST_NODEV | os.ST_NOSUID
+    if os.statvfs(destination).f_flag & required != required:
+        raise RuntimeError("Inspection input is not read-only and noexec")
+
+
+def _stage(assets: Path, scratch: Path, launcher_mount: str, mp3: Path | None = None) -> None:
     if not launcher_mount or os.readlink("/proc/self/ns/mnt") == launcher_mount or os.geteuid() != 0:
         raise RuntimeError("Staging requires the separate RootlessKit mount namespace")
     libc = ctypes.CDLL(None, use_errno=True)
@@ -56,7 +74,14 @@ def _stage(assets: Path, scratch: Path, launcher_mount: str) -> None:
     image.mkdir(mode=0o755)
     _checked(libc.mount(b"tmpfs", os.fsencode(image), b"tmpfs", ctypes.c_ulong(_MS_NOSUID | _MS_NODEV),
                         b"size=32m,mode=0755"), "mount fixed image")
-    fixed_profile.stage_bundle(assets, scratch)
+    if mp3 is None:
+        fixed_profile.stage_bundle(assets, scratch)
+    else:
+        fixed_profile.stage_bundle(assets, scratch, guest=mp3_profile.GUEST)
+        executable = image / "usr/bin/ffprobe"
+        shutil.copyfile(assets / "ffprobe", executable)
+        executable.chmod(0o555)
+        _mount_input(libc, mp3, image / "input.mp3")
     (scratch / "config.json").chmod(0o444)
     _checked(libc.mount(None, os.fsencode(image), None, ctypes.c_ulong(_MS_REMOUNT | _MS_RDONLY | _MS_NOSUID | _MS_NODEV),
                         None), "seal fixed image read-only")
@@ -115,9 +140,9 @@ def _worker(channel: socket.socket, assets: Path, scratch: Path, group: Path, ru
 
 
 def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher_mount: str,
-        protected: tuple[Path, ...], check_cancelled: Callable[[], None]) -> None:
+        protected: tuple[Path, ...], check_cancelled: Callable[[], None], *, mp3: Path | None = None) -> None:
     """The supervisor owns cgroup checks, admission, and final cleanup."""
-    _stage(assets, _SCRATCH, launcher_mount)
+    _stage(assets, _SCRATCH, launcher_mount, mp3)
     check_cancelled()
     protected = (*protected, group / "cgroup.procs", group.parent / "launcher" / "cgroup.procs",
                  *(group / control for control in limits))

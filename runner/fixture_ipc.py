@@ -6,6 +6,7 @@ import re
 import socket
 import struct
 import time
+from pathlib import Path
 
 
 _HEADER = struct.Struct("!I")
@@ -13,6 +14,8 @@ _PEER_CREDENTIALS = struct.Struct("=iII")
 _MAX_REQUEST_BYTES = 1024
 _READ_SECONDS = 1.0
 _MAX_ADMISSION_NS = 5_000_000_000
+_MP3_ADMISSION_NS = 12_000_000_000
+MAX_MP3_BYTES = 128 * 1024 * 1024
 _REQUEST_FIELDS = {"op", "profile", "run_id", "admit_before_ns"}
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
 
@@ -21,6 +24,11 @@ _RUN_ID = re.compile(r"[0-9a-f]{32}")
 class FixtureRequest:
     run_id: str
     admit_before_ns: int
+
+
+@dataclass(frozen=True)
+class Mp3Request(FixtureRequest):
+    size: int
 
 
 class ExpiredFixtureRequest(ValueError):
@@ -78,6 +86,19 @@ def valid_run_id(run_id) -> bool:
     return isinstance(run_id, str) and _RUN_ID.fullmatch(run_id) is not None
 
 
+def _admission(request: dict, max_ns: int) -> tuple[str, int]:
+    run_id = request["run_id"]
+    if not valid_run_id(run_id):
+        raise ValueError("invalid fixture run ID")
+    admit_before = request["admit_before_ns"]
+    now = time.monotonic_ns()
+    if type(admit_before) is not int or not 0 < admit_before <= now + max_ns:
+        raise ValueError("invalid fixture admission deadline")
+    if admit_before <= now:
+        raise ExpiredFixtureRequest(run_id)
+    return run_id, admit_before
+
+
 def read_fixture_request(connection: socket.socket, *, app_uid: int) -> FixtureRequest:
     """Check OS credentials and read exactly one length-prefixed request."""
     request = _read_request(connection, app_uid)
@@ -85,16 +106,36 @@ def read_fixture_request(connection: socket.socket, *, app_uid: int) -> FixtureR
         raise ValueError("invalid fixture request fields")
     if request["op"] != "run" or request["profile"] != "python-fixture":
         raise ValueError("unsupported fixture request")
-    run_id = request["run_id"]
-    if not valid_run_id(run_id):
-        raise ValueError("invalid fixture run ID")
-    admit_before = request["admit_before_ns"]
-    now = time.monotonic_ns()
-    if type(admit_before) is not int or not 0 < admit_before <= now + _MAX_ADMISSION_NS:
-        raise ValueError("invalid fixture admission deadline")
-    if admit_before <= now:
-        raise ExpiredFixtureRequest(run_id)
-    return FixtureRequest(run_id, admit_before)
+    return FixtureRequest(*_admission(request, _MAX_ADMISSION_NS))
+
+
+def read_mp3_request(connection: socket.socket, *, app_uid: int) -> Mp3Request:
+    request = _read_request(connection, app_uid)
+    if (not isinstance(request, dict) or request.keys() != _REQUEST_FIELDS | {"size"}
+            or request["op"] != "run" or request["profile"] != "mp3-inspection"
+            or type(request["size"]) is not int or not 0 < request["size"] <= MAX_MP3_BYTES):
+        raise ValueError("invalid MP3 inspection request")
+    return Mp3Request(*_admission(request, _MP3_ADMISSION_NS), request["size"])
+
+
+def spool_mp3(connection: socket.socket, request: Mp3Request, target: Path) -> None:
+    previous_timeout = connection.gettimeout()
+    try:
+        with target.open("xb") as file:
+            remaining = request.size
+            while remaining:
+                timeout = (request.admit_before_ns - time.monotonic_ns()) / 1_000_000_000
+                if timeout <= 0:
+                    raise TimeoutError("MP3 upload deadline expired")
+                connection.settimeout(timeout)
+                chunk = connection.recv(min(remaining, 64 * 1024))
+                if not chunk:
+                    raise ValueError("Incomplete MP3 stream")
+                file.write(chunk)
+                remaining -= len(chunk)
+        target.chmod(0o444)
+    finally:
+        connection.settimeout(previous_timeout)
 
 
 def read_status_request(connection: socket.socket, *, app_uid: int) -> str:

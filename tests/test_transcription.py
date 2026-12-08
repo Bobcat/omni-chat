@@ -166,10 +166,35 @@ class TranscriptionWorkflowTests(unittest.TestCase):
         self.assertEqual(self.other.post(self.base + "/attachments?name=audio.mp3", content=b"x").status_code, 404)
 
     def attach(self, duration_ms=2400):
-        with patch("app.main.mp3_duration", return_value=duration_ms):
+        with patch.object(self.service, "inspect_audio", return_value=duration_ms):
             response = self.client.post(self.base + "/attachments?name=opname.mp3", content=b"fake MP3")
         self.assertEqual(response.status_code, 201)
         return response.json()["id"]
+
+    def test_failed_audio_inspection_leaves_no_attachment(self):
+        unavailable = "The audio file could not be inspected."
+        cases = (
+            (ValueError("The attachment is not a readable MP3 file."), 422, "The attachment is not a readable MP3 file."),
+            (ValueError("MP3 recordings can be up to 2 hours long."), 422, "MP3 recordings can be up to 2 hours long."),
+            (OSError("probe unavailable"), 503, unavailable),
+            (TimeoutError("probe timed out"), 503, unavailable),
+        )
+        for error, status, detail in cases:
+            with self.subTest(error=error):
+                with patch.object(self.service, "inspect_audio", side_effect=error) as inspect_audio:
+                    response = self.client.post(self.base + "/attachments?name=opname.mp3", content=b"test bytes")
+                inspect_audio.assert_awaited_once()
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.json(), {"detail": detail})
+                self.assertEqual(list(self.service.audio_root.iterdir()), [])
+                self.assertEqual(self.store.audio_ids(self.base.rsplit("/", 1)[1]), [])
+
+    def test_upload_with_no_runner_never_starts_a_host_process(self):
+        with patch("asyncio.create_subprocess_exec", side_effect=AssertionError("Host parser")) as spawn:
+            response = self.client.post(self.base + "/attachments?name=opname.mp3", content=b"bytes")
+        self.assertEqual(response.status_code, 503)
+        spawn.assert_not_called()
+        self.assertEqual(list(self.service.audio_root.iterdir()), [])
 
     def send(self, attachment, final="The job is queued."):
         self.pool.replies.extend([[call("transcribe_audio", "audio-call", attachment_id=attachment)], final])

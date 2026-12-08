@@ -1,9 +1,7 @@
 import asyncio
 from contextlib import aclosing
 from datetime import datetime
-import json
 import logging
-from math import isfinite
 from pathlib import Path
 import re
 from time import time
@@ -12,38 +10,11 @@ from app import prompts
 from app.conversation.store import ChatStore
 from app.upstreams.asr_worker import ASRWorker
 from app.upstreams.llm_pool import LLMPool, PoolError
+from app.upstreams.mp3_probe import Mp3Probe
 
 
-MAX_AUDIO_BYTES = 128 * 1024 * 1024
-MAX_AUDIO_MS = 2 * 60 * 60 * 1000
 SUMMARY_SECTION_CHARS = 6000
 log = logging.getLogger(__name__)
-
-
-async def mp3_duration(path: Path) -> int:
-    process = await asyncio.create_subprocess_exec(
-        "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mp3",
-        "-show_entries", "format=format_name,duration",
-        "-of", "json", str(path), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-    )
-    try:
-        output, _ = await asyncio.wait_for(process.communicate(), timeout=10)
-    except (TimeoutError, asyncio.CancelledError):
-        if process.returncode is None:
-            process.kill()
-        await process.wait()
-        raise
-    try:
-        info = json.loads(output)["format"]
-        seconds = float(info["duration"])
-        if process.returncode or info["format_name"] != "mp3" or not isfinite(seconds) or seconds <= 0:
-            raise ValueError
-    except (AttributeError, KeyError, TypeError, ValueError) as exc:
-        raise ValueError("The attachment is not a readable MP3 file.") from exc
-    duration = round(seconds * 1000)
-    if not 0 < duration <= MAX_AUDIO_MS:
-        raise ValueError("MP3 recordings can be up to 2 hours long.")
-    return duration
 
 
 def transcript_text(srt: str) -> str:
@@ -57,10 +28,12 @@ def transcript_text(srt: str) -> str:
 
 
 class Transcriptions:
-    def __init__(self, store: ChatStore, worker: ASRWorker, pool: LLMPool, *, pool_timeout: float = 300):
+    def __init__(self, store: ChatStore, worker: ASRWorker, pool: LLMPool, *,
+                 mp3_probe: Mp3Probe | None = None, pool_timeout: float = 300):
         self.store = store
         self.worker = worker
         self.pool = pool
+        self.mp3_probe = mp3_probe
         self.pool_timeout = pool_timeout
         self.audio_root = store.path.parent / "audio-attachments"
         self.audio_root.mkdir(mode=0o700, exist_ok=True)
@@ -69,6 +42,11 @@ class Transcriptions:
 
     def audio_path(self, attachment_id: str) -> Path:
         return self.audio_root / f"{attachment_id}.mp3"
+
+    async def inspect_audio(self, path: Path) -> int:
+        if self.mp3_probe is None:
+            raise OSError("MP3 inspection is unavailable")
+        return await self.mp3_probe.duration(path)
 
     def queue_timeout(self) -> float:
         active = self.store.active_transcriptions()

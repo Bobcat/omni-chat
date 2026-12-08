@@ -119,6 +119,38 @@ def stop_group(group: Path, deadline: float) -> None:
         time.sleep(min(0.02, remaining))
 
 
+def _settle(state: Path, run_id: str, group: Path | None, work: Path | None, deadline: float) -> None:
+    if time.monotonic() >= deadline:
+        raise RuntimeError("Runner recovery deadline expired")
+    pending = state / "pending" / run_id
+    settled = state / "settled"
+    _require_marker(pending.lstat())
+    if is_settled(settled, run_id):
+        raise RuntimeError("A settled run still has pending work")
+    if group is not None:
+        stop_group(group, deadline)
+    if work is not None:
+        require_private_directory(work)
+        if not shutil.rmtree.avoids_symlink_attacks:
+            raise RuntimeError("Runner requires symlink-safe staging removal")
+        shutil.rmtree(work)
+        _sync_directory(work.parent)
+    # Publish only after both the cgroup and staging are gone.
+    pending.rename(settled / run_id)
+    _sync_directory(settled)
+    _sync_directory(pending.parent)
+
+
+def settle_run(state: Path, unit: Path, run_id: str) -> None:
+    """Settle one admitted run without disturbing another profile's job."""
+    if not valid_run_id(run_id):
+        raise ValueError("invalid run ID")
+    group = unit / f"{_RUN_PREFIX}{run_id}"
+    work = state / "runs" / run_id
+    _settle(state, run_id, group if group.exists() else None, work if work.exists() else None,
+            time.monotonic() + _RECOVERY_SECONDS)
+
+
 def recover(state: Path, unit: Path, *, receipt_mode: int = 0o700) -> Path:
     """Return the status directory only after all known runs have stopped.
 
@@ -141,23 +173,10 @@ def recover(state: Path, unit: Path, *, receipt_mode: int = 0o700) -> Path:
             raise RuntimeError("Unexpected pending receipt")
         _require_marker(receipt.lstat())
         pending.add(receipt.name)
-    if not shutil.rmtree.avoids_symlink_attacks:
-        raise RuntimeError("Runner requires symlink-safe staging removal")
     for run_id in sorted(groups.keys() | runs.keys() | pending):
-        if time.monotonic() >= deadline:
-            raise RuntimeError("Runner recovery deadline expired")
         if is_settled(settled_dir, run_id):
             raise RuntimeError("A settled run still has pending work")
         if run_id not in pending:
             _reserve(pending_dir, run_id)
-        if run_id in groups:
-            stop_group(groups[run_id], deadline)
-        if run_id in runs:
-            shutil.rmtree(runs[run_id])
-            _sync_directory(runs_dir)
-        # A separate status service can observe this rename immediately.
-        # Publish only after both the cgroup and staging are gone.
-        (pending_dir / run_id).rename(settled_dir / run_id)
-        _sync_directory(settled_dir)
-        _sync_directory(pending_dir)
+        _settle(state, run_id, groups.get(run_id), runs.get(run_id), deadline)
     return settled_dir
