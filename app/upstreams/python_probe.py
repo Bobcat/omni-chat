@@ -63,6 +63,10 @@ class PythonProbeRunner:
         if self.used:
             return False
         try:
+            for directory in (self.path.parent.parent, self.path.parent):
+                info = directory.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+                    return False
             info = self.path.lstat()
         except OSError:
             return False

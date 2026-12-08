@@ -389,10 +389,14 @@ def serve_connection(connection, runner, app_uid, name="alpha", hold=False, *, r
                   and lines[1] in expected, "Unexpected fixture result or teardown")
     print(lines[0], flush=True)
     if cancelled:
+        if hold and not ready_reply:
+            probe.require(lines[1] == "cancelled", "The held guest finished before the external client stopped")
         print(f"{name}: client disconnected. Fixture teardown confirmed.", flush=True)
         return lines[1]
     connection.settimeout(1)
     send_reply(connection, {"run_id": request.run_id, "status": "ok", "stdout": lines[1]})
+    if not hold and not ready_reply:
+        print("PASS sent 385 to the external client", flush=True)
     return "ok"
 
 

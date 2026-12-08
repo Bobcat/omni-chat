@@ -115,4 +115,9 @@ if [[ -n $state_name ]]; then
   rg -q '^PASS restart removed the old gVisor cgroup and bundle, and recorded the run settled$' "$log"
 elif [[ ${1:-} == --handoff ]]; then
   rg -q '^PASS gVisor returned 385 and published settlement after cleanup$' "$log"
+elif [[ ${1:-} == --external-client ]]; then
+  rg -Fxq 'PASS sent 385 to the external client' "$log"
+elif [[ ${1:-} == --external-hold ]]; then
+  rg -Fxq 'PASS fixed guest is ready for the external cancellation check' "$log"
+  rg -Fxq 'alpha: client disconnected. Fixture teardown confirmed.' "$log"
 fi

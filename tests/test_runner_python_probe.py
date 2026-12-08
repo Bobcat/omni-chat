@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
@@ -573,6 +574,55 @@ class PythonSocketProbeTests(unittest.TestCase):
                 if not cancelled:
                     expected.append(({"run_id": request.run_id, "status": "ok", "stdout": "385"}, False))
                 self.assertEqual(frames, expected)
+
+    def test_external_hold_sends_no_ready_frame_and_rejects_late_stop(self):
+        request = fixture_ipc.FixtureRequest("f" * 32, 2)
+        for outcome, cancelled in (("385", False), ("cancelled", True), ("385", True)):
+            client, server = socket.socketpair()
+            with self.subTest(outcome=outcome, cancelled=cancelled), client, server:
+                client.setblocking(False)
+                server.setblocking(False)
+
+                def run(_connection, _directory, _runner, _deadline, *, name, on_ready):
+                    on_ready()
+                    with self.assertRaises(BlockingIOError):
+                        client.recv(1)
+                    if cancelled:
+                        client.close()
+                    return 0, f"ready\n{name} cgroup empty\n{outcome}\n".encode(), cancelled
+
+                with (
+                    patch.object(socket_probe, "fixture_ipc", fixture_ipc, create=True),
+                    patch.object(fixture_ipc, "read_fixture_request", return_value=request),
+                    patch.object(socket_probe, "run_rootless", side_effect=run),
+                    patch("builtins.print"),
+                ):
+                    if cancelled and outcome == "385":
+                        with self.assertRaisesRegex(SystemExit, "finished before the external client stopped"):
+                            socket_probe.serve_connection(server, None, 1000, hold=True, ready_reply=False)
+                    else:
+                        result = socket_probe.serve_connection(server, None, 1000, hold=True, ready_reply=False)
+                        self.assertEqual(result, "cancelled" if cancelled else "ok")
+                if not cancelled:
+                    deadline = time.monotonic() + 1
+                    size, = struct.unpack("!I", fixture_ipc._read_exact(client, 4, deadline))
+                    self.assertEqual(json.loads(fixture_ipc._read_exact(client, size, deadline)),
+                                     {"run_id": request.run_id, "status": "ok", "stdout": "385"})
+
+    def test_external_cli_dispatches_to_the_selected_fixture(self):
+        modules = {"fixture_ipc": fixture_ipc, "gvisor_lifecycle": gvisor_lifecycle, "probe": probe}
+        for mode, hold in (("--external-client", False), ("--external-hold", True)):
+            args = SimpleNamespace(flags=SimpleNamespace(isolated=1), argv=["probe.py", "--serve", mode])
+            with (
+                self.subTest(mode=mode),
+                patch.object(socket_probe, "sys", args),
+                patch.object(socket_probe, "fixture_ipc", fixture_ipc, create=True),
+                patch.object(socket_probe, "load_lab_module", side_effect=lambda name, *, runner_mode: modules[name]) as load,
+                patch.object(socket_probe, "serve") as serve,
+            ):
+                socket_probe.main()
+                serve.assert_called_once_with(hold=hold, external=True)
+                self.assertTrue(all(call.kwargs == {"runner_mode": True} for call in load.call_args_list))
 
     def test_watch_client_cancels_on_extra_bytes_or_socket_reset(self):
         with tempfile.TemporaryDirectory() as directory:

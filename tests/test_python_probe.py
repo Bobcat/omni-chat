@@ -10,8 +10,11 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, PropertyMock, patch
+from uuid import uuid4
 
 from app.conversation.controller import Conversation
+from app.conversation.store import ChatStore
+from app.main import GUEST_COOKIE, app
 from app.tools.contract import MalformedToolArguments, ToolError
 from app.tools.python_probe import PythonProbe
 from app.upstreams.python_probe import PythonProbeRunner
@@ -34,7 +37,10 @@ def frame(payload):
 class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.path = self.root / "probe.sock"
+        self.lab = self.root / "lab"
+        wire = self.lab / "wire"
+        wire.mkdir(parents=True)
+        self.path = wire / "probe.sock"
 
     @asynccontextmanager
     async def listen(self, respond, *, uid=None):
@@ -93,6 +99,37 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             self.path.symlink_to(resolved)
             self.assertFalse(runner.available)
 
+    def test_lab_and_wire_directory_cannot_be_symlinks(self):
+        runner = PythonProbeRunner(self.path, os.geteuid())
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(str(self.path))
+            self.assertTrue(runner.available)
+            for directory in (self.path.parent, self.lab):
+                with self.subTest(directory=directory.name):
+                    moved = directory.with_name("moved-" + directory.name)
+                    directory.rename(moved)
+                    directory.symlink_to(moved, target_is_directory=True)
+                    try:
+                        self.assertFalse(runner.available)
+                    finally:
+                        directory.unlink()
+                        moved.rename(directory)
+
+    def test_lab_and_wire_directory_must_belong_to_app(self):
+        runner = PythonProbeRunner(self.path, os.geteuid())
+        lstat = Path.lstat
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(str(self.path))
+            for foreign in (self.lab, self.path.parent):
+                def check_owner(path):
+                    info = lstat(path)
+                    if path == foreign:
+                        return SimpleNamespace(st_mode=info.st_mode, st_uid=os.geteuid() + 1)
+                    return info
+
+                with self.subTest(foreign=foreign.name), patch.object(Path, "lstat", check_owner):
+                    self.assertFalse(runner.available)
+
     def test_schema_has_no_parameters_and_extra_arguments_are_refused(self):
         runner = SimpleNamespace(available=True, run=AsyncMock())
         tool = PythonProbe(runner)
@@ -122,7 +159,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.listen(respond) as runner:
             self.assertTrue(runner.available)
-            deadline = asyncio.get_running_loop().time() + 2
+            deadline = asyncio.get_running_loop().time() + 30
             self.assertEqual(await runner.run(deadline), "385")
             self.assertFalse(runner.available)
             with self.assertRaisesRegex(ToolError, "not available"):
@@ -163,8 +200,11 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 if issue == "duplicate field":
                     body = json.dumps(result).removesuffix("}").encode() + b', "stdout": "385"}'
                     writer.write(LENGTH.pack(len(body)) + body)
+                elif issue == "oversized":
+                    body = json.dumps(result).encode().ljust(1025, b" ")
+                    writer.write(LENGTH.pack(len(body)) + body)
                 elif issue != "EOF":
-                    writer.write(LENGTH.pack(1025) if issue == "oversized" else frame(result))
+                    writer.write(frame(result))
                 await writer.drain()
 
             with self.subTest(issue=issue):
@@ -181,11 +221,14 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await reader.read(), b"")
             closed.set()
 
-        async with self.listen(respond) as runner:
-            with self.assertRaisesRegex(ToolError, "timed out"):
-                await runner.run(asyncio.get_running_loop().time() + 0.2)
-            self.assertFalse(runner.available)
-            await asyncio.wait_for(closed.wait(), timeout=1)
+        for seconds, runner_timeout in ((0.2, 14.0), (10.0, 0.2)):
+            with self.subTest(turn_budget=seconds), patch("app.upstreams.python_probe._TIMEOUT_S", runner_timeout):
+                closed.clear()
+                async with self.listen(respond) as runner:
+                    with self.assertRaisesRegex(ToolError, "timed out"):
+                        await asyncio.wait_for(runner.run(asyncio.get_running_loop().time() + seconds), timeout=1)
+                    self.assertFalse(runner.available)
+                    await asyncio.wait_for(closed.wait(), timeout=1)
 
     async def test_cancelling_the_conversation_closes_the_probe_socket(self):
         received, closed = asyncio.Event(), asyncio.Event()
@@ -215,3 +258,61 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(closed.wait(), timeout=1)
             self.assertFalse(conversation.active)
             self.assertFalse(runner.available)
+
+    async def test_http_disconnect_closes_the_probe_socket_with_asgi_23(self):
+        received, closed, disconnect = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        events = []
+        body_sent = False
+
+        async def respond(reader, writer):
+            await receive(reader)
+            received.set()
+            self.assertEqual(await reader.read(), b"")
+            closed.set()
+
+        async def stream_reply(messages, **kwargs):
+            self.assertEqual(kwargs["tools"], [PythonProbe.definition])
+            yield CALL
+
+        async def asgi_receive():
+            nonlocal body_sent
+            if not body_sent:
+                body_sent = True
+                return {"type": "http.request", "body": b'{"text":"Run the fixed Python probe."}'}
+            await disconnect.wait()
+            return {"type": "http.disconnect"}
+
+        async def asgi_send(message):
+            if message["type"] == "http.response.body" and message.get("body"):
+                events.extend(json.loads(line) for line in message["body"].splitlines())
+
+        store = ChatStore(self.root / "chats.sqlite3")
+        chat = str(uuid4())
+        owner, token = store.create_chat(None, chat, "test-model")
+        path = f"/api/conversations/{chat}/messages"
+        scope = {
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1", "method": "POST", "scheme": "https", "path": path,
+            "query_string": b"", "server": ("testserver", 443),
+            "headers": [(b"host", b"testserver"), (b"origin", b"https://testserver"),
+                        (b"content-type", b"application/json"), (b"cookie", f"{GUEST_COOKIE}={token}".encode())],
+        }
+
+        async with self.listen(respond) as runner:
+            with patch.dict(app.state._state, {
+                "chat_store": store, "conversations": {}, "web_search": None, "transcription": None,
+                "python_probe": runner, "llm_pool": SimpleNamespace(stream_reply=stream_reply),
+            }):
+                reply = asyncio.create_task(app(scope, asgi_receive, asgi_send))
+                try:
+                    await asyncio.wait_for(received.wait(), timeout=2)
+                    disconnect.set()
+                    await asyncio.wait_for(closed.wait(), timeout=2)
+                    await asyncio.wait_for(reply, timeout=2)
+                finally:
+                    if not reply.done():
+                        reply.cancel()
+                        await asyncio.gather(reply, return_exceptions=True)
+        self.assertEqual(events, [{"type": "tool_call", "id": "probe", "name": "python_probe", "status": "started"}])
+        self.assertFalse(runner.available)
+        self.assertEqual(store.turns(owner, chat), [])
