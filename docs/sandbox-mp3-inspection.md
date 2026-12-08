@@ -84,8 +84,14 @@ bash tests/sandbox/run-persistent-probe-smoke.sh \
   --mp3 work/mp3-sandbox-lab.msf8dQ/ffprobe
 ```
 
-The temporary user-unit result does not replace this check. Check the
-system-unit result before switching the running app.
+On dc2 at `3e9f823`, this check passed with the separate app, launcher and
+status accounts. A valid upload returned 201 while the Python guest was
+active, and the Python guest finished. Malformed and overlong MP3s
+returned 422, including the 128 MiB file. A missing socket returned 503.
+The test removed rejected uploads and verified that runner staging and
+pending state were empty. Both temporary units were removed. See
+`work/gvisor-probe-logs/dc2-persistent-probe.uUgZQD.log`. The running app
+was not switched.
 
 This phase does not change the worker that transcribes an accepted upload.
 That worker and its decoder are separate from the inspection sandbox.
