@@ -279,6 +279,13 @@ bash tests/sandbox/run-nested-runtime-identity-check.sh \
   --mp3 work/mp3-sandbox-lab.msf8dQ/ffprobe
 ```
 
+At `53b5ce5`, the user-unit smoke observed host UID/GID `100000` for
+Python and `132768` for MP3. Python returned `385`, MP3 returned 2,400 ms,
+and both cgroups were removed. See
+`work/gvisor-probe-logs/dc2-profile-split-final.XrdCQz.log`. A separate
+user-unit run confirmed that an MP3 upload completed during a live
+Python job. See `work/gvisor-probe-logs/dc2-profile-split-overlap.kih2Nf.log`.
+
 The one-shot lab does not install a service, migrate `ffprobe`, or expose
 `run_python`. The [sandbox design](sandbox-run-python-design.md) defines the
 full acceptance tests.

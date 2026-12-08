@@ -176,6 +176,12 @@ The profiles still share one launcher, the unit's resource budget and
 its failure domain. Jobs within one profile use the same runtime range.
 This change does not enable model-generated Python.
 
+The [user-unit tests](sandbox-runner-probe.md#before-model-generated-python)
+observed the Python runtime at UID/GID `100000` and MP3 at `132768`. The
+separate-account system units have not yet been tested with the split.
+With the system runner's current delegation, the expected MP3 runtime
+UID and GID are `198304`.
+
 The two unit files describe the local services. For a live check, run the
 smoke wrapper on dc2 from the repo root. It needs the existing launcher
 account and the separate system account `omnichat-status` with no login.
@@ -211,7 +217,7 @@ and the extra evidence fields. The refusal paths were verified only with
 unit tests and local Unix sockets. The gVisor and browser runs were not
 repeated for those changes.
 
-On dc2 at `7cfb7f7`, the persistent launcher used host UID and GID
+Before the per-profile split, at `7cfb7f7`, the dc2 launcher used host UID and GID
 `165536` for both Sentry and gofer. Neither process used the launcher's
 UID `1001`. Two calls returned `385`, the separate status service
 confirmed that a cancelled call settled, and a call after a launcher

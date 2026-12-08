@@ -94,6 +94,22 @@ class NestedRuntimeTests(unittest.TestCase):
             nested_runtime._stage(Path("/assets"), Path("/tmp"), "mnt:[100]")
         libc.assert_not_called()
 
+    def test_fixed_python_scratch_belongs_to_its_runtime_range(self):
+        scratch = Path("/scratch")
+        libc = MagicMock()
+        libc.mount.return_value = 0
+        with (
+            patch.object(nested_runtime.os, "readlink", return_value="mnt:[200]"),
+            patch.object(nested_runtime.os, "geteuid", return_value=0),
+            patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
+            patch.object(nested_runtime.fixed_profile, "stage_bundle"),
+            patch.object(Path, "mkdir"),
+            patch.object(Path, "chmod"),
+        ):
+            nested_runtime._stage(Path("/assets"), scratch, "mnt:[100]")
+        scratch_mount, = [mount for mount in libc.mount.call_args_list if mount.args[1] == b"/scratch"]
+        self.assertEqual(scratch_mount.args[4], b"size=48m,mode=0700,uid=1,gid=1")
+
     def test_requires_the_reported_sentry_and_gofer_under_the_nested_ids(self):
         def member(role, pid, uids=(1,) * 4, gids=(1,) * 4):
             return gvisor_lifecycle.RuntimeIdentity(role, pid, uids, gids, 0, 2, 1)
