@@ -174,16 +174,18 @@ state or cgroup controls.
 
 Before gVisor starts, the nested worker enters a new IPC namespace. The
 job's private mount namespace also covers the host's `/dev/shm` and
-`/dev/mqueue` with empty, read-only tmpfs mounts. Both directories must
-exist on the host. The launcher refuses the job if it cannot mask them
-or verify the new namespace and mount flags. It does not change those
-mounts outside the job. See the [Linux IPC namespace
+`/dev/mqueue` with empty, read-only tmpfs mounts. It covers `/run` the
+same way so the runtime cannot connect to host sockets through that
+directory. A present `/var/run` must resolve to the masked `/run`.
+The launcher refuses the job if it cannot verify the masks. The app
+and status sockets stay outside the job mount namespace and are not
+masked. See the [Linux IPC namespace
 documentation](https://www.man7.org/linux/man-pages/man7/ipc_namespaces.7.html).
 
 The profiles still share one launcher, the unit's resource budget and
 its failure domain. Jobs within one profile use the same runtime range.
-The IPC masks do not hide host Unix sockets elsewhere or enable
-model-generated Python.
+The masks do not hide host Unix sockets at other paths or isolate the
+host PID view. Model-generated Python remains disabled.
 
 The [user-unit tests](sandbox-runner-probe.md#before-model-generated-python)
 observed the Python runtime at UID/GID `100000` and MP3 at `132768`.

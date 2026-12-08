@@ -17,8 +17,8 @@ CGROUPS = Path("/sys/fs/cgroup")
 LIMITS = {"memory.max": "167772160", "memory.swap.max": "0", "pids.max": "56", "cpu.max": "25000 100000"}
 UNIT_LIMITS = {"memory.max": "402653184", "memory.swap.max": "0", "pids.max": "128", "cpu.max": "50000 100000"}
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/nonexistent"}
-IPC_DIRS = (Path("/dev/shm"), Path("/dev/mqueue"))
-IPC_OBSERVED = b"Verified private runtime IPC and sealed host masks\n"
+MASK_DIRS = (Path("/dev/shm"), Path("/dev/mqueue"), Path("/run"))
+IPC_OBSERVED = b"Verified private runtime IPC and sealed host directory masks\n"
 
 
 def nested(stage, group, outer_mount, supervisor_id, profile, run_id):
@@ -35,7 +35,8 @@ def nested(stage, group, outer_mount, supervisor_id, profile, run_id):
     verify = nested_runtime.verify_runtime_members
     create = gvisor_lifecycle.create_checked
     outer_ipc = os.readlink("/proc/self/ns/ipc")
-    outer_devices = {path: path.stat().st_dev for path in IPC_DIRS}
+    outer_devices = {path: path.stat().st_dev for path in MASK_DIRS}
+    legacy_present = Path("/var/run").exists()
 
     def observe_ipc(*args):
         assert os.readlink("/proc/self/ns/ipc") != outer_ipc
@@ -44,6 +45,8 @@ def nested(stage, group, outer_mount, supervisor_id, profile, run_id):
             assert path.stat().st_dev != old_device
             assert os.statvfs(path).f_flag & sealed == sealed
             assert not any(path.iterdir())
+        if legacy_present:
+            assert Path("/var/run").samefile("/run")
         print(IPC_OBSERVED.decode().rstrip(), flush=True)
         return create(*args)
 
@@ -110,7 +113,8 @@ def check_profile(stage, unit, relative, profile, run_id):
                         result.extend(line)
                         assert len(result) <= 4096
                 assert process.wait(timeout=2) == 0 and observed and ipc_seen
-                print(f"PASS {profile} worker used its own IPC namespace and empty, read-only host IPC masks", flush=True)
+                print(f"PASS {profile} worker used private IPC and empty, read-only /dev/shm, /dev/mqueue and /run",
+                      flush=True)
                 if profile == "mp3":
                     assert mp3_profile.outcome(bytes(result)) == {"status": "ok", "duration_ms": 2400}, result
                     print(f"PASS MP3 used host UID/GID {observed} and returned 2400 ms", flush=True)
@@ -142,7 +146,7 @@ def control(stage):
     canary = stage / "supervisor-only"
     canary.write_text("disposable test data\n")
     canary.chmod(0o600)
-    original_devices = {path: path.stat().st_dev for path in IPC_DIRS}
+    original_devices = {path: path.stat().st_dev for path in MASK_DIRS}
     python_uid, python_gid = check_profile(stage, unit, relative, "python", "a" * 32)
     if (stage / "assets/ffprobe").is_file():
         fixture = stage / "fixture"
@@ -153,8 +157,8 @@ def control(stage):
         mp3_uid, mp3_gid = check_profile(stage, unit, relative, "mp3", "b" * 32)
         assert mp3_uid - python_uid == mp3_gid - python_gid == 32768
         print("PASS Python and MP3 ran under disjoint host UIDs and GIDs", flush=True)
-    assert {path: path.stat().st_dev for path in IPC_DIRS} == original_devices
-    print("PASS IPC mount views outside the job namespaces are unchanged", flush=True)
+    assert {path: path.stat().st_dev for path in MASK_DIRS} == original_devices
+    print("PASS host mount views outside the job namespaces are unchanged", flush=True)
 
 
 def main():
