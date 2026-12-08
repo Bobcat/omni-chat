@@ -231,6 +231,14 @@ The fixed, opt-in UI probe does not run model code. Before adding that capabilit
 - Test IPv6 and DNS isolation, client disconnects, restart cleanup and
   rejection of unsafe output.
 
+Run the [persistent fixed probe](sandbox-runner-recovery.md#fixed-launcher-and-read-only-status-service)
+to record the host UIDs, GIDs and security flags of Sentry and gofer while
+the guest is alive. The test reads the exact job's cgroup and process
+metadata. It does not try to move processes or write runner state. A
+shared UID, missing process or unreadable result leaves the boundary
+unverified. Different UIDs alone do not prove that the runtime cannot
+write receipts or move to another cgroup.
+
 The one-shot lab does not install a service, migrate `ffprobe`, or expose
 `run_python`. The [sandbox design](sandbox-run-python-design.md) defines the
 full acceptance tests.
