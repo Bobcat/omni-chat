@@ -1,0 +1,29 @@
+[Unit]
+Description=OmniChat local fixed gVisor fixture launcher
+
+[Service]
+Type=exec
+User=omnichat-runner
+Group=omnichat-runner
+EnvironmentFile=/etc/omnichat-fixed-runner.conf
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/omnichat-fixed-runner/launcher.pyz
+RuntimeDirectory=omnichat-launcher
+RuntimeDirectoryMode=0700
+StateDirectory=omnichat-launcher
+StateDirectoryMode=0700
+UMask=0077
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+Delegate=yes
+DelegateSubgroup=launcher
+MemoryMax=384M
+MemorySwapMax=0
+TasksMax=128
+CPUQuota=50%
+CPUQuotaPeriodSec=100ms
+KillMode=control-group
+TimeoutStopSec=5s
+Restart=on-failure
+RestartSec=2s

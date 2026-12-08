@@ -1,11 +1,11 @@
-"""Client for the disposable, fixed-script gVisor probe only."""
+"""Client for the fixed, offline gVisor launcher and its status service."""
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
 from pathlib import Path
 import pwd
-import re
 import secrets
 import socket
 import stat
@@ -15,11 +15,16 @@ import time
 from app.tools.contract import ToolError
 
 
-_LAB_SOCKET = re.compile(r"/tmp/omnichat-python-socket\.[A-Za-z0-9]{6}/wire/fixture\.sock")
+_RUN_SOCKET = Path("/run/omnichat-launcher/run.sock")
+_STATUS_SOCKET = Path("/run/omnichat-probe-status/control.sock")
 _FRAME = struct.Struct("!I")
 _PEER = struct.Struct("=iII")
 _MAX_REPLY_BYTES = 1024
 _TIMEOUT_S = 14.0
+_REFUSALS = {
+    "expired": "The fixed Python probe did not start before its admission deadline.",
+    "receipt_limit": "The fixed Python probe did not start because its receipt limit was reached.",
+}
 
 
 async def _read_exact(sock: socket.socket, count: int) -> bytes:
@@ -41,70 +46,108 @@ def _unique_fields(pairs):
 
 
 class PythonProbeRunner:
-    def __init__(self, path: Path, runner_uid: int):
+    def __init__(self, path: Path, runner_uid: int, status_path: Path, status_uid: int):
         self.path = path
         self.runner_uid = runner_uid
-        self.used = False
+        self.status_path = status_path
+        self.status_uid = status_uid
+        self.pending: str | None = None
+        self._running = False
 
     @classmethod
-    def configured(cls, path: str) -> "PythonProbeRunner | None":
-        if not _LAB_SOCKET.fullmatch(path) or os.geteuid() == 0:
+    def configured(cls, enabled: str) -> "PythonProbeRunner | None":
+        uid = os.geteuid()
+        if enabled != "1" or uid == 0:
             return None
         try:
-            uid = pwd.getpwnam("omnichat-runner").pw_uid
+            runner_uid = pwd.getpwnam("omnichat-runner").pw_uid
+            status_uid = pwd.getpwnam("omnichat-status").pw_uid
         except KeyError:
             return None
-        if not 0 < uid != os.geteuid():
+        if len({0, uid, runner_uid, status_uid}) != 4:
             return None
-        return cls(Path(path), uid)
+        return cls(_RUN_SOCKET, runner_uid, _STATUS_SOCKET, status_uid)
+
+    @staticmethod
+    def _socket_exists(path: Path, uid: int) -> bool:
+        try:
+            directory = path.parent.lstat()
+            info = path.lstat()
+        except OSError:
+            return False
+        return (stat.S_ISDIR(directory.st_mode) and directory.st_uid == uid
+                and stat.S_ISSOCK(info.st_mode) and info.st_uid == uid)
 
     @property
     def available(self) -> bool:
-        if self.used:
-            return False
+        return (self.pending is None and self._socket_exists(self.path, self.runner_uid)
+                and self._socket_exists(self.status_path, self.status_uid))
+
+    @staticmethod
+    @asynccontextmanager
+    async def _connect(path: Path, uid: int):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.setblocking(False)
+            await asyncio.get_running_loop().sock_connect(peer, str(path))
+            _, peer_uid, _ = _PEER.unpack(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _PEER.size))
+            if peer_uid != uid:
+                raise ToolError("The fixed Python probe runner identity could not be verified.")
+            yield peer
+
+    @staticmethod
+    async def _exchange(peer: socket.socket, request: dict):
+        body = json.dumps(request).encode()
+        await asyncio.get_running_loop().sock_sendall(peer, _FRAME.pack(len(body)) + body)
+        size, = _FRAME.unpack(await _read_exact(peer, _FRAME.size))
+        if not 0 < size <= _MAX_REPLY_BYTES:
+            raise ValueError("Invalid probe reply size")
+        return json.loads(await _read_exact(peer, size), object_pairs_hook=_unique_fields)
+
+    async def refresh(self) -> None:
+        run_id = self.pending
+        if run_id is None or self._running or not self._socket_exists(self.status_path, self.status_uid):
+            return
         try:
-            for directory in (self.path.parent.parent, self.path.parent):
-                info = directory.lstat()
-                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
-                    return False
-            info = self.path.lstat()
-        except OSError:
-            return False
-        return stat.S_ISSOCK(info.st_mode) and info.st_uid == self.runner_uid
+            async with asyncio.timeout(0.5), self._connect(self.status_path, self.status_uid) as peer:
+                result = await self._exchange(peer, {"op": "status", "run_id": run_id})
+        except (ToolError, TimeoutError, OSError, ValueError, RecursionError):
+            return
+        if self.pending == run_id and result == {"run_id": run_id, "status": "settled"}:
+            self.pending = None
 
     async def run(self, deadline: float) -> str:
         loop = asyncio.get_running_loop()
         limit = min(deadline, loop.time() + _TIMEOUT_S)
         if not self.available or limit <= loop.time():
             raise ToolError("The fixed Python probe is not available.")
-        # Claim before the first await. All chats share this one-shot runner.
-        self.used = True
+        # Claim before the first await. All chats share one launcher slot.
+        run_id = secrets.token_hex(16)
+        self.pending = run_id
+        self._running = True
+        dispatched = definitive = False
         try:
-            async with asyncio.timeout_at(limit):
-                # Exiting this scope closes the socket on cancellation too.
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
-                    peer.setblocking(False)
-                    await loop.sock_connect(peer, str(self.path))
-                    _, uid, _ = _PEER.unpack(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _PEER.size))
-                    if uid != self.runner_uid:
-                        raise ToolError("The fixed Python probe runner identity could not be verified.")
-                    remaining = limit - loop.time()
-                    if remaining <= 0:
-                        raise TimeoutError
-                    run_id = secrets.token_hex(16)
-                    request = json.dumps({
-                        "op": "run", "profile": "python-fixture", "run_id": run_id,
-                        "admit_before_ns": time.monotonic_ns() + int(min(3.0, remaining) * 1_000_000_000),
-                    }).encode()
-                    await loop.sock_sendall(peer, _FRAME.pack(len(request)) + request)
-                    size, = _FRAME.unpack(await _read_exact(peer, _FRAME.size))
-                    if not 0 < size <= _MAX_REPLY_BYTES:
-                        raise ValueError("Invalid probe reply size")
-                    result = json.loads(await _read_exact(peer, size), object_pairs_hook=_unique_fields)
-                    if result != {"run_id": run_id, "status": "ok", "stdout": "385"}:
-                        raise ValueError("Unexpected probe reply")
-                    return result["stdout"]
+            async with asyncio.timeout_at(limit), self._connect(self.path, self.runner_uid) as peer:
+                remaining = limit - loop.time()
+                if remaining <= 0:
+                    raise TimeoutError
+                dispatched = True
+                result = await self._exchange(peer, {
+                    "op": "run", "profile": "python-fixture", "run_id": run_id,
+                    "admit_before_ns": time.monotonic_ns() + int(min(3.0, remaining) * 1_000_000_000),
+                })
+                for reason, message in _REFUSALS.items():
+                    if result == {"run_id": run_id, "status": "not_admitted", "reason": reason}:
+                        definitive = True
+                        raise ToolError(message)
+                if result != {"run_id": run_id, "status": "ok", "stdout": "385"}:
+                    raise ValueError("Unexpected probe reply")
+                definitive = True
+                return result["stdout"]
         except TimeoutError:
             raise ToolError("The fixed Python probe timed out.") from None
         except (OSError, ValueError, RecursionError):
             raise ToolError("The fixed Python probe did not return a valid result.") from None
+        finally:
+            if definitive or not dispatched:
+                self.pending = None
+            self._running = False

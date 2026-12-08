@@ -122,10 +122,11 @@ class ConversationRoutesTests(unittest.TestCase):
         with patch.object(self.pool, "stream_reply", reply):
             self.assertFalse(any(event["type"] == "tool_call" for event in send()))
             self.assertNotIn("python_probe", calls[-1])
-            runner = SimpleNamespace(available=False, run=AsyncMock(return_value="385"))
+            runner = SimpleNamespace(available=False, refresh=AsyncMock(), run=AsyncMock(return_value="385"))
             with patch.dict(app.state._state, {"python_probe": runner}):
                 self.assertFalse(any(event["type"] == "tool_call" for event in send()))
                 self.assertNotIn("python_probe", calls[-1])
+                runner.refresh.assert_awaited_once()
                 runner.run.assert_not_awaited()
                 runner.available = True
                 events = send()

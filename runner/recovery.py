@@ -15,14 +15,15 @@ _RUN_PREFIX = "run-"
 _RECOVERY_SECONDS = 10
 
 
-def require_private_directory(path: Path) -> None:
+def require_private_directory(path: Path, *, mode: int = 0o700) -> None:
     info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != mode:
         raise RuntimeError(f"Runner directory is not private: {path.name}")
 
 
-def _require_marker(info: os.stat_result) -> None:
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+def _require_marker(info: os.stat_result, owner_uid: int | None = None) -> None:
+    owner_uid = os.geteuid() if owner_uid is None else owner_uid
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid or info.st_nlink != 1
             or stat.S_IMODE(info.st_mode) != 0o600):
         raise RuntimeError("Invalid runner state marker")
 
@@ -52,9 +53,8 @@ def _sync_directory(path: Path) -> None:
         os.close(fd)
 
 
-def _record_settled(directory: Path, run_id: str) -> None:
-    name = directory / run_id
-    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
+def _reserve(directory: Path, run_id: str) -> None:
+    fd = os.open(directory / run_id, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         _require_marker(os.fstat(fd))
         os.fsync(fd)
@@ -63,15 +63,22 @@ def _record_settled(directory: Path, run_id: str) -> None:
     _sync_directory(directory)
 
 
-def is_settled(directory: Path, run_id: str) -> bool:
+def is_settled(directory: Path, run_id: str, *, owner_uid: int | None = None) -> bool:
     if not valid_run_id(run_id):
         raise ValueError("invalid run ID")
     try:
         info = (directory / run_id).lstat()
     except FileNotFoundError:
         return False
-    _require_marker(info)
+    _require_marker(info, owner_uid)
     return True
+
+
+def reserve(state: Path, run_id: str) -> None:
+    """Record admission durably before creating any job processes or staging."""
+    if is_settled(state / "settled", run_id):
+        raise FileExistsError("Run ID has already settled")
+    _reserve(state / "pending", run_id)
 
 
 def _run_groups(unit: Path) -> dict[str, Path]:
@@ -112,35 +119,45 @@ def stop_group(group: Path, deadline: float) -> None:
         time.sleep(min(0.02, remaining))
 
 
-def recover(state: Path, unit: Path) -> Path:
+def recover(state: Path, unit: Path, *, receipt_mode: int = 0o700) -> Path:
     """Return the status directory only after all known runs have stopped.
 
     The caller holds the state lock and has verified its delegated unit.
     No process may launch a job until this returns.
     """
     deadline = time.monotonic() + _RECOVERY_SECONDS
-    runs_dir, settled_dir = state / "runs", state / "settled"
-    for directory in (runs_dir, settled_dir):
+    runs_dir, pending_dir, settled_dir = state / "runs", state / "pending", state / "settled"
+    for directory in (runs_dir, pending_dir):
         directory.mkdir(mode=0o700, exist_ok=True)
         require_private_directory(directory)
+    settled_dir.mkdir(mode=receipt_mode, exist_ok=True)
+    require_private_directory(settled_dir, mode=receipt_mode)
     _sync_directory(state)
 
     groups, runs = _run_groups(unit), _staged_runs(runs_dir)
+    pending = set()
+    for receipt in pending_dir.iterdir():
+        if not valid_run_id(receipt.name):
+            raise RuntimeError("Unexpected pending receipt")
+        _require_marker(receipt.lstat())
+        pending.add(receipt.name)
     if not shutil.rmtree.avoids_symlink_attacks:
         raise RuntimeError("Runner requires symlink-safe staging removal")
-    # Keep one durable record through a crash between removal of the group
-    # and removal of staging. The socket remains closed during reconciliation.
-    for run_id in sorted(groups.keys() | runs.keys()):
+    for run_id in sorted(groups.keys() | runs.keys() | pending):
         if time.monotonic() >= deadline:
             raise RuntimeError("Runner recovery deadline expired")
+        if is_settled(settled_dir, run_id):
+            raise RuntimeError("A settled run still has pending work")
+        if run_id not in pending:
+            _reserve(pending_dir, run_id)
         if run_id in groups:
-            if run_id not in runs:
-                work = runs_dir / run_id
-                work.mkdir(mode=0o700)
-                _sync_directory(runs_dir)
-                runs[run_id] = work
             stop_group(groups[run_id], deadline)
-        _record_settled(settled_dir, run_id)
-        shutil.rmtree(runs[run_id])
-        _sync_directory(runs_dir)
+        if run_id in runs:
+            shutil.rmtree(runs[run_id])
+            _sync_directory(runs_dir)
+        # A separate status service can observe this rename immediately.
+        # Publish only after both the cgroup and staging are gone.
+        (pending_dir / run_id).rename(settled_dir / run_id)
+        _sync_directory(settled_dir)
+        _sync_directory(pending_dir)
     return settled_dir
