@@ -114,7 +114,7 @@ class FixedLauncherTests(unittest.TestCase):
                 redirect_stderr(StringIO()),
             ):
                 request = fixture_ipc.FixtureRequest(str(index) * 32, 1)
-                self.assertFalse(launcher._run_job(server, Path("assets"), request))
+                self.assertFalse(launcher._run_job(server, Path("assets"), request, 1000))
                 launch.assert_not_called()
 
     def test_disconnected_job_marks_kills_and_reaps_live_child(self):
@@ -135,7 +135,7 @@ class FixedLauncherTests(unittest.TestCase):
             patch.object(launcher.subprocess, "Popen", return_value=process),
             patch.object(launcher, "_watch", side_effect=watch),
         ):
-            self.assertFalse(launcher._run_job(server, Path("assets"), fixture_ipc.FixtureRequest(RUN_ID, 1)))
+            self.assertFalse(launcher._run_job(server, Path("assets"), fixture_ipc.FixtureRequest(RUN_ID, 1), 1000))
         process.kill.assert_called_once()
         process.wait.assert_called_once_with(timeout=3)
         process.stdout.close.assert_called_once()
@@ -274,12 +274,15 @@ class FixedServiceStartupTests(unittest.TestCase):
                 patch.object(recovery, "require_private_directory"),
                 patch.object(launcher.gvisor_lifecycle, "_check_limits"),
                 patch.object(os, "geteuid", return_value=0), patch.object(os, "getegid", return_value=0),
+                patch.dict(os.environ, {"OMNICHAT_RUNNER_APP_UID": "1000"}),
+                patch.object(launcher.pwd, "getpwuid", return_value=SimpleNamespace(pw_uid=1000, pw_gid=1000)),
+                patch.object(launcher.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1002, pw_gid=1002)),
                 patch.object(Path, "read_text", autospec=True, side_effect=read),
-                patch.object(fixed_profile, "stage_bundle") as stage,
+                patch.object(launcher.nested_runtime, "run") as nested,
                 self.assertRaisesRegex(RuntimeError, "Unexpected rootless UID or GID mapping"),
             ):
                 launcher._child("guest", RUN_ID)
-            stage.assert_not_called()
+            nested.assert_not_called()
 
     def test_status_checks_its_account_privileges_and_receipt_mount(self):
         accounts = {"omnichat-runner": SimpleNamespace(pw_uid=1001, pw_gid=1001),

@@ -26,7 +26,7 @@ async def wait_for(check, seconds: float, message: str) -> None:
         await asyncio.sleep(.1)
 
 
-async def main(signal_dir: Path, identity_helper: Path | None = None) -> None:
+async def main(signal_dir: Path, identity_helper: Path, identity_only: bool) -> None:
     runner = PythonProbeRunner.configured("1")
     assert runner is not None
     loop = asyncio.get_running_loop()
@@ -57,20 +57,19 @@ async def main(signal_dir: Path, identity_helper: Path | None = None) -> None:
             await runner.refresh()
             await asyncio.sleep(.1)
 
-    if identity_helper is None:
+    if not identity_only:
         await normal()
         await normal()
         print("PASS launcher returned 385 on two successive calls", flush=True)
     task = await live_task()
     try:
-        if identity_helper is not None:
-            assert runner.pending is not None
-            await asyncio.to_thread(
-                subprocess.run,
-                ["/usr/bin/sudo", "-n", "-u", "omnichat-runner", "--", "/usr/bin/python3", "-I", "-B",
-                 identity_helper, runner.pending, str(os.geteuid())],
-                stdin=subprocess.DEVNULL, check=True, timeout=3,
-            )
+        assert runner.pending is not None
+        await asyncio.to_thread(
+            subprocess.run,
+            ["/usr/bin/sudo", "-n", "-u", "omnichat-runner", "--", "/usr/bin/python3", "-I", "-B",
+             identity_helper, runner.pending, str(os.geteuid())],
+            stdin=subprocess.DEVNULL, check=True, timeout=3,
+        )
     finally:
         task.cancel()
         try:
@@ -82,7 +81,7 @@ async def main(signal_dir: Path, identity_helper: Path | None = None) -> None:
     assert not runner.available and runner.pending is not None
     await settled()
     print("PASS cancelled job settled through the separate status service", flush=True)
-    if identity_helper is not None:
+    if identity_only:
         return
 
     task = await live_task()
@@ -100,4 +99,5 @@ async def main(signal_dir: Path, identity_helper: Path | None = None) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main(*(Path(argument) for argument in sys.argv[1:])))
+    _, stage, helper, mode = sys.argv
+    asyncio.run(main(Path(stage), Path(helper), mode == "--identity-only"))

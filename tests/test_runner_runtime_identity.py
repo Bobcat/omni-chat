@@ -43,9 +43,9 @@ class RuntimeIdentityTests(unittest.TestCase):
 
     def test_does_not_claim_isolation_from_process_credentials(self):
         for identities, measured, message in (
-            ({"sentry": {1001}, "gofer": {100000}}, True, "shares a supervisor UID"),
+            ({"sentry": {1001}, "gofer": {100000}}, False, "shares a supervisor UID"),
             ({"sentry": {100000}, "gofer": set()}, False, "missing Sentry or gofer"),
-            ({"sentry": {100000}, "gofer": {100001}}, True, "write access still needs verification"),
+            ({"sentry": {100000}, "gofer": {100001}}, True, "recorded separate Sentry and gofer host identities"),
         ):
             with (
                 self.subTest(identities=identities), redirect_stdout(StringIO()) as log,
@@ -53,7 +53,7 @@ class RuntimeIdentityTests(unittest.TestCase):
             ):
                 self.assertEqual(probe.report_runtime_identity(RUN_ID, {0, 1000, 1001, 1002}), measured)
                 self.assertIn(message, log.getvalue())
-                self.assertEqual("PASS recorded Sentry and gofer host identities" in log.getvalue(), measured)
+                self.assertEqual("PASS recorded separate Sentry and gofer host identities" in log.getvalue(), measured)
 
     def test_refuses_app_and_root_before_reading_any_metadata(self):
         for uid in (0, 1000):

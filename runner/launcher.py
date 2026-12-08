@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from . import fixed_profile, fixture_ipc, gvisor_lifecycle, recovery
+from . import fixed_profile, fixture_ipc, gvisor_lifecycle, nested_runtime, recovery
 from .service import _verified_unit, status_listener
 
 
@@ -65,25 +65,18 @@ def _child(mode: str, run_id: str) -> None:
 
     _require(os.geteuid() == 0 and os.getegid() == 0 and _same_cgroup(group),
              "Expected the rootless job namespace and its job cgroup")
-    for kind, account_id in (("uid", runner.pw_uid), ("gid", runner.pw_gid)):
-        lines = Path(f"/proc/self/{kind}_map").read_text().splitlines()
-        rows = [tuple(map(int, row.split())) for row in lines]
-        ranges = []
-        for line in Path(f"/etc/sub{kind}").read_text().splitlines():
-            owner, start, count = line.split(":")
-            if owner in {runner.pw_name, str(account_id)}:
-                ranges.append((int(start), int(start) + int(count)))
-        _require(account_id != 0 and len(rows) > 1 and rows[0] == (0, account_id, 1)
-                 and all(inside > 0 and host > 0 and count > 0
-                         and any(low <= host and host + count <= high for low, high in ranges)
-                         for inside, host, count in rows[1:]), "Unexpected rootless UID or GID mapping")
-    fixed_profile.stage_bundle(assets, work)
-    runtime = fixed_profile.runtime_command(assets, work)
+    app = pwd.getpwuid(int(os.environ["OMNICHAT_RUNNER_APP_UID"]))
+    status = pwd.getpwnam("omnichat-status")
+    nested_runtime.verify_outer_map("uid", runner.pw_name, runner.pw_uid, {app.pw_uid, status.pw_uid})
+    nested_runtime.verify_outer_map("gid", runner.pw_name, runner.pw_gid, {app.pw_gid, status.pw_gid})
 
     def check_cancelled() -> None:
         _require(not (work / "cancelled").exists(), "Fixed guest was cancelled")
 
-    gvisor_lifecycle.run_checked(runtime, work, group, run_id, _LIMITS, 10, check_cancelled)
+    # This /tmp exists only in RootlessKit's mount namespace. Supervisor
+    # receipts and the cancellation marker remain in the outer state tree.
+    nested_runtime.run(assets, group, run_id, _LIMITS, os.environ["OMNICHAT_LAUNCHER_MOUNT_NS"],
+                       (STATE, STATE / "settled", work), check_cancelled)
 
 
 def _watch(connection: socket.socket, process: subprocess.Popen) -> bool:
@@ -133,7 +126,7 @@ def _watch(connection: socket.socket, process: subprocess.Popen) -> bool:
     return failed("Fixed guest exceeded its deadline")
 
 
-def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.FixtureRequest) -> bool:
+def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.FixtureRequest, app_uid: int) -> bool:
     run_id = request.run_id
     work = STATE / "runs" / run_id
     work.mkdir(mode=0o700)
@@ -152,7 +145,9 @@ def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.Fixtu
     process = subprocess.Popen([*_PYTHON, assets / "launcher.pyz", "attach", run_id],
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": _account().pw_dir,
-                                    "OMNICHAT_FIXED_PROFILE_DIR": str(assets)})
+                                    "OMNICHAT_FIXED_PROFILE_DIR": str(assets),
+                                    "OMNICHAT_RUNNER_APP_UID": str(app_uid),
+                                    "OMNICHAT_LAUNCHER_MOUNT_NS": os.readlink("/proc/self/ns/mnt")})
     try:
         return _watch(connection, process)
     finally:
@@ -194,7 +189,7 @@ def _serve(connection: socket.socket, assets: Path, app_uid: int) -> None:
     except FileExistsError:
         print("Fixed request rejected: duplicate run ID", file=sys.stderr, flush=True)
         return
-    successful = _run_job(connection, assets, request)
+    successful = _run_job(connection, assets, request, app_uid)
     # Never publish if the launcher child could not be reaped or its job
     # cgroup failed to empty. Exit instead and let systemd contain the unit.
     recovery.recover(STATE, UNIT, receipt_mode=_RECEIPT_MODE)

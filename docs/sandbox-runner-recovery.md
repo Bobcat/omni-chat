@@ -155,6 +155,14 @@ the fixed eleven-file Python image. The guest has no capabilities, uses a
 read-only root and prints the fixed result after a five-second hold. There
 is no request-supplied code, file, path or launch option.
 
+RootlessKit starts the runtime inside a second user namespace. The job
+uses subordinate host UIDs and GIDs that do not overlap the app, launcher,
+or status accounts. The supervisor checks Sentry and gofer in the job
+cgroup before letting the worker start the guest. The scratch mount is
+`noexec` and the image is sealed read-only. Both mounts are private to the
+job. The worker refuses to start if its credentials can write to launcher
+state or cgroup controls.
+
 The two unit files describe the local services. For a live check, run the
 smoke wrapper on dc2 from the repo root. It needs the existing launcher
 account and the separate system account `omnichat-status` with no login.
@@ -168,8 +176,9 @@ bash tests/sandbox/run-persistent-probe-smoke.sh \
   /tmp/omnichat-runner-lab.PeBL6K/runtime
 ```
 
-The smoke check sends two successive calls, cancels a live call, and checks
-recovery after a controlled crash of the launcher. No service is installed.
+The smoke check sends two successive calls, reads the host runtime identities
+during a live call, cancels that call, and checks recovery after a controlled
+crash of the launcher. No service is installed.
 The log records the commit, tracked working tree status and app and runner
 source hashes. The wrapper starts transient units with explicit properties.
 It does not run the checked-in unit files. If a browser check is requested,

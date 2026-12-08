@@ -1,0 +1,158 @@
+"""Run the fixed profile under subordinate IDs, outside the supervisor's UID."""
+
+import ctypes
+import os
+from pathlib import Path
+import select
+import signal
+import socket
+import struct
+import time
+import traceback
+from collections.abc import Callable
+
+from . import fixed_profile, gvisor_lifecycle
+
+
+_SUBORDINATE_COUNT = 65536
+_PHASE_SECONDS = 5
+_SCRATCH = Path("/tmp")
+_MS_RDONLY, _MS_NOSUID, _MS_NODEV, _MS_NOEXEC, _MS_REMOUNT = 1, 2, 4, 8, 32
+_MS_REC, _MS_PRIVATE = 1 << 14, 1 << 18
+_CLONE_NEWUSER, _CLONE_NEWNET = 0x10000000, 0x40000000
+_PID = struct.Struct("!I")
+
+
+def verify_outer_map(kind: str, account_name: str, account_id: int, protected_ids: set[int]) -> None:
+    rows = [tuple(map(int, row.split())) for row in Path(f"/proc/self/{kind}_map").read_text().splitlines()]
+    ranges = []
+    for line in Path(f"/etc/sub{kind}").read_text().splitlines():
+        owner, start, count = line.split(":")
+        if owner in {account_name, str(account_id)}:
+            ranges.append((int(start), int(start) + int(count)))
+    if account_id > 0 and len(rows) == 2 and rows[0] == (0, account_id, 1) and len(rows[1]) == 3:
+        inner, host, count = rows[1]
+        if (inner == 1 and count == _SUBORDINATE_COUNT and host > 0
+                and any(start <= host and host + count <= end for start, end in ranges)
+                and not any(host <= value < host + count for value in protected_ids | {account_id})):
+            return
+    raise RuntimeError("Unexpected rootless UID or GID mapping")
+
+
+def _checked(result: int, operation: str) -> None:
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, f"{operation}: {os.strerror(error)}")
+
+
+def _stage(assets: Path, scratch: Path, launcher_mount: str) -> None:
+    if not launcher_mount or os.readlink("/proc/self/ns/mnt") == launcher_mount or os.geteuid() != 0:
+        raise RuntimeError("Staging requires the separate RootlessKit mount namespace")
+    libc = ctypes.CDLL(None, use_errno=True)
+    _checked(libc.mount(None, b"/", None, ctypes.c_ulong(_MS_REC | _MS_PRIVATE), None), "make mounts private")
+    _checked(libc.mount(b"tmpfs", os.fsencode(scratch), b"tmpfs", ctypes.c_ulong(_MS_NOSUID | _MS_NODEV | _MS_NOEXEC),
+                        b"size=48m,mode=0700,uid=1,gid=1"), "mount private job scratch")
+    image = scratch / "rootfs"
+    image.mkdir(mode=0o755)
+    _checked(libc.mount(b"tmpfs", os.fsencode(image), b"tmpfs", ctypes.c_ulong(_MS_NOSUID | _MS_NODEV),
+                        b"size=32m,mode=0755"), "mount fixed image")
+    fixed_profile.stage_bundle(assets, scratch)
+    (scratch / "config.json").chmod(0o444)
+    _checked(libc.mount(None, os.fsencode(image), None, ctypes.c_ulong(_MS_REMOUNT | _MS_RDONLY | _MS_NOSUID | _MS_NODEV),
+                        None), "seal fixed image read-only")
+
+
+def _receive(channel: socket.socket, size: int, check_cancelled: Callable[[], None]) -> bytes:
+    deadline = time.monotonic() + _PHASE_SECONDS
+    result = bytearray()
+    while time.monotonic() < deadline:
+        check_cancelled()
+        if select.select([channel], [], [], 0.05)[0]:
+            part = channel.recv(size - len(result))
+            if not part:
+                raise RuntimeError("Nested runtime closed before its next verified phase")
+            result.extend(part)
+            if len(result) == size:
+                return bytes(result)
+    raise RuntimeError("Nested runtime setup timed out")
+
+
+def _expect(channel: socket.socket, token: bytes, check_cancelled: Callable[[], None]) -> None:
+    if _receive(channel, 1, check_cancelled) != token:
+        raise RuntimeError("Unexpected message from the nested runtime")
+
+
+def verify_runtime_members(group: Path, sentry_pid: int) -> None:
+    members = gvisor_lifecycle.runtime_members(group)
+    if not (any(entry.role == "sentry" and entry.pid == sentry_pid for entry in members)
+            and any(entry.role == "gofer" for entry in members)
+            and all(entry.uids == entry.gids == (1, 1, 1, 1) for entry in members)):
+        raise RuntimeError("Sentry and gofer did not acquire the subordinate credentials")
+
+
+def _worker(channel: socket.socket, assets: Path, scratch: Path, group: Path, run_id: str,
+            protected: tuple[Path, ...]) -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    _checked(libc.unshare(_CLONE_NEWUSER | _CLONE_NEWNET), "create nested user and network namespaces")
+    channel.sendall(b"N")
+    _expect(channel, b"M", lambda: None)
+    os.setgroups([])
+    os.setresgid(0, 0, 0)
+    os.setresuid(0, 0, 0)
+    if (os.geteuid() != 0 or os.getegid() != 0 or os.getgroups()
+            or {name for _, name in socket.if_nameindex()} != {"lo"}
+            or not os.statvfs(scratch).f_flag & os.ST_NOEXEC
+            or not os.statvfs(scratch / "rootfs").f_flag & os.ST_RDONLY
+            or any(os.access(path, os.W_OK, effective_ids=True) for path in protected)):
+        raise RuntimeError("Nested runtime is not isolated from supervisor files and cgroups")
+    runtime = fixed_profile.runtime_command(assets, scratch)
+    sentry = gvisor_lifecycle.create_checked(runtime, scratch, group, run_id, _PHASE_SECONDS)
+    # The supervisor checks this PID in the actual job cgroup before starting.
+    channel.sendall(_PID.pack(sentry))
+    _expect(channel, b"S", lambda: None)
+    channel.close()
+    gvisor_lifecycle.start_checked(runtime, run_id, sentry, 8, lambda: None)
+
+
+def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher_mount: str,
+        protected: tuple[Path, ...], check_cancelled: Callable[[], None]) -> None:
+    """The supervisor owns cgroup checks, admission, and final cleanup."""
+    _stage(assets, _SCRATCH, launcher_mount)
+    check_cancelled()
+    protected = (*protected, group / "cgroup.procs", group.parent / "launcher" / "cgroup.procs",
+                 *(group / control for control in limits))
+    supervisor, worker = socket.socketpair()
+    with supervisor, worker:
+        pid = os.fork()
+        if pid == 0:
+            supervisor.close()
+            try:
+                _worker(worker, assets, _SCRATCH, group, run_id, protected)
+            except BaseException:
+                traceback.print_exc()
+                os._exit(1)
+            os._exit(0)
+        worker.close()
+        reaped = False
+        try:
+            _expect(supervisor, b"N", check_cancelled)
+            child = Path("/proc") / str(pid)
+            for kind in ("uid", "gid"):
+                (child / f"{kind}_map").write_text(f"0 1 {_SUBORDINATE_COUNT}\n")
+            supervisor.sendall(b"M")
+            sentry_pid, = _PID.unpack(_receive(supervisor, _PID.size, check_cancelled))
+            verify_runtime_members(group, sentry_pid)
+            gvisor_lifecycle._check_limits(group, limits)
+            check_cancelled()
+            supervisor.sendall(b"S")
+            _, status = os.waitpid(pid, 0)
+            reaped = True
+            if os.waitstatus_to_exitcode(status) != 0:
+                raise RuntimeError("Nested runtime did not complete successfully")
+        finally:
+            if not reaped:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(pid, 0)

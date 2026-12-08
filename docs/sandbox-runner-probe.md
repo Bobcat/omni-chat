@@ -260,9 +260,12 @@ bash tests/sandbox/run-nested-runtime-identity-check.sh \
   /tmp/omnichat-runner-lab.PeBL6K/runtime
 ```
 
-This does not change the fixed launcher or enable Python input. The next
-step is to use the nested identity in the persistent launcher and verify
-the same separation during its cancellation and restart paths.
+The fixed launcher uses the same nested setup. Before starting Python it
+checks the Sentry and gofer identities in the job cgroup, rechecks the
+limits and checks for cancellation. The full persistent smoke also observes
+the host identities during cancellation and covers restart recovery. The
+separate user-unit test does not exercise those two services. Neither test
+accepts Python input.
 
 The one-shot lab does not install a service, migrate `ffprobe`, or expose
 `run_python`. The [sandbox design](sandbox-run-python-design.md) defines the

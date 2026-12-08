@@ -1,6 +1,7 @@
 """Start a staged OCI bundle only after verifying its Sentry."""
 
 import ctypes
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import subprocess
@@ -9,6 +10,48 @@ from collections.abc import Callable
 
 
 _PR_SET_CHILD_SUBREAPER = 36
+
+
+@dataclass(frozen=True)
+class RuntimeIdentity:
+    role: str
+    pid: int
+    uids: tuple[int, ...]
+    gids: tuple[int, ...]
+    capabilities: int
+    seccomp: int
+    no_new_privs: int
+
+
+def runtime_members(group: Path, *, proc: Path = Path("/proc"),
+                    cgroups: Path = Path("/sys/fs/cgroup")) -> list[RuntimeIdentity]:
+    expected = f"0::/{group.relative_to(cgroups)}"
+    members = []
+    for pid in (group / "cgroup.procs").read_text().split():
+        if not pid.isascii() or not pid.isdecimal() or int(pid) <= 1:
+            raise ValueError("Invalid PID in fixture cgroup")
+        process = proc / pid
+        try:
+            if (process / "cgroup").read_text().strip() != expected:
+                continue
+            fields = dict(line.split(":", 1) for line in (process / "status").read_text().splitlines() if ":" in line)
+            name = fields["Name"].strip()
+            if name == "gvisor_sentry":
+                role = "sentry"
+            elif name in {"gvisor_gofer", "runsc-gofer"} or b"gofer" in (process / "cmdline").read_bytes().split(b"\0")[1:]:
+                role = "gofer"
+            else:
+                continue
+            uids, gids = (tuple(map(int, fields[key].split())) for key in ("Uid", "Gid"))
+            if len(uids) != 4 or len(gids) != 4:
+                raise ValueError("Invalid credentials in process status")
+            if (process / "cgroup").read_text().strip() != expected:
+                continue
+        except FileNotFoundError:
+            continue
+        members.append(RuntimeIdentity(role, int(pid), uids, gids, int(fields["CapEff"], 16),
+                                       int(fields["Seccomp"]), int(fields["NoNewPrivs"])))
+    return members
 
 
 def _adopt_detached_sentry() -> None:
@@ -53,15 +96,8 @@ def wait_for_sentry(pid: int, seconds: float, check_cancelled: Callable[[], None
     raise RuntimeError("Sentry exit deadline expired")
 
 
-def run_checked(runtime: list[str], bundle: Path, group: Path, name: str,
-                limits: dict[str, str], seconds: float, check_cancelled: Callable[[], None]) -> None:
-    """Run inside the caller's bounded job cgroup, using its pinned runtime.
-
-    The caller owns staging, runtime verification, the outer deadline and
-    final teardown. No paths or arguments here may come from an IPC request.
-    """
+def create_checked(runtime: list[str], bundle: Path, group: Path, name: str, seconds: float) -> int:
     pidfile = bundle / "sentry.pid"
-    check_cancelled()
     # A separate runsc wait can miss the status of a short-lived guest.
     # The pinned runtime's boot process exits with the workload.
     _adopt_detached_sentry()
@@ -74,7 +110,19 @@ def run_checked(runtime: list[str], bundle: Path, group: Path, name: str,
         raise RuntimeError("Launcher did not adopt the verified Sentry") from None
     if exited != 0:
         raise RuntimeError("Sentry exited before start")
-    _check_limits(group, limits)
+    return pid
+
+
+def start_checked(runtime: list[str], name: str, pid: int, seconds: float, check_cancelled: Callable[[], None]) -> None:
     check_cancelled()
     subprocess.run([*runtime, "start", name], stdin=subprocess.DEVNULL, check=True, timeout=seconds)
     wait_for_sentry(pid, seconds, check_cancelled)
+
+
+def run_checked(runtime: list[str], bundle: Path, group: Path, name: str,
+                limits: dict[str, str], seconds: float, check_cancelled: Callable[[], None]) -> None:
+    """Run inside the caller's bounded job cgroup, using its pinned runtime."""
+    check_cancelled()
+    pid = create_checked(runtime, bundle, group, name, seconds)
+    _check_limits(group, limits)
+    start_checked(runtime, name, pid, seconds, check_cancelled)

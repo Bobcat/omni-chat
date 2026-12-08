@@ -7,6 +7,7 @@ import sys
 
 from runner.fixed_profile import trusted_file
 from runner.fixture_ipc import valid_run_id
+from runner.gvisor_lifecycle import runtime_members
 from runner.launcher import UNIT_PATH
 
 
@@ -14,38 +15,12 @@ def inspect_runtime_identity(run_id: str, *, proc: Path = Path("/proc"),
                              cgroups: Path = Path("/sys/fs/cgroup")) -> dict[str, set[int]]:
     if not valid_run_id(run_id):
         raise ValueError("Invalid fixture run ID")
-    group = f"{UNIT_PATH}/run-{run_id}"
-    expected = f"0::{group}"
+    group = cgroups / UNIT_PATH.lstrip("/") / f"run-{run_id}"
     identities: dict[str, set[int]] = {"sentry": set(), "gofer": set()}
-    for pid in (cgroups / group.lstrip("/") / "cgroup.procs").read_text().split():
-        if not pid.isascii() or not pid.isdecimal() or int(pid) <= 1:
-            raise ValueError("Invalid PID in fixture cgroup")
-        process = proc / pid
-        try:
-            if (process / "cgroup").read_text().strip() != expected:
-                continue
-            fields = dict(line.split(":", 1) for line in (process / "status").read_text().splitlines() if ":" in line)
-            name = fields["Name"].strip()
-            arguments = (process / "cmdline").read_bytes().split(b"\0")
-            if name == "gvisor_sentry":
-                role = "sentry"
-            elif name in {"gvisor_gofer", "runsc-gofer"} or b"gofer" in arguments[1:]:
-                role = "gofer"
-            else:
-                continue
-            uids = tuple(map(int, fields["Uid"].split()))
-            gids = tuple(map(int, fields["Gid"].split()))
-            if len(uids) != 4 or len(gids) != 4:
-                raise ValueError("Invalid host credentials in process status")
-            caps = int(fields["CapEff"], 16)
-            seccomp, nnp = int(fields["Seccomp"]), int(fields["NoNewPrivs"])
-            if (process / "cgroup").read_text().strip() != expected:
-                continue
-        except FileNotFoundError:
-            continue
-        identities[role].update(uids)
-        print(f"Runtime identity {role} pid={pid} uid={uids} gid={gids} "
-              f"cap_eff={caps:x} seccomp={seccomp} no_new_privs={nnp}", flush=True)
+    for member in runtime_members(group, proc=proc, cgroups=cgroups):
+        identities[member.role].update(member.uids)
+        print(f"Runtime identity {member.role} pid={member.pid} uid={member.uids} gid={member.gids} "
+              f"cap_eff={member.capabilities:x} seccomp={member.seccomp} no_new_privs={member.no_new_privs}", flush=True)
     return identities
 
 
@@ -56,15 +31,13 @@ def report_runtime_identity(run_id: str, restricted_uids: set[int]) -> bool:
         resource = f" ({Path(error.filename).name})" if isinstance(error, OSError) and error.filename else ""
         print(f"UNVERIFIED runtime identities: {type(error).__name__}{resource}", flush=True)
         return False
-    shared = any(uids & restricted_uids for uids in identities.values())
-    if shared:
+    if any(uids & restricted_uids for uids in identities.values()):
         print("OBSERVED a runtime process shares a supervisor UID", flush=True)
+        return False
     if not all(identities.values()):
         print("UNVERIFIED runtime identities: missing Sentry or gofer", flush=True)
         return False
-    if not shared:
-        print("OBSERVED separate runtime UIDs; write access still needs verification", flush=True)
-    print("PASS recorded Sentry and gofer host identities", flush=True)
+    print("PASS recorded separate Sentry and gofer host identities", flush=True)
     return True
 
 

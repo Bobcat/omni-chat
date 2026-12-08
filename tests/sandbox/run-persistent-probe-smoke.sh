@@ -71,15 +71,13 @@ printf 'Log: %s/%s\n' "$PWD" "$log"
   sha256sum app/main.py app/upstreams/python_probe.py tests/sandbox/persistent_probe_smoke.py \
     tests/sandbox/run-persistent-probe-smoke.sh
 } >>"$log"
-cp runner/{__init__,fixed_profile,fixture_ipc,gvisor_lifecycle,launcher,recovery,service,status}.py "$stage/src/runner/"
+cp runner/{__init__,fixed_profile,fixture_ipc,gvisor_lifecycle,launcher,nested_runtime,recovery,service,status}.py "$stage/src/runner/"
 cp runner/{__init__,fixture_ipc,recovery,service,status}.py "$stage/status-src/runner/"
 /usr/bin/python3 -m zipapp "$stage/src" --main runner.launcher:main --output "$stage/assets/launcher.pyz"
 /usr/bin/python3 -m zipapp "$stage/status-src" --main runner.status:main --output "$stage/assets/status.pyz"
-if [[ -n $identity_only ]]; then
-  cp tests/sandbox/runtime_identity.py "$stage/src/"
-  sha256sum "$stage/src/runtime_identity.py" >>"$log"
-  /usr/bin/python3 -m zipapp "$stage/src" --main runtime_identity:main --output "$stage/assets/identity.pyz"
-fi
+cp tests/sandbox/runtime_identity.py "$stage/src/"
+sha256sum "$stage/src/runtime_identity.py" >>"$log"
+/usr/bin/python3 -m zipapp "$stage/src" --main runtime_identity:main --output "$stage/assets/identity.pyz"
 readlink /proc/self/ns/net > "$stage/assets/host-net.txt"
 .venv/bin/python -B - "$runtime" "$stage/assets" <<'PY'
 import hashlib
@@ -137,9 +135,7 @@ sudo -n systemd-run --unit="$status" --no-block --collect --uid=omnichat-status 
   -p MemoryMax=64M -p MemorySwapMax=0 -p TasksMax=8 -p CPUQuota=10% -p RuntimeMaxSec=100s \
   /usr/bin/python3 -I -B "$assets/status.pyz" >>"$log" 2>&1
 
-client_args=("$stage")
-if [[ -n $identity_only ]]; then client_args+=("$assets/identity.pyz"); fi
-.venv/bin/python -B -m tests.sandbox.persistent_probe_smoke "${client_args[@]}" >>"$log" 2>&1 &
+.venv/bin/python -B -m tests.sandbox.persistent_probe_smoke "$stage" "$assets/identity.pyz" "$identity_only" >>"$log" 2>&1 &
 client=$!
 for attempt in {1..300}; do
   if ! kill -0 "$client" 2>/dev/null; then break; fi
@@ -159,8 +155,8 @@ if (( result )); then
 fi
 tail -n 25 "$log"
 test "$result" -eq 0
+rg -Fxq 'PASS recorded separate Sentry and gofer host identities' "$log"
 if [[ -n $identity_only ]]; then
-  rg -Fxq 'PASS recorded Sentry and gofer host identities' "$log"
   rg -Fxq 'PASS cancelled job settled through the separate status service' "$log"
   exit 0
 fi
