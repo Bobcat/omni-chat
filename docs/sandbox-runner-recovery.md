@@ -163,11 +163,18 @@ requires exclusive subordinate UID and GID ranges in `/etc/subuid` and
 supported. The launcher checks those files and local accounts for
 overlaps. It cannot see identities or delegations from external
 providers. Keep the allocated ranges exclusive across those providers.
-The supervisor checks Sentry and gofer in the job
-cgroup before letting the worker start the guest. The scratch mount is
-`noexec` and the image is sealed read-only. Both mounts are private to the
+RootlessKit still gets the existing outer range of 65,536 subordinate
+IDs. The nested Python runtime maps the first 32,768 and MP3 maps the
+second 32,768. Each scratch mount is private to the job and owned by
+its selected runtime identity. Before starting the guest, the supervisor
+checks the Sentry and gofer UIDs and GIDs against that profile. The scratch
+mount is `noexec` and the image is sealed read-only. Both mounts are private to the
 job. The worker refuses to start if its credentials can write to launcher
 state or cgroup controls.
+
+The profiles still share one launcher, the unit's resource budget and
+its failure domain. Jobs within one profile use the same runtime range.
+This change does not enable model-generated Python.
 
 The two unit files describe the local services. For a live check, run the
 smoke wrapper on dc2 from the repo root. It needs the existing launcher

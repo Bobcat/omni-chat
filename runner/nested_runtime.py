@@ -1,4 +1,4 @@
-"""Run the fixed profile under subordinate IDs, outside the supervisor's UID."""
+"""Run each profile under subordinate IDs outside the supervisor and other profile."""
 
 import ctypes
 import os
@@ -17,6 +17,7 @@ from . import fixed_profile, gvisor_lifecycle, mp3_profile
 
 
 _SUBORDINATE_COUNT = 65536
+_PROFILE_ID_COUNT = _SUBORDINATE_COUNT // 2
 _PHASE_SECONDS = 5
 _SCRATCH = Path("/tmp")
 _MS_RDONLY, _MS_NOSUID, _MS_NODEV, _MS_NOEXEC, _MS_REMOUNT = 1, 2, 4, 8, 32
@@ -24,6 +25,11 @@ _MS_REC, _MS_PRIVATE = 1 << 14, 1 << 18
 _MS_BIND = 1 << 12
 _CLONE_NEWUSER, _CLONE_NEWNET = 0x10000000, 0x40000000
 _PID = struct.Struct("!I")
+
+
+def _profile_start(mp3: Path | None) -> int:
+    # RootlessKit's outer IDs 1 through 65536 are the verified subordinate range.
+    return 1 if mp3 is None else 1 + _PROFILE_ID_COUNT
 
 
 def verify_outer_map(kind: str, account_name: str, account_id: int, protected_ids: set[int]) -> None:
@@ -72,8 +78,9 @@ def _stage(assets: Path, scratch: Path, launcher_mount: str, mp3: Path | None = 
         raise RuntimeError("Staging requires the separate RootlessKit mount namespace")
     libc = ctypes.CDLL(None, use_errno=True)
     _checked(libc.mount(None, b"/", None, ctypes.c_ulong(_MS_REC | _MS_PRIVATE), None), "make mounts private")
+    owner = _profile_start(mp3)
     _checked(libc.mount(b"tmpfs", os.fsencode(scratch), b"tmpfs", ctypes.c_ulong(_MS_NOSUID | _MS_NODEV | _MS_NOEXEC),
-                        b"size=48m,mode=0700,uid=1,gid=1"), "mount private job scratch")
+                        f"size=48m,mode=0700,uid={owner},gid={owner}".encode()), "mount private job scratch")
     image = scratch / "rootfs"
     image.mkdir(mode=0o755)
     _checked(libc.mount(b"tmpfs", os.fsencode(image), b"tmpfs", ctypes.c_ulong(_MS_NOSUID | _MS_NODEV),
@@ -111,11 +118,12 @@ def _expect(channel: socket.socket, token: bytes, check_cancelled: Callable[[], 
         raise RuntimeError("Unexpected message from the nested runtime")
 
 
-def verify_runtime_members(group: Path, sentry_pid: int) -> None:
+def verify_runtime_members(group: Path, sentry_pid: int, owner: int) -> None:
     members = gvisor_lifecycle.runtime_members(group)
+    expected = (owner,) * 4
     if not (any(entry.role == "sentry" and entry.pid == sentry_pid for entry in members)
             and any(entry.role == "gofer" for entry in members)
-            and all(entry.uids == entry.gids == (1, 1, 1, 1) for entry in members)):
+            and all(entry.uids == entry.gids == expected for entry in members)):
         raise RuntimeError("Sentry and gofer did not acquire the subordinate credentials")
 
 
@@ -146,6 +154,7 @@ def _worker(channel: socket.socket, assets: Path, scratch: Path, group: Path, ru
 def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher_mount: str,
         protected: tuple[Path, ...], check_cancelled: Callable[[], None], *, mp3: Path | None = None) -> None:
     """The supervisor owns cgroup checks, admission, and final cleanup."""
+    owner = _profile_start(mp3)
     _stage(assets, _SCRATCH, launcher_mount, mp3)
     check_cancelled()
     protected = (*protected, group / "cgroup.procs", group.parent / "launcher" / "cgroup.procs",
@@ -167,10 +176,10 @@ def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher
             _expect(supervisor, b"N", check_cancelled)
             child = Path("/proc") / str(pid)
             for kind in ("uid", "gid"):
-                (child / f"{kind}_map").write_text(f"0 1 {_SUBORDINATE_COUNT}\n")
+                (child / f"{kind}_map").write_text(f"0 {owner} {_PROFILE_ID_COUNT}\n")
             supervisor.sendall(b"M")
             sentry_pid, = _PID.unpack(_receive(supervisor, _PID.size, check_cancelled))
-            verify_runtime_members(group, sentry_pid)
+            verify_runtime_members(group, sentry_pid, owner)
             gvisor_lifecycle._check_limits(group, limits)
             check_cancelled()
             supervisor.sendall(b"S")

@@ -268,6 +268,17 @@ the host identities during cancellation and covers restart recovery. The
 separate user-unit test does not exercise those two services. Neither test
 accepts Python input.
 
+To also verify the separate MP3 range, pass the pinned parser. The check
+observes both profiles' Sentry and gofer identities before guest start.
+It requires the fixed Python result, the duration of a synthetic MP3,
+and removal of both job cgroups. No service is installed.
+
+```bash
+bash tests/sandbox/run-nested-runtime-identity-check.sh \
+  /tmp/omnichat-runner-lab.PeBL6K/runtime \
+  --mp3 work/mp3-sandbox-lab.msf8dQ/ffprobe
+```
+
 The one-shot lab does not install a service, migrate `ffprobe`, or expose
 `run_python`. The [sandbox design](sandbox-run-python-design.md) defines the
 full acceptance tests.
