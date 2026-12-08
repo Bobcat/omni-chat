@@ -79,6 +79,7 @@ class NestedRuntimeTests(unittest.TestCase):
             self.assertEqual(private.args[3].value, nested_runtime._MS_REC | nested_runtime._MS_PRIVATE)
             self.assertEqual(tmp.args[1], os.fsencode(scratch))
             self.assertTrue(tmp.args[3].value & nested_runtime._MS_NOEXEC)
+            self.assertEqual(tmp.args[4], b"size=48m,mode=0700,uid=32769,gid=32769")
             self.assertEqual(rootfs.args[1], os.fsencode(image))
             self.assertEqual(seal.args[1], os.fsencode(image))
             self.assertTrue(seal.args[3].value & nested_runtime._MS_RDONLY)
@@ -93,27 +94,51 @@ class NestedRuntimeTests(unittest.TestCase):
             nested_runtime._stage(Path("/assets"), Path("/tmp"), "mnt:[100]")
         libc.assert_not_called()
 
+    def test_fixed_python_scratch_belongs_to_its_runtime_range(self):
+        scratch = Path("/scratch")
+        libc = MagicMock()
+        libc.mount.return_value = 0
+        with (
+            patch.object(nested_runtime.os, "readlink", return_value="mnt:[200]"),
+            patch.object(nested_runtime.os, "geteuid", return_value=0),
+            patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
+            patch.object(nested_runtime.fixed_profile, "stage_bundle"),
+            patch.object(Path, "mkdir"),
+            patch.object(Path, "chmod"),
+        ):
+            nested_runtime._stage(Path("/assets"), scratch, "mnt:[100]")
+        scratch_mount, = [mount for mount in libc.mount.call_args_list if mount.args[1] == b"/scratch"]
+        self.assertEqual(scratch_mount.args[4], b"size=48m,mode=0700,uid=1,gid=1")
+
     def test_requires_the_reported_sentry_and_gofer_under_the_nested_ids(self):
         def member(role, pid, uids=(1,) * 4, gids=(1,) * 4):
             return gvisor_lifecycle.RuntimeIdentity(role, pid, uids, gids, 0, 2, 1)
 
         sentry, gofer = member("sentry", 21), member("gofer", 22)
-        for members, acceptable in (
-            ([sentry, gofer], True),
-            ([sentry], False),
-            ([member("sentry", 23), gofer], False),
-            ([member("sentry", 21, uids=(1, 1, 1, 0)), gofer], False),
-            ([sentry, member("gofer", 22, gids=(0,) * 4)], False),
+        mp3_ids = (32769,) * 4
+        mp3_sentry, mp3_gofer = member("sentry", 21, mp3_ids, mp3_ids), member("gofer", 22, mp3_ids, mp3_ids)
+        for owner, members, acceptable in (
+            (1, [sentry, gofer], True),
+            (32769, [mp3_sentry, mp3_gofer], True),
+            (32769, [mp3_sentry, gofer], False),
+            (1, [mp3_sentry, mp3_gofer], False),
+            (1, [sentry], False),
+            (1, [member("sentry", 23), gofer], False),
+            (1, [member("sentry", 21, uids=(1, 1, 1, 0)), gofer], False),
+            (1, [sentry, member("gofer", 22, gids=(0,) * 4)], False),
         ):
-            with self.subTest(members=members), patch.object(gvisor_lifecycle, "runtime_members", return_value=members):
+            with self.subTest(owner=owner, members=members), patch.object(gvisor_lifecycle, "runtime_members", return_value=members):
                 if acceptable:
-                    nested_runtime.verify_runtime_members(Path("/group"), sentry.pid)
+                    nested_runtime.verify_runtime_members(Path("/group"), sentry.pid, owner)
                 else:
                     with self.assertRaisesRegex(RuntimeError, "did not acquire the subordinate credentials"):
-                        nested_runtime.verify_runtime_members(Path("/group"), sentry.pid)
+                        nested_runtime.verify_runtime_members(Path("/group"), sentry.pid, owner)
 
     def test_start_signal_requires_identity_limits_and_a_live_client(self):
-        for refused_by in (None, "identity", "limits", "stop"):
+        for refused_by, mp3, owner in (
+            (None, None, 1), (None, Path("/sample.mp3"), 32769),
+            ("identity", None, 1), ("limits", None, 1), ("stop", None, 1),
+        ):
             supervisor, worker = MagicMock(), MagicMock()
             events = []
 
@@ -128,7 +153,7 @@ class NestedRuntimeTests(unittest.TestCase):
 
             supervisor.sendall.side_effect = events.append
             with (
-                self.subTest(refused_by=refused_by),
+                self.subTest(refused_by=refused_by, mp3=mp3),
                 patch.object(nested_runtime, "_stage"),
                 patch.object(nested_runtime.socket, "socketpair", return_value=(supervisor, worker)),
                 patch.object(nested_runtime.os, "fork", return_value=4321),
@@ -136,23 +161,24 @@ class NestedRuntimeTests(unittest.TestCase):
                 patch.object(nested_runtime.os, "waitpid", return_value=(4321, 0)) as reap,
                 patch.object(Path, "write_text", autospec=True) as mapping, patch.object(nested_runtime, "_expect"),
                 patch.object(nested_runtime, "_receive", return_value=nested_runtime._PID.pack(21)),
-                patch.object(nested_runtime, "verify_runtime_members", side_effect=lambda *_: checkpoint("identity")),
+                patch.object(nested_runtime, "verify_runtime_members", side_effect=lambda *_: checkpoint("identity")) as verify,
                 patch.object(gvisor_lifecycle, "_check_limits", side_effect=lambda *_: checkpoint("limits")),
             ):
                 args = (Path("/assets"), Path("/unit/run"), "a" * 32, {}, "mnt:[10]", (), check_cancelled)
                 if refused_by is None:
-                    nested_runtime.run(*args)
+                    nested_runtime.run(*args, mp3=mp3)
                     self.assertEqual(events, [b"M", "identity", "limits", "stop", b"S"])
                     kill.assert_not_called()
                 else:
                     with self.assertRaisesRegex(RuntimeError, refused_by):
-                        nested_runtime.run(*args)
+                        nested_runtime.run(*args, mp3=mp3)
                     self.assertNotIn(b"S", events)
                     kill.assert_called_once_with(4321, signal.SIGKILL)
                 reap.assert_called_once_with(4321, 0)
+                verify.assert_called_once_with(Path("/unit/run"), 21, owner)
                 self.assertEqual(mapping.call_args_list, [
-                    call(Path("/proc/4321/uid_map"), "0 1 65536\n"),
-                    call(Path("/proc/4321/gid_map"), "0 1 65536\n"),
+                    call(Path("/proc/4321/uid_map"), f"0 {owner} 32768\n"),
+                    call(Path("/proc/4321/gid_map"), f"0 {owner} 32768\n"),
                 ])
 
     def test_worker_refuses_to_create_when_isolation_check_fails(self):

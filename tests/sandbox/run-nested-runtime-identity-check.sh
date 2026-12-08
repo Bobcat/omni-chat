@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
-test "$#" -eq 1
+if [[ $# -ne 1 && ( $# -ne 3 || ${2:-} != --mp3 || -z ${3:-} ) ]]; then
+  printf 'Usage: %s <staged-runtime> [--mp3 <pinned-ffprobe>]\n' "$0" >&2
+  exit 2
+fi
 test "$(id -u)" -ne 0
 runtime=$1
 umask 022
@@ -15,19 +18,22 @@ cp tests/sandbox/runtime_identity.py "$probe_stage/src/"
 cp tests/sandbox/nested_runtime_identity_check.py "$probe_stage/src/"
 /usr/bin/python3 -m zipapp "$probe_stage/src" --main nested_runtime_identity_check:main --output "$probe_stage/check.pyz"
 chmod 0444 "$probe_stage/check.pyz"
-.venv/bin/python -B - "$probe_stage/assets" "$runtime" <<'PY'
+.venv/bin/python -B - "$probe_stage/assets" "$runtime" "${3:-}" <<'PY'
 from pathlib import Path
 import hashlib
 import shutil
 import sys
 from runner.fixed_profile import IMAGE_HASHES, RUNTIME_HASHES
+from runner.mp3_profile import FFPROBE_SHA256
 
+assets = Path(sys.argv[1])
 for origin, kind, pins, mode in (
     (Path(sys.argv[2]), "runtime", RUNTIME_HASHES, 0o555),
     (Path("/"), "image", IMAGE_HASHES, 0o444),
+    (Path(sys.argv[3]).parent, ".", {Path(sys.argv[3]).name: FFPROBE_SHA256} if sys.argv[3] else {}, 0o444),
 ):
     for name, digest in pins.items():
-        path = Path(sys.argv[1]) / kind / name
+        path = assets / kind / ("ffprobe" if kind == "." else name)
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(origin / name, path)
         with path.open("rb") as stream:
@@ -42,7 +48,8 @@ printf 'Tracked working tree status\n'
 git status --short --untracked-files=no
 sha256sum tests/sandbox/nested_runtime_identity_check.py tests/sandbox/run-nested-runtime-identity-check.sh \
   tests/sandbox/runtime_identity.py runner/fixed_profile.py runner/gvisor_lifecycle.py runner/nested_runtime.py "$probe_stage/check.pyz"
+if [[ -n ${3:-} ]]; then sha256sum "$probe_stage/assets/ffprobe" runner/mp3_profile.py; fi
 systemd-run --user --unit=omnichat-subuid-runtime-check --wait --pipe --collect \
   -p Delegate=yes -p DelegateSubgroup=launcher -p MemoryMax=384M -p MemorySwapMax=0 \
-  -p TasksMax=128 -p CPUQuota=50% -p CPUQuotaPeriodSec=100ms -p RuntimeMaxSec=25s -p UMask=0077 \
+  -p TasksMax=128 -p CPUQuota=50% -p CPUQuotaPeriodSec=100ms -p RuntimeMaxSec=45s -p UMask=0077 \
   -p "WorkingDirectory=$probe_stage" /usr/bin/python3 -I -B "$probe_stage/check.pyz" control </dev/null

@@ -1,4 +1,4 @@
-"""Disposable fixed gVisor job under a nested subordinate UID."""
+"""Observe the fixed gVisor profiles under their separate subordinate identities."""
 
 import os
 from pathlib import Path
@@ -9,28 +9,106 @@ import sys
 import tempfile
 import time
 
-from runner import gvisor_lifecycle, nested_runtime, recovery
+from runner import gvisor_lifecycle, mp3_profile, nested_runtime, recovery
 import runtime_identity
 
 
-RUN_ID = "a" * 32
 CGROUPS = Path("/sys/fs/cgroup")
 LIMITS = {"memory.max": "167772160", "memory.swap.max": "0", "pids.max": "56", "cpu.max": "25000 100000"}
 UNIT_LIMITS = {"memory.max": "402653184", "memory.swap.max": "0", "pids.max": "128", "cpu.max": "50000 100000"}
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/nonexistent"}
 
 
-def nested(stage, group, outer_mount, supervisor_id):
+def nested(stage, group, outer_mount, supervisor_id, profile, run_id):
     assert os.geteuid() == os.getegid() == 0
     assert Path("/proc/self/cgroup").read_text().strip() == f"0::/{group.relative_to(CGROUPS)}"
     uid, gid = supervisor_id
     name = pwd.getpwuid(uid).pw_name
     nested_runtime.verify_outer_map("uid", name, uid, {0})
     nested_runtime.verify_outer_map("gid", name, gid, {0})
-    host_uid = int(Path("/proc/self/uid_map").read_text().splitlines()[1].split()[1])
-    print(f"Mapped host UID {host_uid}", flush=True)
-    nested_runtime.run(stage / "assets", group, RUN_ID, LIMITS, outer_mount,
-                       (stage / "supervisor-only",), lambda: None)
+    mp3 = stage / "fixture/input.mp3" if profile == "mp3" else None
+    expected = 32769 if mp3 else 1
+    outer_uid, outer_gid = (int(Path(f"/proc/self/{kind}_map").read_text().splitlines()[1].split()[1])
+                            for kind in ("uid", "gid"))
+    verify = nested_runtime.verify_runtime_members
+
+    def observe(group, sentry, owner):
+        assert owner == expected
+        verify(group, sentry, owner)
+        # Observe the actual host credentials before even a short guest can exit.
+        print(f"Verified for observation {outer_uid + owner - 1} {outer_gid + owner - 1}", flush=True)
+        deadline = time.monotonic() + 3
+        while not (stage / f"observed-{profile}").is_file():
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Host observer did not confirm the runtime identity")
+            time.sleep(.025)
+
+    nested_runtime.verify_runtime_members = observe
+    nested_runtime.run(stage / "assets", group, run_id, LIMITS, outer_mount,
+                       (stage / "supervisor-only",), lambda: None, mp3=mp3)
+
+
+def check_profile(stage, unit, relative, profile, run_id):
+    group = unit / f"run-{run_id}"
+    group.mkdir(mode=0o700)
+    try:
+        for name, value in LIMITS.items():
+            (group / name).write_text(value + "\n")
+        gvisor_lifecycle._check_limits(group, LIMITS)
+        def attach():
+            (group / "cgroup.procs").write_text("0\n")
+
+        argv = ["/usr/bin/rootlesskit", f"--state-dir={stage / profile}", "--", "/usr/bin/python3", "-I", "-B",
+                sys.argv[0], "nested", str(group), os.readlink("/proc/self/ns/mnt"),
+                str(os.geteuid()), str(os.getegid()), profile, run_id]
+        with tempfile.TemporaryFile(dir=stage) as stderr:
+            process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr,
+                                       preexec_fn=attach, env=ENV)
+            try:
+                observed = None
+                result = bytearray()
+                deadline = time.monotonic() + 14
+                while time.monotonic() < deadline:
+                    if not select.select([process.stdout], [], [], 0.1)[0]:
+                        if process.poll() is not None:
+                            break
+                        continue
+                    line = process.stdout.readline(1024)
+                    if not line:
+                        break
+                    if line.startswith(b"Verified for observation "):
+                        uid, gid = map(int, line.split()[-2:])
+                        assert uid not in {0, os.geteuid()} and gid not in {0, os.getegid()}
+                        runtime_identity.UNIT_PATH = "/" + relative
+                        identities = runtime_identity.inspect_runtime_identity(run_id)
+                        assert identities == {"sentry": {uid}, "gofer": {uid}}, identities
+                        members = gvisor_lifecycle.runtime_members(group)
+                        assert members and all(member.gids == (gid,) * 4 for member in members)
+                        gvisor_lifecycle._check_limits(group, LIMITS)
+                        observed = (uid, gid)
+                        (stage / f"observed-{profile}").touch(exist_ok=False)
+                    else:
+                        result.extend(line)
+                        assert len(result) <= 4096
+                assert process.wait(timeout=2) == 0 and observed
+                if profile == "mp3":
+                    assert mp3_profile.outcome(bytes(result)) == {"status": "ok", "duration_ms": 2400}, result
+                    print(f"PASS MP3 used host UID/GID {observed} and returned 2400 ms", flush=True)
+                else:
+                    assert result == b"ready\n385\n", result
+                    print(f"PASS fixed Python used host UID/GID {observed} and returned 385", flush=True)
+                return observed
+            except BaseException:
+                stderr.seek(0)
+                print(stderr.read(20000).decode(errors="replace"), file=sys.stderr, flush=True)
+                raise
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.stdout.close()
+    finally:
+        recovery.stop_group(group, time.monotonic() + 5)
+        print(f"PASS {profile} job cgroup removed", flush=True)
 
 
 def control(stage):
@@ -41,59 +119,19 @@ def control(stage):
     gvisor_lifecycle._check_limits(unit, UNIT_LIMITS)
     assert (unit / "launcher" / "cgroup.procs").read_text().split() == [str(os.getpid())]
     (unit / "cgroup.subtree_control").write_text("+cpu +memory +pids\n")
-    group = unit / f"run-{RUN_ID}"
-    group.mkdir(mode=0o700)
-    try:
-        for name, value in LIMITS.items():
-            (group / name).write_text(value + "\n")
-        gvisor_lifecycle._check_limits(group, LIMITS)
-        canary = stage / "supervisor-only"
-        canary.write_text("disposable test data\n")
-        canary.chmod(0o600)
-
-        def attach():
-            (group / "cgroup.procs").write_text("0\n")
-
-        argv = ["/usr/bin/rootlesskit", f"--state-dir={stage / 'rootless'}", "--", "/usr/bin/python3", "-I", "-B",
-                sys.argv[0], "nested", str(group), os.readlink("/proc/self/ns/mnt"), str(os.geteuid()), str(os.getegid())]
-        with tempfile.TemporaryFile(dir=stage) as stderr:
-            process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr,
-                                       preexec_fn=attach, env=ENV)
-            try:
-                observed = None
-                mapped = None
-                value = None
-                deadline = time.monotonic() + 14
-                while time.monotonic() < deadline:
-                    if not select.select([process.stdout], [], [], 0.1)[0]:
-                        if process.poll() is not None:
-                            break
-                        continue
-                    line = process.stdout.readline(1024).decode().strip()
-                    if not line:
-                        break
-                    print(line, flush=True)
-                    if line.startswith("Mapped host UID "):
-                        mapped = int(line.rsplit(" ", 1)[1])
-                        assert mapped not in {0, os.geteuid()}
-                    elif line == "ready":
-                        runtime_identity.UNIT_PATH = "/" + relative
-                        observed = runtime_identity.inspect_runtime_identity(RUN_ID)
-                        assert mapped is not None and observed == {"sentry": {mapped}, "gofer": {mapped}}, observed
-                        gvisor_lifecycle._check_limits(group, LIMITS)
-                    elif line == "385":
-                        value = line
-                assert process.wait(timeout=2) == 0 and observed and value == "385"
-                print("PASS fixed guest used subordinate Sentry and gofer UIDs and returned 385", flush=True)
-            except BaseException:
-                stderr.seek(0)
-                print(stderr.read(20000).decode(errors="replace"), file=sys.stderr, flush=True)
-                raise
-            finally:
-                process.stdout.close()
-    finally:
-        recovery.stop_group(group, time.monotonic() + 5)
-    print("PASS the delegated job cgroup is gone", flush=True)
+    canary = stage / "supervisor-only"
+    canary.write_text("disposable test data\n")
+    canary.chmod(0o600)
+    python_uid, python_gid = check_profile(stage, unit, relative, "python", "a" * 32)
+    if (stage / "assets/ffprobe").is_file():
+        fixture = stage / "fixture"
+        fixture.mkdir(mode=0o700)
+        sample = fixture / "input.mp3"
+        sample.write_bytes((bytes.fromhex("fff324c4") + bytes(44)) * 100)
+        sample.chmod(0o444)
+        mp3_uid, mp3_gid = check_profile(stage, unit, relative, "mp3", "b" * 32)
+        assert mp3_uid - python_uid == mp3_gid - python_gid == 32768
+        print("PASS Python and MP3 ran under disjoint host UIDs and GIDs", flush=True)
 
 
 def main():
@@ -101,6 +139,6 @@ def main():
     if sys.argv[1:] == ["control"]:
         control(stage)
     else:
-        _, mode, group, outer_mount, uid, gid = sys.argv
-        assert mode == "nested"
-        nested(stage, Path(group), outer_mount, (int(uid), int(gid)))
+        _, mode, group, outer_mount, uid, gid, profile, run_id = sys.argv
+        assert mode == "nested" and (profile, run_id) in {("python", "a" * 32), ("mp3", "b" * 32)}
+        nested(stage, Path(group), outer_mount, (int(uid), int(gid)), profile, run_id)
