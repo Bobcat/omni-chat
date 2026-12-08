@@ -87,8 +87,10 @@ class FixtureIPCTests(unittest.TestCase):
         payloads["duplicate field"] = b'{"profile":"python-fixture",' + encoded[1:]
         payloads["not UTF-8"] = b"\xff"
         for name, payload in payloads.items():
-            with self.subTest(name=name), self.assertRaises(ValueError):
-                self.read_wire(frame(payload))
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError) as rejected:
+                    self.read_wire(frame(payload))
+                self.assertNotIsInstance(rejected.exception, fixture_ipc.ExpiredFixtureRequest)
 
     @unittest.skipIf(os.geteuid() == 0, "The runner refuses root as the app")
     def test_does_not_read_an_overlong_or_empty_frame(self):

@@ -18,6 +18,7 @@ from app.main import GUEST_COOKIE, app
 from app.tools.contract import MalformedToolArguments, ToolError
 from app.tools.python_probe import PythonProbe
 from app.upstreams.python_probe import PythonProbeRunner
+from runner import fixture_ipc, launcher, recovery
 
 
 CALL = [{"type": "function", "id": "probe", "function": {"name": "python_probe", "arguments": "{}"}}]
@@ -229,22 +230,55 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                         await runner.run(asyncio.get_running_loop().time() + 2)
                     self.assertFalse(runner.available)
 
-    async def test_an_explicit_refusal_releases_the_slot_without_retry(self):
-        for reason, message in (("expired", "admission deadline"), ("receipt_limit", "receipt limit")):
-            requests = []
+    @unittest.skipIf(os.geteuid() == 0, "The launcher refuses root as the app")
+    async def test_real_launcher_refusals_release_the_slot_without_retry(self):
+        uid = os.geteuid()
+        for expired, message in ((True, "admission deadline"), (False, "receipt limit")):
+            with self.subTest(expired=expired), TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as listener:
+                root = Path(directory)
+                state, unit = root / "state", root / "unit"
+                state.mkdir(mode=0o700)
+                unit.mkdir()
+                with recovery.locked_state(state):
+                    settled = recovery.recover(state, unit)
+                    if not expired:
+                        recovery.reserve(state, "1" * 32)
+                        recovery.recover(state, unit)
 
-            async def refuse(reader, writer):
-                request = await receive(reader)
-                requests.append(request)
-                writer.write(frame({"run_id": request["run_id"], "status": "not_admitted", "reason": reason}))
-                await writer.drain()
+                run_socket = root / "run.sock"
+                listener.bind(str(run_socket))
+                listener.listen(1)
+                listener.settimeout(3)
+                runner = PythonProbeRunner(run_socket, uid, self.status_path, uid)
 
-            with self.subTest(reason=reason):
-                async with self.listen(refuse) as runner:
-                    with self.assertRaisesRegex(ToolError, message):
-                        await runner.run(asyncio.get_running_loop().time() + 2)
-                    self.assertTrue(runner.available)
-                self.assertEqual(len(requests), 1)
+                def serve():
+                    connection, _ = listener.accept()
+                    with connection:
+                        launcher._serve(connection, root, uid)
+
+                # Advance only the launcher's admission clock past the app's window.
+                clock = SimpleNamespace(monotonic=time.monotonic,
+                                        monotonic_ns=lambda: time.monotonic_ns() + (4_000_000_000 if expired else 0))
+                with (
+                    patch.object(fixture_ipc, "time", clock),
+                    patch.object(launcher, "STATE", state),
+                    patch.object(launcher, "_MAX_RECEIPTS", 1),
+                    patch.object(launcher, "_run_job", side_effect=AssertionError("refused job started")) as job,
+                ):
+                    serving = asyncio.create_task(asyncio.to_thread(serve))
+                    try:
+                        with self.assertRaisesRegex(ToolError, message):
+                            await runner.run(asyncio.get_running_loop().time() + 2)
+                    finally:
+                        await serving
+                    job.assert_not_called()
+                self.assertTrue(runner.available)
+                self.assertEqual(list((state / "pending").iterdir()), [])
+                self.assertEqual(list((state / "runs").iterdir()), [])
+                self.assertEqual([path.name for path in settled.iterdir()], [] if expired else ["1" * 32])
+                listener.setblocking(False)
+                with self.assertRaises(BlockingIOError):
+                    listener.accept()
 
     async def test_timeout_closes_socket_and_disables_the_probe(self):
         closed = asyncio.Event()

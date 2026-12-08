@@ -139,7 +139,9 @@ admission deadline has passed or the receipt limit has been reached. The
 app releases its slot only if the verified launcher returns a matching
 `not_admitted` reply. It does not retry the call. For an uncertain attempt,
 the app keeps the slot blocked until the status service confirms that run.
-`unknown` is not confirmation.
+`unknown` is not confirmation. If the app stops waiting before a refusal
+arrives, there is no receipt to query and the slot stays blocked until the
+app restarts. The launcher logs `Fixed request not admitted` in the journal.
 
 At the receipt limit, no new job starts and a service restart does not
 clear the limit. Do not delete individual receipts while the services are
@@ -182,6 +184,10 @@ SIGKILL to the remaining Sentry processes. Stopping the unit during a live
 job uses the same timeout. This is separate from Stop in OmniChat, which
 cancels the job through its socket without stopping the unit.
 See `work/gvisor-probe-logs/dc2-persistent-probe.lbYQMw.log`.
+That run used `e670fc5` and the earlier log format, before the refusal reply
+and the extra evidence fields. The refusal paths were verified only with
+unit tests and local Unix sockets. The gVisor and browser runs were not
+repeated for those changes.
 
 The unit definitions expect root-owned `launcher.pyz`, `status.pyz`,
 `runtime/`, `image/` and `host-net.txt` under
