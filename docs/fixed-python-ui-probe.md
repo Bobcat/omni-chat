@@ -43,6 +43,15 @@ using the fixed launcher. The model did not start a new guest on the
 follow-up, so this browser run did not exercise **Stop reply**. The app
 client's separate live test confirmed cancellation and recovery.
 
+At `7cfb7f7`, a separate loopback test used a scripted model to guarantee
+three tool calls. Chromium showed `385` and **Done**, clicked **Stop reply**
+after the next gVisor guest reported readiness, and showed **Reply stopped.**
+The launcher then confirmed teardown. The next call returned `385` without
+restarting the launcher. See
+`work/gvisor-probe-logs/dc2-nested-browser-stop.TI71pF.json`. This browser
+test used temporary sockets under one account. The separate launcher and
+status accounts were checked in the [persistent smoke test](sandbox-runner-recovery.md#fixed-launcher-and-read-only-status-service).
+
 ## Earlier one-shot check on dc2
 
 On 8 December 2026, Chromium sent a text prompt to a separate local

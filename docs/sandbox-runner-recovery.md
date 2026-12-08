@@ -198,6 +198,13 @@ and the extra evidence fields. The refusal paths were verified only with
 unit tests and local Unix sockets. The gVisor and browser runs were not
 repeated for those changes.
 
+On dc2 at `7cfb7f7`, the persistent launcher used host UID and GID
+`165536` for both Sentry and gofer. Neither process used the launcher's
+UID `1001`. Two calls returned `385`, the separate status service
+confirmed that a cancelled call settled, and a call after a launcher
+crash and restart returned `385` again. Both temporary services and their
+state were removed. See `work/gvisor-probe-logs/dc2-persistent-probe.U4fxkI.log`.
+
 The unit definitions expect root-owned `launcher.pyz`, `status.pyz`,
 `runtime/`, `image/` and `host-net.txt` under
 `/usr/local/lib/omnichat-fixed-runner/`. The smoke wrapper shows how to
