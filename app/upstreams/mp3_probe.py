@@ -33,8 +33,12 @@ class Mp3Probe:
             return None
         return cls(Path("/run/omnichat-launcher/mp3.sock"), uid)
 
+    @property
+    def available(self) -> bool:
+        return not self._running and local_runner.socket_exists(self.path, self.runner_uid)
+
     async def duration(self, path: Path) -> int:
-        if self._running or not local_runner.socket_exists(self.path, self.runner_uid):
+        if not self.available:
             raise OSError("MP3 inspection is unavailable")
         self._running = True
         try:

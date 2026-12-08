@@ -153,7 +153,8 @@ if [[ -n $mp3 ]]; then
     tail -n 25 "$log" >&2
     exit 1
   fi
-  test -z "$(sudo -n find "$state/runs" "$state/pending" -mindepth 1 -maxdepth 1 -print -quit)"
+  remaining=$(sudo -n find "$state/runs" "$state/pending" -mindepth 1 -maxdepth 1 -print -quit)
+  test -z "$remaining"
   tail -n 8 "$log"
   exit 0
 fi

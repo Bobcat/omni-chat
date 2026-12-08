@@ -89,7 +89,7 @@ async def main(directory: Path, since: str):
     probe, python = Mp3Probe.configured(), PythonProbeRunner.configured("1")
     assert probe is not None and python is not None
     for attempt in range(100):
-        if probe.path.is_socket() and python.available:
+        if probe.available and python.available:
             break
         await asyncio.sleep(.05)
     else:

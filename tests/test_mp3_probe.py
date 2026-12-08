@@ -124,6 +124,15 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
         self.audio = self.root / "app-private.mp3"
         self.audio.write_bytes(b"test bytes")
 
+    async def test_availability_waits_for_socket_directory_access(self):
+        # A launcher may have bound the socket before granting traversal.
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(self.path))
+            probe = Mp3Probe(self.path, os.geteuid())
+            with patch.object(Path, "lstat", side_effect=PermissionError):
+                self.assertFalse(probe.available)
+            self.assertTrue(probe.available)
+
     async def _run_against(self, response, **options):
         observed = asyncio.get_running_loop().create_future()
 
