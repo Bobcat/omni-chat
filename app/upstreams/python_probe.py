@@ -1,4 +1,4 @@
-"""Client for the fixed, offline gVisor launcher and its status service."""
+"""One offline Python slot backed by the local launcher and status service."""
 
 import asyncio
 import os
@@ -12,25 +12,48 @@ from . import local_runner
 
 
 _RUN_SOCKET = Path("/run/omnichat-launcher/run.sock")
+_PILOT_SOCKET = _RUN_SOCKET.with_name("python.sock")
 _STATUS_SOCKET = Path("/run/omnichat-probe-status/control.sock")
 _TIMEOUT_S = 14.0
+MAX_CODE_BYTES = 4096
+_MAX_STDOUT_BYTES = 4096
+_MAX_PILOT_REPLY = 6 * _MAX_STDOUT_BYTES + 1024
 _REFUSALS = {
-    "expired": "The fixed Python probe did not start before its admission deadline.",
-    "receipt_limit": "The fixed Python probe did not start because its receipt limit was reached.",
+    "expired": "Python did not start before its admission deadline.",
+    "receipt_limit": "Python did not start because its receipt limit was reached.",
+}
+_FAILURES = {
+    "failed": "Python did not complete successfully.",
+    "deadline": "Python timed out.",
+    "output_limit": "Python exceeded its output limit.",
+    "invalid_output": "Python returned invalid text.",
 }
 
 
+def valid_code(code: str) -> bool:
+    try:
+        return bool(code.strip()) and "\0" not in code and len(code.encode("utf-8")) <= MAX_CODE_BYTES
+    except UnicodeError:
+        return False
+
+
+def _valid_stdout(stdout) -> bool:
+    return (isinstance(stdout, str) and all(ch.isprintable() or ch in "\n\r\t" for ch in stdout)
+            and len(stdout.encode("utf-8")) <= _MAX_STDOUT_BYTES)
+
+
 class PythonProbeRunner:
-    def __init__(self, path: Path, runner_uid: int, status_path: Path, status_uid: int):
+    def __init__(self, path: Path, runner_uid: int, status_path: Path, status_uid: int, *, pilot: bool = False):
         self.path = path
         self.runner_uid = runner_uid
         self.status_path = status_path
         self.status_uid = status_uid
+        self.pilot = pilot
         self.pending: str | None = None
         self._running = False
 
     @classmethod
-    def configured(cls, enabled: str) -> "PythonProbeRunner | None":
+    def configured(cls, enabled: str, *, pilot: bool = False) -> "PythonProbeRunner | None":
         uid = os.geteuid()
         if enabled != "1" or uid == 0:
             return None
@@ -41,7 +64,7 @@ class PythonProbeRunner:
             return None
         if len({0, uid, runner_uid, status_uid}) != 4:
             return None
-        return cls(_RUN_SOCKET, runner_uid, _STATUS_SOCKET, status_uid)
+        return cls(_PILOT_SOCKET if pilot else _RUN_SOCKET, runner_uid, _STATUS_SOCKET, status_uid, pilot=pilot)
 
     @property
     def available(self) -> bool:
@@ -61,11 +84,13 @@ class PythonProbeRunner:
         if self.pending == run_id and result == {"run_id": run_id, "status": "settled"}:
             self.pending = None
 
-    async def run(self, deadline: float) -> str:
+    async def run(self, deadline: float, *, code: str | None = None) -> str:
         loop = asyncio.get_running_loop()
         limit = min(deadline, loop.time() + _TIMEOUT_S)
+        if self.pilot != (code is not None) or (code is not None and not valid_code(code)):
+            raise ToolError("Invalid Python code for this runner profile.")
         if not self.available or limit <= loop.time():
-            raise ToolError("The fixed Python probe is not available.")
+            raise ToolError("The Python runner is not available.")
         # Claim before the first await. All chats share one launcher slot.
         run_id = secrets.token_hex(16)
         self.pending = run_id
@@ -77,25 +102,38 @@ class PythonProbeRunner:
                 if remaining <= 0:
                     raise TimeoutError
                 dispatched = True
-                await local_runner.send(peer, {
-                    "op": "run", "profile": "python-fixture", "run_id": run_id,
+                request = {
+                    "op": "run", "profile": "python-text" if self.pilot else "python-fixture", "run_id": run_id,
                     "admit_before_ns": time.monotonic_ns() + int(min(3.0, remaining) * 1_000_000_000),
-                })
-                result = await local_runner.receive(peer)
+                }
+                if self.pilot:
+                    request["code"] = code
+                await local_runner.send(peer, request)
+                result = await (local_runner.receive(peer, max_bytes=_MAX_PILOT_REPLY) if self.pilot
+                                else local_runner.receive(peer))
                 for reason, message in _REFUSALS.items():
                     if result == {"run_id": run_id, "status": "not_admitted", "reason": reason}:
                         definitive = True
                         raise ToolError(message)
-                if result != {"run_id": run_id, "status": "ok", "stdout": "385"}:
+                if self.pilot:
+                    for reason, message in _FAILURES.items():
+                        if result == {"run_id": run_id, "status": "failed", "reason": reason}:
+                            definitive = True
+                            raise ToolError(message)
+                    if (not isinstance(result, dict) or result.keys() != {"run_id", "status", "stdout"}
+                            or result["run_id"] != run_id or result["status"] != "ok"
+                            or not _valid_stdout(result["stdout"])):
+                        raise ValueError("Unexpected Python reply")
+                elif result != {"run_id": run_id, "status": "ok", "stdout": "385"}:
                     raise ValueError("Unexpected probe reply")
                 definitive = True
                 return result["stdout"]
         except TimeoutError:
-            raise ToolError("The fixed Python probe timed out.") from None
+            raise ToolError("The Python runner timed out.") from None
         except local_runner.RunnerIdentityError:
-            raise ToolError("The fixed Python probe runner identity could not be verified.") from None
+            raise ToolError("The Python runner identity could not be verified.") from None
         except (OSError, ValueError, RecursionError):
-            raise ToolError("The fixed Python probe did not return a valid result.") from None
+            raise ToolError("The Python runner did not return a valid result.") from None
         finally:
             if definitive or not dispatched:
                 self.pending = None

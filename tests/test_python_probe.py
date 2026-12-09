@@ -12,16 +12,23 @@ import unittest
 from unittest.mock import AsyncMock, PropertyMock, patch
 from uuid import uuid4
 
+from starlette.requests import Request
+
 from app.conversation.controller import Conversation
 from app.conversation.store import ChatStore
-from app.main import GUEST_COOKIE, app
+from app.main import GUEST_COOKIE, app, is_python_pilot_request
 from app.tools.contract import MalformedToolArguments, ToolError
-from app.tools.python_probe import PythonProbe
+from app.tools.run_python import RunPython
 from app.upstreams.python_probe import PythonProbeRunner
 from runner import fixture_ipc, launcher, recovery
 
 
-CALL = [{"type": "function", "id": "probe", "function": {"name": "python_probe", "arguments": "{}"}}]
+def python_call(code, call_id="python"):
+    return {"type": "function", "id": call_id,
+            "function": {"name": "run_python", "arguments": json.dumps({"code": code})}}
+
+
+CALL = [python_call("print(333833500)")]
 LENGTH = struct.Struct("!I")
 
 
@@ -46,11 +53,12 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         self.status = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
         self.status.bind(str(self.status_path))
 
-    def runner(self, uid=None):
-        return PythonProbeRunner(self.path, os.geteuid() if uid is None else uid, self.status_path, os.geteuid())
+    def runner(self, uid=None, *, pilot=False):
+        return PythonProbeRunner(self.path, os.geteuid() if uid is None else uid,
+                                 self.status_path, os.geteuid(), pilot=pilot)
 
     @asynccontextmanager
-    async def listen(self, respond, *, uid=None):
+    async def listen(self, respond, *, uid=None, pilot=False):
         sessions = []
 
         async def handler(reader, writer):
@@ -63,7 +71,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         def accept(reader, writer):
             sessions.append(asyncio.create_task(handler(reader, writer)))
 
-        runner = self.runner(uid)
+        runner = self.runner(uid, pilot=pilot)
         try:
             async with await asyncio.start_unix_server(accept, path=self.path):
                 yield runner
@@ -87,6 +95,9 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(PythonProbeRunner.configured(candidate))
             runner = PythonProbeRunner.configured("1")
             self.assertEqual((runner.runner_uid, runner.status_uid), (1001, 1002))
+            pilot = PythonProbeRunner.configured("1", pilot=True)
+            self.assertTrue(pilot.pilot)
+            self.assertEqual((runner.path.name, pilot.path.name), ("run.sock", "python.sock"))
         for uid in (0, 1001, 1002):
             with (
                 patch("app.upstreams.python_probe.pwd.getpwnam", side_effect=account),
@@ -139,19 +150,66 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(foreign=foreign.name), patch.object(Path, "lstat", check_owner):
                     self.assertFalse(runner.available)
 
-    def test_schema_has_no_parameters_and_extra_arguments_are_refused(self):
+    def test_pilot_schema_refuses_extra_duplicate_and_oversize_arguments(self):
         runner = SimpleNamespace(available=True, run=AsyncMock())
-        tool = PythonProbe(runner)
-        self.assertEqual(tool.definition["function"]["parameters"],
-                         {"type": "object", "properties": {}, "additionalProperties": False})
-        for arguments in ('{"code":"print(1)"}', '{"path":"input.txt"}', "[]", "null", ""):
+        self.assertEqual(RunPython.definition["function"]["parameters"]["required"], ["code"])
+        for arguments in ('{"code":"1","code":"2"}', '{"code":"1","path":"input.txt"}', "[]", "null", "",
+                          json.dumps({"code": "é" * 2049}), json.dumps({"code": "\ud800"})):
             with self.subTest(arguments=arguments), self.assertRaises(MalformedToolArguments):
-                tool.prepare(arguments)
-        self.assertEqual(tool.prepare("{}").run, runner.run)
+                RunPython(runner).prepare(arguments)
+        tool = RunPython(runner)
+        tool.prepare('{"code":"print(1)"}')
+        tool.prepare('{"code":"print(2)"}')
         self.assertFalse(tool.available)
         with self.assertRaises(ToolError):
-            tool.prepare("{}")
+            tool.prepare('{"code":"print(3)"}')
         runner.run.assert_not_called()
+
+    def test_pilot_denies_proxy_nonlocal_and_wrong_listener_requests(self):
+        scope = {"type": "http", "path": "/", "scheme": "http", "server": ("127.0.0.1", 8027),
+                 "client": ("127.0.0.1", 52900), "headers": [(b"host", b"127.0.0.1:8027")]}
+        self.assertTrue(is_python_pilot_request(Request(scope)))
+        for override in (
+            {"server": ("127.0.0.1", 8016)}, {"scheme": "https"}, {"client": ("192.0.2.1", 52900)},
+            {"headers": [(b"host", b"chat.omniscripta.com")]},
+            {"headers": [*scope["headers"], (b"x-forwarded-proto", b"https")]},
+            {"headers": [*scope["headers"], (b"forwarded", b"proto=https")]},
+            {"headers": [*scope["headers"], (b"host", b"chat.omniscripta.com")]},
+        ):
+            with self.subTest(override=override):
+                self.assertFalse(is_python_pilot_request(Request({**scope, **override})))
+
+    async def test_pilot_results_reach_model_in_call_order_without_exposing_code_in_activity(self):
+        requested = []
+        calls = [python_call("print(111)"), python_call("print(222)", "next")]
+        expected = ["111\n", "222\n"]
+
+        async def respond(reader, writer):
+            request = await receive(reader)
+            self.assertEqual(request["profile"], "python-text")
+            requested.append(request["code"])
+            writer.write(frame({"run_id": request["run_id"], "status": "ok", "stdout": expected[len(requested) - 1]}))
+            await writer.drain()
+
+        async def stream_reply(messages, **kwargs):
+            if not requested:
+                self.assertEqual(kwargs["tools"], [RunPython.definition])
+                yield calls
+            else:
+                self.assertEqual(kwargs["tools"], [])
+                self.assertEqual([json.loads(message["content"]) for message in messages if message["role"] == "tool"],
+                                 [{"stdout": stdout} for stdout in expected])
+                yield "The results are 111 and 222."
+
+        async with self.listen(respond, pilot=True) as runner:
+            conversation = Conversation()
+            events = [event async for event in conversation.reply(
+                SimpleNamespace(stream_reply=stream_reply), "Calculate both.", extra_tools=[RunPython(runner)],
+            )]
+        self.assertEqual(requested, ["print(111)", "print(222)"])
+        activity = [event for event in events if event["type"] == "tool_call"]
+        self.assertEqual([event["status"] for event in activity], ["started", "started", "completed", "completed"])
+        self.assertTrue(all("arguments" not in event and "stdout" not in event for event in activity))
 
     async def test_success_releases_the_slot_for_another_fixed_request(self):
         requests = []
@@ -352,13 +410,13 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             closed.set()
 
         async def stream_reply(messages, **kwargs):
-            self.assertEqual(kwargs["tools"], [PythonProbe.definition])
+            self.assertEqual(kwargs["tools"], [RunPython.definition])
             yield CALL
 
         conversation = Conversation()
         pool = SimpleNamespace(stream_reply=stream_reply)
-        async with self.listen(respond) as runner:
-            async with aclosing(conversation.reply(pool, "Run the fixed Python probe.", extra_tools=[PythonProbe(runner)])) as events:
+        async with self.listen(respond, pilot=True) as runner:
+            async with aclosing(conversation.reply(pool, "Run a calculation.", extra_tools=[RunPython(runner)])) as events:
                 self.assertEqual((await anext(events))["status"], "started")
                 pending = asyncio.create_task(anext(events))
                 try:
@@ -388,14 +446,14 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             closed.set()
 
         async def stream_reply(messages, **kwargs):
-            self.assertEqual(kwargs["tools"], [PythonProbe.definition])
+            self.assertEqual(kwargs["tools"], [RunPython.definition])
             yield CALL
 
         async def asgi_receive():
             nonlocal body_sent
             if not body_sent:
                 body_sent = True
-                return {"type": "http.request", "body": b'{"text":"Run the fixed Python probe."}'}
+                return {"type": "http.request", "body": b'{"text":"Run a calculation."}'}
             await disconnect.wait()
             return {"type": "http.disconnect"}
 
@@ -409,16 +467,16 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         path = f"/api/conversations/{chat}/messages"
         scope = {
             "type": "http", "asgi": {"version": "3.0", "spec_version": version},
-            "http_version": "1.1", "method": "POST", "scheme": "https", "path": path,
-            "query_string": b"", "server": ("testserver", 443),
-            "headers": [(b"host", b"testserver"), (b"origin", b"https://testserver"),
+            "http_version": "1.1", "method": "POST", "scheme": "http", "path": path,
+            "query_string": b"", "server": ("127.0.0.1", 8027), "client": ("127.0.0.1", 52900),
+            "headers": [(b"host", b"127.0.0.1:8027"), (b"origin", b"http://127.0.0.1:8027"),
                         (b"content-type", b"application/json"), (b"cookie", f"{GUEST_COOKIE}={token}".encode())],
         }
 
-        async with self.listen(respond) as runner:
+        async with self.listen(respond, pilot=True) as runner:
             with patch.dict(app.state._state, {
                 "chat_store": store, "conversations": {}, "web_search": None, "transcription": None,
-                "python_probe": runner, "llm_pool": SimpleNamespace(stream_reply=stream_reply),
+                "python_runner": runner, "llm_pool": SimpleNamespace(stream_reply=stream_reply),
             }):
                 reply = asyncio.create_task(app(scope, asgi_receive, asgi_send))
                 try:
@@ -430,6 +488,6 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                     if not reply.done():
                         reply.cancel()
                         await asyncio.gather(reply, return_exceptions=True)
-        self.assertEqual(events, [{"type": "tool_call", "id": "probe", "name": "python_probe", "status": "started"}])
+        self.assertEqual(events, [{"type": "tool_call", "id": "python", "name": "run_python", "status": "started"}])
         self.assertFalse(runner.available)
         self.assertEqual(store.turns(owner, chat), [])

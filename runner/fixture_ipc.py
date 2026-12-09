@@ -16,6 +16,9 @@ _READ_SECONDS = 1.0
 _MAX_ADMISSION_NS = 5_000_000_000
 _MP3_ADMISSION_NS = 12_000_000_000
 MAX_MP3_BYTES = 128 * 1024 * 1024
+MAX_CODE_BYTES = 4096
+MAX_PYTHON_OUTPUT_BYTES = 4096
+_PYTHON_REQUEST_BYTES = 6 * MAX_CODE_BYTES + _MAX_REQUEST_BYTES
 _REQUEST_FIELDS = {"op", "profile", "run_id", "admit_before_ns"}
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
 
@@ -29,6 +32,11 @@ class FixtureRequest:
 @dataclass(frozen=True)
 class Mp3Request(FixtureRequest):
     size: int
+
+
+@dataclass(frozen=True)
+class PythonRequest(FixtureRequest):
+    code: bytes
 
 
 class ExpiredFixtureRequest(ValueError):
@@ -60,7 +68,7 @@ def _unique_fields(pairs):
     return fields
 
 
-def _read_request(connection: socket.socket, app_uid: int):
+def _read_request(connection: socket.socket, app_uid: int, max_bytes: int = _MAX_REQUEST_BYTES):
     if connection.family != socket.AF_UNIX or connection.type != socket.SOCK_STREAM:
         raise PermissionError("runner requires a Unix stream socket")
     _, uid, _ = _PEER_CREDENTIALS.unpack(
@@ -73,7 +81,7 @@ def _read_request(connection: socket.socket, app_uid: int):
     previous_timeout = connection.gettimeout()
     try:
         size, = _HEADER.unpack(_read_exact(connection, _HEADER.size, deadline))
-        if not 0 < size <= _MAX_REQUEST_BYTES:
+        if not 0 < size <= max_bytes:
             raise ValueError("invalid fixture request size")
         body = _read_exact(connection, size, deadline)
     finally:
@@ -116,6 +124,18 @@ def read_mp3_request(connection: socket.socket, *, app_uid: int) -> Mp3Request:
             or type(request["size"]) is not int or not 0 < request["size"] <= MAX_MP3_BYTES):
         raise ValueError("invalid MP3 inspection request")
     return Mp3Request(*_admission(request, _MP3_ADMISSION_NS), request["size"])
+
+
+def read_python_request(connection: socket.socket, *, app_uid: int) -> PythonRequest:
+    request = _read_request(connection, app_uid, _PYTHON_REQUEST_BYTES)
+    if (not isinstance(request, dict) or request.keys() != _REQUEST_FIELDS | {"code"}
+            or request["op"] != "run" or request["profile"] != "python-text"
+            or not isinstance(code := request["code"], str) or not code.strip() or "\0" in code):
+        raise ValueError("invalid Python request")
+    data = code.encode("utf-8")
+    if len(data) > MAX_CODE_BYTES:
+        raise ValueError("Python code exceeds its byte limit")
+    return PythonRequest(*_admission(request, _MAX_ADMISSION_NS), data)
 
 
 def spool_mp3(connection: socket.socket, request: Mp3Request, target: Path) -> None:

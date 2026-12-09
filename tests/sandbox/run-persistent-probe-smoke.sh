@@ -3,13 +3,15 @@ set -euo pipefail
 umask 022
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
-if [[ $# -ne 1 && ( $# -ne 2 || ${2:-} != --identity-only ) && ( $# -ne 3 || ${2:-} != --mp3 ) ]]; then
-  printf 'Usage: %s <staged-runtime> [--identity-only | --mp3 <pinned-ffprobe>]\n' "$0" >&2
+if [[ $# -ne 1 && ( $# -ne 2 || ( ${2:-} != --identity-only && ${2:-} != --pilot ) ) && ( $# -ne 3 || ${2:-} != --mp3 ) ]]; then
+  printf 'Usage: %s <staged-runtime> [--identity-only | --pilot | --mp3 <pinned-ffprobe>]\n' "$0" >&2
   exit 2
 fi
 runtime=$1
 identity_only=
+pilot=
 if [[ ${2:-} == --identity-only ]]; then identity_only=--identity-only; fi
+if [[ ${2:-} == --pilot ]]; then pilot=1; fi
 mp3=${3:-}
 test "$(id -u)" -ne 0
 test "$(id -Gn omnichat-runner)" = omnichat-runner
@@ -76,6 +78,9 @@ printf 'Log: %s/%s\n' "$PWD" "$log"
     sha256sum app/conversation/transcription.py app/upstreams/{local_runner,mp3_probe}.py \
       tests/sandbox/mp3_upload_smoke.py
   fi
+  if [[ -n $pilot ]]; then
+    sha256sum tests/sandbox/python_pilot_smoke.py app/upstreams/local_runner.py
+  fi
 } >>"$log"
 cp runner/{__init__,fixed_profile,fixture_ipc,gvisor_lifecycle,launcher,mp3_profile,nested_runtime,recovery,service,status}.py "$stage/src/runner/"
 cp runner/{__init__,fixture_ipc,recovery,service,status}.py "$stage/status-src/runner/"
@@ -133,6 +138,7 @@ since=$(date +%s)
 launcher_started=1
 launcher_env=()
 if [[ -n $mp3 ]]; then launcher_env+=(--setenv=OMNICHAT_MP3_INSPECTION=1); fi
+if [[ -n $pilot ]]; then launcher_env+=(--setenv=OMNICHAT_RUN_PYTHON=1); fi
 sudo -n systemd-run --unit="$launcher" --no-block --collect --uid=omnichat-runner --gid=omnichat-runner \
   --setenv="OMNICHAT_RUNNER_APP_UID=$(id -u)" --setenv="OMNICHAT_FIXED_PROFILE_DIR=$assets" \
   "${launcher_env[@]}" \
@@ -152,6 +158,18 @@ sudo -n systemd-run --unit="$status" --no-block --collect --uid=omnichat-status 
   -p NoNewPrivileges=yes -p RestrictAddressFamilies=AF_UNIX \
   -p MemoryMax=64M -p MemorySwapMax=0 -p TasksMax=8 -p CPUQuota=10% -p RuntimeMaxSec=100s \
   /usr/bin/python3 -I -B "$assets/status.pyz" >>"$log" 2>&1
+
+if [[ -n $pilot ]]; then
+  if ! .venv/bin/python -B -m tests.sandbox.python_pilot_smoke "$assets/identity.pyz" >>"$log" 2>&1; then
+    tail -n 25 "$log" >&2
+    exit 1
+  fi
+  remaining=$(sudo -n find "$state/runs" "$state/pending" "$state/pending-mp3" -mindepth 1 -maxdepth 1 -print -quit)
+  test -z "$remaining"
+  printf 'PASS no pilot jobs or staging remain\n' >>"$log"
+  tail -n 12 "$log"
+  exit 0
+fi
 
 if [[ -n $mp3 ]]; then
   if ! .venv/bin/python -B -m tests.sandbox.mp3_upload_smoke "$stage" "$since" >>"$log" 2>&1; then

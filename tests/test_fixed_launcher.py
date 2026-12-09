@@ -206,7 +206,9 @@ class FixedLauncherTests(unittest.TestCase):
         self.assertTrue(config["process"]["noNewPrivileges"])
         self.assertEqual(config["process"]["user"], {"uid": 65534, "gid": 65534})
         self.assertTrue(all(not caps for caps in config["process"]["capabilities"].values()))
-        self.assertIn("--network=none", fixed_profile.runtime_command(assets, work))
+        pilot = fixed_profile.runtime_command(assets, work, pilot=True)
+        self.assertIn("--network=none", pilot)
+        self.assertIn("--directfs=false", pilot)
         self.assertEqual([mount["destination"] for mount in config["mounts"]], ["/proc", "/tmp"])
         self.assertEqual((work / "rootfs/fixture.py").read_text(), fixed_profile.GUEST)
 
@@ -248,6 +250,51 @@ class FixedLauncherTests(unittest.TestCase):
                         self.assertIn("last line\n", log.getvalue())
                     self.assertNotIn("first line to discard", log.getvalue())
                     self.assertNotIn("\x1b", log.getvalue())
+
+    def test_pilot_never_logs_diagnostics_or_accepts_invalid_output(self):
+        private = b"fixture program details"
+        for returncode, output, diagnostics, expected in (
+            (0, b"333833500\n", private, {"status": "ok", "stdout": "333833500\n"}),
+            (2, b"333833500\n", private, {"status": "failed", "reason": "failed"}),
+            (0, b"x" * 4097, private, {"status": "failed", "reason": "output_limit"}),
+            (0, b"123\n", private * 4096, {"status": "failed", "reason": "output_limit"}),
+            (0, b"\xff", private, {"status": "failed", "reason": "invalid_output"}),
+            (0, b"\x1b[0m", private, {"status": "failed", "reason": "invalid_output"}),
+        ):
+            with self.subTest(expected=expected), TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "out").write_bytes(output)
+                (root / "err").write_bytes(diagnostics)
+                connection, client = socket.socketpair()
+                with (
+                    connection, client, (root / "out").open("rb") as stdout, (root / "err").open("rb") as stderr,
+                    redirect_stderr(StringIO()) as log, redirect_stdout(StringIO()) as ready,
+                ):
+                    process = Mock(stdout=stdout, stderr=stderr, returncode=returncode)
+                    process.poll.return_value = returncode
+                    self.assertEqual(launcher._watch(connection, process, pilot=True), expected)
+                self.assertNotIn(private.decode(), log.getvalue())
+                self.assertEqual(ready.getvalue(), "")
+
+    def test_pilot_replies_only_after_cleanup_and_refuses_a_replayed_run_id(self):
+        request = fixture_ipc.PythonRequest(RUN_ID, 1, b"print(333833500)")
+        def verify_reply(_, payload):
+            self.assertFalse((self.state / "pending" / RUN_ID).exists())
+            self.assertTrue(recovery.is_settled(self.receipts, RUN_ID))
+            self.assertEqual(payload, {"run_id": RUN_ID, "status": "ok", "stdout": "333833500\n"})
+
+        conn = Mock()
+        with (
+            patch.object(fixture_ipc, "read_python_request", return_value=request) as read,
+            patch.object(launcher, "_run_job", return_value={"status": "ok", "stdout": "333833500\n"}) as run,
+            patch.object(launcher, "_reply", side_effect=verify_reply) as reply,
+            redirect_stderr(StringIO()),
+        ):
+            launcher._serve(conn, Path("assets"), 1000, pilot=True)
+            launcher._serve(conn, Path("assets"), 1000, pilot=True)
+        run.assert_called_once_with(conn, Path("assets"), request, 1000)
+        self.assertEqual(read.call_count, 2)
+        reply.assert_called_once()
 
     def test_watch_stops_on_client_eof_even_with_output_available(self):
         client, server = socket.socketpair()

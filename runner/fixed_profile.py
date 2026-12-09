@@ -32,9 +32,8 @@ IMAGE_HASHES = {
     "usr/lib/python3.12/encodings/utf_8.py": "ba0cac060269583523ca9506473a755203037c57d466a11aa89a30a5f6756f3d",
     "usr/lib/python3.12/os.py": "316d1b7307fd851bded3423c9d437e0a383c725d993f0fcff2e8b749fe560b62",
 }
-GUEST = """\
+_CHECK_GUEST = """\
 import os
-import time
 
 with open('/proc/gvisor/kernel_is_gvisor', 'rb'):
     pass
@@ -42,9 +41,17 @@ assert os.geteuid() == os.getegid() == 65534
 assert not os.path.exists('/home') and not os.path.exists('/dev/nvidiactl')
 with open('/proc/self/status') as status:
     assert int(next(line for line in status if line.startswith('CapEff:')).split()[1], 16) == 0
+"""
+GUEST = _CHECK_GUEST + """\
+import time
+
 print('ready', flush=True)
 time.sleep(5)
 print(sum(i * i for i in range(1, 11)))
+"""
+PYTHON_GUEST = _CHECK_GUEST + """\
+with open('/code.py', encoding='utf-8') as script:
+    exec(compile(script.read(), 'run_python', 'exec'), {'__name__': '__main__'})
 """
 
 
@@ -72,9 +79,12 @@ def verify_assets(assets: Path) -> None:
                     raise RuntimeError(f"Pinned fixture asset does not match: {folder}/{name}")
 
 
-def runtime_command(assets: Path, work: Path) -> list[str]:
-    return [str(assets / "runtime/runsc"), f"--root={work / 'state'}", "--network=none",
+def runtime_command(assets: Path, work: Path, *, pilot: bool = False) -> list[str]:
+    args = [str(assets / "runtime/runsc"), f"--root={work / 'state'}", "--network=none",
             "--platform=systrap", "--gvisor-marker-file", "--ignore-cgroups"]
+    if pilot:
+        args.append("--directfs=false")
+    return args
 
 
 def stage_bundle(assets: Path, work: Path, *, guest: str | None = None) -> None:

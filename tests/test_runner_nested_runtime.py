@@ -210,9 +210,10 @@ class NestedRuntimeTests(unittest.TestCase):
                 gvisor_lifecycle.runtime_members(group, cgroups=cgroups, job_pid_namespace=True)
 
     def test_start_signal_requires_identity_limits_and_a_live_client(self):
-        for refused_by, mp3, owner in (
-            (None, None, 1), (None, Path("/sample.mp3"), 32769),
-            ("identity", None, 1), ("limits", None, 1), ("stop", None, 1),
+        for refused_by, mp3, code, owner in (
+            (None, None, None, 1), (None, Path("/sample.mp3"), None, 32769),
+            (None, None, Path("/code.py"), 1), ("identity", None, Path("/code.py"), 1),
+            ("limits", None, None, 1), ("stop", None, None, 1),
         ):
             supervisor, worker = MagicMock(), MagicMock()
             events = []
@@ -236,24 +237,26 @@ class NestedRuntimeTests(unittest.TestCase):
                 patch.object(nested_runtime.os, "waitpid", return_value=(4321, 0)) as reap,
                 patch.object(Path, "write_text", autospec=True) as mapping, patch.object(nested_runtime, "_expect"),
                 patch.object(nested_runtime, "_receive", return_value=nested_runtime._PID.pack(21)),
-                patch.object(nested_runtime, "verify_runtime_members", side_effect=lambda *_: checkpoint("identity")) as verify,
+                patch.object(nested_runtime, "verify_runtime_members",
+                             side_effect=lambda *_, **kw: checkpoint("identity")) as verify,
                 patch.object(gvisor_lifecycle, "_check_limits", side_effect=lambda *_: checkpoint("limits")),
             ):
                 args = (Path("/assets"), Path("/unit/run"), "a" * 32, {}, "mnt:[10]", (), check_cancelled)
                 if refused_by is None:
-                    nested_runtime.run(*args, launcher_pid_ns="pid:[10]", mp3=mp3)
+                    nested_runtime.run(*args, launcher_pid_ns="pid:[10]", mp3=mp3, code=code)
                     self.assertEqual(events, [b"M", "identity", "limits", "stop", b"S"])
                     kill.assert_not_called()
                 else:
                     with self.assertRaisesRegex(RuntimeError, refused_by):
-                        nested_runtime.run(*args, launcher_pid_ns="pid:[10]", mp3=mp3)
+                        nested_runtime.run(*args, launcher_pid_ns="pid:[10]", mp3=mp3, code=code)
                     self.assertNotIn(b"S", events)
                     kill.assert_called_once_with(4321, signal.SIGKILL)
                 reap.assert_called_once_with(4321, 0)
-                verify.assert_called_once_with(Path("/unit/run"), 21, owner)
+                verify.assert_called_once_with(Path("/unit/run"), 21, owner, pilot=code is not None)
+                expected = "0 1 32767\n65534 32768 1\n" if code else f"0 {owner} 32768\n"
                 self.assertEqual(mapping.call_args_list, [
-                    call(Path("/proc/4321/uid_map"), f"0 {owner} 32768\n"),
-                    call(Path("/proc/4321/gid_map"), f"0 {owner} 32768\n"),
+                    call(Path("/proc/4321/uid_map"), expected),
+                    call(Path("/proc/4321/gid_map"), expected),
                 ])
 
     def test_failed_pivot_or_detachment_stops_before_removing_the_old_mountpoint(self):

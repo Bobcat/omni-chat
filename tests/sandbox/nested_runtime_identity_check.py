@@ -19,6 +19,29 @@ LIMITS = {"memory.max": "167772160", "memory.swap.max": "0", "pids.max": "56", "
 UNIT_LIMITS = {"memory.max": "402653184", "memory.swap.max": "0", "pids.max": "128", "cpu.max": "50000 100000"}
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/nonexistent"}
 ISOLATION_OBSERVED = b"Verified sealed runtime root, private procfs and IPC\n"
+PILOT_CODE = """\
+import _socket
+import math
+import os
+
+assert {name for _, name in _socket.if_nameindex()} <= {"lo"}
+assert not os.path.exists('/etc/resolv.conf')
+# UDP connect only checks routes. No packets are sent.
+for family, address in ((_socket.AF_INET, ('192.0.2.1', 53)),
+                        (_socket.AF_INET6, ('2001:db8::1', 53, 0, 0))):
+    try:
+        sock = _socket.socket(family, _socket.SOCK_DGRAM)
+        try:
+            sock.connect(address)
+        finally:
+            sock.close()
+    except OSError:
+        pass
+    else:
+        raise AssertionError('The offline guest has a non-loopback route')
+assert math.isqrt(81) == 9
+print(sum(n*n for n in range(1, 1001)))
+"""
 
 
 def nested(stage, group, outer_mount, outer_pid, supervisor_id, profile, run_id):
@@ -29,6 +52,7 @@ def nested(stage, group, outer_mount, outer_pid, supervisor_id, profile, run_id)
     nested_runtime.verify_outer_map("uid", name, uid, {0})
     nested_runtime.verify_outer_map("gid", name, gid, {0})
     mp3 = stage / "fixture/input.mp3" if profile == "mp3" else None
+    code = stage / "pilot.py" if profile == "pilot" else None
     expected = 32769 if mp3 else 1
     outer_uid, outer_gid = (int(Path(f"/proc/self/{kind}_map").read_text().splitlines()[1].split()[1])
                             for kind in ("uid", "gid"))
@@ -58,9 +82,10 @@ def nested(stage, group, outer_mount, outer_pid, supervisor_id, profile, run_id)
         print(ISOLATION_OBSERVED.decode().rstrip(), flush=True)
         return create(*args)
 
-    def observe(group, sentry, owner):
+    def observe(group, sentry, owner, *, pilot=False):
         assert owner == expected
-        verify(group, sentry, owner)
+        assert pilot == (profile == "pilot")
+        verify(group, sentry, owner, pilot=pilot)
         # Observe the actual host credentials before even a short guest can exit.
         print(f"Verified for observation {outer_uid + owner - 1} {outer_gid + owner - 1}", flush=True)
         deadline = time.monotonic() + 3
@@ -72,7 +97,7 @@ def nested(stage, group, outer_mount, outer_pid, supervisor_id, profile, run_id)
     nested_runtime.verify_runtime_members = observe
     gvisor_lifecycle.create_checked = observe_isolation
     nested_runtime.run(stage / "assets", group, run_id, LIMITS, outer_mount,
-                       (stage / "supervisor-only",), lambda: None, launcher_pid_ns=outer_pid, mp3=mp3)
+                       (stage / "supervisor-only",), lambda: None, launcher_pid_ns=outer_pid, mp3=mp3, code=code)
 
 
 def check_profile(stage, unit, relative, profile, run_id):
@@ -111,9 +136,11 @@ def check_profile(stage, unit, relative, profile, run_id):
                         assert uid not in {0, os.geteuid()} and gid not in {0, os.getegid()}
                         runtime_identity.UNIT_PATH = "/" + relative
                         identities = runtime_identity.inspect_runtime_identity(run_id)
-                        assert identities == {"sentry": {uid}, "gofer": {uid}}, identities
+                        sentry_uid, sentry_gid = (uid + 32767, gid + 32767) if profile == "pilot" else (uid, gid)
+                        assert identities == {"sentry": {sentry_uid}, "gofer": {uid}}, identities
                         members = gvisor_lifecycle.runtime_members(group)
-                        assert members and all(member.gids == (gid,) * 4 for member in members)
+                        assert members and all(member.gids == ((sentry_gid if member.role == "sentry" else gid),) * 4
+                                               for member in members)
                         gvisor_lifecycle._check_limits(group, LIMITS)
                         observed = (uid, gid)
                         (stage / f"observed-{profile}").touch(exist_ok=False)
@@ -126,6 +153,9 @@ def check_profile(stage, unit, relative, profile, run_id):
                 if profile == "mp3":
                     assert mp3_profile.outcome(bytes(result)) == {"status": "ok", "duration_ms": 2400}, result
                     print(f"PASS MP3 used host UID/GID {observed} and returned 2400 ms", flush=True)
+                elif profile == "pilot":
+                    assert result == b"333833500\n", result
+                    print("PASS text Python returned 333833500 with no external routes or DNS configuration", flush=True)
                 else:
                     assert result == b"ready\n385\n", result
                     print(f"PASS fixed Python used host UID/GID {observed} and returned 385", flush=True)
@@ -159,6 +189,10 @@ def control(stage):
     with socket.socket(socket.AF_UNIX) as fixture_socket:
         fixture_socket.bind(str(stage / "host-socket"))
     python_uid, python_gid = check_profile(stage, unit, relative, "python", "a" * 32)
+    sample_code = stage / "pilot.py"
+    sample_code.write_text(PILOT_CODE)
+    sample_code.chmod(0o444)
+    assert check_profile(stage, unit, relative, "pilot", "c" * 32) == (python_uid, python_gid)
     if (stage / "assets/ffprobe").is_file():
         fixture = stage / "fixture"
         fixture.mkdir(mode=0o700)
@@ -179,5 +213,7 @@ def main():
         control(stage)
     else:
         _, mode, group, outer_mount, outer_pid, uid, gid, profile, run_id = sys.argv
-        assert mode == "nested" and (profile, run_id) in {("python", "a" * 32), ("mp3", "b" * 32)}
+        assert mode == "nested" and (profile, run_id) in {
+            ("python", "a" * 32), ("mp3", "b" * 32), ("pilot", "c" * 32),
+        }
         nested(stage, Path(group), outer_mount, outer_pid, (int(uid), int(gid)), profile, run_id)

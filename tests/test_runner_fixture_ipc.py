@@ -112,9 +112,24 @@ class FixtureIPCTests(unittest.TestCase):
         ):
             self.read_wire(struct.pack("!I", 10) + b"{}")
 
-    def read_wire(self, wire):
+    @unittest.skipIf(os.geteuid() == 0, "The runner refuses root as the app")
+    def test_pilot_accepts_only_bounded_utf8_code_in_its_own_profile(self):
+        body = {**_REQUEST, "profile": "python-text", "code": "# " + "é" * 2047}
+        request = self.read_wire(frame(json.dumps(body).encode()), fixture_ipc.read_python_request)
+        self.assertEqual(len(request.code), 4096)
+        for invalid in (
+            {**body, "code": body["code"] + "x"}, {**body, "code": "\ud800"}, {**body, "code": "\0"},
+            {**body, "profile": "python-fixture"}, {**body, "path": "/home"}, {**body, "code": "  "},
+        ):
+            with self.subTest(case=invalid.keys()), self.assertRaises(ValueError):
+                self.read_wire(frame(json.dumps(invalid).encode()), fixture_ipc.read_python_request)
+        with self.assertRaises(fixture_ipc.ExpiredFixtureRequest):
+            late = {**body, "admit_before_ns": _NOW}
+            self.read_wire(frame(json.dumps(late).encode()), fixture_ipc.read_python_request)
+
+    def read_wire(self, wire, read=fixture_ipc.read_fixture_request):
         client, server = socket.socketpair()
         with client, server, patch.object(fixture_ipc.time, "monotonic_ns", return_value=_NOW):
             client.sendall(wire)
             client.shutdown(socket.SHUT_WR)
-            return fixture_ipc.read_fixture_request(server, app_uid=os.geteuid())
+            return read(server, app_uid=os.geteuid())
