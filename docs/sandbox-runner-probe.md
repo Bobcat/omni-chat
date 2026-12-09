@@ -295,11 +295,13 @@ returned 2,400 ms. Both cgroups were removed, and the IPC mount views
 outside the jobs were unchanged. See
 `work/gvisor-probe-logs/dc2-runner-ipc-final.YNhjXM.log`.
 
-During development of the `/run` mask, the same smoke verified all three
-masked directories and the `/var/run` alias. Both profiles returned their
-expected result and all three views outside the jobs stayed unchanged.
-See `work/gvisor-probe-logs/dc2-runner-socket-mask.VdBzRC.log` for the
-source hashes. This was a temporary user unit, not a deployment check.
+At `b41857c`, the user-unit smoke verified all three masked directories
+and the `/var/run` alias. Both profiles returned their expected result,
+and the mount views outside the jobs stayed unchanged. A second user-unit
+test confirmed that the app-facing sockets under `/run` still worked.
+See `work/gvisor-probe-logs/dc2-runner-socket-mask-final.yS1OlU.log` and
+`work/gvisor-probe-logs/dc2-runner-sockets-final.eg3cIb.log`. Neither test
+used the separate system accounts.
 
 The one-shot lab does not install a service, migrate `ffprobe`, or expose
 `run_python`. The [sandbox design](sandbox-run-python-design.md) defines the
