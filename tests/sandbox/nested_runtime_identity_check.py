@@ -47,6 +47,11 @@ def nested(stage, group, outer_mount, outer_pid, supervisor_id, profile, run_id)
         sealed = os.ST_RDONLY | os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
         assert Path("/").stat().st_dev != outside_mounts[Path("/")]
         assert os.statvfs("/").f_flag & sealed == sealed
+        assert os.statvfs("/proc/sys").f_flag & sealed == sealed
+        assert set(os.listdir("/")) == {"dev", "job", "proc", "run", "runtime", "tmp"}
+        temp = os.statvfs("/tmp")
+        assert temp.f_flag & sealed == sealed & ~os.ST_RDONLY
+        assert temp.f_frsize * temp.f_blocks == 2 * 1024 * 1024
         assert not (stage / "host-socket").exists()
         assert not any(Path(path).exists() for path in ("/.old", "/home", "/sys", "/var"))
         assert not any(list(Path(path).iterdir()) for path in ("/run", "/dev/shm", "/dev/mqueue"))

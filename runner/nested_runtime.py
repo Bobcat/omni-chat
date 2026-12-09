@@ -21,6 +21,7 @@ _SUBORDINATE_COUNT = 65536
 _PROFILE_ID_COUNT = _SUBORDINATE_COUNT // 2
 _PHASE_SECONDS = 5
 _STAGED_ROOT, _SCRATCH = Path("/tmp"), Path("/job")
+_RUNTIME_TMP_BYTES = 2 * 1024 * 1024
 _MS_RDONLY, _MS_NOSUID, _MS_NODEV, _MS_NOEXEC, _MS_REMOUNT = 1, 2, 4, 8, 32
 _MS_REC, _MS_PRIVATE = 1 << 14, 1 << 18
 _MS_BIND = 1 << 12
@@ -121,7 +122,7 @@ def _stage(assets: Path, root: Path, launcher_mount: str, mp3: Path | None = Non
         target.touch()
         _bind(libc, assets / "runtime" / name, target, _MS_RDONLY | _MS_NOSUID | _MS_NODEV)
     _checked(libc.mount(b"tmpfs", os.fsencode(root / "tmp"), b"tmpfs", ctypes.c_ulong(_NOEXEC),
-                        b"size=2m,mode=1777"), "mount private runtime temporary files")
+                        f"size={_RUNTIME_TMP_BYTES},mode=1777".encode()), "mount private runtime temporary files")
     owner = _profile_start(mp3)
     scratch = root / "job"
     _checked(libc.mount(b"tmpfs", os.fsencode(scratch), b"tmpfs", ctypes.c_ulong(_NOEXEC),
@@ -211,6 +212,10 @@ def _worker(channel: socket.socket, root: Path, group: Path, run_id: str,
     os.setgroups([])
     os.setresgid(0, 0, 0)
     os.setresuid(0, 0, 0)
+    temp = os.statvfs("/tmp")
+    if (temp.f_flag & _SEALED_STAT != _NOEXEC_STAT
+            or temp.f_frsize * temp.f_blocks != _RUNTIME_TMP_BYTES):
+        raise RuntimeError("Runtime /tmp is not writable, bounded and noexec")
     if (os.geteuid() != 0 or os.getegid() != 0 or os.getgroups()
             or {name for _, name in socket.if_nameindex()} != {"lo"}
             or os.statvfs(_SCRATCH).f_flag & _NOEXEC_STAT != _NOEXEC_STAT

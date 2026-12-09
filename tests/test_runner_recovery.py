@@ -162,11 +162,33 @@ class RunnerRecoveryTests(unittest.TestCase):
         invalid.touch(mode=0o600)
         with patch.object(recovery, "_boot_id", return_value=b"b" * 16):
             with self.assertRaisesRegex(RuntimeError, "Invalid settled receipt"):
-                recovery.prune_settled(settled)
+                with patch.object(Path, "iterdir", return_value=iter((settled / _RUN, invalid))):
+                    recovery.prune_settled(settled)
             self.assertTrue(recovery.is_settled(settled, _RUN))
             invalid.unlink()
             self.assertEqual(recovery.prune_settled(settled), 0)
         self.assertFalse(recovery.is_settled(settled, _RUN))
+
+    def test_receipt_stamp_failure_is_not_published_and_recovers(self):
+        settled = recovery.recover(self.state, self.unit)
+        recovery.reserve(self.state, _RUN)
+        with patch.object(recovery, "_stamp_settled", side_effect=OSError("stamp interrupted")):
+            with self.assertRaisesRegex(OSError, "stamp interrupted"):
+                recovery.settle_run(self.state, self.unit, _RUN)
+        self.assertTrue((self.state / "pending" / _RUN).is_file())
+        self.assertFalse(recovery.is_settled(settled, _RUN))
+        recovery.recover(self.state, self.unit)
+        self.assertTrue(recovery.is_settled(settled, _RUN))
+
+    def test_pruning_refuses_a_same_boot_receipt_from_the_future(self):
+        settled = recovery.recover(self.state, self.unit)
+        recovery.reserve(self.state, _RUN)
+        with patch.object(recovery.time, "monotonic_ns", return_value=20):
+            recovery.settle_run(self.state, self.unit, _RUN)
+        with patch.object(recovery.time, "monotonic_ns", return_value=19):
+            with self.assertRaisesRegex(RuntimeError, "Invalid settled receipt timestamp"):
+                recovery.prune_settled(settled)
+        self.assertTrue(recovery.is_settled(settled, _RUN))
 
     def test_mp3_crash_marker_recovers_without_a_permanent_receipt(self):
         recovery.recover(self.state, self.unit)

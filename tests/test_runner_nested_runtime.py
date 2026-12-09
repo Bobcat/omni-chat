@@ -92,6 +92,10 @@ class NestedRuntimeTests(unittest.TestCase):
                                        *(os.fsencode(assets / "runtime" / name)
                                          for name in nested_runtime.fixed_profile.RUNTIME_HASHES)])
             self.assertEqual(temp.args[1], os.fsencode(scratch / "tmp"))
+            self.assertEqual(temp.args[3].value, 14)  # nosuid, nodev, noexec
+            self.assertEqual(temp.args[4], b"size=2097152,mode=1777")
+            proc_sys_seal, = [mount for mount in binds if mount.args[:2] == (None, os.fsencode(scratch / "proc/sys"))]
+            self.assertEqual(proc_sys_seal.args[3].value, 4096 | 32 | 15)
             self.assertEqual(tmp.args[1], os.fsencode(job))
             self.assertTrue(tmp.args[3].value & nested_runtime._MS_NOEXEC)
             self.assertEqual(tmp.args[4], b"size=48m,mode=0700,uid=32769,gid=32769")
@@ -271,10 +275,47 @@ class NestedRuntimeTests(unittest.TestCase):
             remove.assert_not_called()
             libc.mount.assert_not_called()
 
+    def test_root_switch_seals_and_verifies_the_new_view_in_order(self):
+        for bad in (None, "device", "root-flags", "sys-flags", "pid"):
+            libc = MagicMock(unshare=MagicMock(return_value=0), syscall=MagicMock(return_value=0),
+                             umount2=MagicMock(return_value=0), mount=MagicMock(return_value=0))
+            root, events = Path("/stage"), MagicMock()
+            events.attach_mock(libc, "libc")
+            with (
+                self.subTest(bad=bad),
+                patch.object(os, "uname", return_value=SimpleNamespace(machine="x86_64")),
+                patch.object(os, "listdir", return_value=["0", "1", "2", "3", "4"]),
+                patch.object(os, "close", new=events.close),
+                patch.object(os, "chdir", new=events.chdir),
+                patch.object(Path, "rmdir", new=events.rmdir),
+                patch.object(Path, "stat", side_effect=[SimpleNamespace(st_dev=10),
+                                                        SimpleNamespace(st_dev=11 if bad == "device" else 10)]),
+                patch.object(os, "statvfs", side_effect=[
+                    SimpleNamespace(f_flag=14 if bad == "root-flags" else 15),
+                    SimpleNamespace(f_flag=14 if bad == "sys-flags" else 15),
+                ]),
+                patch.object(os, "readlink", return_value="-1" if bad == "pid" else str(os.getpid())),
+            ):
+                if bad is None:
+                    nested_runtime._enter_root(libc, root, 3)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "could not be verified"):
+                        nested_runtime._enter_root(libc, root, 3)
+            self.assertEqual([entry[0] for entry in events.mock_calls], [
+                "close", "libc.unshare", "chdir", "libc.syscall", "chdir",
+                "libc.umount2", "rmdir", "libc.mount",
+            ])
+            self.assertEqual([entry.args for entry in events.mock_calls if entry[0] == "chdir"], [(root,), ("/",)])
+            self.assertEqual(libc.mount.call_args.args[1], b"/")
+            self.assertEqual(libc.mount.call_args.args[3].value, 32 | 15)
+
     def test_worker_refuses_to_create_when_isolation_check_fails(self):
-        for failed in (None, "groups", "network", "scratch", "image", "protected", "ipc", "proc-root"):
+        for failed in (None, "groups", "network", "scratch", "image", "protected", "ipc", "proc-root",
+                       "temp-exec", "temp-size", "temp-readonly"):
             libc, channel = MagicMock(), MagicMock()
             libc.unshare.return_value = 0
+            calls = MagicMock()
+            calls.attach_mock(libc.unshare, "unshare")
 
             def readlink(path):
                 if path == "/proc/self/ns/ipc":
@@ -287,7 +328,7 @@ class NestedRuntimeTests(unittest.TestCase):
             with (
                 self.subTest(failed=failed),
                 patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
-                patch.object(nested_runtime, "_enter_root"),
+                patch.object(nested_runtime, "_enter_root", new=calls.enter_root),
                 patch.object(nested_runtime, "_expect"),
                 patch.object(os, "setgroups") as drop,
                 patch.object(os, "setresgid"),
@@ -300,6 +341,8 @@ class NestedRuntimeTests(unittest.TestCase):
                 patch.object(nested_runtime.socket, "if_nameindex",
                              return_value=[(1, "eth0" if failed == "network" else "lo")]),
                 patch.object(os, "statvfs", side_effect=[
+                    SimpleNamespace(f_flag={"temp-exec": 6, "temp-readonly": 15}.get(failed, 14),
+                                    f_frsize=4096, f_blocks=1024 if failed == "temp-size" else 512),
                     SimpleNamespace(f_flag=0 if failed == "scratch" else nested_runtime._NOEXEC_STAT),
                     SimpleNamespace(f_flag=0 if failed == "image" else os.ST_RDONLY),
                 ]),
@@ -313,13 +356,18 @@ class NestedRuntimeTests(unittest.TestCase):
                     create.assert_called_once()
                     start.assert_called_once()
                 else:
-                    error = {"ipc": "private IPC", "proc-root": "resolve a supervisor root"}.get(failed, "not isolated")
+                    error = {"ipc": "private IPC", "proc-root": "resolve a supervisor root",
+                             **dict.fromkeys(("temp-exec", "temp-size", "temp-readonly"), "/tmp is not writable")
+                             }.get(failed, "not isolated")
                     with self.assertRaisesRegex(RuntimeError, error):
                         nested_runtime._worker(*args)
                     create.assert_not_called()
                     start.assert_not_called()
                 drop.assert_called_once_with([])
                 libc.unshare.assert_called_once_with(0x58000000)  # user, net and IPC
+                self.assertEqual(calls.mock_calls, [
+                    call.enter_root(libc, Path("/scratch"), channel.fileno()), call.unshare(0x58000000),
+                ])
 
     def test_mp3_input_requires_private_source_and_every_mount_flag(self):
         required = os.ST_RDONLY | os.ST_NOEXEC | os.ST_NODEV | os.ST_NOSUID

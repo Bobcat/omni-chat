@@ -280,7 +280,8 @@ def main() -> None:
              and {name for _, name in socket.if_nameindex()} == {"lo"}, "Launcher requires a private network namespace")
     os.umask(0o077)
     with recovery.locked_state(STATE):
-        recovery.recover(STATE, UNIT, receipt_mode=_RECEIPT_MODE)
+        settled = recovery.recover(STATE, UNIT, receipt_mode=_RECEIPT_MODE)
+        recovery.prune_settled(settled)
         (UNIT / "cgroup.subtree_control").write_text("+cpu +memory +pids\n")
         _require({"cpu", "memory", "pids"} <= set((UNIT / "cgroup.subtree_control").read_text().split()),
                  "Cannot enable job cgroup controllers")

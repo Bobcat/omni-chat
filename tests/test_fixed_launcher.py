@@ -337,6 +337,41 @@ class FixedServiceStartupTests(unittest.TestCase):
                 launcher.main()
             lock.assert_not_called()
 
+    def test_launcher_refuses_invalid_receipts_before_opening_sockets(self):
+        account = SimpleNamespace(pw_uid=1001, pw_gid=1001)
+        env = {"OMNICHAT_RUNNER_APP_UID": "1000", "STATE_DIRECTORY": str(launcher.STATE),
+               "RUNTIME_DIRECTORY": str(launcher.RUNTIME)}
+        receipt_dir = Path("/receipt-test")
+        for module, name, value in (
+            (launcher, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), argv=["launcher"])),
+            (launcher.pwd, "getpwnam", Mock(return_value=SimpleNamespace(pw_uid=1002))),
+            (launcher.pwd, "getpwuid", Mock()),
+            (launcher, "_account", Mock(return_value=account)),
+            (os, "geteuid", Mock(return_value=1001)),
+            (os, "getegid", Mock(return_value=1001)),
+            (os, "getgroups", Mock(return_value=[1001])),
+            (os, "readlink", Mock(return_value="private")),
+            (os, "umask", Mock()),
+            (launcher, "_verified_unit", Mock()),
+            (launcher, "_assets", Mock(return_value=Path("assets"))),
+            (fixed_profile, "verify_assets", Mock()),
+            (socket, "if_nameindex", Mock(return_value=[(1, "lo")])),
+            (Path, "read_text", Mock(return_value="host\n")),
+        ):
+            self.enterContext(patch.object(module, name, new=value))
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+        self.enterContext(patch.object(recovery, "locked_state"))
+        with (
+            patch.object(recovery, "recover", return_value=receipt_dir),
+            patch.object(recovery, "prune_settled", side_effect=RuntimeError("Invalid settled receipt")) as prune,
+            patch.object(launcher, "status_listener") as socket_open,
+            patch.object(Path, "write_text", side_effect=AssertionError("Runner modified a cgroup")),
+            self.assertRaisesRegex(RuntimeError, "Invalid settled receipt"),
+        ):
+            launcher.main()
+        prune.assert_called_once_with(receipt_dir)
+        socket_open.assert_not_called()
+
     def test_guest_refuses_an_unexpected_host_uid_or_gid(self):
         account = SimpleNamespace(pw_uid=1001, pw_gid=1001, pw_name="omnichat-runner")
         for invalid in ("uid_map", "gid_map"):
