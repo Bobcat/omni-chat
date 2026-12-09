@@ -195,6 +195,46 @@ class NestedRuntimeTests(unittest.TestCase):
                         nested_runtime.verify_runtime_members(Path("/group"), sentry.pid, owner)
                 inspect.assert_called_once_with(Path("/group"), job_pid_namespace=True)
 
+    def test_pilot_requires_the_exact_sentry_executable(self):
+        executable = Path("/pinned/runtime/gvisor_sentry")
+        sentry = gvisor_lifecycle.RuntimeIdentity("sentry", 21, (32768,) * 4, (32768,) * 4, 0, 2, 1)
+        gofer = gvisor_lifecycle.RuntimeIdentity("gofer", 22, (1,) * 4, (1,) * 4, 0, 2, 1)
+        for matches in (True, False):
+            with (
+                self.subTest(matches=matches),
+                patch.object(gvisor_lifecycle, "runtime_members", return_value=[sentry, gofer]),
+                patch.object(Path, "samefile", autospec=True, return_value=matches) as samefile,
+            ):
+                if matches:
+                    nested_runtime.verify_runtime_members(Path("/group"), 21, 1, executable=executable)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "not running the pinned executable"):
+                        nested_runtime.verify_runtime_members(Path("/group"), 21, 1, executable=executable)
+                samefile.assert_called_once_with(Path("/proc/21/exe"), executable)
+
+    def test_readiness_waits_for_missing_roles_but_not_wrong_credentials(self):
+        group = Path("/group")
+        for problem, attempts, error in (
+            (nested_runtime._RuntimeNotReady("missing"), 2, None),
+            (RuntimeError("wrong identity"), 1, RuntimeError),
+            (nested_runtime._RuntimeNotReady("missing"), 1, nested_runtime._RuntimeNotReady),
+        ):
+            stop, clock = MagicMock(), [0, 0 if attempts == 2 else 1]
+            with (
+                self.subTest(problem=problem),
+                patch.object(nested_runtime, "verify_runtime_members", side_effect=[problem, None]) as verify,
+                patch.object(nested_runtime.time, "monotonic", side_effect=clock),
+                patch.object(nested_runtime.time, "sleep") as pause,
+            ):
+                if error is None:
+                    nested_runtime._wait_for_runtime_members(group, 21, 1, stop)
+                    pause.assert_called_once()
+                else:
+                    with self.assertRaises(error):
+                        nested_runtime._wait_for_runtime_members(group, 21, 1, stop)
+                    pause.assert_not_called()
+                self.assertEqual(verify.call_args_list, [call(group, 21, 1, executable=None)] * attempts)
+
     def test_only_job_pid_view_accepts_namespace_sentinels(self):
         with TemporaryDirectory() as directory:
             cgroups = Path(directory)
@@ -210,9 +250,10 @@ class NestedRuntimeTests(unittest.TestCase):
                 gvisor_lifecycle.runtime_members(group, cgroups=cgroups, job_pid_namespace=True)
 
     def test_start_signal_requires_identity_limits_and_a_live_client(self):
-        for refused_by, mp3, owner in (
-            (None, None, 1), (None, Path("/sample.mp3"), 32769),
-            ("identity", None, 1), ("limits", None, 1), ("stop", None, 1),
+        for refused_by, mp3, code, owner in (
+            (None, None, None, 1), (None, Path("/sample.mp3"), None, 32769),
+            (None, None, Path("/code.py"), 1), ("identity", None, Path("/code.py"), 1),
+            ("limits", None, None, 1), ("stop", None, None, 1),
         ):
             supervisor, worker = MagicMock(), MagicMock()
             events = []
@@ -236,24 +277,27 @@ class NestedRuntimeTests(unittest.TestCase):
                 patch.object(nested_runtime.os, "waitpid", return_value=(4321, 0)) as reap,
                 patch.object(Path, "write_text", autospec=True) as mapping, patch.object(nested_runtime, "_expect"),
                 patch.object(nested_runtime, "_receive", return_value=nested_runtime._PID.pack(21)),
-                patch.object(nested_runtime, "verify_runtime_members", side_effect=lambda *_: checkpoint("identity")) as verify,
+                patch.object(nested_runtime, "verify_runtime_members",
+                             side_effect=lambda *_, **kw: checkpoint("identity")) as verify,
                 patch.object(gvisor_lifecycle, "_check_limits", side_effect=lambda *_: checkpoint("limits")),
             ):
                 args = (Path("/assets"), Path("/unit/run"), "a" * 32, {}, "mnt:[10]", (), check_cancelled)
                 if refused_by is None:
-                    nested_runtime.run(*args, launcher_pid_ns="pid:[10]", mp3=mp3)
+                    nested_runtime.run(*args, launcher_pid_ns="pid:[10]", mp3=mp3, code=code)
                     self.assertEqual(events, [b"M", "identity", "limits", "stop", b"S"])
                     kill.assert_not_called()
                 else:
                     with self.assertRaisesRegex(RuntimeError, refused_by):
-                        nested_runtime.run(*args, launcher_pid_ns="pid:[10]", mp3=mp3)
+                        nested_runtime.run(*args, launcher_pid_ns="pid:[10]", mp3=mp3, code=code)
                     self.assertNotIn(b"S", events)
                     kill.assert_called_once_with(4321, signal.SIGKILL)
                 reap.assert_called_once_with(4321, 0)
-                verify.assert_called_once_with(Path("/unit/run"), 21, owner)
+                executable = Path("/assets/runtime/gvisor-bin/gvisor_sentry") if code else None
+                verify.assert_called_once_with(Path("/unit/run"), 21, owner, executable=executable)
+                expected = "0 1 32767\n65534 32768 1\n" if code else f"0 {owner} 32768\n"
                 self.assertEqual(mapping.call_args_list, [
-                    call(Path("/proc/4321/uid_map"), f"0 {owner} 32768\n"),
-                    call(Path("/proc/4321/gid_map"), f"0 {owner} 32768\n"),
+                    call(Path("/proc/4321/uid_map"), expected),
+                    call(Path("/proc/4321/gid_map"), expected),
                 ])
 
     def test_failed_pivot_or_detachment_stops_before_removing_the_old_mountpoint(self):

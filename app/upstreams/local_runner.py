@@ -62,8 +62,8 @@ async def send(peer: socket.socket, request: dict) -> None:
     await asyncio.get_running_loop().sock_sendall(peer, _FRAME.pack(len(body)) + body)
 
 
-async def receive(peer: socket.socket):
+async def receive(peer: socket.socket, *, max_bytes: int = _MAX_REPLY_BYTES):
     size, = _FRAME.unpack(await _read_exact(peer, _FRAME.size))
-    if not 0 < size <= _MAX_REPLY_BYTES:
+    if not 0 < size <= max_bytes:
         raise ValueError("Invalid runner reply size")
-    return json.loads(await _read_exact(peer, size), object_pairs_hook=_unique_fields)
+    return json.loads((await _read_exact(peer, size)).decode("utf-8"), object_pairs_hook=_unique_fields)

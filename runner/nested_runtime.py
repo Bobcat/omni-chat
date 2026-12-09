@@ -19,6 +19,7 @@ from . import fixed_profile, gvisor_lifecycle, mp3_profile
 
 _SUBORDINATE_COUNT = 65536
 _PROFILE_ID_COUNT = _SUBORDINATE_COUNT // 2
+_NOBODY = 65534
 _PHASE_SECONDS = 5
 _STAGED_ROOT, _SCRATCH = Path("/tmp"), Path("/job")
 _RUNTIME_TMP_BYTES = 2 * 1024 * 1024
@@ -33,6 +34,11 @@ _NOEXEC_STAT = os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
 _SEALED_STAT = os.ST_RDONLY | _NOEXEC_STAT
 _DEVICES = {"null": 3, "zero": 5, "random": 8, "urandom": 9}
 _PID = struct.Struct("!I")
+_GUEST_FAILED, _GUEST_DEADLINE = 40, 41
+
+
+class _RuntimeNotReady(RuntimeError):
+    pass
 
 
 def _profile_start(mp3: Path | None) -> int:
@@ -78,15 +84,17 @@ def _mount_input(libc, source: Path, destination: Path) -> None:
     info = source.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
             or stat.S_IMODE(info.st_mode) != 0o444):
-        raise RuntimeError("Invalid MP3 input staging")
+        raise RuntimeError(f"Invalid staged input: {destination.name}")
     destination.touch()
     _bind(libc, source, destination, _SEALED)
     if os.statvfs(destination).f_flag & _SEALED_STAT != _SEALED_STAT:
-        raise RuntimeError("Inspection input is not read-only and noexec")
+        raise RuntimeError(f"Staged input is not read-only and noexec: {destination.name}")
 
 
 def _stage(assets: Path, root: Path, launcher_mount: str, mp3: Path | None = None, *,
-           launcher_pid_ns: str) -> None:
+           launcher_pid_ns: str, code: Path | None = None) -> None:
+    if mp3 is not None and code is not None:
+        raise RuntimeError("A runner job cannot use two workload profiles")
     if not launcher_mount or os.readlink("/proc/self/ns/mnt") == launcher_mount or os.geteuid() != 0:
         raise RuntimeError("Staging requires the separate RootlessKit mount namespace")
     if not launcher_pid_ns or os.readlink("/proc/self/ns/pid") == launcher_pid_ns:
@@ -131,7 +139,10 @@ def _stage(assets: Path, root: Path, launcher_mount: str, mp3: Path | None = Non
     image.mkdir(mode=0o755)
     _checked(libc.mount(b"tmpfs", os.fsencode(image), b"tmpfs", ctypes.c_ulong(_MS_NOSUID | _MS_NODEV),
                         b"size=32m,mode=0755"), "mount fixed image")
-    if mp3 is None:
+    if code is not None:
+        fixed_profile.stage_bundle(assets, scratch, guest=fixed_profile.PYTHON_GUEST)
+        _mount_input(libc, code, image / "code.py")
+    elif mp3 is None:
         fixed_profile.stage_bundle(assets, scratch)
     else:
         fixed_profile.stage_bundle(assets, scratch, guest=mp3_profile.GUEST)
@@ -190,17 +201,39 @@ def _expect(channel: socket.socket, token: bytes, check_cancelled: Callable[[], 
         raise RuntimeError("Unexpected message from the nested runtime")
 
 
-def verify_runtime_members(group: Path, sentry_pid: int, owner: int) -> None:
+def verify_runtime_members(group: Path, sentry_pid: int, owner: int, *, executable: Path | None = None) -> None:
     members = gvisor_lifecycle.runtime_members(group, job_pid_namespace=True)
-    expected = (owner,) * 4
-    if not (any(entry.role == "sentry" and entry.pid == sentry_pid for entry in members)
-            and any(entry.role == "gofer" for entry in members)
-            and all(entry.uids == entry.gids == expected for entry in members)):
+    sentry_owner = owner + (_PROFILE_ID_COUNT - 1 if executable is not None else 0)
+    expected = {"gofer": (owner,) * 4, "sentry": (sentry_owner,) * 4}
+    if any(entry.uids != expected[entry.role] or entry.gids != expected[entry.role] for entry in members):
         raise RuntimeError("Sentry and gofer did not acquire the subordinate credentials")
+    if not (any(entry.role == "sentry" and entry.pid == sentry_pid for entry in members)
+            and any(entry.role == "gofer" for entry in members)):
+        raise _RuntimeNotReady("Sentry and gofer did not acquire the subordinate credentials")
+    if executable is not None and not (Path("/proc") / str(sentry_pid) / "exe").samefile(executable):
+        raise RuntimeError("The reported Sentry PID is not running the pinned executable")
+
+
+def _wait_for_runtime_members(group: Path, sentry_pid: int, owner: int,
+                              check_cancelled: Callable[[], None], *, executable: Path | None = None) -> None:
+    # create can return while the pinned Sentry is still becoming visible
+    # in procfs. Wait for identities, without starting the guest or retrying
+    # an observation that found wrong credentials.
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            verify_runtime_members(group, sentry_pid, owner, executable=executable)
+            return
+        except _RuntimeNotReady:
+            check_cancelled()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(.025, remaining))
 
 
 def _worker(channel: socket.socket, root: Path, group: Path, run_id: str,
-            protected: tuple[Path, ...]) -> None:
+            protected: tuple[Path, ...], *, pilot: bool = False) -> None:
     outer_ipc = os.readlink("/proc/self/ns/ipc")
     supervisor_pid = os.getppid()
     libc = ctypes.CDLL(None, use_errno=True)
@@ -230,7 +263,9 @@ def _worker(channel: socket.socket, root: Path, group: Path, run_id: str,
         except PermissionError:
             continue
         raise RuntimeError("Nested runtime can resolve a supervisor root")
-    runtime = fixed_profile.runtime_command(Path("/"), _SCRATCH)
+    if pilot and os.statvfs(_SCRATCH / "rootfs/code.py").f_flag & _SEALED_STAT != _SEALED_STAT:
+        raise RuntimeError("Python input is not sealed")
+    runtime = fixed_profile.runtime_command(Path("/"), _SCRATCH, pilot=pilot)
     sentry = gvisor_lifecycle.create_checked(runtime, _SCRATCH, group, run_id, _PHASE_SECONDS)
     # The supervisor checks this PID in the actual job cgroup before starting.
     channel.sendall(_PID.pack(sentry))
@@ -241,10 +276,10 @@ def _worker(channel: socket.socket, root: Path, group: Path, run_id: str,
 
 def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher_mount: str,
         protected: tuple[Path, ...], check_cancelled: Callable[[], None], *,
-        launcher_pid_ns: str, mp3: Path | None = None) -> None:
+        launcher_pid_ns: str, mp3: Path | None = None, code: Path | None = None) -> None:
     """The supervisor owns cgroup checks, admission, and final cleanup."""
     owner = _profile_start(mp3)
-    _stage(assets, _STAGED_ROOT, launcher_mount, mp3, launcher_pid_ns=launcher_pid_ns)
+    _stage(assets, _STAGED_ROOT, launcher_mount, mp3, launcher_pid_ns=launcher_pid_ns, code=code)
     check_cancelled()
     protected = (*protected, group / "cgroup.procs", group.parent / "launcher" / "cgroup.procs",
                  *(group / control for control in limits))
@@ -254,9 +289,15 @@ def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher
         if pid == 0:
             supervisor.close()
             try:
-                _worker(worker, _STAGED_ROOT, group, run_id, protected)
-            except BaseException:
-                traceback.print_exc()
+                _worker(worker, _STAGED_ROOT, group, run_id, protected, pilot=code is not None)
+            except BaseException as error:
+                if code is not None:
+                    if isinstance(error, gvisor_lifecycle.GuestFailed):
+                        os._exit(_GUEST_FAILED)
+                    if isinstance(error, gvisor_lifecycle.GuestDeadline):
+                        os._exit(_GUEST_DEADLINE)
+                else:
+                    traceback.print_exc()
                 os._exit(1)
             os._exit(0)
         worker.close()
@@ -264,17 +305,27 @@ def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher
         try:
             _expect(supervisor, b"N", check_cancelled)
             child = Path("/proc") / str(pid)
+            # With DirectFS disabled, gVisor maps its own Sentry to nobody
+            # in the worker. Use the last ID of this job's existing range.
+            mapping = (f"0 {owner} {_PROFILE_ID_COUNT - 1}\n{_NOBODY} {owner + _PROFILE_ID_COUNT - 1} 1\n"
+                       if code is not None else f"0 {owner} {_PROFILE_ID_COUNT}\n")
             for kind in ("uid", "gid"):
-                (child / f"{kind}_map").write_text(f"0 {owner} {_PROFILE_ID_COUNT}\n")
+                (child / f"{kind}_map").write_text(mapping)
             supervisor.sendall(b"M")
             sentry_pid, = _PID.unpack(_receive(supervisor, _PID.size, check_cancelled))
-            verify_runtime_members(group, sentry_pid, owner)
+            executable = assets / "runtime/gvisor-bin/gvisor_sentry" if code is not None else None
+            _wait_for_runtime_members(group, sentry_pid, owner, check_cancelled, executable=executable)
             gvisor_lifecycle._check_limits(group, limits)
             check_cancelled()
             supervisor.sendall(b"S")
             _, status = os.waitpid(pid, 0)
             reaped = True
-            if os.waitstatus_to_exitcode(status) != 0:
+            exit_code = os.waitstatus_to_exitcode(status)
+            if code is not None and exit_code == _GUEST_FAILED:
+                raise gvisor_lifecycle.GuestFailed("Python script exited with an error")
+            if code is not None and exit_code == _GUEST_DEADLINE:
+                raise gvisor_lifecycle.GuestDeadline("Python script exceeded its deadline")
+            if exit_code != 0:
                 raise RuntimeError("Nested runtime did not complete successfully")
         finally:
             if not reaped:

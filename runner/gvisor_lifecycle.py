@@ -12,6 +12,14 @@ from collections.abc import Callable
 _PR_SET_CHILD_SUBREAPER = 36
 
 
+class GuestFailed(RuntimeError):
+    pass
+
+
+class GuestDeadline(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class RuntimeIdentity:
     role: str
@@ -43,10 +51,18 @@ def runtime_members(group: Path, *, proc: Path = Path("/proc"),
             name = fields["Name"].strip()
             if name == "gvisor_sentry":
                 role = "sentry"
-            elif name in {"gvisor_gofer", "runsc-gofer"} or b"gofer" in (process / "cmdline").read_bytes().split(b"\0")[1:]:
+            elif name in {"gvisor_gofer", "runsc-gofer"}:
                 role = "gofer"
             else:
-                continue
+                args = (process / "cmdline").read_bytes().split(b"\0")
+                # The pinned Sentry can re-exec through /proc/self/exe and
+                # retain that temporary comm while waiting for start.
+                if name == "exe" and args[0] == b"runsc-sandbox" and b"boot" in args[1:]:
+                    role = "sentry"
+                elif b"gofer" in args[1:]:
+                    role = "gofer"
+                else:
+                    continue
             uids, gids = (tuple(map(int, fields[key].split())) for key in ("Uid", "Gid"))
             if len(uids) != 4 or len(gids) != 4:
                 raise ValueError("Invalid credentials in process status")
@@ -95,10 +111,10 @@ def wait_for_sentry(pid: int, seconds: float, check_cancelled: Callable[[], None
         if finished_pid == pid:
             code = os.waitstatus_to_exitcode(status)
             if code != 0:
-                raise RuntimeError(f"Sentry exited with status {code}")
+                raise GuestFailed(f"Sentry exited with status {code}")
             return
         time.sleep(0.02)
-    raise RuntimeError("Sentry exit deadline expired")
+    raise GuestDeadline("Sentry exit deadline expired")
 
 
 def create_checked(runtime: list[str], bundle: Path, group: Path, name: str, seconds: float) -> int:

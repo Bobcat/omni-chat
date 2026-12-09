@@ -1,42 +1,15 @@
 # Fixed Python probe in OmniChat
 
-`python_probe` is off by default. It runs one fixed arithmetic script in
+This records the retired chat probe. The live chat no longer offers
+`python_probe`. The [local Python pilot](local-python-pilot.md) replaces
+it. The fixed launcher profile remains only for the test fixtures.
+
+The old `python_probe` ran one fixed arithmetic script in
 a fresh gVisor sandbox and accepts only `385` as a successful result.
 It takes no arguments and receives no chat text, files, or model code.
 It is a text-chat test, not the `run_python` tool.
 
-## Use the local services
-
-Start the launcher and the status service as described in the
-[runner notes](sandbox-runner-recovery.md#fixed-launcher-and-read-only-status-service).
-Then start a separate loopback-only OmniChat instance with a fresh chat DB.
-Run it as the app account configured in the two units. Do not put this
-test instance behind the public proxy.
-
-```bash
-(
-  set -e
-  probe_dir=$(mktemp -d /tmp/omnichat-ui-check.XXXXXX)
-  trap 'rm -rf -- "$probe_dir"' EXIT
-  OMNICHAT_CHAT_DB="$probe_dir/chats.sqlite3" \
-  OMNICHAT_FIXED_PYTHON_PROBE=1 \
-    .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8007
-)
-```
-
-Open `http://127.0.0.1:8007` and send “Voer de vaste Python-proef uit en geef de
-uitkomst.” Check that **Tool activity** shows `python_probe` as **Done**
-and the reply reports `385`. The number alone does not prove a tool ran.
-Run `journalctl -fu omnichat-launcher` in a separate terminal. In a new
-chat, send the same prompt. Wait for `Fixed guest ready` before clicking
-**Stop reply** during the guest's five-second hold. No new services are
-needed. Once the journal shows `Fixed job settled`, another text turn can
-offer the tool again. A timeout or invalid reply is an error, never a retry.
-
-OmniChat listens for `http.disconnect` independently of the ASGI version.
-Route tests cover both 2.3 and 2.4. The
-[remaining sandbox checks](sandbox-runner-probe.md#before-model-generated-python)
-still apply before model-generated Python.
+## Evidence from the former chat probe
 
 On dc2, Chromium and Gemma 4 showed `python_probe` as **Done** with `385`
 using the fixed launcher. The model did not start a new guest on the

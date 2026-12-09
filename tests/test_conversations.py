@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -97,44 +98,65 @@ class ConversationRoutesTests(unittest.TestCase):
         valid = self.client.post(messages, json={"text": "x" * MAX_MESSAGE_CHARS})
         self.assertEqual(valid.status_code, 200)
 
-    def test_fixed_python_tool_is_off_by_default_and_reported_when_available(self):
+    def test_python_pilot_does_not_configure_web_search_or_transcription(self):
+        with (
+            patch.dict(os.environ, {"OMNICHAT_RUN_PYTHON": "1", "OMNICHAT_CHAT_DB": str(self.db),
+                                    "OMNICHAT_TRANSCRIPTION_QUEUE": str(self.db.parent / "queue")}),
+            patch("app.main.load_deepseek_key", return_value="not-a-key") as search_key,
+            patch("app.main.Transcriptions") as transcriptions,
+            self.browser(),
+        ):
+            self.assertIsNone(app.state.web_search)
+            self.assertIsNone(app.state.transcription)
+        search_key.assert_not_called()
+        transcriptions.assert_not_called()
+
+    def test_python_tool_is_off_by_default_and_only_offered_on_the_pilot_listener(self):
         calls = []
 
         async def reply(messages, *, tools, **kwargs):
             calls.append([tool["function"]["name"] for tool in tools])
             if messages[-1]["role"] == "tool":
                 result = json.loads(messages[-1]["content"])
-                self.assertEqual(result, {"stdout": "385"})
+                self.assertEqual(result, {"stdout": "333833500"})
                 yield f"Resultaat {result['stdout']}."
-            elif "python_probe" in calls[-1]:
+            elif "run_python" in calls[-1]:
                 yield [{"type": "function", "id": "python-test",
-                        "function": {"name": "python_probe", "arguments": "{}"}}]
+                        "function": {"name": "run_python", "arguments": '{"code":"print(333833500)"}'}}]
             else:
                 yield "Geen Python-proef beschikbaar."
 
-        messages = f"/api/conversations/{self.new_chat()}/messages"
+        public_messages = f"/api/conversations/{self.new_chat()}/messages"
+        pilot_origin = "http://127.0.0.1:8027"
+        pilot = TestClient(app, base_url=pilot_origin, headers={"Origin": pilot_origin}, client=("127.0.0.1", 52900))
+        self.addCleanup(pilot.close)
+        pilot_messages = f"/api/conversations/{self.new_chat(pilot)}/messages"
+        pilot.headers["cookie"] = f"{GUEST_COOKIE}={pilot.cookies[GUEST_COOKIE]}"
 
-        def send():
-            response = self.client.post(messages, json={"text": "Voer de vaste Python-proef uit."})
+        def send(client, messages):
+            response = client.post(messages, json={"text": "Reken het uit met Python."})
             self.assertEqual(response.status_code, 200)
             return [json.loads(line) for line in response.text.splitlines()]
 
         with patch.object(self.pool, "stream_reply", reply):
-            self.assertFalse(any(event["type"] == "tool_call" for event in send()))
-            self.assertNotIn("python_probe", calls[-1])
-            runner = SimpleNamespace(available=False, refresh=AsyncMock(), run=AsyncMock(return_value="385"))
-            with patch.dict(app.state._state, {"python_probe": runner}):
-                self.assertFalse(any(event["type"] == "tool_call" for event in send()))
-                self.assertNotIn("python_probe", calls[-1])
+            self.assertFalse(any(event["type"] == "tool_call" for event in send(pilot, pilot_messages)))
+            self.assertNotIn("run_python", calls[-1])
+            runner = SimpleNamespace(available=False, refresh=AsyncMock(), run=AsyncMock(return_value="333833500"))
+            with patch.dict(app.state._state, {"python_runner": runner}):
+                self.assertFalse(any(event["type"] == "tool_call" for event in send(self.client, public_messages)))
+                runner.refresh.assert_not_awaited()
+                self.assertFalse(any(event["type"] == "tool_call" for event in send(pilot, pilot_messages)))
+                self.assertNotIn("run_python", calls[-1])
                 runner.refresh.assert_awaited_once()
                 runner.run.assert_not_awaited()
                 runner.available = True
-                events = send()
+                events = send(pilot, pilot_messages)
         self.assertEqual([event["status"] for event in events if event["type"] == "tool_call"],
                          ["started", "completed"])
-        self.assertIn({"type": "delta", "text": "Resultaat 385."}, events)
-        self.assertNotIn("python_probe", calls[-1])
+        self.assertIn({"type": "delta", "text": "Resultaat 333833500."}, events)
+        self.assertIn("run_python", calls[-1])
         runner.run.assert_awaited_once()
+        self.assertEqual(runner.run.await_args.kwargs, {"code": "print(333833500)"})
 
     def test_new_chat_evicts_idle_conversations_and_keeps_open_voice(self):
         idle = self.new_chat()

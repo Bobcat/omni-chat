@@ -28,7 +28,7 @@ from app.conversation.live_voice import VoiceSession
 from app.conversation.store import GUEST_AGE_S, ChatStore
 from app.conversation.transcription import Transcriptions
 from app.tools.contract import Deferred, ToolError
-from app.tools.python_probe import PythonProbe
+from app.tools.run_python import RunPython
 from app.tools.transcribe_audio import TranscribeAudio
 from app.tools.web_search import WebSearch
 from app.upstreams.asr_pool import ASRPool, ASRPoolError
@@ -84,6 +84,7 @@ async def lifespan(app: FastAPI):
         "OMNICHAT_MODEL", "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
     )
     settings = load_settings()
+    python_pilot = os.environ.get("OMNICHAT_RUN_PYTHON", "")
     asr_settings = settings["asr_pool"]
     tts_settings = settings["tts_pool"]
     headers = {"Authorization": f"Bearer {asr_settings['token']}"} if asr_settings["token"] else {}
@@ -102,8 +103,8 @@ async def lifespan(app: FastAPI):
             channel = await stack.enter_async_context(grpc.aio.insecure_channel(tts_settings["target"]))
             app.state.tts_pool = TTSPool(channel, tts_settings)
         app.state.web_search = None
-        app.state.python_probe = PythonProbeRunner.configured(os.environ.get("OMNICHAT_FIXED_PYTHON_PROBE", ""))
-        if search_key := load_deepseek_key(settings["web_search"]["env_file"]):
+        app.state.python_runner = PythonProbeRunner.configured(python_pilot, pilot=True)
+        if python_pilot != "1" and (search_key := load_deepseek_key(settings["web_search"]["env_file"])):
             search_client = await stack.enter_async_context(httpx.AsyncClient(
                 base_url="https://api.deepseek.com",
                 headers={"Authorization": f"Bearer {search_key}"},
@@ -115,7 +116,7 @@ async def lifespan(app: FastAPI):
         db_path = os.environ.get("OMNICHAT_CHAT_DB") or data_home / "omni-chat/chats.sqlite3"
         app.state.chat_store = ChatStore(Path(db_path).expanduser())
         app.state.transcription = None
-        if queue := os.environ.get("OMNICHAT_TRANSCRIPTION_QUEUE"):
+        if python_pilot != "1" and (queue := os.environ.get("OMNICHAT_TRANSCRIPTION_QUEUE")):
             app.state.transcription = Transcriptions(
                 app.state.chat_store, ASRWorker(Path(queue).expanduser()), app.state.llm_pool,
                 mp3_probe=Mp3Probe.configured(),
@@ -159,6 +160,14 @@ def same_origin(connection: HTTPConnection) -> bool:
 def require_same_origin(request: Request) -> None:
     if not same_origin(request):
         raise HTTPException(403, "Request origin does not match OmniChat.")
+
+
+def is_python_pilot_request(request: Request) -> bool:
+    # This port is reserved for the direct loopback instance, never the public proxy.
+    return (tuple(request.scope.get("server") or ()) == ("127.0.0.1", 8027)
+            and request.client is not None and request.client.host == "127.0.0.1"
+            and request.url.scheme == "http" and request.headers.getlist("host") == ["127.0.0.1:8027"]
+            and not any(key == "forwarded" or key.startswith("x-forwarded-") for key in request.headers))
 
 
 def guest_owner(connection: HTTPConnection) -> str | None:
@@ -421,9 +430,10 @@ async def send_message(
     chat_id = str(conversation_id)
     attachment_id = str(message.attachment_id) if message.attachment_id is not None else None
     handlers = []
-    if attachment_id is None and (probe_runner := getattr(request.app.state, "python_probe", None)) is not None:
-        await probe_runner.refresh()
-        handlers.append(PythonProbe(probe_runner))
+    if attachment_id is None and is_python_pilot_request(request):
+        if (python_runner := getattr(request.app.state, "python_runner", None)) is not None:
+            await python_runner.refresh()
+            handlers.append(RunPython(python_runner))
     notes = []
     turn_id = None
 
