@@ -18,10 +18,10 @@ LIMITS = {"memory.max": "167772160", "memory.swap.max": "0", "pids.max": "56", "
 UNIT_LIMITS = {"memory.max": "402653184", "memory.swap.max": "0", "pids.max": "128", "cpu.max": "50000 100000"}
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/nonexistent"}
 MASK_DIRS = (Path("/dev/shm"), Path("/dev/mqueue"), Path("/run"))
-IPC_OBSERVED = b"Verified private runtime IPC and sealed host directory masks\n"
+ISOLATION_OBSERVED = b"Verified private procfs and IPC and sealed host directory masks\n"
 
 
-def nested(stage, group, outer_mount, supervisor_id, profile, run_id):
+def nested(stage, group, outer_mount, outer_pid, supervisor_id, profile, run_id):
     assert os.geteuid() == os.getegid() == 0
     assert Path("/proc/self/cgroup").read_text().strip() == f"0::/{group.relative_to(CGROUPS)}"
     uid, gid = supervisor_id
@@ -35,10 +35,14 @@ def nested(stage, group, outer_mount, supervisor_id, profile, run_id):
     verify = nested_runtime.verify_runtime_members
     create = gvisor_lifecycle.create_checked
     outer_ipc = os.readlink("/proc/self/ns/ipc")
+    outer_proc = Path("/proc").stat().st_dev
     outer_devices = {path: path.stat().st_dev for path in MASK_DIRS}
     legacy_present = Path("/var/run").exists()
 
-    def observe_ipc(*args):
+    def observe_isolation(*args):
+        assert os.readlink("/proc/self/ns/pid") != outer_pid
+        assert os.readlink("/proc/self") == str(os.getpid())
+        assert Path("/proc").stat().st_dev != outer_proc
         assert os.readlink("/proc/self/ns/ipc") != outer_ipc
         sealed = os.ST_RDONLY | os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
         for path, old_device in outer_devices.items():
@@ -47,7 +51,7 @@ def nested(stage, group, outer_mount, supervisor_id, profile, run_id):
             assert not any(path.iterdir())
         if legacy_present:
             assert Path("/var/run").samefile("/run")
-        print(IPC_OBSERVED.decode().rstrip(), flush=True)
+        print(ISOLATION_OBSERVED.decode().rstrip(), flush=True)
         return create(*args)
 
     def observe(group, sentry, owner):
@@ -62,9 +66,9 @@ def nested(stage, group, outer_mount, supervisor_id, profile, run_id):
             time.sleep(.025)
 
     nested_runtime.verify_runtime_members = observe
-    gvisor_lifecycle.create_checked = observe_ipc
+    gvisor_lifecycle.create_checked = observe_isolation
     nested_runtime.run(stage / "assets", group, run_id, LIMITS, outer_mount,
-                       (stage / "supervisor-only",), lambda: None, mp3=mp3)
+                       (stage / "supervisor-only",), lambda: None, launcher_pid_ns=outer_pid, mp3=mp3)
 
 
 def check_profile(stage, unit, relative, profile, run_id):
@@ -77,15 +81,15 @@ def check_profile(stage, unit, relative, profile, run_id):
         def attach():
             (group / "cgroup.procs").write_text("0\n")
 
-        argv = ["/usr/bin/rootlesskit", f"--state-dir={stage / profile}", "--", "/usr/bin/python3", "-I", "-B",
-                sys.argv[0], "nested", str(group), os.readlink("/proc/self/ns/mnt"),
+        argv = ["/usr/bin/rootlesskit", f"--state-dir={stage / profile}", "--pidns", "--", "/usr/bin/python3", "-I", "-B",
+                sys.argv[0], "nested", str(group), os.readlink("/proc/self/ns/mnt"), os.readlink("/proc/self/ns/pid"),
                 str(os.geteuid()), str(os.getegid()), profile, run_id]
         with tempfile.TemporaryFile(dir=stage) as stderr:
             process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr,
                                        preexec_fn=attach, env=ENV)
             try:
                 observed = None
-                ipc_seen = False
+                isolation_seen = False
                 result = bytearray()
                 deadline = time.monotonic() + 14
                 while time.monotonic() < deadline:
@@ -96,8 +100,8 @@ def check_profile(stage, unit, relative, profile, run_id):
                     line = process.stdout.readline(1024)
                     if not line:
                         break
-                    if line == IPC_OBSERVED:
-                        ipc_seen = True
+                    if line == ISOLATION_OBSERVED:
+                        isolation_seen = True
                     elif line.startswith(b"Verified for observation "):
                         uid, gid = map(int, line.split()[-2:])
                         assert uid not in {0, os.geteuid()} and gid not in {0, os.getegid()}
@@ -112,8 +116,8 @@ def check_profile(stage, unit, relative, profile, run_id):
                     else:
                         result.extend(line)
                         assert len(result) <= 4096
-                assert process.wait(timeout=2) == 0 and observed and ipc_seen
-                print(f"PASS {profile} worker used private IPC and empty, read-only /dev/shm, /dev/mqueue and /run",
+                assert process.wait(timeout=2) == 0 and observed and isolation_seen
+                print(f"PASS {profile} worker used private procfs and IPC, with empty read-only /dev/shm, /dev/mqueue and /run",
                       flush=True)
                 if profile == "mp3":
                     assert mp3_profile.outcome(bytes(result)) == {"status": "ok", "duration_ms": 2400}, result
@@ -166,6 +170,6 @@ def main():
     if sys.argv[1:] == ["control"]:
         control(stage)
     else:
-        _, mode, group, outer_mount, uid, gid, profile, run_id = sys.argv
+        _, mode, group, outer_mount, outer_pid, uid, gid, profile, run_id = sys.argv
         assert mode == "nested" and (profile, run_id) in {("python", "a" * 32), ("mp3", "b" * 32)}
-        nested(stage, Path(group), outer_mount, (int(uid), int(gid)), profile, run_id)
+        nested(stage, Path(group), outer_mount, outer_pid, (int(uid), int(gid)), profile, run_id)

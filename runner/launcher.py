@@ -63,7 +63,7 @@ def _child(mode: str, run_id: str, *, mp3: bool = False) -> None:
                  "Unexpected launcher child account or cgroup")
         (group / "cgroup.procs").write_text("0\n")
         _require(_same_cgroup(group), "Launcher child did not enter the job cgroup")
-        argv = ["/usr/bin/rootlesskit", f"--state-dir={work / 'namespace'}", "--",
+        argv = ["/usr/bin/rootlesskit", f"--state-dir={work / 'namespace'}", "--pidns", "--",
                 *_PYTHON, str(assets / "launcher.pyz"), "guest", run_id]
         if mp3:
             argv.append("mp3")
@@ -82,7 +82,9 @@ def _child(mode: str, run_id: str, *, mp3: bool = False) -> None:
     # This /tmp exists only in RootlessKit's mount namespace. Supervisor
     # receipts and the cancellation marker remain in the outer state tree.
     nested_runtime.run(assets, group, run_id, _LIMITS, os.environ["OMNICHAT_LAUNCHER_MOUNT_NS"],
-                       (STATE, STATE / "settled", work), check_cancelled, mp3=work / "input.mp3" if mp3 else None)
+                       (STATE, STATE / "settled", work), check_cancelled,
+                       launcher_pid_ns=os.environ["OMNICHAT_LAUNCHER_PID_NS"],
+                       mp3=work / "input.mp3" if mp3 else None)
 
 
 def _watch(connection: socket.socket, process: subprocess.Popen, *, mp3: bool = False) -> bool | dict:
@@ -167,7 +169,8 @@ def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.Fixtu
                                env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": _account().pw_dir,
                                     "OMNICHAT_FIXED_PROFILE_DIR": str(assets),
                                     "OMNICHAT_RUNNER_APP_UID": str(app_uid),
-                                    "OMNICHAT_LAUNCHER_MOUNT_NS": os.readlink("/proc/self/ns/mnt")})
+                                    "OMNICHAT_LAUNCHER_MOUNT_NS": os.readlink("/proc/self/ns/mnt"),
+                                    "OMNICHAT_LAUNCHER_PID_NS": os.readlink("/proc/self/ns/pid")})
     try:
         return _watch(connection, process, mp3=True) if mp3 else _watch(connection, process)
     finally:

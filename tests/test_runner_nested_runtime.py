@@ -10,6 +10,11 @@ from unittest.mock import MagicMock, call, patch
 from runner import gvisor_lifecycle, nested_runtime
 
 
+def _job_namespace_links(path):
+    return {"/proc/self/ns/mnt": "mnt:[200]", "/proc/self/ns/pid": "pid:[200]",
+            "/proc/self": str(os.getpid())}[path]
+
+
 class NestedRuntimeTests(unittest.TestCase):
     def test_subordinate_map_must_be_contiguous_assigned_and_disjoint(self):
         for rows, protected, acceptable in (
@@ -63,20 +68,22 @@ class NestedRuntimeTests(unittest.TestCase):
                 self.assertEqual(guest, nested_runtime.mp3_profile.GUEST)
 
             with (
-                patch.object(nested_runtime.os, "readlink", return_value="mnt:[200]"),
+                patch.object(nested_runtime.os, "readlink", side_effect=_job_namespace_links),
                 patch.object(nested_runtime.os, "geteuid", return_value=0),
                 patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
                 patch.object(nested_runtime.fixed_profile, "stage_bundle", side_effect=setup),
                 patch.object(nested_runtime, "_mount_input") as attach,
             ):
-                nested_runtime._stage(assets, scratch, "mnt:[100]", source)
+                nested_runtime._stage(assets, scratch, "mnt:[100]", source, launcher_pid_ns="pid:[100]")
             installed = image / "usr/bin/ffprobe"
             self.assertEqual(installed.read_bytes(), parser.read_bytes())
             self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o555)
             attach.assert_called_once_with(libc, source, image / "input.mp3")
-            private, shm, mqueue, run, tmp, rootfs, seal = libc.mount.call_args_list
+            private, proc, shm, mqueue, run, tmp, rootfs, seal = libc.mount.call_args_list
             self.assertEqual(private.args[1], b"/")
             self.assertEqual(private.args[3].value, nested_runtime._MS_REC | nested_runtime._MS_PRIVATE)
+            self.assertEqual(proc.args[:3], (b"proc", b"/proc", b"proc"))
+            self.assertEqual(proc.args[3].value, 14)  # nosuid, nodev, noexec
             for mount, path in zip((shm, mqueue, run), (b"/dev/shm", b"/dev/mqueue", b"/run"), strict=True):
                 self.assertEqual(mount.args[:3], (b"tmpfs", path, b"tmpfs"))
                 self.assertEqual(mount.args[3].value, 15)  # ro, nosuid, nodev, noexec
@@ -95,22 +102,45 @@ class NestedRuntimeTests(unittest.TestCase):
             patch.object(nested_runtime.ctypes, "CDLL") as libc,
             self.assertRaisesRegex(RuntimeError, "separate RootlessKit mount namespace"),
         ):
-            nested_runtime._stage(Path("/assets"), Path("/tmp"), "mnt:[100]")
+            nested_runtime._stage(Path("/assets"), Path("/tmp"), "mnt:[100]", launcher_pid_ns="pid:[100]")
         libc.assert_not_called()
 
+    def test_requires_a_new_pid_namespace_before_mounts(self):
+        with (
+            patch.object(nested_runtime.os, "readlink", side_effect=_job_namespace_links),
+            patch.object(nested_runtime.os, "geteuid", return_value=0),
+            patch.object(nested_runtime.ctypes, "CDLL") as libc,
+            self.assertRaisesRegex(RuntimeError, "separate RootlessKit PID namespace"),
+        ):
+            nested_runtime._stage(Path("/assets"), Path("/tmp"), "mnt:[100]", launcher_pid_ns="pid:[200]")
+        libc.assert_not_called()
+
+    def test_refuses_inherited_procfs_before_staging_the_image(self):
+        libc = MagicMock()
+        libc.mount.return_value = 0
+        with (
+            patch.object(nested_runtime.os, "readlink", side_effect=["mnt:[200]", "pid:[200]", "-1"]),
+            patch.object(nested_runtime.os, "geteuid", return_value=0),
+            patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
+            patch.object(nested_runtime.fixed_profile, "stage_bundle") as stage,
+            self.assertRaisesRegex(RuntimeError, "procfs does not show job-local PIDs"),
+        ):
+            nested_runtime._stage(Path("/assets"), Path("/tmp"), "mnt:[100]", launcher_pid_ns="pid:[100]")
+        stage.assert_not_called()
+
     def test_mask_failure_refuses_to_stage_the_image(self):
-        for path, earlier_mounts in (("/dev/shm", 1), ("/run", 3)):
+        for path, earlier_mounts in (("/proc", 1), ("/dev/shm", 2), ("/run", 4)):
             libc = MagicMock()
             libc.mount.side_effect = [0] * earlier_mounts + [-1]
             with (
                 self.subTest(path=path),
-                patch.object(nested_runtime.os, "readlink", return_value="mnt:[200]"),
+                patch.object(nested_runtime.os, "readlink", side_effect=_job_namespace_links),
                 patch.object(nested_runtime.os, "geteuid", return_value=0),
                 patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
                 patch.object(nested_runtime.fixed_profile, "stage_bundle") as stage,
-                self.assertRaisesRegex(OSError, f"mask host directory {path}"),
+                self.assertRaisesRegex(OSError, "mount private procfs" if path == "/proc" else f"mask host directory {path}"),
             ):
-                nested_runtime._stage(Path("/assets"), Path("/scratch"), "mnt:[100]")
+                nested_runtime._stage(Path("/assets"), Path("/scratch"), "mnt:[100]", launcher_pid_ns="pid:[100]")
             stage.assert_not_called()
 
     def test_fixed_python_scratch_belongs_to_its_runtime_range(self):
@@ -118,14 +148,14 @@ class NestedRuntimeTests(unittest.TestCase):
         libc = MagicMock()
         libc.mount.return_value = 0
         with (
-            patch.object(nested_runtime.os, "readlink", return_value="mnt:[200]"),
+            patch.object(nested_runtime.os, "readlink", side_effect=_job_namespace_links),
             patch.object(nested_runtime.os, "geteuid", return_value=0),
             patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
             patch.object(nested_runtime.fixed_profile, "stage_bundle"),
             patch.object(Path, "mkdir"),
             patch.object(Path, "chmod"),
         ):
-            nested_runtime._stage(Path("/assets"), scratch, "mnt:[100]")
+            nested_runtime._stage(Path("/assets"), scratch, "mnt:[100]", launcher_pid_ns="pid:[100]")
         scratch_mount, = [mount for mount in libc.mount.call_args_list if mount.args[1] == b"/scratch"]
         self.assertEqual(scratch_mount.args[4], b"size=48m,mode=0700,uid=1,gid=1")
 
@@ -152,6 +182,20 @@ class NestedRuntimeTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(RuntimeError, "did not acquire the subordinate credentials"):
                         nested_runtime.verify_runtime_members(Path("/group"), sentry.pid, owner)
+
+    def test_only_job_pid_view_accepts_namespace_sentinels(self):
+        with TemporaryDirectory() as directory:
+            cgroups = Path(directory)
+            group = cgroups / "job"
+            group.mkdir()
+            members = group / "cgroup.procs"
+            members.write_text("0\n1\n")
+            self.assertEqual(gvisor_lifecycle.runtime_members(group, cgroups=cgroups, job_pid_namespace=True), [])
+            with self.assertRaisesRegex(ValueError, "Invalid PID"):
+                gvisor_lifecycle.runtime_members(group, cgroups=cgroups)
+            members.write_text("0\n1\n-1\n")
+            with self.assertRaisesRegex(ValueError, "Invalid PID"):
+                gvisor_lifecycle.runtime_members(group, cgroups=cgroups, job_pid_namespace=True)
 
     def test_start_signal_requires_identity_limits_and_a_live_client(self):
         for refused_by, mp3, owner in (
@@ -185,12 +229,12 @@ class NestedRuntimeTests(unittest.TestCase):
             ):
                 args = (Path("/assets"), Path("/unit/run"), "a" * 32, {}, "mnt:[10]", (), check_cancelled)
                 if refused_by is None:
-                    nested_runtime.run(*args, mp3=mp3)
+                    nested_runtime.run(*args, launcher_pid_ns="pid:[10]", mp3=mp3)
                     self.assertEqual(events, [b"M", "identity", "limits", "stop", b"S"])
                     kill.assert_not_called()
                 else:
                     with self.assertRaisesRegex(RuntimeError, refused_by):
-                        nested_runtime.run(*args, mp3=mp3)
+                        nested_runtime.run(*args, launcher_pid_ns="pid:[10]", mp3=mp3)
                     self.assertNotIn(b"S", events)
                     kill.assert_called_once_with(4321, signal.SIGKILL)
                 reap.assert_called_once_with(4321, 0)

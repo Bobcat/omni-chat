@@ -24,10 +24,15 @@ class RuntimeIdentity:
 
 
 def runtime_members(group: Path, *, proc: Path = Path("/proc"),
-                    cgroups: Path = Path("/sys/fs/cgroup")) -> list[RuntimeIdentity]:
+                    cgroups: Path = Path("/sys/fs/cgroup"),
+                    job_pid_namespace: bool = False) -> list[RuntimeIdentity]:
     expected = f"0::/{group.relative_to(cgroups)}"
     members = []
     for pid in (group / "cgroup.procs").read_text().split():
+        # Inside the verified job namespace, 0 represents an ancestor PID and
+        # 1 is the RootlessKit init. Neither can be the Sentry or gofer.
+        if job_pid_namespace and pid in {"0", "1"}:
+            continue
         if not pid.isascii() or not pid.isdecimal() or int(pid) <= 1:
             raise ValueError("Invalid PID in fixture cgroup")
         process = proc / pid

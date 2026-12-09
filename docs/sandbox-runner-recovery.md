@@ -182,20 +182,24 @@ and status sockets stay outside the job mount namespace and are not
 masked. See the [Linux IPC namespace
 documentation](https://www.man7.org/linux/man-pages/man7/ipc_namespaces.7.html).
 
+RootlessKit gives each job a separate PID namespace. The job replaces
+inherited procfs with a private mount and checks that it reports job-local
+PIDs before staging either image. The launcher still owns the job cgroup
+from outside the namespace and verifies that it empties after the job.
+
 The profiles still share one launcher, the unit's resource budget and
 its failure domain. Jobs within one profile use the same runtime range.
-The masks do not hide host Unix sockets at other paths or isolate the
-host PID view. Model-generated Python remains disabled.
+The directory masks do not hide host Unix sockets at other paths.
+Model-generated Python remains disabled.
 
 The [user-unit tests](sandbox-runner-probe.md#before-model-generated-python)
 observed the Python runtime at UID/GID `100000` and MP3 at `132768`.
 The IPC test at `1c41619` also verified the new namespace and masks for
 both profiles. See `work/gvisor-probe-logs/dc2-runner-ipc-final.YNhjXM.log`.
-The separate-account system units have not yet been tested with the
-identity split and all three mount masks, including `/run`. Repeat the
-persistent smoke with `--mp3` before using the services. With the system
-runner's current delegation, the expected MP3 runtime UID and GID are
-`198304`.
+Repeat the separate-account persistent smoke with `--mp3` to verify the
+identity split and mount changes under the system units, including the
+private procfs. With the system runner's current delegation, the
+expected MP3 runtime UID and GID are `198304`.
 
 The two unit files describe the local services. For a live check, run the
 smoke wrapper on dc2 from the repo root. It needs the existing launcher
