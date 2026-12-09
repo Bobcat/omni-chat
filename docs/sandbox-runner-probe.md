@@ -306,6 +306,16 @@ See `work/gvisor-probe-logs/dc2-runner-socket-mask-final.yS1OlU.log` and
 `work/gvisor-probe-logs/dc2-runner-sockets-final.eg3cIb.log`. Neither test
 used the separate system accounts.
 
+At `3e40c94`, both workers used private procfs and IPC and the three
+directory masks. Python returned `385`, MP3 returned 2,400 ms and both
+cgroups were removed. See `work/gvisor-probe-logs/dc2-runner-pid-final.9Jiaah.log`.
+This user-unit smoke does not exercise the persistent launcher.
+
+The four refreshed image files at that commit came from Ubuntu amd64
+packages `libc6 2.39-0ubuntu8.13` and `libexpat1 2.6.1-2ubuntu0.9`.
+The extracts matched the files on dc2 byte for byte after the downloaded
+packages were checked against their APT SHA-256 metadata.
+
 The one-shot lab does not install a service, migrate `ffprobe`, or expose
 `run_python`. The [sandbox design](sandbox-run-python-design.md) defines the
 full acceptance tests.

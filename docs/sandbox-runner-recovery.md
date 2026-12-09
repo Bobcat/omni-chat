@@ -208,6 +208,9 @@ The wrapper starts temporary versions of the units and uses fresh state.
 It refuses to replace existing units or state and removes its own test
 assets at the end. Runtime binaries go in a temporary directory under
 `/usr/local/lib`. The sockets stay under `/run`, which can remain `noexec`.
+The launcher needs a fully visible outer procfs to mount a fresh one in
+the job. Re-test the launcher before adding unit settings that cover or
+filter it, such as `ProtectKernelTunables=`, `ProtectProc=` or `ProcSubset=`.
 
 ```bash
 bash tests/sandbox/run-persistent-probe-smoke.sh \

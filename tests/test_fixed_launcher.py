@@ -132,14 +132,40 @@ class FixedLauncherTests(unittest.TestCase):
             client, server,
             patch.object(launcher.time, "monotonic_ns", return_value=0),
             patch.object(launcher, "_account", return_value=SimpleNamespace(pw_dir="/runner")),
-            patch.object(launcher.subprocess, "Popen", return_value=process),
+            patch.object(launcher.subprocess, "Popen", return_value=process) as launch,
             patch.object(launcher, "_watch", side_effect=watch),
+            patch.object(os, "readlink", side_effect={"/proc/self/ns/mnt": "mnt:[100]",
+                                                     "/proc/self/ns/pid": "pid:[200]"}.__getitem__),
         ):
             self.assertFalse(launcher._run_job(server, Path("assets"), fixture_ipc.FixtureRequest(RUN_ID, 1), 1000))
+        self.assertEqual(launch.call_args.kwargs["env"]["OMNICHAT_LAUNCHER_PID_NS"], "pid:[200]")
         process.kill.assert_called_once()
         process.wait.assert_called_once_with(timeout=3)
         process.stdout.close.assert_called_once()
         process.stderr.close.assert_called_once()
+
+    def test_launcher_attaches_before_execing_rootlesskit_with_a_pid_namespace(self):
+        assets = self.state / "assets"
+        work = self.state / "runs" / RUN_ID
+        work.mkdir(mode=0o700)
+        group = self.unit / f"run-{RUN_ID}"
+        group.mkdir()
+        with (
+            patch.object(launcher, "_assets", return_value=assets),
+            patch.object(launcher, "_account", return_value=SimpleNamespace(pw_uid=1001)),
+            patch.object(launcher, "_same_cgroup", return_value=True),
+            patch.object(recovery, "require_private_directory"),
+            patch.object(launcher.gvisor_lifecycle, "_check_limits"),
+            patch.object(os, "geteuid", return_value=1001),
+            patch.object(os, "execv", side_effect=OSError("test exec")) as execute,
+            self.assertRaisesRegex(OSError, "test exec"),
+        ):
+            launcher._child("attach", RUN_ID)
+        self.assertEqual((group / "cgroup.procs").read_text(), "0\n")
+        execute.assert_called_once_with("/usr/bin/rootlesskit", [
+            "/usr/bin/rootlesskit", f"--state-dir={work / 'namespace'}", "--pidns", "--",
+            *launcher._PYTHON, str(assets / "launcher.pyz"), "guest", RUN_ID,
+        ])
 
     def test_bundle_contains_only_fixed_offline_non_root_fixture(self):
         assets = self.state / "assets"

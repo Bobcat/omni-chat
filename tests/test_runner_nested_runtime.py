@@ -176,12 +176,15 @@ class NestedRuntimeTests(unittest.TestCase):
             (1, [member("sentry", 21, uids=(1, 1, 1, 0)), gofer], False),
             (1, [sentry, member("gofer", 22, gids=(0,) * 4)], False),
         ):
-            with self.subTest(owner=owner, members=members), patch.object(gvisor_lifecycle, "runtime_members", return_value=members):
+            with self.subTest(owner=owner, members=members), patch.object(
+                gvisor_lifecycle, "runtime_members", return_value=members,
+            ) as inspect:
                 if acceptable:
                     nested_runtime.verify_runtime_members(Path("/group"), sentry.pid, owner)
                 else:
                     with self.assertRaisesRegex(RuntimeError, "did not acquire the subordinate credentials"):
                         nested_runtime.verify_runtime_members(Path("/group"), sentry.pid, owner)
+                inspect.assert_called_once_with(Path("/group"), job_pid_namespace=True)
 
     def test_only_job_pid_view_accepts_namespace_sentinels(self):
         with TemporaryDirectory() as directory:
