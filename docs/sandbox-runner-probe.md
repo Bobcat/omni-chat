@@ -224,8 +224,9 @@ The fixed, opt-in UI probe does not run model code. Before adding that capabilit
 
 - Pin the workload image. Exercise missing and mismatched runtimes in the
   live launch path.
-- Give the runtime a minimal mount tree. Private procfs and the directory
-  masks do not hide host Unix sockets elsewhere in the inherited filesystem.
+- The live launcher now checks the minimal runtime mount tree for both
+  profiles. Before using more slots, observe that tree independently
+  under the system units and measure the MP3 runtime IDs there.
 - Verify the separate app and runner accounts and their permissions. Test
   the design protocol for input and output bytes and run status queries.
 - Exercise two concurrent runs at their resource caps, including swap.
@@ -273,11 +274,10 @@ accepts Python input.
 To also verify the separate MP3 range, pass the pinned parser. The check
 observes both profiles' Sentry and gofer identities before guest start.
 It requires the fixed Python result, the duration of a synthetic MP3,
-and removal of both job cgroups. It also checks that the worker uses a
-separate PID namespace with fresh procfs, a separate IPC namespace, and
-empty, read-only views of `/dev/shm`, `/dev/mqueue` and `/run`. It checks
-that an existing `/var/run` reaches the same mask.
-The views outside the job must remain unchanged. No service is installed.
+and removal of both job cgroups. Each worker must see a sealed minimal
+root, fresh procfs and a separate IPC namespace. An inert test socket
+outside the root must stay invisible in both workers and intact outside.
+The host mount views must remain unchanged. No service is installed.
 
 ```bash
 bash tests/sandbox/run-nested-runtime-identity-check.sh \
@@ -310,6 +310,15 @@ At `3e40c94`, both workers used private procfs and IPC and the three
 directory masks. Python returned `385`, MP3 returned 2,400 ms and both
 cgroups were removed. See `work/gvisor-probe-logs/dc2-runner-pid-final.9Jiaah.log`.
 This user-unit smoke does not exercise the persistent launcher.
+
+At `21699b2`, the user unit observed both sealed roots, a hidden test
+socket, the separate host IDs and removal of both job cgroups. See
+`work/gvisor-probe-logs/dc2-runner-root-final.9sEBcC.log`.
+The separate-account system run
+`work/gvisor-probe-logs/dc2-persistent-probe.O623OI.log` ran Python and
+MP3 at the same time and verified upload limits and cleanup.
+`work/gvisor-probe-logs/dc2-persistent-probe.Jg7QcM.log` verified two
+successive Python calls, cancellation and launcher crash recovery.
 
 The four refreshed image files at that commit came from Ubuntu amd64
 packages `libc6 2.39-0ubuntu8.13` and `libexpat1 2.6.1-2ubuntu0.9`.

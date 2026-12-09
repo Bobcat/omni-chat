@@ -102,6 +102,27 @@ class FixedLauncherTests(unittest.TestCase):
                     self.assertEqual(json.loads(frame[4:]),
                                      {"run_id": RUN_ID, "status": "not_admitted", "reason": reason})
 
+    def test_expired_receipt_does_not_consume_admission_capacity(self):
+        boot = b"b" * 16
+        previous = "b" * 32
+        recovery.reserve(self.state, previous)
+        with patch.object(recovery, "_boot_id", return_value=boot):
+            with patch.object(recovery.time, "monotonic_ns", return_value=1):
+                recovery.recover(self.state, self.unit, receipt_mode=0o710)
+            with (
+                patch.object(recovery.time, "monotonic_ns", return_value=recovery._RECEIPT_AGE_NS + 1),
+                patch.object(fixture_ipc, "read_fixture_request", return_value=fixture_ipc.FixtureRequest(RUN_ID, 1)),
+                patch.object(launcher, "_MAX_RECEIPTS", 1),
+                patch.object(launcher, "_run_job", return_value=True) as job,
+                patch.object(launcher, "_reply") as reply,
+            ):
+                connection = Mock()
+                launcher._serve(connection, Path("assets"), 1000)
+                job.assert_called_once()
+                reply.assert_called_once_with(connection, {"run_id": RUN_ID, "status": "ok", "stdout": "385"})
+        self.assertFalse(recovery.is_settled(self.receipts, previous))
+        self.assertTrue(recovery.is_settled(self.receipts, RUN_ID))
+
     def test_expired_or_disconnected_job_does_not_spawn(self):
         for index, (now, connected) in enumerate(((2, True), (0, False)), 1):
             client, server = socket.socketpair()
@@ -315,6 +336,41 @@ class FixedServiceStartupTests(unittest.TestCase):
             ):
                 launcher.main()
             lock.assert_not_called()
+
+    def test_launcher_refuses_invalid_receipts_before_opening_sockets(self):
+        account = SimpleNamespace(pw_uid=1001, pw_gid=1001)
+        env = {"OMNICHAT_RUNNER_APP_UID": "1000", "STATE_DIRECTORY": str(launcher.STATE),
+               "RUNTIME_DIRECTORY": str(launcher.RUNTIME)}
+        receipt_dir = Path("/receipt-test")
+        for module, name, value in (
+            (launcher, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), argv=["launcher"])),
+            (launcher.pwd, "getpwnam", Mock(return_value=SimpleNamespace(pw_uid=1002))),
+            (launcher.pwd, "getpwuid", Mock()),
+            (launcher, "_account", Mock(return_value=account)),
+            (os, "geteuid", Mock(return_value=1001)),
+            (os, "getegid", Mock(return_value=1001)),
+            (os, "getgroups", Mock(return_value=[1001])),
+            (os, "readlink", Mock(return_value="private")),
+            (os, "umask", Mock()),
+            (launcher, "_verified_unit", Mock()),
+            (launcher, "_assets", Mock(return_value=Path("assets"))),
+            (fixed_profile, "verify_assets", Mock()),
+            (socket, "if_nameindex", Mock(return_value=[(1, "lo")])),
+            (Path, "read_text", Mock(return_value="host\n")),
+        ):
+            self.enterContext(patch.object(module, name, new=value))
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+        self.enterContext(patch.object(recovery, "locked_state"))
+        with (
+            patch.object(recovery, "recover", return_value=receipt_dir),
+            patch.object(recovery, "prune_settled", side_effect=RuntimeError("Invalid settled receipt")) as prune,
+            patch.object(launcher, "status_listener") as socket_open,
+            patch.object(Path, "write_text", side_effect=AssertionError("Runner modified a cgroup")),
+            self.assertRaisesRegex(RuntimeError, "Invalid settled receipt"),
+        ):
+            launcher.main()
+        prune.assert_called_once_with(receipt_dir)
+        socket_open.assert_not_called()
 
     def test_guest_refuses_an_unexpected_host_uid_or_gid(self):
         account = SimpleNamespace(pw_uid=1001, pw_gid=1001, pw_name="omnichat-runner")

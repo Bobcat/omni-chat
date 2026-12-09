@@ -1,6 +1,7 @@
 """Run each profile under subordinate IDs outside the supervisor and other profile."""
 
 import ctypes
+import errno
 import os
 from pathlib import Path
 import select
@@ -19,14 +20,18 @@ from . import fixed_profile, gvisor_lifecycle, mp3_profile
 _SUBORDINATE_COUNT = 65536
 _PROFILE_ID_COUNT = _SUBORDINATE_COUNT // 2
 _PHASE_SECONDS = 5
-_SCRATCH = Path("/tmp")
+_STAGED_ROOT, _SCRATCH = Path("/tmp"), Path("/job")
+_RUNTIME_TMP_BYTES = 2 * 1024 * 1024
 _MS_RDONLY, _MS_NOSUID, _MS_NODEV, _MS_NOEXEC, _MS_REMOUNT = 1, 2, 4, 8, 32
 _MS_REC, _MS_PRIVATE = 1 << 14, 1 << 18
 _MS_BIND = 1 << 12
+_CLONE_NEWNS, _MNT_DETACH, _PIVOT_ROOT_X86_64 = 0x00020000, 2, 155
 _CLONE_NEWIPC, _CLONE_NEWUSER, _CLONE_NEWNET = 0x08000000, 0x10000000, 0x40000000
-_HOST_MASK_DIRS = (Path("/dev/shm"), Path("/dev/mqueue"), Path("/run"))
-_HOST_MASK_FLAGS = _MS_RDONLY | _MS_NOSUID | _MS_NODEV | _MS_NOEXEC
-_HOST_MASK_STAT_FLAGS = os.ST_RDONLY | os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
+_NOEXEC = _MS_NOSUID | _MS_NODEV | _MS_NOEXEC
+_SEALED = _MS_RDONLY | _NOEXEC
+_NOEXEC_STAT = os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
+_SEALED_STAT = os.ST_RDONLY | _NOEXEC_STAT
+_DEVICES = {"null": 3, "zero": 5, "random": 8, "urandom": 9}
 _PID = struct.Struct("!I")
 
 
@@ -61,22 +66,26 @@ def _checked(result: int, operation: str) -> None:
         raise OSError(error, f"{operation}: {os.strerror(error)}")
 
 
+def _bind(libc, source: Path, destination: Path, flags: int) -> None:
+    _checked(libc.mount(os.fsencode(source), os.fsencode(destination), None, ctypes.c_ulong(_MS_BIND), None),
+             f"bind {destination.name}")
+    _checked(libc.mount(None, os.fsencode(destination), None,
+                        ctypes.c_ulong(_MS_BIND | _MS_REMOUNT | flags), None),
+             f"seal {destination.name} bind")
+
+
 def _mount_input(libc, source: Path, destination: Path) -> None:
     info = source.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
             or stat.S_IMODE(info.st_mode) != 0o444):
         raise RuntimeError("Invalid MP3 input staging")
     destination.touch()
-    _checked(libc.mount(os.fsencode(source), os.fsencode(destination), None, ctypes.c_ulong(_MS_BIND), None),
-             "bind one inspection input")
-    flags = _MS_BIND | _MS_REMOUNT | _MS_RDONLY | _MS_NOSUID | _MS_NODEV | _MS_NOEXEC
-    _checked(libc.mount(None, os.fsencode(destination), None, ctypes.c_ulong(flags), None), "seal inspection input")
-    required = os.ST_RDONLY | os.ST_NOEXEC | os.ST_NODEV | os.ST_NOSUID
-    if os.statvfs(destination).f_flag & required != required:
+    _bind(libc, source, destination, _SEALED)
+    if os.statvfs(destination).f_flag & _SEALED_STAT != _SEALED_STAT:
         raise RuntimeError("Inspection input is not read-only and noexec")
 
 
-def _stage(assets: Path, scratch: Path, launcher_mount: str, mp3: Path | None = None, *,
+def _stage(assets: Path, root: Path, launcher_mount: str, mp3: Path | None = None, *,
            launcher_pid_ns: str) -> None:
     if not launcher_mount or os.readlink("/proc/self/ns/mnt") == launcher_mount or os.geteuid() != 0:
         raise RuntimeError("Staging requires the separate RootlessKit mount namespace")
@@ -85,15 +94,38 @@ def _stage(assets: Path, scratch: Path, launcher_mount: str, mp3: Path | None = 
     libc = ctypes.CDLL(None, use_errno=True)
     _checked(libc.mount(None, b"/", None, ctypes.c_ulong(_MS_REC | _MS_PRIVATE), None), "make mounts private")
     # A new PID namespace alone still sees ancestor processes through inherited procfs.
-    flags = _MS_NOSUID | _MS_NODEV | _MS_NOEXEC
-    _checked(libc.mount(b"proc", b"/proc", b"proc", ctypes.c_ulong(flags), None), "mount private procfs")
+    _checked(libc.mount(b"proc", b"/proc", b"proc", ctypes.c_ulong(_NOEXEC), None), "mount private procfs")
     if os.readlink("/proc/self") != str(os.getpid()):
         raise RuntimeError("procfs does not show job-local PIDs")
-    for path in _HOST_MASK_DIRS:
-        _checked(libc.mount(b"tmpfs", os.fsencode(path), b"tmpfs", ctypes.c_ulong(_HOST_MASK_FLAGS),
-                            b"size=64k,mode=0555"), f"mask host directory {path}")
+    _checked(libc.mount(b"tmpfs", os.fsencode(root), b"tmpfs", ctypes.c_ulong(_NOEXEC),
+                        b"size=2m,mode=0755"), "mount empty runtime root")
+    for path in ("proc", "dev", "dev/shm", "dev/mqueue", "run", "job", "tmp", ".old"):
+        directory = root / path
+        directory.mkdir()
+        directory.chmod(0o755)
+    _bind(libc, Path("/proc"), root / "proc", _NOEXEC)
+    # runsc needs writable task UID/GID maps and reads /proc/meminfo. Keep
+    # global sysctls read-only without removing those job-local operations.
+    _bind(libc, Path("/proc/sys"), root / "proc/sys", _SEALED)
+    for name, minor in _DEVICES.items():
+        device = Path("/dev") / name
+        info = device.lstat()
+        if not stat.S_ISCHR(info.st_mode) or info.st_rdev != os.makedev(1, minor):
+            raise RuntimeError(f"Unexpected runtime device: {name}")
+        target = root / "dev" / name
+        target.touch()
+        _bind(libc, device, target, _MS_NOSUID | _MS_NOEXEC)
+    for name in fixed_profile.RUNTIME_HASHES:
+        target = root / "runtime" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.parent.chmod(0o755)
+        target.touch()
+        _bind(libc, assets / "runtime" / name, target, _MS_RDONLY | _MS_NOSUID | _MS_NODEV)
+    _checked(libc.mount(b"tmpfs", os.fsencode(root / "tmp"), b"tmpfs", ctypes.c_ulong(_NOEXEC),
+                        f"size={_RUNTIME_TMP_BYTES},mode=1777".encode()), "mount private runtime temporary files")
     owner = _profile_start(mp3)
-    _checked(libc.mount(b"tmpfs", os.fsencode(scratch), b"tmpfs", ctypes.c_ulong(_MS_NOSUID | _MS_NODEV | _MS_NOEXEC),
+    scratch = root / "job"
+    _checked(libc.mount(b"tmpfs", os.fsencode(scratch), b"tmpfs", ctypes.c_ulong(_NOEXEC),
                         f"size=48m,mode=0700,uid={owner},gid={owner}".encode()), "mount private job scratch")
     image = scratch / "rootfs"
     image.mkdir(mode=0o755)
@@ -110,6 +142,32 @@ def _stage(assets: Path, scratch: Path, launcher_mount: str, mp3: Path | None = 
     (scratch / "config.json").chmod(0o444)
     _checked(libc.mount(None, os.fsencode(image), None, ctypes.c_ulong(_MS_REMOUNT | _MS_RDONLY | _MS_NOSUID | _MS_NODEV),
                         None), "seal fixed image read-only")
+
+
+def _enter_root(libc, root: Path, channel_fd: int) -> None:
+    if os.uname().machine != "x86_64":
+        raise RuntimeError("The pinned runtime root requires Linux x86_64")
+    # Keep only the job's streams and the handshake with the supervisor.
+    for fd in map(int, os.listdir("/proc/self/fd")):
+        if fd > 2 and fd != channel_fd:
+            try:
+                os.close(fd)
+            except OSError as error:
+                if error.errno != errno.EBADF:  # listdir's own already closed FD
+                    raise
+    expected_root = root.stat().st_dev
+    _checked(libc.unshare(_CLONE_NEWNS), "separate runtime worker mounts")
+    os.chdir(root)
+    _checked(libc.syscall(ctypes.c_long(_PIVOT_ROOT_X86_64), b".", b".old"), "enter the minimal runtime root")
+    os.chdir("/")
+    _checked(libc.umount2(b"/.old", _MNT_DETACH), "detach inherited filesystem")
+    Path("/.old").rmdir()
+    _checked(libc.mount(None, b"/", None, ctypes.c_ulong(_MS_REMOUNT | _SEALED), None),
+             "seal minimal runtime root")
+    if (Path("/").stat().st_dev != expected_root
+            or any(os.statvfs(path).f_flag & _SEALED_STAT != _SEALED_STAT for path in ("/", "/proc/sys"))
+            or os.readlink("/proc/self") != str(os.getpid())):
+        raise RuntimeError("Minimal runtime root or its private procfs could not be verified")
 
 
 def _receive(channel: socket.socket, size: int, check_cancelled: Callable[[], None]) -> bytes:
@@ -141,10 +199,12 @@ def verify_runtime_members(group: Path, sentry_pid: int, owner: int) -> None:
         raise RuntimeError("Sentry and gofer did not acquire the subordinate credentials")
 
 
-def _worker(channel: socket.socket, assets: Path, scratch: Path, group: Path, run_id: str,
+def _worker(channel: socket.socket, root: Path, group: Path, run_id: str,
             protected: tuple[Path, ...]) -> None:
     outer_ipc = os.readlink("/proc/self/ns/ipc")
+    supervisor_pid = os.getppid()
     libc = ctypes.CDLL(None, use_errno=True)
+    _enter_root(libc, root, channel.fileno())
     _checked(libc.unshare(_CLONE_NEWUSER | _CLONE_NEWNET | _CLONE_NEWIPC),
              "create nested user, network and IPC namespaces")
     channel.sendall(b"N")
@@ -152,27 +212,26 @@ def _worker(channel: socket.socket, assets: Path, scratch: Path, group: Path, ru
     os.setgroups([])
     os.setresgid(0, 0, 0)
     os.setresuid(0, 0, 0)
+    temp = os.statvfs("/tmp")
+    if (temp.f_flag & _SEALED_STAT != _NOEXEC_STAT
+            or temp.f_frsize * temp.f_blocks != _RUNTIME_TMP_BYTES):
+        raise RuntimeError("Runtime /tmp is not writable, bounded and noexec")
     if (os.geteuid() != 0 or os.getegid() != 0 or os.getgroups()
             or {name for _, name in socket.if_nameindex()} != {"lo"}
-            or not os.statvfs(scratch).f_flag & os.ST_NOEXEC
-            or not os.statvfs(scratch / "rootfs").f_flag & os.ST_RDONLY
-            or any(os.access(path, os.W_OK, effective_ids=True) for path in protected)):
+            or os.statvfs(_SCRATCH).f_flag & _NOEXEC_STAT != _NOEXEC_STAT
+            or not os.statvfs(_SCRATCH / "rootfs").f_flag & os.ST_RDONLY
+            or any(path.exists() for path in protected)):
         raise RuntimeError("Nested runtime is not isolated from supervisor files and cgroups")
     if os.readlink("/proc/self/ns/ipc") == outer_ipc:
         raise RuntimeError("Nested runtime does not have private IPC")
-    if any(os.statvfs(path).f_flag & _HOST_MASK_STAT_FLAGS != _HOST_MASK_STAT_FLAGS
-           or any(path.iterdir()) for path in _HOST_MASK_DIRS):
-        raise RuntimeError("Nested runtime does not have sealed host directory masks")
-    # A separate legacy runtime directory would leave another socket path open.
-    try:
-        legacy_is_masked = Path("/var/run").samefile("/run")
-    except FileNotFoundError:
-        pass  # The legacy pathname does not exist in this mount view.
-    else:
-        if not legacy_is_masked:
-            raise RuntimeError("The legacy runtime directory is not covered by the /run mask")
-    runtime = fixed_profile.runtime_command(assets, scratch)
-    sentry = gvisor_lifecycle.create_checked(runtime, scratch, group, run_id, _PHASE_SECONDS)
+    for pid in {1, supervisor_pid}:
+        try:
+            os.readlink(f"/proc/{pid}/root")
+        except PermissionError:
+            continue
+        raise RuntimeError("Nested runtime can resolve a supervisor root")
+    runtime = fixed_profile.runtime_command(Path("/"), _SCRATCH)
+    sentry = gvisor_lifecycle.create_checked(runtime, _SCRATCH, group, run_id, _PHASE_SECONDS)
     # The supervisor checks this PID in the actual job cgroup before starting.
     channel.sendall(_PID.pack(sentry))
     _expect(channel, b"S", lambda: None)
@@ -185,7 +244,7 @@ def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher
         launcher_pid_ns: str, mp3: Path | None = None) -> None:
     """The supervisor owns cgroup checks, admission, and final cleanup."""
     owner = _profile_start(mp3)
-    _stage(assets, _SCRATCH, launcher_mount, mp3, launcher_pid_ns=launcher_pid_ns)
+    _stage(assets, _STAGED_ROOT, launcher_mount, mp3, launcher_pid_ns=launcher_pid_ns)
     check_cancelled()
     protected = (*protected, group / "cgroup.procs", group.parent / "launcher" / "cgroup.procs",
                  *(group / control for control in limits))
@@ -195,7 +254,7 @@ def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher
         if pid == 0:
             supervisor.close()
             try:
-                _worker(worker, assets, _SCRATCH, group, run_id, protected)
+                _worker(worker, _STAGED_ROOT, group, run_id, protected)
             except BaseException:
                 traceback.print_exc()
                 os._exit(1)

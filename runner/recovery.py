@@ -6,13 +6,17 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import struct
 import time
+import uuid
 
 from .fixture_ipc import valid_run_id
 
 
 _RUN_PREFIX = "run-"
 _RECOVERY_SECONDS = 10
+_RECEIPT_AGE_NS = 24 * 60 * 60 * 1_000_000_000
+_RECEIPT = struct.Struct("!16sQ")
 
 
 def require_private_directory(path: Path, *, mode: int = 0o700) -> None:
@@ -61,6 +65,56 @@ def _reserve(directory: Path, run_id: str) -> None:
     finally:
         os.close(fd)
     _sync_directory(directory)
+
+
+def _boot_id() -> bytes:
+    return uuid.UUID(Path("/proc/sys/kernel/random/boot_id").read_text().strip()).bytes
+
+
+def _stamp_settled(pending: Path) -> None:
+    # Do this after cleanup, but before the atomic publish. A crash here
+    # still leaves a pending marker and startup can repeat settlement.
+    stamp = _RECEIPT.pack(_boot_id(), time.monotonic_ns())
+    fd = os.open(pending, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    try:
+        _require_marker(os.fstat(fd))
+        if os.write(fd, stamp) != len(stamp):
+            raise RuntimeError("Incomplete runner receipt")
+        os.ftruncate(fd, len(stamp))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def prune_settled(directory: Path) -> int:
+    """Return the retained count. The caller holds the admission lock."""
+    boot, now = _boot_id(), time.monotonic_ns()
+    expired, retained = [], 0
+    for path in directory.iterdir():
+        if not valid_run_id(path.name):
+            raise RuntimeError("Unexpected settled receipt")
+        _require_marker(path.lstat())
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        try:
+            _require_marker(os.fstat(fd))
+            receipt = os.read(fd, _RECEIPT.size + 1)
+        finally:
+            os.close(fd)
+        if len(receipt) != _RECEIPT.size:
+            raise RuntimeError("Invalid settled receipt")
+        receipt_boot, settled_at = _RECEIPT.unpack(receipt)
+        if not settled_at or (receipt_boot == boot and settled_at > now):
+            raise RuntimeError("Invalid settled receipt timestamp")
+        # A local app or request stream cannot survive a host reboot.
+        if receipt_boot != boot or now - settled_at >= _RECEIPT_AGE_NS:
+            expired.append(path)
+        else:
+            retained += 1
+    for path in expired:
+        path.unlink()
+    if expired:
+        _sync_directory(directory)
+    return retained
 
 
 def is_settled(directory: Path, run_id: str, *, owner_uid: int | None = None) -> bool:
@@ -143,6 +197,7 @@ def _settle(state: Path, run_id: str, group: Path | None, work: Path | None,
     if mp3:
         pending.unlink()
     else:
+        _stamp_settled(pending)
         pending.rename(settled / run_id)
         _sync_directory(settled)
     _sync_directory(pending.parent)

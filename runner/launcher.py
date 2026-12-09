@@ -206,10 +206,12 @@ def _serve(connection: socket.socket, assets: Path, app_uid: int, *, mp3: bool =
         print(f"{label} request rejected: invalid peer or request", file=sys.stderr, flush=True)
         return
     with _ADMISSION_LOCK:
-        if not mp3 and sum(1 for kind in ("pending", "settled") for _ in (STATE / kind).iterdir()) >= _MAX_RECEIPTS:
-            print("Fixed request not admitted: receipt limit reached", file=sys.stderr, flush=True)
-            _reply(connection, {"run_id": request.run_id, "status": "not_admitted", "reason": "receipt_limit"})
-            return
+        if not mp3:
+            retained = recovery.prune_settled(STATE / "settled")
+            if retained + sum(1 for _ in (STATE / "pending").iterdir()) >= _MAX_RECEIPTS:
+                print("Fixed request not admitted: receipt limit reached", file=sys.stderr, flush=True)
+                _reply(connection, {"run_id": request.run_id, "status": "not_admitted", "reason": "receipt_limit"})
+                return
         try:
             recovery.reserve(STATE, request.run_id, mp3=mp3)
         except FileExistsError:
@@ -278,7 +280,8 @@ def main() -> None:
              and {name for _, name in socket.if_nameindex()} == {"lo"}, "Launcher requires a private network namespace")
     os.umask(0o077)
     with recovery.locked_state(STATE):
-        recovery.recover(STATE, UNIT, receipt_mode=_RECEIPT_MODE)
+        settled = recovery.recover(STATE, UNIT, receipt_mode=_RECEIPT_MODE)
+        recovery.prune_settled(settled)
         (UNIT / "cgroup.subtree_control").write_text("+cpu +memory +pids\n")
         _require({"cpu", "memory", "pids"} <= set((UNIT / "cgroup.subtree_control").read_text().split()),
                  "Cannot enable job cgroup controllers")
