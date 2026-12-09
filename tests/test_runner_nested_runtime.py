@@ -195,6 +195,29 @@ class NestedRuntimeTests(unittest.TestCase):
                         nested_runtime.verify_runtime_members(Path("/group"), sentry.pid, owner)
                 inspect.assert_called_once_with(Path("/group"), job_pid_namespace=True)
 
+    def test_readiness_waits_for_missing_roles_but_not_wrong_credentials(self):
+        group = Path("/group")
+        for problem, attempts, error in (
+            (nested_runtime._RuntimeNotReady("missing"), 2, None),
+            (RuntimeError("wrong identity"), 1, RuntimeError),
+            (nested_runtime._RuntimeNotReady("missing"), 1, nested_runtime._RuntimeNotReady),
+        ):
+            stop, clock = MagicMock(), [0, 0 if attempts == 2 else 1]
+            with (
+                self.subTest(problem=problem),
+                patch.object(nested_runtime, "verify_runtime_members", side_effect=[problem, None]) as verify,
+                patch.object(nested_runtime.time, "monotonic", side_effect=clock),
+                patch.object(nested_runtime.time, "sleep") as pause,
+            ):
+                if error is None:
+                    nested_runtime._wait_for_runtime_members(group, 21, 1, stop, pilot=True)
+                    pause.assert_called_once()
+                else:
+                    with self.assertRaises(error):
+                        nested_runtime._wait_for_runtime_members(group, 21, 1, stop, pilot=True)
+                    pause.assert_not_called()
+                self.assertEqual(verify.call_args_list, [call(group, 21, 1, pilot=True)] * attempts)
+
     def test_only_job_pid_view_accepts_namespace_sentinels(self):
         with TemporaryDirectory() as directory:
             cgroups = Path(directory)

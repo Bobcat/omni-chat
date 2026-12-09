@@ -36,6 +36,10 @@ _DEVICES = {"null": 3, "zero": 5, "random": 8, "urandom": 9}
 _PID = struct.Struct("!I")
 
 
+class _RuntimeNotReady(RuntimeError):
+    pass
+
+
 def _profile_start(mp3: Path | None) -> int:
     # RootlessKit's outer IDs 1 through 65536 are the verified subordinate range.
     return 1 if mp3 is None else 1 + _PROFILE_ID_COUNT
@@ -199,10 +203,29 @@ def _expect(channel: socket.socket, token: bytes, check_cancelled: Callable[[], 
 def verify_runtime_members(group: Path, sentry_pid: int, owner: int, *, pilot: bool = False) -> None:
     members = gvisor_lifecycle.runtime_members(group, job_pid_namespace=True)
     expected = {"gofer": (owner,) * 4, "sentry": (owner + (_PROFILE_ID_COUNT - 1 if pilot else 0),) * 4}
-    if not (any(entry.role == "sentry" and entry.pid == sentry_pid for entry in members)
-            and any(entry.role == "gofer" for entry in members)
-            and all(entry.uids == entry.gids == expected[entry.role] for entry in members)):
+    if any(entry.uids != expected[entry.role] or entry.gids != expected[entry.role] for entry in members):
         raise RuntimeError("Sentry and gofer did not acquire the subordinate credentials")
+    if not (any(entry.role == "sentry" and entry.pid == sentry_pid for entry in members)
+            and any(entry.role == "gofer" for entry in members)):
+        raise _RuntimeNotReady("Sentry and gofer did not acquire the subordinate credentials")
+
+
+def _wait_for_runtime_members(group: Path, sentry_pid: int, owner: int,
+                              check_cancelled: Callable[[], None], *, pilot: bool) -> None:
+    # create can return while the pinned Sentry is still becoming visible
+    # in procfs. Wait for identities, without starting the guest or retrying
+    # an observation that found wrong credentials.
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            verify_runtime_members(group, sentry_pid, owner, pilot=pilot)
+            return
+        except _RuntimeNotReady:
+            check_cancelled()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(.025, remaining))
 
 
 def _worker(channel: socket.socket, root: Path, group: Path, run_id: str,
@@ -280,7 +303,7 @@ def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher
                 (child / f"{kind}_map").write_text(mapping)
             supervisor.sendall(b"M")
             sentry_pid, = _PID.unpack(_receive(supervisor, _PID.size, check_cancelled))
-            verify_runtime_members(group, sentry_pid, owner, pilot=code is not None)
+            _wait_for_runtime_members(group, sentry_pid, owner, check_cancelled, pilot=code is not None)
             gvisor_lifecycle._check_limits(group, limits)
             check_cancelled()
             supervisor.sendall(b"S")
