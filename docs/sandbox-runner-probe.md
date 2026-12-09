@@ -224,8 +224,8 @@ The fixed, opt-in UI probe does not run model code. Before adding that capabilit
 
 - Pin the workload image. Exercise missing and mismatched runtimes in the
   live launch path.
-- Give the runtime a minimal mount tree. Private procfs and the directory
-  masks do not hide host Unix sockets elsewhere in the inherited filesystem.
+- Verify the minimal runtime mount tree under the separate system
+  accounts. The user-unit check alone does not cover those units.
 - Verify the separate app and runner accounts and their permissions. Test
   the design protocol for input and output bytes and run status queries.
 - Exercise two concurrent runs at their resource caps, including swap.
@@ -273,11 +273,10 @@ accepts Python input.
 To also verify the separate MP3 range, pass the pinned parser. The check
 observes both profiles' Sentry and gofer identities before guest start.
 It requires the fixed Python result, the duration of a synthetic MP3,
-and removal of both job cgroups. It also checks that the worker uses a
-separate PID namespace with fresh procfs, a separate IPC namespace, and
-empty, read-only views of `/dev/shm`, `/dev/mqueue` and `/run`. It checks
-that an existing `/var/run` reaches the same mask.
-The views outside the job must remain unchanged. No service is installed.
+and removal of both job cgroups. Each worker must see a sealed minimal
+root, fresh procfs and a separate IPC namespace. An inert test socket
+outside the root must stay invisible in both workers and intact outside.
+The host mount views must remain unchanged. No service is installed.
 
 ```bash
 bash tests/sandbox/run-nested-runtime-identity-check.sh \

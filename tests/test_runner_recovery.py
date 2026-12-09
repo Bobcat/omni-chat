@@ -136,6 +136,38 @@ class RunnerRecoveryTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 recovery.reserve(self.state, _RUN)
 
+    def test_retention_uses_settlement_time_and_never_touches_pending(self):
+        boot = b"b" * 16
+        now = recovery._RECEIPT_AGE_NS + 20
+        with patch.object(recovery, "_boot_id", return_value=boot):
+            settled = recovery.recover(self.state, self.unit)
+            recovery.reserve(self.state, _RUN)
+            recovery.reserve(self.state, _OTHER)
+            with patch.object(recovery.time, "monotonic_ns", return_value=now):
+                recovery.settle_run(self.state, self.unit, _RUN)
+                self.assertEqual(recovery.prune_settled(settled), 1)
+            with patch.object(recovery.time, "monotonic_ns", return_value=now + recovery._RECEIPT_AGE_NS):
+                self.assertEqual(recovery.prune_settled(settled), 0)
+        self.assertFalse(recovery.is_settled(settled, _RUN))
+        self.assertTrue((self.state / "pending" / _OTHER).exists())
+        with self.assertRaises(FileExistsError):
+            recovery.reserve(self.state, _OTHER)
+
+    def test_expiry_handles_reboot_and_refuses_malformed_receipts_before_deleting(self):
+        settled = recovery.recover(self.state, self.unit)
+        recovery.reserve(self.state, _RUN)
+        with patch.object(recovery, "_boot_id", return_value=b"a" * 16):
+            recovery.settle_run(self.state, self.unit, _RUN)
+        invalid = settled / _OTHER
+        invalid.touch(mode=0o600)
+        with patch.object(recovery, "_boot_id", return_value=b"b" * 16):
+            with self.assertRaisesRegex(RuntimeError, "Invalid settled receipt"):
+                recovery.prune_settled(settled)
+            self.assertTrue(recovery.is_settled(settled, _RUN))
+            invalid.unlink()
+            self.assertEqual(recovery.prune_settled(settled), 0)
+        self.assertFalse(recovery.is_settled(settled, _RUN))
+
     def test_mp3_crash_marker_recovers_without_a_permanent_receipt(self):
         recovery.recover(self.state, self.unit)
         recovery.reserve(self.state, _RUN, mp3=True)

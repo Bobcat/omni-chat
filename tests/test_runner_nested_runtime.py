@@ -58,7 +58,8 @@ class NestedRuntimeTests(unittest.TestCase):
             parser = assets / "ffprobe"
             parser.write_bytes(b"not an executable")
             source = root / "input.mp3"
-            image = scratch / "rootfs"
+            job = scratch / "job"
+            image = job / "rootfs"
             libc = MagicMock()
             libc.mount.return_value = 0
 
@@ -79,16 +80,19 @@ class NestedRuntimeTests(unittest.TestCase):
             self.assertEqual(installed.read_bytes(), parser.read_bytes())
             self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o555)
             attach.assert_called_once_with(libc, source, image / "input.mp3")
-            private, proc, shm, mqueue, run, tmp, rootfs, seal = libc.mount.call_args_list
+            private, proc, root, *binds, temp, tmp, rootfs, seal = libc.mount.call_args_list
             self.assertEqual(private.args[1], b"/")
             self.assertEqual(private.args[3].value, nested_runtime._MS_REC | nested_runtime._MS_PRIVATE)
             self.assertEqual(proc.args[:3], (b"proc", b"/proc", b"proc"))
             self.assertEqual(proc.args[3].value, 14)  # nosuid, nodev, noexec
-            for mount, path in zip((shm, mqueue, run), (b"/dev/shm", b"/dev/mqueue", b"/run"), strict=True):
-                self.assertEqual(mount.args[:3], (b"tmpfs", path, b"tmpfs"))
-                self.assertEqual(mount.args[3].value, 15)  # ro, nosuid, nodev, noexec
-                self.assertEqual(mount.args[4], b"size=64k,mode=0555")
-            self.assertEqual(tmp.args[1], os.fsencode(scratch))
+            self.assertEqual(root.args[1], os.fsencode(scratch))
+            self.assertEqual(root.args[4], b"size=2m,mode=0755")
+            sources = [entry.args[0] for entry in binds if entry.args[0] is not None]
+            self.assertEqual(sources, [b"/proc", b"/proc/sys", b"/dev/null", b"/dev/zero", b"/dev/random", b"/dev/urandom",
+                                       *(os.fsencode(assets / "runtime" / name)
+                                         for name in nested_runtime.fixed_profile.RUNTIME_HASHES)])
+            self.assertEqual(temp.args[1], os.fsencode(scratch / "tmp"))
+            self.assertEqual(tmp.args[1], os.fsencode(job))
             self.assertTrue(tmp.args[3].value & nested_runtime._MS_NOEXEC)
             self.assertEqual(tmp.args[4], b"size=48m,mode=0700,uid=32769,gid=32769")
             self.assertEqual(rootfs.args[1], os.fsencode(image))
@@ -128,17 +132,17 @@ class NestedRuntimeTests(unittest.TestCase):
             nested_runtime._stage(Path("/assets"), Path("/tmp"), "mnt:[100]", launcher_pid_ns="pid:[100]")
         stage.assert_not_called()
 
-    def test_mask_failure_refuses_to_stage_the_image(self):
-        for path, earlier_mounts in (("/proc", 1), ("/dev/shm", 2), ("/run", 4)):
+    def test_root_mount_failure_refuses_to_stage_the_image(self):
+        for error, earlier_mounts in (("mount private procfs", 1), ("mount empty runtime root", 2)):
             libc = MagicMock()
             libc.mount.side_effect = [0] * earlier_mounts + [-1]
             with (
-                self.subTest(path=path),
+                self.subTest(error=error),
                 patch.object(nested_runtime.os, "readlink", side_effect=_job_namespace_links),
                 patch.object(nested_runtime.os, "geteuid", return_value=0),
                 patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
                 patch.object(nested_runtime.fixed_profile, "stage_bundle") as stage,
-                self.assertRaisesRegex(OSError, "mount private procfs" if path == "/proc" else f"mask host directory {path}"),
+                self.assertRaisesRegex(OSError, error),
             ):
                 nested_runtime._stage(Path("/assets"), Path("/scratch"), "mnt:[100]", launcher_pid_ns="pid:[100]")
             stage.assert_not_called()
@@ -154,9 +158,10 @@ class NestedRuntimeTests(unittest.TestCase):
             patch.object(nested_runtime.fixed_profile, "stage_bundle"),
             patch.object(Path, "mkdir"),
             patch.object(Path, "chmod"),
+            patch.object(Path, "touch"),
         ):
             nested_runtime._stage(Path("/assets"), scratch, "mnt:[100]", launcher_pid_ns="pid:[100]")
-        scratch_mount, = [mount for mount in libc.mount.call_args_list if mount.args[1] == b"/scratch"]
+        scratch_mount, = [mount for mount in libc.mount.call_args_list if mount.args[1] == b"/scratch/job"]
         self.assertEqual(scratch_mount.args[4], b"size=48m,mode=0700,uid=1,gid=1")
 
     def test_requires_the_reported_sentry_and_gofer_under_the_nested_ids(self):
@@ -247,15 +252,42 @@ class NestedRuntimeTests(unittest.TestCase):
                     call(Path("/proc/4321/gid_map"), f"0 {owner} 32768\n"),
                 ])
 
+    def test_failed_pivot_or_detachment_stops_before_removing_the_old_mountpoint(self):
+        for failing_call in ("unshare", "syscall", "umount2"):
+            libc = MagicMock(**{f"{name}.return_value": -1 if name == failing_call else 0
+                                for name in ("unshare", "syscall", "umount2")})
+            with (
+                self.subTest(failing_call=failing_call),
+                patch.object(os, "uname", return_value=SimpleNamespace(machine="x86_64")),
+                patch.object(os, "listdir", return_value=["0", "1", "2", "3", "4"]),
+                patch.object(os, "close") as close,
+                patch.object(os, "chdir"),
+                patch.object(Path, "stat", return_value=SimpleNamespace(st_dev=10)),
+                patch.object(Path, "rmdir") as remove,
+                self.assertRaises(OSError),
+            ):
+                nested_runtime._enter_root(libc, Path("/stage"), 3)
+            close.assert_called_once_with(4)
+            remove.assert_not_called()
+            libc.mount.assert_not_called()
+
     def test_worker_refuses_to_create_when_isolation_check_fails(self):
-        for failed in (None, "no-legacy", "groups", "network", "scratch", "image", "protected",
-                       "ipc", "mask", "contents", "legacy"):
+        for failed in (None, "groups", "network", "scratch", "image", "protected", "ipc", "proc-root"):
             libc, channel = MagicMock(), MagicMock()
             libc.unshare.return_value = 0
-            sealed = os.ST_RDONLY | os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
+
+            def readlink(path):
+                if path == "/proc/self/ns/ipc":
+                    return next(ipc)
+                if failed == "proc-root":
+                    return "/"
+                raise PermissionError
+
+            ipc = iter(["ipc:[100]", "ipc:[100]" if failed == "ipc" else "ipc:[200]"])
             with (
                 self.subTest(failed=failed),
                 patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
+                patch.object(nested_runtime, "_enter_root"),
                 patch.object(nested_runtime, "_expect"),
                 patch.object(os, "setgroups") as drop,
                 patch.object(os, "setresgid"),
@@ -263,39 +295,29 @@ class NestedRuntimeTests(unittest.TestCase):
                 patch.object(os, "geteuid", return_value=0),
                 patch.object(os, "getegid", return_value=0),
                 patch.object(os, "getgroups", return_value=[1] if failed == "groups" else []),
-                patch.object(os, "readlink", side_effect=["ipc:[100]", "ipc:[100]" if failed == "ipc" else "ipc:[200]"]),
+                patch.object(os, "readlink", side_effect=readlink),
+                patch.object(os, "getppid", return_value=2),
                 patch.object(nested_runtime.socket, "if_nameindex",
                              return_value=[(1, "eth0" if failed == "network" else "lo")]),
                 patch.object(os, "statvfs", side_effect=[
-                    SimpleNamespace(f_flag=0 if failed == "scratch" else os.ST_NOEXEC),
+                    SimpleNamespace(f_flag=0 if failed == "scratch" else nested_runtime._NOEXEC_STAT),
                     SimpleNamespace(f_flag=0 if failed == "image" else os.ST_RDONLY),
-                    SimpleNamespace(f_flag=sealed),
-                    SimpleNamespace(f_flag=sealed),
-                    SimpleNamespace(f_flag=0 if failed == "mask" else sealed),
                 ]),
-                patch.object(Path, "iterdir", autospec=True,
-                             side_effect=lambda path: iter([Path("old")]) if failed == "contents" and path == Path("/run")
-                             else iter(())),
-                patch.object(Path, "samefile", autospec=True, return_value=failed != "legacy",
-                             side_effect=FileNotFoundError if failed == "no-legacy" else None) as legacy,
-                patch.object(os, "access", return_value=failed == "protected"),
+                patch.object(Path, "exists", return_value=failed == "protected"),
                 patch.object(gvisor_lifecycle, "create_checked", return_value=21) as create,
                 patch.object(gvisor_lifecycle, "start_checked") as start,
             ):
-                args = (channel, Path("/assets"), Path("/scratch"), Path("/cgroup"), "a" * 32, (Path("/state"),))
-                if failed in {None, "no-legacy"}:
+                args = (channel, Path("/scratch"), Path("/cgroup"), "a" * 32, (Path("/state"),))
+                if failed is None:
                     nested_runtime._worker(*args)
                     create.assert_called_once()
                     start.assert_called_once()
                 else:
-                    error = {"ipc": "private IPC", "mask": "sealed host directory", "contents": "sealed host directory",
-                             "legacy": "legacy runtime directory"}.get(failed, "not isolated")
+                    error = {"ipc": "private IPC", "proc-root": "resolve a supervisor root"}.get(failed, "not isolated")
                     with self.assertRaisesRegex(RuntimeError, error):
                         nested_runtime._worker(*args)
                     create.assert_not_called()
                     start.assert_not_called()
-                if failed in {None, "no-legacy", "legacy"}:
-                    legacy.assert_called_once_with(Path("/var/run"), "/run")
                 drop.assert_called_once_with([])
                 libc.unshare.assert_called_once_with(0x58000000)  # user, net and IPC
 

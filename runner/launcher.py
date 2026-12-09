@@ -206,10 +206,12 @@ def _serve(connection: socket.socket, assets: Path, app_uid: int, *, mp3: bool =
         print(f"{label} request rejected: invalid peer or request", file=sys.stderr, flush=True)
         return
     with _ADMISSION_LOCK:
-        if not mp3 and sum(1 for kind in ("pending", "settled") for _ in (STATE / kind).iterdir()) >= _MAX_RECEIPTS:
-            print("Fixed request not admitted: receipt limit reached", file=sys.stderr, flush=True)
-            _reply(connection, {"run_id": request.run_id, "status": "not_admitted", "reason": "receipt_limit"})
-            return
+        if not mp3:
+            retained = recovery.prune_settled(STATE / "settled")
+            if retained + sum(1 for _ in (STATE / "pending").iterdir()) >= _MAX_RECEIPTS:
+                print("Fixed request not admitted: receipt limit reached", file=sys.stderr, flush=True)
+                _reply(connection, {"run_id": request.run_id, "status": "not_admitted", "reason": "receipt_limit"})
+                return
         try:
             recovery.reserve(STATE, request.run_id, mp3=mp3)
         except FileExistsError:

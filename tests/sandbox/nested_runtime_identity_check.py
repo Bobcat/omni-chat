@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import pwd
 import select
+import socket
 import subprocess
 import sys
 import tempfile
@@ -17,8 +18,7 @@ CGROUPS = Path("/sys/fs/cgroup")
 LIMITS = {"memory.max": "167772160", "memory.swap.max": "0", "pids.max": "56", "cpu.max": "25000 100000"}
 UNIT_LIMITS = {"memory.max": "402653184", "memory.swap.max": "0", "pids.max": "128", "cpu.max": "50000 100000"}
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/nonexistent"}
-MASK_DIRS = (Path("/dev/shm"), Path("/dev/mqueue"), Path("/run"))
-ISOLATION_OBSERVED = b"Verified private procfs and IPC and sealed host directory masks\n"
+ISOLATION_OBSERVED = b"Verified sealed runtime root, private procfs and IPC\n"
 
 
 def nested(stage, group, outer_mount, outer_pid, supervisor_id, profile, run_id):
@@ -36,8 +36,8 @@ def nested(stage, group, outer_mount, outer_pid, supervisor_id, profile, run_id)
     create = gvisor_lifecycle.create_checked
     outer_ipc = os.readlink("/proc/self/ns/ipc")
     outer_proc = Path("/proc").stat().st_dev
-    outer_devices = {path: path.stat().st_dev for path in MASK_DIRS}
-    legacy_present = Path("/var/run").exists()
+    assert (stage / "host-socket").is_socket()
+    outside_mounts = {path: path.stat().st_dev for path in (Path("/"), Path("/proc"))}
 
     def observe_isolation(*args):
         assert os.readlink("/proc/self/ns/pid") != outer_pid
@@ -45,12 +45,11 @@ def nested(stage, group, outer_mount, outer_pid, supervisor_id, profile, run_id)
         assert Path("/proc").stat().st_dev != outer_proc
         assert os.readlink("/proc/self/ns/ipc") != outer_ipc
         sealed = os.ST_RDONLY | os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
-        for path, old_device in outer_devices.items():
-            assert path.stat().st_dev != old_device
-            assert os.statvfs(path).f_flag & sealed == sealed
-            assert not any(path.iterdir())
-        if legacy_present:
-            assert Path("/var/run").samefile("/run")
+        assert Path("/").stat().st_dev != outside_mounts[Path("/")]
+        assert os.statvfs("/").f_flag & sealed == sealed
+        assert not (stage / "host-socket").exists()
+        assert not any(Path(path).exists() for path in ("/.old", "/home", "/sys", "/var"))
+        assert not any(list(Path(path).iterdir()) for path in ("/run", "/dev/shm", "/dev/mqueue"))
         print(ISOLATION_OBSERVED.decode().rstrip(), flush=True)
         return create(*args)
 
@@ -117,7 +116,7 @@ def check_profile(stage, unit, relative, profile, run_id):
                         result.extend(line)
                         assert len(result) <= 4096
                 assert process.wait(timeout=2) == 0 and observed and isolation_seen
-                print(f"PASS {profile} worker used private procfs and IPC, with empty read-only /dev/shm, /dev/mqueue and /run",
+                print(f"PASS {profile} worker used a sealed minimal root and could not see the synthetic host socket",
                       flush=True)
                 if profile == "mp3":
                     assert mp3_profile.outcome(bytes(result)) == {"status": "ok", "duration_ms": 2400}, result
@@ -150,7 +149,10 @@ def control(stage):
     canary = stage / "supervisor-only"
     canary.write_text("disposable test data\n")
     canary.chmod(0o600)
-    original_devices = {path: path.stat().st_dev for path in MASK_DIRS}
+    outside_mounts = {path: path.stat().st_dev for path in (Path("/"), Path("/proc"))}
+    # Bind an inert pathname in disposable test storage. No host service is contacted.
+    with socket.socket(socket.AF_UNIX) as fixture_socket:
+        fixture_socket.bind(str(stage / "host-socket"))
     python_uid, python_gid = check_profile(stage, unit, relative, "python", "a" * 32)
     if (stage / "assets/ffprobe").is_file():
         fixture = stage / "fixture"
@@ -161,7 +163,8 @@ def control(stage):
         mp3_uid, mp3_gid = check_profile(stage, unit, relative, "mp3", "b" * 32)
         assert mp3_uid - python_uid == mp3_gid - python_gid == 32768
         print("PASS Python and MP3 ran under disjoint host UIDs and GIDs", flush=True)
-    assert {path: path.stat().st_dev for path in MASK_DIRS} == original_devices
+    assert (stage / "host-socket").is_socket()
+    assert {path: path.stat().st_dev for path in outside_mounts} == outside_mounts
     print("PASS host mount views outside the job namespaces are unchanged", flush=True)
 
 
