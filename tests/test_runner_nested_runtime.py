@@ -195,6 +195,23 @@ class NestedRuntimeTests(unittest.TestCase):
                         nested_runtime.verify_runtime_members(Path("/group"), sentry.pid, owner)
                 inspect.assert_called_once_with(Path("/group"), job_pid_namespace=True)
 
+    def test_pilot_requires_the_exact_sentry_executable(self):
+        executable = Path("/pinned/runtime/gvisor_sentry")
+        sentry = gvisor_lifecycle.RuntimeIdentity("sentry", 21, (32768,) * 4, (32768,) * 4, 0, 2, 1)
+        gofer = gvisor_lifecycle.RuntimeIdentity("gofer", 22, (1,) * 4, (1,) * 4, 0, 2, 1)
+        for matches in (True, False):
+            with (
+                self.subTest(matches=matches),
+                patch.object(gvisor_lifecycle, "runtime_members", return_value=[sentry, gofer]),
+                patch.object(Path, "samefile", autospec=True, return_value=matches) as samefile,
+            ):
+                if matches:
+                    nested_runtime.verify_runtime_members(Path("/group"), 21, 1, executable=executable)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "not running the pinned executable"):
+                        nested_runtime.verify_runtime_members(Path("/group"), 21, 1, executable=executable)
+                samefile.assert_called_once_with(Path("/proc/21/exe"), executable)
+
     def test_readiness_waits_for_missing_roles_but_not_wrong_credentials(self):
         group = Path("/group")
         for problem, attempts, error in (
@@ -210,13 +227,13 @@ class NestedRuntimeTests(unittest.TestCase):
                 patch.object(nested_runtime.time, "sleep") as pause,
             ):
                 if error is None:
-                    nested_runtime._wait_for_runtime_members(group, 21, 1, stop, pilot=True)
+                    nested_runtime._wait_for_runtime_members(group, 21, 1, stop)
                     pause.assert_called_once()
                 else:
                     with self.assertRaises(error):
-                        nested_runtime._wait_for_runtime_members(group, 21, 1, stop, pilot=True)
+                        nested_runtime._wait_for_runtime_members(group, 21, 1, stop)
                     pause.assert_not_called()
-                self.assertEqual(verify.call_args_list, [call(group, 21, 1, pilot=True)] * attempts)
+                self.assertEqual(verify.call_args_list, [call(group, 21, 1, executable=None)] * attempts)
 
     def test_only_job_pid_view_accepts_namespace_sentinels(self):
         with TemporaryDirectory() as directory:
@@ -275,7 +292,8 @@ class NestedRuntimeTests(unittest.TestCase):
                     self.assertNotIn(b"S", events)
                     kill.assert_called_once_with(4321, signal.SIGKILL)
                 reap.assert_called_once_with(4321, 0)
-                verify.assert_called_once_with(Path("/unit/run"), 21, owner, pilot=code is not None)
+                executable = Path("/assets/runtime/gvisor-bin/gvisor_sentry") if code else None
+                verify.assert_called_once_with(Path("/unit/run"), 21, owner, executable=executable)
                 expected = "0 1 32767\n65534 32768 1\n" if code else f"0 {owner} 32768\n"
                 self.assertEqual(mapping.call_args_list, [
                     call(Path("/proc/4321/uid_map"), expected),

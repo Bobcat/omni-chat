@@ -200,25 +200,28 @@ def _expect(channel: socket.socket, token: bytes, check_cancelled: Callable[[], 
         raise RuntimeError("Unexpected message from the nested runtime")
 
 
-def verify_runtime_members(group: Path, sentry_pid: int, owner: int, *, pilot: bool = False) -> None:
+def verify_runtime_members(group: Path, sentry_pid: int, owner: int, *, executable: Path | None = None) -> None:
     members = gvisor_lifecycle.runtime_members(group, job_pid_namespace=True)
-    expected = {"gofer": (owner,) * 4, "sentry": (owner + (_PROFILE_ID_COUNT - 1 if pilot else 0),) * 4}
+    sentry_owner = owner + (_PROFILE_ID_COUNT - 1 if executable is not None else 0)
+    expected = {"gofer": (owner,) * 4, "sentry": (sentry_owner,) * 4}
     if any(entry.uids != expected[entry.role] or entry.gids != expected[entry.role] for entry in members):
         raise RuntimeError("Sentry and gofer did not acquire the subordinate credentials")
     if not (any(entry.role == "sentry" and entry.pid == sentry_pid for entry in members)
             and any(entry.role == "gofer" for entry in members)):
         raise _RuntimeNotReady("Sentry and gofer did not acquire the subordinate credentials")
+    if executable is not None and not (Path("/proc") / str(sentry_pid) / "exe").samefile(executable):
+        raise RuntimeError("The reported Sentry PID is not running the pinned executable")
 
 
 def _wait_for_runtime_members(group: Path, sentry_pid: int, owner: int,
-                              check_cancelled: Callable[[], None], *, pilot: bool) -> None:
+                              check_cancelled: Callable[[], None], *, executable: Path | None = None) -> None:
     # create can return while the pinned Sentry is still becoming visible
     # in procfs. Wait for identities, without starting the guest or retrying
     # an observation that found wrong credentials.
     deadline = time.monotonic() + 1
     while True:
         try:
-            verify_runtime_members(group, sentry_pid, owner, pilot=pilot)
+            verify_runtime_members(group, sentry_pid, owner, executable=executable)
             return
         except _RuntimeNotReady:
             check_cancelled()
@@ -303,7 +306,8 @@ def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher
                 (child / f"{kind}_map").write_text(mapping)
             supervisor.sendall(b"M")
             sentry_pid, = _PID.unpack(_receive(supervisor, _PID.size, check_cancelled))
-            _wait_for_runtime_members(group, sentry_pid, owner, check_cancelled, pilot=code is not None)
+            executable = assets / "runtime/gvisor-bin/gvisor_sentry" if code is not None else None
+            _wait_for_runtime_members(group, sentry_pid, owner, check_cancelled, executable=executable)
             gvisor_lifecycle._check_limits(group, limits)
             check_cancelled()
             supervisor.sendall(b"S")

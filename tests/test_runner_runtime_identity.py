@@ -19,11 +19,13 @@ class RuntimeIdentityTests(unittest.TestCase):
             proc, cgroups = Path(directory) / "proc", Path(directory) / "cgroups"
             actual = cgroups / group.lstrip("/")
             actual.mkdir(parents=True)
-            (actual / "cgroup.procs").write_text("21\n22\n23\n24\n")
+            (actual / "cgroup.procs").write_text("21\n22\n23\n24\n25\n26\n")
             for pid, uid, name, args, cgroup in (
                 (21, 1001, "gvisor_sentry", b"runner\0", group),
                 (22, 100000, "runsc", b"runsc\0gofer\0not-recorded\0", group),
                 (23, 1002, "gvisor_sentry", b"runner\0", probe.UNIT_PATH + "/launcher"),
+                (25, 1001, "exe", b"runsc-sandbox\0--network=none\0boot\0", group),
+                (26, 1002, "exe", b"runsc-sandbox\0not-boot\0", group),
             ):
                 process = proc / str(pid)
                 process.mkdir(parents=True)
@@ -38,6 +40,8 @@ class RuntimeIdentityTests(unittest.TestCase):
             self.assertEqual(identities, {"sentry": {1001}, "gofer": {100000}})
             self.assertIn("sentry pid=21", log.getvalue())
             self.assertIn("gofer pid=22", log.getvalue())
+            self.assertIn("sentry pid=25", log.getvalue())
+            self.assertNotIn("sentry pid=26", log.getvalue())
             self.assertNotIn("not-recorded", log.getvalue())
             self.assertNotIn("pid=23", log.getvalue())
 

@@ -10,7 +10,9 @@ The image is the pinned fixture image. Built-ins and the tested `math`
 module are available. It is not a full standard-library image. There are no
 attachments, downloads, `pip`, or external networking. DirectFS is off for
 this profile. Sentry and gofer use different IDs from the existing Python
-range. The staged script is one read-only, noexec file in a fresh sandbox.
+range. Before start the supervisor verifies the reported Sentry PID is
+running the pinned executable. The staged script is one read-only, noexec
+file in a fresh sandbox.
 The host neither imports nor interprets it.
 
 Run IDs, admission deadlines, peer credentials and cleanup receipts are

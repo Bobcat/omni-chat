@@ -82,10 +82,10 @@ def nested(stage, group, outer_mount, outer_pid, supervisor_id, profile, run_id)
         print(ISOLATION_OBSERVED.decode().rstrip(), flush=True)
         return create(*args)
 
-    def observe(group, sentry, owner, *, pilot=False):
+    def observe(group, sentry, owner, *, executable=None):
         assert owner == expected
-        assert pilot == (profile == "pilot")
-        verify(group, sentry, owner, pilot=pilot)
+        assert (executable is not None) == (profile == "pilot")
+        verify(group, sentry, owner, executable=executable)
         # Observe the actual host credentials before even a short guest can exit.
         print(f"Verified for observation {outer_uid + owner - 1} {outer_gid + owner - 1}", flush=True)
         deadline = time.monotonic() + 3
