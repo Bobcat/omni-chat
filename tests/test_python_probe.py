@@ -211,6 +211,22 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([event["status"] for event in activity], ["started", "started", "completed", "completed"])
         self.assertTrue(all("arguments" not in event and "stdout" not in event for event in activity))
 
+    async def test_pilot_reads_full_output_and_releases_the_slot_after_failure(self):
+        stdout = "\t" * 4096
+        replies = iter(({"status": "ok", "stdout": stdout}, {"status": "failed", "reason": "runtime_failed"}))
+
+        async def respond(reader, writer):
+            request = await receive(reader)
+            writer.write(frame({"run_id": request["run_id"], **next(replies)}))
+            await writer.drain()
+
+        async with self.listen(respond, pilot=True) as runner:
+            deadline = asyncio.get_running_loop().time() + 2
+            self.assertEqual(await runner.run(deadline, code="print(1)"), stdout)
+            with self.assertRaisesRegex(ToolError, "could not complete its setup"):
+                await runner.run(deadline, code="print(2)")
+            self.assertTrue(runner.available)
+
     async def test_success_releases_the_slot_for_another_fixed_request(self):
         requests = []
 

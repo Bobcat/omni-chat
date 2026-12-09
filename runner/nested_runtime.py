@@ -34,6 +34,7 @@ _NOEXEC_STAT = os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
 _SEALED_STAT = os.ST_RDONLY | _NOEXEC_STAT
 _DEVICES = {"null": 3, "zero": 5, "random": 8, "urandom": 9}
 _PID = struct.Struct("!I")
+_GUEST_FAILED, _GUEST_DEADLINE = 40, 41
 
 
 class _RuntimeNotReady(RuntimeError):
@@ -83,11 +84,11 @@ def _mount_input(libc, source: Path, destination: Path) -> None:
     info = source.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
             or stat.S_IMODE(info.st_mode) != 0o444):
-        raise RuntimeError("Invalid MP3 input staging")
+        raise RuntimeError(f"Invalid staged input: {destination.name}")
     destination.touch()
     _bind(libc, source, destination, _SEALED)
     if os.statvfs(destination).f_flag & _SEALED_STAT != _SEALED_STAT:
-        raise RuntimeError("Inspection input is not read-only and noexec")
+        raise RuntimeError(f"Staged input is not read-only and noexec: {destination.name}")
 
 
 def _stage(assets: Path, root: Path, launcher_mount: str, mp3: Path | None = None, *,
@@ -289,8 +290,14 @@ def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher
             supervisor.close()
             try:
                 _worker(worker, _STAGED_ROOT, group, run_id, protected, pilot=code is not None)
-            except BaseException:
-                traceback.print_exc()
+            except BaseException as error:
+                if code is not None:
+                    if isinstance(error, gvisor_lifecycle.GuestFailed):
+                        os._exit(_GUEST_FAILED)
+                    if isinstance(error, gvisor_lifecycle.GuestDeadline):
+                        os._exit(_GUEST_DEADLINE)
+                else:
+                    traceback.print_exc()
                 os._exit(1)
             os._exit(0)
         worker.close()
@@ -313,7 +320,12 @@ def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher
             supervisor.sendall(b"S")
             _, status = os.waitpid(pid, 0)
             reaped = True
-            if os.waitstatus_to_exitcode(status) != 0:
+            exit_code = os.waitstatus_to_exitcode(status)
+            if code is not None and exit_code == _GUEST_FAILED:
+                raise gvisor_lifecycle.GuestFailed("Python script exited with an error")
+            if code is not None and exit_code == _GUEST_DEADLINE:
+                raise gvisor_lifecycle.GuestDeadline("Python script exceeded its deadline")
+            if exit_code != 0:
                 raise RuntimeError("Nested runtime did not complete successfully")
         finally:
             if not reaped:

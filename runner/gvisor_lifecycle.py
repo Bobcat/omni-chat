@@ -12,6 +12,14 @@ from collections.abc import Callable
 _PR_SET_CHILD_SUBREAPER = 36
 
 
+class GuestFailed(RuntimeError):
+    pass
+
+
+class GuestDeadline(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class RuntimeIdentity:
     role: str
@@ -103,10 +111,10 @@ def wait_for_sentry(pid: int, seconds: float, check_cancelled: Callable[[], None
         if finished_pid == pid:
             code = os.waitstatus_to_exitcode(status)
             if code != 0:
-                raise RuntimeError(f"Sentry exited with status {code}")
+                raise GuestFailed(f"Sentry exited with status {code}")
             return
         time.sleep(0.02)
-    raise RuntimeError("Sentry exit deadline expired")
+    raise GuestDeadline("Sentry exit deadline expired")
 
 
 def create_checked(runtime: list[str], bundle: Path, group: Path, name: str, seconds: float) -> int:

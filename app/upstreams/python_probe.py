@@ -24,6 +24,7 @@ _REFUSALS = {
 }
 _FAILURES = {
     "failed": "Python did not complete successfully.",
+    "runtime_failed": "The isolated Python runtime could not complete its setup.",
     "deadline": "Python timed out.",
     "output_limit": "Python exceeded its output limit.",
     "invalid_output": "Python returned invalid text.",

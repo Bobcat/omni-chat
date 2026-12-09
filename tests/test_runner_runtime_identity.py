@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from runner.gvisor_lifecycle import RuntimeIdentity
 from tests.sandbox import runtime_identity as probe
 
 
@@ -58,6 +59,22 @@ class RuntimeIdentityTests(unittest.TestCase):
                 self.assertEqual(probe.report_runtime_identity(RUN_ID, {0, 1000, 1001, 1002}), measured)
                 self.assertIn(message, log.getvalue())
                 self.assertEqual("PASS recorded separate Sentry and gofer host identities" in log.getvalue(), measured)
+
+    def test_pilot_needs_filtering_and_no_new_privileges_on_every_sentry(self):
+        for seccomp, no_new_privs in ((0, 0), (2, 0), (0, 1), (2, 1)):
+            sentries = (
+                RuntimeIdentity("sentry", 21, (1001,), (1001,), 0, 2, 1),
+                RuntimeIdentity("sentry", 22, (1001,), (1001,), 0, seccomp, no_new_privs),
+                RuntimeIdentity("gofer", 23, (1003,), (1003,), 0, 2, 1),
+            )
+            with (
+                self.subTest(seccomp=seccomp, no_new_privs=no_new_privs),
+                redirect_stdout(StringIO()) as log,
+                patch.object(probe, "runtime_members", return_value=sentries),
+            ):
+                verified = probe.report_runtime_identity(RUN_ID, {0, 1000, 1002}, require_started=True)
+                self.assertEqual(verified, (seccomp, no_new_privs) == (2, 1))
+                self.assertIn(f"pid=22 uid=(1001,) gid=(1001,) cap_eff=0 seccomp={seccomp}", log.getvalue())
 
     def test_refuses_app_and_root_before_reading_any_metadata(self):
         for uid in (0, 1000):

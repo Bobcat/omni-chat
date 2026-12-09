@@ -111,13 +111,14 @@ class FixedLauncherTests(unittest.TestCase):
                 recovery.recover(self.state, self.unit, receipt_mode=0o710)
             with (
                 patch.object(recovery.time, "monotonic_ns", return_value=recovery._RECEIPT_AGE_NS + 1),
-                patch.object(fixture_ipc, "read_fixture_request", return_value=fixture_ipc.FixtureRequest(RUN_ID, 1)),
+                patch.object(fixture_ipc, "read_python_request",
+                             return_value=fixture_ipc.PythonRequest(RUN_ID, 1, b"print(385)")),
                 patch.object(launcher, "_MAX_RECEIPTS", 1),
-                patch.object(launcher, "_run_job", return_value=True) as job,
+                patch.object(launcher, "_run_job", return_value={"status": "ok", "stdout": "385"}) as job,
                 patch.object(launcher, "_reply") as reply,
             ):
                 connection = Mock()
-                launcher._serve(connection, Path("assets"), 1000)
+                launcher._serve(connection, Path("assets"), 1000, pilot=True)
                 job.assert_called_once()
                 reply.assert_called_once_with(connection, {"run_id": RUN_ID, "status": "ok", "stdout": "385"})
         self.assertFalse(recovery.is_settled(self.receipts, previous))
@@ -145,7 +146,11 @@ class FixedLauncherTests(unittest.TestCase):
         process.kill.side_effect = lambda: self.assertTrue(marker.is_file())
         client, server = socket.socketpair()
 
-        def watch(*_):
+        def watch(*_, pilot_outcome):
+            self.assertEqual(pilot_outcome, marker.with_name("guest-outcome"))
+            script = marker.with_name("code.py")
+            self.assertEqual(script.read_bytes(), b"print(385)")
+            self.assertEqual(script.stat().st_mode & 0o777, 0o444)
             client.close()
             return False
 
@@ -158,7 +163,10 @@ class FixedLauncherTests(unittest.TestCase):
             patch.object(os, "readlink", side_effect={"/proc/self/ns/mnt": "mnt:[100]",
                                                      "/proc/self/ns/pid": "pid:[200]"}.__getitem__),
         ):
-            self.assertFalse(launcher._run_job(server, Path("assets"), fixture_ipc.FixtureRequest(RUN_ID, 1), 1000))
+            self.assertFalse(launcher._run_job(
+                server, Path("assets"), fixture_ipc.PythonRequest(RUN_ID, 1, b"print(385)"), 1000
+            ))
+        self.assertEqual(launch.call_args.args[0][-3:], ["attach", RUN_ID, "python"])
         self.assertEqual(launch.call_args.kwargs["env"]["OMNICHAT_LAUNCHER_PID_NS"], "pid:[200]")
         process.kill.assert_called_once()
         process.wait.assert_called_once_with(timeout=3)
@@ -181,11 +189,11 @@ class FixedLauncherTests(unittest.TestCase):
             patch.object(os, "execv", side_effect=OSError("test exec")) as execute,
             self.assertRaisesRegex(OSError, "test exec"),
         ):
-            launcher._child("attach", RUN_ID)
+            launcher._child("attach", RUN_ID, pilot=True)
         self.assertEqual((group / "cgroup.procs").read_text(), "0\n")
         execute.assert_called_once_with("/usr/bin/rootlesskit", [
             "/usr/bin/rootlesskit", f"--state-dir={work / 'namespace'}", "--pidns", "--",
-            *launcher._PYTHON, str(assets / "launcher.pyz"), "guest", RUN_ID,
+            *launcher._PYTHON, str(assets / "launcher.pyz"), "guest", RUN_ID, "python",
         ])
 
     def test_bundle_contains_only_fixed_offline_non_root_fixture(self):
@@ -253,18 +261,24 @@ class FixedLauncherTests(unittest.TestCase):
 
     def test_pilot_never_logs_diagnostics_or_accepts_invalid_output(self):
         private = b"fixture program details"
-        for returncode, output, diagnostics, expected in (
-            (0, b"333833500\n", private, {"status": "ok", "stdout": "333833500\n"}),
-            (2, b"333833500\n", private, {"status": "failed", "reason": "failed"}),
-            (0, b"x" * 4097, private, {"status": "failed", "reason": "output_limit"}),
-            (0, b"123\n", private * 4096, {"status": "failed", "reason": "output_limit"}),
-            (0, b"\xff", private, {"status": "failed", "reason": "invalid_output"}),
-            (0, b"\x1b[0m", private, {"status": "failed", "reason": "invalid_output"}),
+        for returncode, output, diagnostics, report, expected in (
+            (0, b"333833500\n", private, None, {"status": "ok", "stdout": "333833500\n"}),
+            (1, b"partial", private, None, {"status": "failed", "reason": "runtime_failed"}),
+            (1, b"partial", private, b"failed", {"status": "failed", "reason": "failed"}),
+            (1, b"partial", private, b"deadline", {"status": "failed", "reason": "deadline"}),
+            (1, b"partial", private, b"deadline!", {"status": "failed", "reason": "runtime_failed"}),
+            (0, b"x" * 4097, private, None, {"status": "failed", "reason": "output_limit"}),
+            (0, b"123\n", private * 4096, None, {"status": "failed", "reason": "output_limit"}),
+            (0, b"\xff", private, None, {"status": "failed", "reason": "invalid_output"}),
+            (0, b"\x1b[0m", private, None, {"status": "failed", "reason": "invalid_output"}),
         ):
             with self.subTest(expected=expected), TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "out").write_bytes(output)
                 (root / "err").write_bytes(diagnostics)
+                outcome = root / "guest-outcome"
+                if report is not None:
+                    outcome.write_bytes(report)
                 connection, client = socket.socketpair()
                 with (
                     connection, client, (root / "out").open("rb") as stdout, (root / "err").open("rb") as stderr,
@@ -272,8 +286,9 @@ class FixedLauncherTests(unittest.TestCase):
                 ):
                     process = Mock(stdout=stdout, stderr=stderr, returncode=returncode)
                     process.poll.return_value = returncode
-                    self.assertEqual(launcher._watch(connection, process, pilot=True), expected)
+                    self.assertEqual(launcher._watch(connection, process, pilot_outcome=outcome), expected)
                 self.assertNotIn(private.decode(), log.getvalue())
+                self.assertNotIn("partial", log.getvalue())
                 self.assertEqual(ready.getvalue(), "")
 
     def test_pilot_replies_only_after_cleanup_and_refuses_a_replayed_run_id(self):

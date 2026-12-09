@@ -83,14 +83,24 @@ def _child(mode: str, run_id: str, *, mp3: bool = False, pilot: bool = False) ->
 
     # This /tmp exists only in RootlessKit's mount namespace. Supervisor
     # receipts and the cancellation marker remain in the outer state tree.
-    nested_runtime.run(assets, group, run_id, _LIMITS, os.environ["OMNICHAT_LAUNCHER_MOUNT_NS"],
-                       (STATE, STATE / "settled", work), check_cancelled,
-                       launcher_pid_ns=os.environ["OMNICHAT_LAUNCHER_PID_NS"],
-                       mp3=work / "input.mp3" if mp3 else None, code=work / "code.py" if pilot else None)
+    try:
+        nested_runtime.run(assets, group, run_id, _LIMITS, os.environ["OMNICHAT_LAUNCHER_MOUNT_NS"],
+                           (STATE, STATE / "settled", work), check_cancelled,
+                           launcher_pid_ns=os.environ["OMNICHAT_LAUNCHER_PID_NS"],
+                           mp3=work / "input.mp3" if mp3 else None, code=work / "code.py" if pilot else None)
+    except (gvisor_lifecycle.GuestFailed, gvisor_lifecycle.GuestDeadline) as error:
+        if not pilot:
+            raise
+        # RootlessKit flattens child exit codes. Only the supervisor can
+        # record this fixed outcome in the runner-private work directory.
+        with (work / "guest-outcome").open("xb") as outcome:
+            outcome.write(b"deadline" if isinstance(error, gvisor_lifecycle.GuestDeadline) else b"failed")
+        raise SystemExit(1) from None
 
 
 def _watch(connection: socket.socket, process: subprocess.Popen, *, mp3: bool = False,
-           pilot: bool = False) -> bool | dict:
+           pilot_outcome: Path | None = None) -> bool | dict:
+    pilot = pilot_outcome is not None
     label = "MP3" if mp3 else "Python" if pilot else "Fixed"
     output = bytearray()
     diagnostics = bytearray()
@@ -134,6 +144,17 @@ def _watch(connection: socket.socket, process: subprocess.Popen, *, mp3: bool = 
             # A detached process can still hold a pipe open. Do not wait
             # for EOF once the controller has exited and no bytes are ready.
             if process.returncode != 0:
+                if pilot_outcome is not None:
+                    try:
+                        with pilot_outcome.open("rb") as outcome:
+                            reason = outcome.read(9)
+                    except FileNotFoundError:
+                        reason = b""
+                    if reason == b"failed":
+                        return failed("Python script exited with an error")
+                    if reason == b"deadline":
+                        return failed("Python script exceeded its deadline", "deadline")
+                    return failed("Python runtime could not complete its verified setup", "runtime_failed")
                 return failed(f"{label} guest launcher exited with status {process.returncode}")
             if mp3:
                 return mp3_profile.outcome(bytes(output)) or failed("MP3 guest returned an invalid result")
@@ -174,7 +195,7 @@ def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.Fixtu
     if time.monotonic_ns() >= request.admit_before_ns:
         label = "MP3" if mp3 else "Python" if pilot else "Fixed"
         print(f"{label} guest admission expired", file=sys.stderr, flush=True)
-        return False
+        return {"status": "not_admitted", "reason": "expired"} if pilot else False
     if select.select([connection], [], [], 0)[0]:
         return False
     # Keep both guest streams off the service's own journal socket. Only the
@@ -193,7 +214,7 @@ def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.Fixtu
                                     "OMNICHAT_LAUNCHER_PID_NS": os.readlink("/proc/self/ns/pid")})
     try:
         return _watch(connection, process, mp3=True) if mp3 else (
-            _watch(connection, process, pilot=True) if pilot else _watch(connection, process)
+            _watch(connection, process, pilot_outcome=work / "guest-outcome") if pilot else _watch(connection, process)
         )
     finally:
         try:
@@ -232,7 +253,7 @@ def _serve(connection: socket.socket, assets: Path, app_uid: int, *, mp3: bool =
         if not mp3:
             retained = recovery.prune_settled(STATE / "settled")
             if retained + sum(1 for _ in (STATE / "pending").iterdir()) >= _MAX_RECEIPTS:
-                print("Fixed request not admitted: receipt limit reached", file=sys.stderr, flush=True)
+                print(f"{label} request not admitted: receipt limit reached", file=sys.stderr, flush=True)
                 _reply(connection, {"run_id": request.run_id, "status": "not_admitted", "reason": "receipt_limit"})
                 return
         try:
@@ -248,8 +269,8 @@ def _serve(connection: socket.socket, assets: Path, app_uid: int, *, mp3: bool =
     print(f"{label} job settled", flush=True)
     if mp3:
         _reply(connection, {"run_id": request.run_id, **(result or {"status": "unavailable"})})
-    elif pilot:
-        _reply(connection, {"run_id": request.run_id, **(result or {"status": "failed", "reason": "failed"})})
+    elif pilot and result:
+        _reply(connection, {"run_id": request.run_id, **result})
     elif result:
         _reply(connection, {"run_id": request.run_id, "status": "ok", "stdout": "385"})
 

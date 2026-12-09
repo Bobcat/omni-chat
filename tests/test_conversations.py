@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -96,6 +97,19 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertEqual(failed.json()["detail"], "Messages can contain up to 16,000 characters.")
         valid = self.client.post(messages, json={"text": "x" * MAX_MESSAGE_CHARS})
         self.assertEqual(valid.status_code, 200)
+
+    def test_python_pilot_does_not_configure_web_search_or_transcription(self):
+        with (
+            patch.dict(os.environ, {"OMNICHAT_RUN_PYTHON": "1", "OMNICHAT_CHAT_DB": str(self.db),
+                                    "OMNICHAT_TRANSCRIPTION_QUEUE": str(self.db.parent / "queue")}),
+            patch("app.main.load_deepseek_key", return_value="not-a-key") as search_key,
+            patch("app.main.Transcriptions") as transcriptions,
+            self.browser(),
+        ):
+            self.assertIsNone(app.state.web_search)
+            self.assertIsNone(app.state.transcription)
+        search_key.assert_not_called()
+        transcriptions.assert_not_called()
 
     def test_python_tool_is_off_by_default_and_only_offered_on_the_pilot_listener(self):
         calls = []

@@ -60,6 +60,10 @@ streams. Set separate bounds for Python and MP3, with no more than the existing
 stderr, and approved output bytes with display metadata. Neither direction
 accepts host paths. File ownership remains an app check.
 
+The text-only pilot drops stderr and returns only bounded plain stdout on
+success. Its pinned image includes built-ins and `math`, not a full Python
+standard library.
+
 On the same authenticated socket, a bounded status query checks one run ID.
 The runner reports a run settled only when its work has stopped and it cannot
 start later. Count admitted work from reservation through teardown. Deny

@@ -4,7 +4,8 @@ The pilot lets a model send one short Python script at a time to the offline
 gVisor runner. It is off by default. It accepts at most 4,096 UTF-8 bytes of
 code and returns at most 4,096 bytes of plain stdout. Both stdout and stderr
 have hard limits. Stderr, partial output and code are not copied into tool
-activity or the journal. Ordinary script errors return a short error.
+activity or the journal. The runner reports script errors, setup failures
+and timeouts separately. The script has an 8-second runtime budget.
 
 The image is the pinned fixture image. Built-ins and the tested `math`
 module are available. It is not a full standard-library image. There are no
@@ -33,7 +34,8 @@ bash tests/sandbox/run-nested-runtime-identity-check.sh \
 ```
 
 The separate-account smoke starts the two temporary runner units and
-verifies output limits, stopping a live task, timeout and cleanup. It
+verifies output limits, script errors, the running Sentry's seccomp filter,
+stopping a live task, timeout and cleanup. It
 asks for sudo and removes its units and state afterward. It does not
 start the chat app.
 
@@ -51,7 +53,9 @@ socket instead of the fixed test socket. Do not enable this on the normal
 OmniChat instance.
 
 Run one separate server as the configured app account. Do not proxy port
-8027. Use an authenticated SSH tunnel if browsing from another machine.
+8027. Use an authenticated SSH tunnel if browsing from another machine
+and forward local port 8027 to remote port 8027. Open `127.0.0.1:8027`,
+not `localhost:8027`.
 The app also refuses to offer Python on any other listener, with a remote
 peer, or with proxy headers. In pilot mode it does not configure web search
 or transcription.

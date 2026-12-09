@@ -34,17 +34,18 @@ async def main(identity: Path) -> None:
     await normal()
     print("PASS text Python returned 333833500 through the launcher", flush=True)
     for code, error in (
-        ("print('x' * 4097)", "exceeded its output limit"),
-        ("import sys\nsys.stderr.write('x' * 4097)", "exceeded its output limit"),
-        ("print(chr(27))", "returned invalid text"),
+        ("print('x' * 4097)", "Python exceeded its output limit."),
+        ("import sys\nsys.stderr.write('x' * 4097)", "Python exceeded its output limit."),
+        ("print(chr(27))", "Python returned invalid text."),
+        ("1/0", "Python did not complete successfully."),
     ):
         try:
             await runner.run(loop.time() + 14, code=code)
         except ToolError as failure:
-            assert error in str(failure) and runner.available
+            assert str(failure) == error and runner.available, str(failure)
         else:
             raise RuntimeError("The launcher accepted unexpected output")
-    print("PASS text Python refused excess stdout and stderr and non-text output", flush=True)
+    print("PASS text Python refused invalid output and distinguished a script error", flush=True)
 
     task = asyncio.create_task(runner.run(loop.time() + 14, code=_HOLD))
     try:
@@ -55,14 +56,16 @@ async def main(identity: Path) -> None:
                 result = await asyncio.to_thread(
                     subprocess.run,
                     ["/usr/bin/sudo", "-n", "-u", "omnichat-runner", "--",
-                     "/usr/bin/python3", "-I", "-B", identity, runner.pending, str(os.geteuid())],
+                     "/usr/bin/python3", "-I", "-B", identity, runner.pending, str(os.geteuid()), "--started"],
                     capture_output=True, timeout=2,
                 )
+                sys.stdout.buffer.write(result.stdout)
+                sys.stdout.flush()
                 if result.returncode == 0:
                     break
             await asyncio.sleep(.1)
         else:
-            raise RuntimeError("Could not observe the isolated Python sandbox before cancelling")
+            raise RuntimeError("Could not verify the started Python Sentry before cancelling")
         assert not runner.available
     finally:
         task.cancel()
@@ -81,8 +84,8 @@ async def main(identity: Path) -> None:
     started = loop.time()
     try:
         await runner.run(started + 14, code=_HOLD)
-    except ToolError:
-        assert loop.time() - started <= 15
+    except ToolError as failure:
+        assert str(failure) == "Python timed out." and loop.time() - started <= 15, str(failure)
     else:
         raise RuntimeError("A long Python script was not stopped")
     await settled()
