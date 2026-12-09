@@ -24,9 +24,9 @@ _MS_RDONLY, _MS_NOSUID, _MS_NODEV, _MS_NOEXEC, _MS_REMOUNT = 1, 2, 4, 8, 32
 _MS_REC, _MS_PRIVATE = 1 << 14, 1 << 18
 _MS_BIND = 1 << 12
 _CLONE_NEWIPC, _CLONE_NEWUSER, _CLONE_NEWNET = 0x08000000, 0x10000000, 0x40000000
-_HOST_IPC_DIRS = (Path("/dev/shm"), Path("/dev/mqueue"))
-_IPC_MOUNT_FLAGS = _MS_RDONLY | _MS_NOSUID | _MS_NODEV | _MS_NOEXEC
-_IPC_STAT_FLAGS = os.ST_RDONLY | os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
+_HOST_MASK_DIRS = (Path("/dev/shm"), Path("/dev/mqueue"), Path("/run"))
+_HOST_MASK_FLAGS = _MS_RDONLY | _MS_NOSUID | _MS_NODEV | _MS_NOEXEC
+_HOST_MASK_STAT_FLAGS = os.ST_RDONLY | os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
 _PID = struct.Struct("!I")
 
 
@@ -81,9 +81,9 @@ def _stage(assets: Path, scratch: Path, launcher_mount: str, mp3: Path | None = 
         raise RuntimeError("Staging requires the separate RootlessKit mount namespace")
     libc = ctypes.CDLL(None, use_errno=True)
     _checked(libc.mount(None, b"/", None, ctypes.c_ulong(_MS_REC | _MS_PRIVATE), None), "make mounts private")
-    for path in _HOST_IPC_DIRS:
-        _checked(libc.mount(b"tmpfs", os.fsencode(path), b"tmpfs", ctypes.c_ulong(_IPC_MOUNT_FLAGS),
-                            b"size=64k,mode=0555"), f"mask host IPC directory {path}")
+    for path in _HOST_MASK_DIRS:
+        _checked(libc.mount(b"tmpfs", os.fsencode(path), b"tmpfs", ctypes.c_ulong(_HOST_MASK_FLAGS),
+                            b"size=64k,mode=0555"), f"mask host directory {path}")
     owner = _profile_start(mp3)
     _checked(libc.mount(b"tmpfs", os.fsencode(scratch), b"tmpfs", ctypes.c_ulong(_MS_NOSUID | _MS_NODEV | _MS_NOEXEC),
                         f"size=48m,mode=0700,uid={owner},gid={owner}".encode()), "mount private job scratch")
@@ -150,10 +150,19 @@ def _worker(channel: socket.socket, assets: Path, scratch: Path, group: Path, ru
             or not os.statvfs(scratch / "rootfs").f_flag & os.ST_RDONLY
             or any(os.access(path, os.W_OK, effective_ids=True) for path in protected)):
         raise RuntimeError("Nested runtime is not isolated from supervisor files and cgroups")
-    if (os.readlink("/proc/self/ns/ipc") == outer_ipc
-            or any(os.statvfs(path).f_flag & _IPC_STAT_FLAGS != _IPC_STAT_FLAGS
-                   or any(path.iterdir()) for path in _HOST_IPC_DIRS)):
-        raise RuntimeError("Nested runtime does not have private IPC and sealed host IPC masks")
+    if os.readlink("/proc/self/ns/ipc") == outer_ipc:
+        raise RuntimeError("Nested runtime does not have private IPC")
+    if any(os.statvfs(path).f_flag & _HOST_MASK_STAT_FLAGS != _HOST_MASK_STAT_FLAGS
+           or any(path.iterdir()) for path in _HOST_MASK_DIRS):
+        raise RuntimeError("Nested runtime does not have sealed host directory masks")
+    # A separate legacy runtime directory would leave another socket path open.
+    try:
+        legacy_is_masked = Path("/var/run").samefile("/run")
+    except FileNotFoundError:
+        pass  # The legacy pathname does not exist in this mount view.
+    else:
+        if not legacy_is_masked:
+            raise RuntimeError("The legacy runtime directory is not covered by the /run mask")
     runtime = fixed_profile.runtime_command(assets, scratch)
     sentry = gvisor_lifecycle.create_checked(runtime, scratch, group, run_id, _PHASE_SECONDS)
     # The supervisor checks this PID in the actual job cgroup before starting.

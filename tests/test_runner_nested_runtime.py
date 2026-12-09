@@ -74,10 +74,10 @@ class NestedRuntimeTests(unittest.TestCase):
             self.assertEqual(installed.read_bytes(), parser.read_bytes())
             self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o555)
             attach.assert_called_once_with(libc, source, image / "input.mp3")
-            private, shm, mqueue, tmp, rootfs, seal = libc.mount.call_args_list
+            private, shm, mqueue, run, tmp, rootfs, seal = libc.mount.call_args_list
             self.assertEqual(private.args[1], b"/")
             self.assertEqual(private.args[3].value, nested_runtime._MS_REC | nested_runtime._MS_PRIVATE)
-            for mount, path in zip((shm, mqueue), (b"/dev/shm", b"/dev/mqueue"), strict=True):
+            for mount, path in zip((shm, mqueue, run), (b"/dev/shm", b"/dev/mqueue", b"/run"), strict=True):
                 self.assertEqual(mount.args[:3], (b"tmpfs", path, b"tmpfs"))
                 self.assertEqual(mount.args[3].value, 15)  # ro, nosuid, nodev, noexec
                 self.assertEqual(mount.args[4], b"size=64k,mode=0555")
@@ -99,17 +99,19 @@ class NestedRuntimeTests(unittest.TestCase):
         libc.assert_not_called()
 
     def test_mask_failure_refuses_to_stage_the_image(self):
-        libc = MagicMock()
-        libc.mount.side_effect = [0, -1]
-        with (
-            patch.object(nested_runtime.os, "readlink", return_value="mnt:[200]"),
-            patch.object(nested_runtime.os, "geteuid", return_value=0),
-            patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
-            patch.object(nested_runtime.fixed_profile, "stage_bundle") as stage,
-            self.assertRaisesRegex(OSError, "mask host IPC directory"),
-        ):
-            nested_runtime._stage(Path("/assets"), Path("/scratch"), "mnt:[100]")
-        stage.assert_not_called()
+        for path, earlier_mounts in (("/dev/shm", 1), ("/run", 3)):
+            libc = MagicMock()
+            libc.mount.side_effect = [0] * earlier_mounts + [-1]
+            with (
+                self.subTest(path=path),
+                patch.object(nested_runtime.os, "readlink", return_value="mnt:[200]"),
+                patch.object(nested_runtime.os, "geteuid", return_value=0),
+                patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
+                patch.object(nested_runtime.fixed_profile, "stage_bundle") as stage,
+                self.assertRaisesRegex(OSError, f"mask host directory {path}"),
+            ):
+                nested_runtime._stage(Path("/assets"), Path("/scratch"), "mnt:[100]")
+            stage.assert_not_called()
 
     def test_fixed_python_scratch_belongs_to_its_runtime_range(self):
         scratch = Path("/scratch")
@@ -199,7 +201,8 @@ class NestedRuntimeTests(unittest.TestCase):
                 ])
 
     def test_worker_refuses_to_create_when_isolation_check_fails(self):
-        for failed in (None, "groups", "network", "scratch", "image", "protected", "ipc", "mask", "contents"):
+        for failed in (None, "no-legacy", "groups", "network", "scratch", "image", "protected",
+                       "ipc", "mask", "contents", "legacy"):
             libc, channel = MagicMock(), MagicMock()
             libc.unshare.return_value = 0
             sealed = os.ST_RDONLY | os.ST_NOSUID | os.ST_NODEV | os.ST_NOEXEC
@@ -220,24 +223,32 @@ class NestedRuntimeTests(unittest.TestCase):
                     SimpleNamespace(f_flag=0 if failed == "scratch" else os.ST_NOEXEC),
                     SimpleNamespace(f_flag=0 if failed == "image" else os.ST_RDONLY),
                     SimpleNamespace(f_flag=sealed),
+                    SimpleNamespace(f_flag=sealed),
                     SimpleNamespace(f_flag=0 if failed == "mask" else sealed),
                 ]),
-                patch.object(Path, "iterdir", side_effect=lambda: iter([Path("old")]) if failed == "contents" else iter(())),
+                patch.object(Path, "iterdir", autospec=True,
+                             side_effect=lambda path: iter([Path("old")]) if failed == "contents" and path == Path("/run")
+                             else iter(())),
+                patch.object(Path, "samefile", autospec=True, return_value=failed != "legacy",
+                             side_effect=FileNotFoundError if failed == "no-legacy" else None) as legacy,
                 patch.object(os, "access", return_value=failed == "protected"),
                 patch.object(gvisor_lifecycle, "create_checked", return_value=21) as create,
                 patch.object(gvisor_lifecycle, "start_checked") as start,
             ):
                 args = (channel, Path("/assets"), Path("/scratch"), Path("/cgroup"), "a" * 32, (Path("/state"),))
-                if failed is None:
+                if failed in {None, "no-legacy"}:
                     nested_runtime._worker(*args)
                     create.assert_called_once()
                     start.assert_called_once()
                 else:
-                    error = "private IPC" if failed in {"ipc", "mask", "contents"} else "not isolated"
+                    error = {"ipc": "private IPC", "mask": "sealed host directory", "contents": "sealed host directory",
+                             "legacy": "legacy runtime directory"}.get(failed, "not isolated")
                     with self.assertRaisesRegex(RuntimeError, error):
                         nested_runtime._worker(*args)
                     create.assert_not_called()
                     start.assert_not_called()
+                if failed in {None, "no-legacy", "legacy"}:
+                    legacy.assert_called_once_with(Path("/var/run"), "/run")
                 drop.assert_called_once_with([])
                 libc.unshare.assert_called_once_with(0x58000000)  # user, net and IPC
 

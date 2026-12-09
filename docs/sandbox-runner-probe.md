@@ -272,7 +272,8 @@ To also verify the separate MP3 range, pass the pinned parser. The check
 observes both profiles' Sentry and gofer identities before guest start.
 It requires the fixed Python result, the duration of a synthetic MP3,
 and removal of both job cgroups. It also checks the worker's new IPC
-namespace and empty, read-only views of `/dev/shm` and `/dev/mqueue`.
+namespace and empty, read-only views of `/dev/shm`, `/dev/mqueue` and
+`/run`. It checks that an existing `/var/run` reaches the same mask.
 The views outside the job must remain unchanged. No service is installed.
 
 ```bash
@@ -293,6 +294,14 @@ empty, read-only masks for both profiles. Python returned `385` and MP3
 returned 2,400 ms. Both cgroups were removed, and the IPC mount views
 outside the jobs were unchanged. See
 `work/gvisor-probe-logs/dc2-runner-ipc-final.YNhjXM.log`.
+
+At `b41857c`, the user-unit smoke verified all three masked directories
+and the `/var/run` alias. Both profiles returned their expected result,
+and the mount views outside the jobs stayed unchanged. A second user-unit
+test confirmed that the app-facing sockets under `/run` still worked.
+See `work/gvisor-probe-logs/dc2-runner-socket-mask-final.yS1OlU.log` and
+`work/gvisor-probe-logs/dc2-runner-sockets-final.eg3cIb.log`. Neither test
+used the separate system accounts.
 
 The one-shot lab does not install a service, migrate `ffprobe`, or expose
 `run_python`. The [sandbox design](sandbox-run-python-design.md) defines the
