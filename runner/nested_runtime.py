@@ -76,11 +76,19 @@ def _mount_input(libc, source: Path, destination: Path) -> None:
         raise RuntimeError("Inspection input is not read-only and noexec")
 
 
-def _stage(assets: Path, scratch: Path, launcher_mount: str, mp3: Path | None = None) -> None:
+def _stage(assets: Path, scratch: Path, launcher_mount: str, mp3: Path | None = None, *,
+           launcher_pid_ns: str) -> None:
     if not launcher_mount or os.readlink("/proc/self/ns/mnt") == launcher_mount or os.geteuid() != 0:
         raise RuntimeError("Staging requires the separate RootlessKit mount namespace")
+    if not launcher_pid_ns or os.readlink("/proc/self/ns/pid") == launcher_pid_ns:
+        raise RuntimeError("Staging requires the separate RootlessKit PID namespace")
     libc = ctypes.CDLL(None, use_errno=True)
     _checked(libc.mount(None, b"/", None, ctypes.c_ulong(_MS_REC | _MS_PRIVATE), None), "make mounts private")
+    # A new PID namespace alone still sees ancestor processes through inherited procfs.
+    flags = _MS_NOSUID | _MS_NODEV | _MS_NOEXEC
+    _checked(libc.mount(b"proc", b"/proc", b"proc", ctypes.c_ulong(flags), None), "mount private procfs")
+    if os.readlink("/proc/self") != str(os.getpid()):
+        raise RuntimeError("procfs does not show job-local PIDs")
     for path in _HOST_MASK_DIRS:
         _checked(libc.mount(b"tmpfs", os.fsencode(path), b"tmpfs", ctypes.c_ulong(_HOST_MASK_FLAGS),
                             b"size=64k,mode=0555"), f"mask host directory {path}")
@@ -125,7 +133,7 @@ def _expect(channel: socket.socket, token: bytes, check_cancelled: Callable[[], 
 
 
 def verify_runtime_members(group: Path, sentry_pid: int, owner: int) -> None:
-    members = gvisor_lifecycle.runtime_members(group)
+    members = gvisor_lifecycle.runtime_members(group, job_pid_namespace=True)
     expected = (owner,) * 4
     if not (any(entry.role == "sentry" and entry.pid == sentry_pid for entry in members)
             and any(entry.role == "gofer" for entry in members)
@@ -173,10 +181,11 @@ def _worker(channel: socket.socket, assets: Path, scratch: Path, group: Path, ru
 
 
 def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher_mount: str,
-        protected: tuple[Path, ...], check_cancelled: Callable[[], None], *, mp3: Path | None = None) -> None:
+        protected: tuple[Path, ...], check_cancelled: Callable[[], None], *,
+        launcher_pid_ns: str, mp3: Path | None = None) -> None:
     """The supervisor owns cgroup checks, admission, and final cleanup."""
     owner = _profile_start(mp3)
-    _stage(assets, _SCRATCH, launcher_mount, mp3)
+    _stage(assets, _SCRATCH, launcher_mount, mp3, launcher_pid_ns=launcher_pid_ns)
     check_cancelled()
     protected = (*protected, group / "cgroup.procs", group.parent / "launcher" / "cgroup.procs",
                  *(group / control for control in limits))

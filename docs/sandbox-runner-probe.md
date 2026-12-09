@@ -224,6 +224,8 @@ The fixed, opt-in UI probe does not run model code. Before adding that capabilit
 
 - Pin the workload image. Exercise missing and mismatched runtimes in the
   live launch path.
+- Give the runtime a minimal mount tree. Private procfs and the directory
+  masks do not hide host Unix sockets elsewhere in the inherited filesystem.
 - Verify the separate app and runner accounts and their permissions. Test
   the design protocol for input and output bytes and run status queries.
 - Exercise two concurrent runs at their resource caps, including swap.
@@ -271,9 +273,10 @@ accepts Python input.
 To also verify the separate MP3 range, pass the pinned parser. The check
 observes both profiles' Sentry and gofer identities before guest start.
 It requires the fixed Python result, the duration of a synthetic MP3,
-and removal of both job cgroups. It also checks the worker's new IPC
-namespace and empty, read-only views of `/dev/shm`, `/dev/mqueue` and
-`/run`. It checks that an existing `/var/run` reaches the same mask.
+and removal of both job cgroups. It also checks that the worker uses a
+separate PID namespace with fresh procfs, a separate IPC namespace, and
+empty, read-only views of `/dev/shm`, `/dev/mqueue` and `/run`. It checks
+that an existing `/var/run` reaches the same mask.
 The views outside the job must remain unchanged. No service is installed.
 
 ```bash
@@ -302,6 +305,16 @@ test confirmed that the app-facing sockets under `/run` still worked.
 See `work/gvisor-probe-logs/dc2-runner-socket-mask-final.yS1OlU.log` and
 `work/gvisor-probe-logs/dc2-runner-sockets-final.eg3cIb.log`. Neither test
 used the separate system accounts.
+
+At `3e40c94`, both workers used private procfs and IPC and the three
+directory masks. Python returned `385`, MP3 returned 2,400 ms and both
+cgroups were removed. See `work/gvisor-probe-logs/dc2-runner-pid-final.9Jiaah.log`.
+This user-unit smoke does not exercise the persistent launcher.
+
+The four refreshed image files at that commit came from Ubuntu amd64
+packages `libc6 2.39-0ubuntu8.13` and `libexpat1 2.6.1-2ubuntu0.9`.
+The extracts matched the files on dc2 byte for byte after the downloaded
+packages were checked against their APT SHA-256 metadata.
 
 The one-shot lab does not install a service, migrate `ffprobe`, or expose
 `run_python`. The [sandbox design](sandbox-run-python-design.md) defines the
