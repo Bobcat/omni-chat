@@ -43,6 +43,29 @@ class ChatStore:
                     interrupted INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS turns_chat ON turns(chat_id, id);
+                CREATE UNIQUE INDEX IF NOT EXISTS turns_chat_identity ON turns(chat_id, id);
+                CREATE TABLE IF NOT EXISTS files (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                    kind TEXT NOT NULL CHECK (kind IN ('upload', 'output')),
+                    name TEXT NOT NULL,
+                    format TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+                    created_at TEXT NOT NULL,
+                    origin_turn_id INTEGER,
+                    UNIQUE (chat_id, id),
+                    CHECK ((kind = 'output') = (origin_turn_id IS NOT NULL)),
+                    FOREIGN KEY (chat_id, origin_turn_id)
+                        REFERENCES turns(chat_id, id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS turn_files (
+                    chat_id TEXT NOT NULL,
+                    turn_id INTEGER NOT NULL,
+                    file_id TEXT NOT NULL,
+                    PRIMARY KEY (chat_id, turn_id, file_id),
+                    FOREIGN KEY (chat_id, turn_id) REFERENCES turns(chat_id, id) ON DELETE CASCADE,
+                    FOREIGN KEY (chat_id, file_id) REFERENCES files(chat_id, id) ON DELETE CASCADE
+                );
                 CREATE TABLE IF NOT EXISTS audio_attachments (
                     id TEXT PRIMARY KEY,
                     chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
@@ -73,6 +96,7 @@ class ChatStore:
         with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
+            db.execute("PRAGMA synchronous = FULL")
             yield db
 
     def owner(self, token: str | None) -> str | None:
@@ -137,9 +161,12 @@ class ChatStore:
                 """, (owner_id, chat_id))
             ]
 
-    def save_turn(self, owner_id: str, chat_id: str, turn: ChatTurn) -> None:
+    def save_turn(self, owner_id: str, chat_id: str, turn: ChatTurn, *, file_ids: tuple[str, ...] = ()) -> None:
         with self._connect() as db:
-            self._insert_turn(db, owner_id, chat_id, turn)
+            turn_id = self._insert_turn(db, owner_id, chat_id, turn)
+            if file_ids:
+                db.executemany("INSERT INTO turn_files VALUES (?, ?, ?)",
+                               ((chat_id, turn_id, file_id) for file_id in file_ids))
 
     @staticmethod
     def _insert_turn(db: sqlite3.Connection, owner_id: str, chat_id: str, turn: ChatTurn) -> int:
@@ -157,6 +184,37 @@ class ChatStore:
             chat_id, turn.user, turn.assistant, turn.model,
             json.dumps(turn.tool_activity, ensure_ascii=False), turn.interrupted,
         )).lastrowid
+
+    def add_file(
+        self, owner_id: str, chat_id: str, file_id: str, kind: str, name: str, format: str,
+        size_bytes: int, *, origin_turn_id: int | None = None,
+    ) -> bool:
+        with self._connect() as db:
+            result = db.execute("""
+                INSERT INTO files (id, chat_id, kind, name, format, size_bytes, created_at, origin_turn_id)
+                SELECT ?, id, ?, ?, ?, ?, ?, ? FROM chats WHERE owner_id = ? AND id = ?
+            """, (file_id, kind, name, format, size_bytes, datetime.now(timezone.utc).isoformat(),
+                  origin_turn_id, owner_id, chat_id))
+            return bool(result.rowcount)
+
+    def files(self, owner_id: str, chat_id: str) -> list[dict]:
+        with self._connect() as db:
+            return [dict(row) for row in db.execute("""
+                SELECT files.* FROM files JOIN chats ON chats.id = files.chat_id
+                WHERE chats.owner_id = ? AND chats.id = ? ORDER BY files.created_at, files.id
+            """, (owner_id, chat_id))]
+
+    def file(self, owner_id: str, chat_id: str, file_id: str) -> dict | None:
+        with self._connect() as db:
+            row = db.execute("""
+                SELECT files.* FROM files JOIN chats ON chats.id = files.chat_id
+                WHERE chats.owner_id = ? AND chats.id = ? AND files.id = ?
+            """, (owner_id, chat_id, file_id)).fetchone()
+            return dict(row) if row is not None else None
+
+    def file_ids(self) -> set[str]:
+        with self._connect() as db:
+            return {row["id"] for row in db.execute("SELECT id FROM files")}
 
     def add_audio(self, owner_id: str, chat_id: str, attachment_id: str, name: str, duration_ms: int) -> bool:
         with self._connect() as db:
@@ -266,7 +324,12 @@ class ChatStore:
             db.execute("UPDATE transcription_jobs SET summary = ?, summary_failed = ? WHERE id = ?",
                        (summary, summary is None, job_id))
 
-    def delete_chat(self, owner_id: str, chat_id: str) -> bool:
+    def delete_chat(self, owner_id: str, chat_id: str) -> list[str] | None:
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            files = [row["id"] for row in db.execute("""
+                SELECT files.id FROM files JOIN chats ON chats.id = files.chat_id
+                WHERE chats.owner_id = ? AND chats.id = ?
+            """, (owner_id, chat_id))]
             result = db.execute("DELETE FROM chats WHERE owner_id = ? AND id = ?", (owner_id, chat_id))
-            return bool(result.rowcount)
+            return files if result.rowcount else None
