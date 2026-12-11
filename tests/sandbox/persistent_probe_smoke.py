@@ -1,4 +1,4 @@
-"""Exercise the fixed runner through the app client and coordinate one real crash."""
+"""Exercise the fixed runner and coordinate one real crash."""
 
 import asyncio
 import os
@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 from app.tools.contract import ToolError
-from app.upstreams.python_probe import PythonProbeRunner
+from tests.sandbox.python_fixture_client import PythonFixtureClient
 
 
 def ready_count() -> int:
@@ -27,17 +27,17 @@ async def wait_for(check, seconds: float, message: str) -> None:
 
 
 async def main(signal_dir: Path, identity_helper: Path, identity_only: bool) -> None:
-    runner = PythonProbeRunner.configured("1")
+    runner = PythonFixtureClient.for_smoke_test()
     assert runner is not None
     loop = asyncio.get_running_loop()
     await wait_for(lambda: runner.available, 8, "Launcher and status sockets did not open")
 
     async def normal():
-        assert await runner.run(loop.time() + 14) == "385"
+        assert await runner.run_fixture(loop.time() + 14) == "385"
 
     async def live_task():
         count = ready_count()
-        task = asyncio.create_task(runner.run(loop.time() + 14))
+        task = asyncio.create_task(runner.run_fixture(loop.time() + 14))
         try:
             await wait_for(lambda: task.done() or ready_count() > count, 8, "Guest did not reach readiness")
             if task.done():

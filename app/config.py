@@ -1,6 +1,8 @@
 import json
 import os
 from pathlib import Path
+import re
+from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 from realtime_asr_engine import LiveASRRunnerSettings
@@ -16,6 +18,16 @@ def load_settings() -> dict:
     if local.is_file():
         merge_settings(settings, json.loads(local.read_text()))
     return settings
+
+
+def load_public_origin() -> str | None:
+    origin = os.environ.get("OMNICHAT_PUBLIC_ORIGIN", "")
+    if not origin:
+        return None
+    host = urlsplit(origin).hostname
+    if not host or origin != f"https://{host}" or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", host):
+        raise ValueError("OMNICHAT_PUBLIC_ORIGIN must be one HTTPS origin without a port, path or credentials.")
+    return origin
 
 
 def merge_settings(settings: dict, overrides: dict) -> None:

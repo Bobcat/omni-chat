@@ -316,12 +316,17 @@ Once the app is installed in `.venv`, start it with Uvicorn from the checkout.
 ```bash
 cd ~/projects/omni-chat
 source .venv/bin/activate
-python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8006
+OMNICHAT_PUBLIC_ORIGIN=https://chat.omniscripta.com \
+  python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8006 --no-proxy-headers
 ```
 
 OmniChat uses port 8006 on dc1 and port 8016 on dc2. The
 `translation-services` worktrees use `8030 + 100*n` for the service and `8012 + 100*n` for
 Workbench, with `n` from 1 to 9.
+
+The public Host and Origin must match `OMNICHAT_PUBLIC_ORIGIN`. Do not
+rewrite the Host to a loopback address. Without the configured origin, the
+public site cannot start chats or voice sessions.
 
 The tunnel on dc1 loads `/etc/cloudflared/config.yml`. Add the OmniChat hostname to its
 `ingress` list above the final catch-all rule.
@@ -345,6 +350,13 @@ Update the checkout on dc1 with `git pull --ff-only` and then restart Uvicorn.
 `OMNICHAT_LLM_POOL_URL` selects the LLM pool and defaults to `http://127.0.0.1:8011`.
 `OMNICHAT_MODEL` selects the model and defaults to
 `gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve`.
+
+The clock normally goes in a system message just before the current user
+message. For models listed in `llm_pool.leading_system_only_models`, the
+pool client folds it into the leading instructions. Qwen 3.8 needs this
+because its template allows only the first message to be a system message.
+The user text stays unchanged. Updating the leading instructions reduces
+prefix cache reuse for those models.
 
 `config/settings.json` defines the ASR pool URL, recognition options, rolling audio windows,
 and silence interval. `config/local.json` holds machine-specific overrides, including the

@@ -1,4 +1,4 @@
-"""Authenticated, bounded messages over the local runner socket."""
+"""Authenticated, bounded messages over local runner sockets."""
 
 import asyncio
 from contextlib import asynccontextmanager

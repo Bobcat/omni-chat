@@ -43,7 +43,7 @@ class ChatTurn:
 
 @dataclass
 class Conversation:
-    messages: list[dict[str, str]] = field(default_factory=list)
+    messages: list[dict[str, Any]] = field(default_factory=list)
     web_search: WebSearch | None = field(default=None, kw_only=True)
     model: str = field(default="", kw_only=True)
     save_turn: Callable[[ChatTurn], None] | None = field(default=None, kw_only=True)
@@ -64,21 +64,23 @@ class Conversation:
         for turn in turns:
             self._append_history(turn)
 
-    def _append_history(self, turn: ChatTurn) -> None:
-        self.messages.extend((
-            {"role": "user", "content": turn.user},
-            {"role": "assistant", "content": turn.assistant},
-        ))
+    def _append_history(self, turn: ChatTurn, model_reply: list[dict[str, Any]] | None = None) -> None:
+        self.messages.append({"role": "user", "content": turn.user})
+        if model_reply is None:
+            self.messages.append({"role": "assistant", "content": turn.assistant})
+        else:
+            self.messages.extend(model_reply)
         if turn.interrupted:
             self._interrupted.add(len(self.messages) - 1)
 
     def _commit(
-        self, user: str, assistant: str, activity: list[dict[str, Any]], *, interrupted: bool = False,
+        self, user: str, assistant: str, activity: list[dict[str, Any]], *,
+        interrupted: bool = False, model_reply: list[dict[str, Any]] | None = None,
     ) -> None:
         turn = ChatTurn(user, assistant, self.model, activity, interrupted)
         if self.save_turn is not None:
             self.save_turn(turn)
-        self._append_history(turn)
+        self._append_history(turn, model_reply)
 
     def mark_played(self, response_id: str, segment: int) -> None:
         playback = self.playback
@@ -113,6 +115,7 @@ class Conversation:
         turn_notes: str = "",
         finish_deferred: Callable[[ChatTurn], ChatTurn | None] | None = None,
         controls: dict[str, str] | None = None,
+        trace_pool: bool = False,
     ) -> AsyncGenerator[dict[str, Any], None]:
         if self._replying or self.playback is not None:
             yield {"type": "error", "message": "A reply is already in progress."}
@@ -126,11 +129,18 @@ class Conversation:
             for index, message in enumerate(self.messages)
         ]
         clock = datetime.now().astimezone().isoformat(timespec="seconds")
-        messages.append({**user, "content": prompts.DEFAULT_TURN_CLOCK_TEMPLATE.format(
-            clock=clock, text=f"{turn_notes}\n\n{text}" if turn_notes else text,
-        )})
+        messages.extend([
+            {"role": "system", "content": prompts.DEFAULT_TURN_CLOCK_TEMPLATE.format(clock=clock)},
+            {**user, "content": f"{turn_notes}\n\n{text}" if turn_notes else text},
+        ])
+        reply_start = len(messages)
+        retain_model_reply = True
         chunks = []
         tool_activity: list[dict[str, Any]] = []
+        pool_trace: list[dict[str, Any]] = []
+        stream_options: dict[str, Any] = {"trace": pool_trace} if trace_pool else {}
+        if not spoken:
+            stream_options["with_context_usage"] = True
 
         def remember_tool(event: dict[str, Any]) -> dict[str, Any]:
             tool_activity.append(event)
@@ -179,6 +189,7 @@ class Conversation:
                     tools=tools,
                     tool_instructions=instructions,
                     **(controls or {}),
+                    **stream_options,
                 )
                 try:
                     async with aclosing(upstream) as events:
@@ -190,6 +201,9 @@ class Conversation:
                                 chunk = await anext(events, None)
                             if chunk is None:
                                 break
+                            if isinstance(chunk, dict):
+                                yield chunk
+                                continue
                             if not isinstance(chunk, str):
                                 calls = chunk
                                 break
@@ -223,6 +237,11 @@ class Conversation:
                         batch.append((activity, handler, None, str(exc)))
                     else:
                         batch.append((activity, handler, prepared, None))
+                # Keep tool history for the whole turn only if every call
+                # opted in after validating its arguments.
+                retain_model_reply &= all(
+                    prepared is not None and prepared.retain_in_model_history for _, _, prepared, _ in batch
+                )
 
                 if tool_deadline is None:
                     deadline = loop.time() + REPLY_TIMEOUT_S
@@ -280,7 +299,10 @@ class Conversation:
             if not reply.strip() and not accepted:
                 raise PoolError("The model returned an empty reply.")
             if response_id is None and not accepted:
-                self._commit(text, reply, tool_activity)
+                model_reply = None
+                if retain_model_reply and len(messages) > reply_start:
+                    model_reply = [*messages[reply_start:], {"role": "assistant", "content": "".join(round_chunks)}]
+                self._commit(text, reply, tool_activity, model_reply=model_reply)
             terminal = {"type": "done"}
         except (asyncio.CancelledError, GeneratorExit):
             partial = "".join(chunks)
@@ -298,6 +320,8 @@ class Conversation:
             self._replying = False
             self.last_activity = monotonic()
 
+        if pool_trace:
+            yield {"type": "pool_trace", "exchanges": pool_trace}
         yield terminal
 
     @staticmethod

@@ -72,14 +72,13 @@ printf 'Log: %s/%s\n' "$PWD" "$log"
   git rev-parse HEAD
   printf 'Tracked working tree status\n'
   git status --short --untracked-files=no
-  sha256sum app/main.py app/upstreams/python_probe.py tests/sandbox/persistent_probe_smoke.py \
-    tests/sandbox/run-persistent-probe-smoke.sh
+  sha256sum app/main.py app/upstreams/runner/{client,ipc}.py tests/sandbox/python_fixture_client.py \
+    tests/sandbox/persistent_probe_smoke.py tests/sandbox/run-persistent-probe-smoke.sh
   if [[ -n $mp3 ]]; then
-    sha256sum app/conversation/transcription.py app/upstreams/{local_runner,mp3_probe}.py \
-      tests/sandbox/mp3_upload_smoke.py
+    sha256sum app/conversation/transcription.py tests/sandbox/mp3_upload_smoke.py
   fi
   if [[ -n $pilot ]]; then
-    sha256sum tests/sandbox/python_pilot_smoke.py app/upstreams/local_runner.py
+    sha256sum tests/sandbox/python_pilot_smoke.py
   fi
 } >>"$log"
 cp runner/{__init__,fixed_profile,fixture_ipc,gvisor_lifecycle,launcher,mp3_profile,nested_runtime,recovery,service,status}.py "$stage/src/runner/"

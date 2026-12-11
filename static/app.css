@@ -269,7 +269,7 @@ body {
   line-height: 1.65;
 }
 
-.message.assistant:has(.tool-activity) {
+.message.assistant:has(.tool-activity, .pool-trace) {
   width: min(100%, 68ch);
 }
 
@@ -379,19 +379,22 @@ body {
   background: var(--hover);
 }
 
-.tool-activity {
+.tool-activity,
+.pool-trace {
   margin-block-end: 0.5rem;
   font-size: 0.85rem;
   color: var(--muted);
 }
 
-.tool-activity summary {
+.tool-activity summary,
+.pool-trace summary {
   cursor: pointer;
   width: fit-content;
   max-width: 100%;
 }
 
-.tool-activity summary:hover {
+.tool-activity summary:hover,
+.pool-trace summary:hover {
   color: var(--accent);
 }
 
@@ -423,12 +426,19 @@ body {
   color: var(--ink);
 }
 
-.tool-activity pre {
+.tool-activity pre,
+.pool-trace pre {
   margin-block: 0.35rem;
   padding: 0.4rem 0.5rem;
   border-radius: 0.35rem;
   background: var(--hover);
   white-space: pre-wrap;
+}
+
+.pool-trace pre {
+  max-height: 24rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
 
 .tool-activity p,
@@ -611,6 +621,7 @@ button:disabled {
 
 .composer-controls {
   --composer-control-height: 28px;
+  position: relative;
   justify-content: flex-end;
   gap: 0.3rem;
 }
@@ -618,6 +629,41 @@ button:disabled {
 .composer-actions {
   flex: none;
   gap: 0.25rem;
+}
+
+.context-meter {
+  flex: none;
+  color: var(--muted);
+}
+
+.context-meter summary {
+  display: grid;
+  place-items: center;
+  width: 1.55rem;
+  height: var(--composer-control-height);
+  cursor: pointer;
+}
+
+.context-meter svg { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.context-meter circle:first-child { opacity: .25; }
+.context-meter-fill {
+  stroke-dasharray: var(--context-used, 0) 100;
+  transform: rotate(-90deg);
+  transform-origin: center;
+}
+
+.context-meter > span {
+  position: absolute;
+  z-index: 1;
+  inset-inline-end: 0;
+  bottom: calc(100% + .4rem);
+  width: max-content;
+  max-width: 100%;
+  padding: .3rem .5rem;
+  border: 1px solid currentColor;
+  border-radius: .4rem;
+  background: var(--surface);
+  font-size: .75rem;
 }
 
 .model-picker {

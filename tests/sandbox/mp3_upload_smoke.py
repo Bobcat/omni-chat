@@ -12,8 +12,8 @@ from app.conversation.store import ChatStore
 from app.conversation.transcription import Transcriptions
 from app.main import app
 from app.upstreams.asr_worker import ASRWorker
-from app.upstreams.mp3_probe import MAX_AUDIO_BYTES, Mp3Probe
-from app.upstreams.python_probe import PythonProbeRunner
+from app.upstreams.runner.client import MAX_AUDIO_BYTES, Mp3InspectionClient
+from tests.sandbox.python_fixture_client import PythonFixtureClient
 
 
 _FRAME = bytes.fromhex("fff324c4") + bytes(44)
@@ -28,7 +28,7 @@ async def chunks(size: int):
         yield bytes(size)
 
 
-async def exercise(directory: Path, probe: Mp3Probe, python: PythonProbeRunner, journal: list[str]) -> None:
+async def exercise(directory: Path, probe: Mp3InspectionClient, python: PythonFixtureClient, journal: list[str]) -> None:
     store = ChatStore(directory / "chats.sqlite")
     app.state.chat_store = store
     app.state.llm_pool = SimpleNamespace(model="fixture-only")
@@ -47,7 +47,7 @@ async def exercise(directory: Path, probe: Mp3Probe, python: PythonProbeRunner, 
         chat_id = (await client.post("/api/conversations")).json()["id"]
         upload = f"/api/conversations/{chat_id}/attachments?name=audio.mp3"
         baseline = await asyncio.to_thread(readiness)
-        running = asyncio.create_task(python.run(asyncio.get_running_loop().time() + 16))
+        running = asyncio.create_task(python.run_fixture(asyncio.get_running_loop().time() + 16))
         try:
             for attempt in range(100):
                 if await asyncio.to_thread(readiness) > baseline:
@@ -92,7 +92,7 @@ async def exercise(directory: Path, probe: Mp3Probe, python: PythonProbeRunner, 
                 task.cancel()
             await asyncio.gather(*uploads, return_exceptions=True)
 
-        service.mp3_probe = Mp3Probe(probe.path.with_name("absent.sock"), probe.runner_uid)
+        service.mp3_probe = Mp3InspectionClient(probe.path.with_name("absent.sock"), probe.runner_uid)
         unavailable = await client.post(upload, content=_FRAME * 100)
         assert unavailable.status_code == 503, unavailable.text
         print("PASS missing socket returned 503", flush=True)
@@ -103,7 +103,7 @@ async def exercise(directory: Path, probe: Mp3Probe, python: PythonProbeRunner, 
 
 
 async def main(directory: Path, since: str):
-    probe, python = Mp3Probe.configured(), PythonProbeRunner.configured("1")
+    probe, python = Mp3InspectionClient.configured(), PythonFixtureClient.for_smoke_test()
     assert probe is not None and python is not None
     for attempt in range(100):
         if probe.available and python.available:

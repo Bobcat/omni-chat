@@ -257,6 +257,7 @@ class NestedRuntimeTests(unittest.TestCase):
         ):
             supervisor, worker = MagicMock(), MagicMock()
             events = []
+            phases = []
 
             def checkpoint(label):
                 events.append(label)
@@ -282,14 +283,17 @@ class NestedRuntimeTests(unittest.TestCase):
                 patch.object(gvisor_lifecycle, "_check_limits", side_effect=lambda *_: checkpoint("limits")),
             ):
                 args = (Path("/assets"), Path("/unit/run"), "a" * 32, {}, "mnt:[10]", (), check_cancelled)
+                options = {"launcher_pid_ns": "pid:[10]", "mp3": mp3, "code": code, "report_phase": phases.append}
                 if refused_by is None:
-                    nested_runtime.run(*args, launcher_pid_ns="pid:[10]", mp3=mp3, code=code)
+                    nested_runtime.run(*args, **options)
                     self.assertEqual(events, [b"M", "identity", "limits", "stop", b"S"])
+                    self.assertEqual(phases[-1], nested_runtime.SetupPhase.RUN_GUEST)
                     kill.assert_not_called()
                 else:
                     with self.assertRaisesRegex(RuntimeError, refused_by):
-                        nested_runtime.run(*args, launcher_pid_ns="pid:[10]", mp3=mp3, code=code)
+                        nested_runtime.run(*args, **options)
                     self.assertNotIn(b"S", events)
+                    self.assertEqual(phases[-1], nested_runtime.SetupPhase.VERIFY_GVISOR)
                     kill.assert_called_once_with(4321, signal.SIGKILL)
                 reap.assert_called_once_with(4321, 0)
                 executable = Path("/assets/runtime/gvisor-bin/gvisor_sentry") if code else None

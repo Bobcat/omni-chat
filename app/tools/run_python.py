@@ -3,7 +3,7 @@ import json
 
 from app import prompts
 from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ToolError
-from app.upstreams.python_probe import MAX_CODE_BYTES, PythonProbeRunner, valid_code
+from app.upstreams.runner.client import MAX_CODE_BYTES, PythonRunnerClient, valid_code
 
 
 class RunPython:
@@ -21,7 +21,7 @@ class RunPython:
         },
     }
 
-    def __init__(self, runner: PythonProbeRunner):
+    def __init__(self, runner: PythonRunnerClient):
         self.runner = runner
         self.attempts = 0
         self._serial = asyncio.Lock()
@@ -56,7 +56,7 @@ class RunPython:
             except TimeoutError:
                 raise ToolError("Python did not complete before the reply deadline.") from None
 
-        return PreparedCall(run)
+        return PreparedCall(run, retain_in_model_history=True)
 
     def finish(self, result: str) -> Completed:
         return Completed({"stdout": result})

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-from runner import fixed_profile, fixture_ipc, launcher, recovery, status
+from runner import fixed_profile, fixture_ipc, launcher, nested_runtime, recovery, status
 
 
 RUN_ID = "a" * 32
@@ -273,7 +273,9 @@ class FixedLauncherTests(unittest.TestCase):
             (0, b"\x1b[0m", private, None, {"status": "failed", "reason": "invalid_output"}),
         ):
             with self.subTest(expected=expected), TemporaryDirectory() as directory:
-                root = Path(directory)
+                root = Path(directory) / RUN_ID
+                root.mkdir()
+                launcher._record_phase(root, nested_runtime.SetupPhase.VERIFY_GVISOR)
                 (root / "out").write_bytes(output)
                 (root / "err").write_bytes(diagnostics)
                 outcome = root / "guest-outcome"
@@ -289,7 +291,30 @@ class FixedLauncherTests(unittest.TestCase):
                     self.assertEqual(launcher._watch(connection, process, pilot_outcome=outcome), expected)
                 self.assertNotIn(private.decode(), log.getvalue())
                 self.assertNotIn("partial", log.getvalue())
+                if expected["status"] == "failed":
+                    self.assertIn(f"run_id={RUN_ID} phase=verify_gvisor reason={expected['reason']}", log.getvalue())
+                else:
+                    self.assertEqual(log.getvalue(), "")
                 self.assertEqual(ready.getvalue(), "")
+
+    def test_setup_phase_reader_rejects_unrecognized_content_and_symlinks(self):
+        with TemporaryDirectory() as directory:
+            work = Path(directory)
+            marker = work / launcher._SETUP_PHASE_FILE
+            self.assertEqual(launcher._read_phase(work), "unknown")
+            launcher._record_phase(work, nested_runtime.SetupPhase.ATTACH_CGROUP)
+            launcher._record_phase(work, nested_runtime.SetupPhase.START_ROOTLESSKIT)
+            self.assertEqual(launcher._read_phase(work), "start_rootlesskit")
+            marker.write_bytes(b"verify_gvisor\nprivate guest text")
+            self.assertEqual(launcher._read_phase(work), "unknown")
+            marker.rename(work / "data")
+            marker.symlink_to(work / "data")
+            self.assertEqual(launcher._read_phase(work), "unknown")
+
+    def test_setup_phase_write_failure_does_not_stop_the_job(self):
+        with TemporaryDirectory() as directory, patch.object(Path, "open", side_effect=PermissionError):
+            launcher._record_phase(Path(directory), nested_runtime.SetupPhase.START_ROOTLESSKIT)
+            self.assertEqual(launcher._read_phase(Path(directory)), "unknown")
 
     def test_pilot_replies_only_after_cleanup_and_refuses_a_replayed_run_id(self):
         request = fixture_ipc.PythonRequest(RUN_ID, 1, b"print(333833500)")
@@ -304,12 +329,15 @@ class FixedLauncherTests(unittest.TestCase):
             patch.object(launcher, "_run_job", return_value={"status": "ok", "stdout": "333833500\n"}) as run,
             patch.object(launcher, "_reply", side_effect=verify_reply) as reply,
             redirect_stderr(StringIO()),
+            redirect_stdout(StringIO()) as log,
         ):
             launcher._serve(conn, Path("assets"), 1000, pilot=True)
             launcher._serve(conn, Path("assets"), 1000, pilot=True)
         run.assert_called_once_with(conn, Path("assets"), request, 1000)
         self.assertEqual(read.call_count, 2)
         reply.assert_called_once()
+        self.assertRegex(log.getvalue(), rf"Python job settled run_id={RUN_ID} status=ok elapsed_ms=\d+")
+        self.assertNotIn("333833500", log.getvalue())
 
     def test_watch_stops_on_client_eof_even_with_output_available(self):
         client, server = socket.socketpair()

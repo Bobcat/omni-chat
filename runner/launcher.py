@@ -29,6 +29,7 @@ _MAX_OUTPUT = fixture_ipc.MAX_PYTHON_OUTPUT_BYTES
 _RUN_TIME = 13.0
 _RECEIPT_MODE = 0o710
 _ADMISSION_LOCK = threading.Lock()
+_SETUP_PHASE_FILE = "setup-phase"
 
 
 def _require(condition, what: str) -> None:
@@ -50,6 +51,27 @@ def _account():
     return pwd.getpwnam("omnichat-runner")
 
 
+def _record_phase(work: Path, phase: nested_runtime.SetupPhase) -> None:
+    # This file stays in the supervisor's private work directory. The worker
+    # and Python guest do not see it. Losing diagnostics must not stop a job.
+    temp = work / "setup-phase.next"
+    try:
+        with temp.open("xb") as marker:
+            marker.write(phase.value.encode("ascii"))
+        temp.replace(work / _SETUP_PHASE_FILE)
+    except OSError:
+        pass
+
+
+def _read_phase(work: Path) -> str:
+    try:
+        fd = os.open(work / _SETUP_PHASE_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as marker:
+            return nested_runtime.SetupPhase(marker.read(64).decode("ascii")).value
+    except (OSError, ValueError):
+        return "unknown"
+
+
 def _child(mode: str, run_id: str, *, mp3: bool = False, pilot: bool = False) -> None:
     _require(fixture_ipc.valid_run_id(run_id), "Invalid launcher run ID")
     assets = _assets()
@@ -57,6 +79,9 @@ def _child(mode: str, run_id: str, *, mp3: bool = False, pilot: bool = False) ->
     work = STATE / "runs" / run_id
     group = UNIT / f"run-{run_id}"
     recovery.require_private_directory(work)
+    if pilot:
+        _record_phase(work, nested_runtime.SetupPhase.ATTACH_CGROUP if mode == "attach"
+                      else nested_runtime.SetupPhase.VERIFY_OUTER_NAMESPACE)
     gvisor_lifecycle._check_limits(group, _LIMITS)
     if mode == "attach":
         _require(os.geteuid() == runner.pw_uid != 0 and _same_cgroup(UNIT / "launcher"),
@@ -69,6 +94,7 @@ def _child(mode: str, run_id: str, *, mp3: bool = False, pilot: bool = False) ->
             argv.append("mp3")
         elif pilot:
             argv.append("python")
+            _record_phase(work, nested_runtime.SetupPhase.START_ROOTLESSKIT)
         os.execv(argv[0], argv)
 
     _require(os.geteuid() == 0 and os.getegid() == 0 and _same_cgroup(group),
@@ -87,7 +113,8 @@ def _child(mode: str, run_id: str, *, mp3: bool = False, pilot: bool = False) ->
         nested_runtime.run(assets, group, run_id, _LIMITS, os.environ["OMNICHAT_LAUNCHER_MOUNT_NS"],
                            (STATE, STATE / "settled", work), check_cancelled,
                            launcher_pid_ns=os.environ["OMNICHAT_LAUNCHER_PID_NS"],
-                           mp3=work / "input.mp3" if mp3 else None, code=work / "code.py" if pilot else None)
+                           mp3=work / "input.mp3" if mp3 else None, code=work / "code.py" if pilot else None,
+                           report_phase=(lambda phase: _record_phase(work, phase)) if pilot else None)
     except (gvisor_lifecycle.GuestFailed, gvisor_lifecycle.GuestDeadline) as error:
         if not pilot:
             raise
@@ -110,6 +137,11 @@ def _watch(connection: socket.socket, process: subprocess.Popen, *, mp3: bool = 
 
     def failed(message: str, reason: str = "failed") -> bool | dict:
         # A media parser or Python program may include request data in stderr.
+        if pilot_outcome is not None:
+            work = pilot_outcome.parent
+            run_id = work.name if fixture_ipc.valid_run_id(work.name) else "unknown"
+            message += (f" run_id={run_id} phase={_read_phase(work)}"
+                        f" reason={reason} launcher_exit={process.returncode}")
         tail = "" if mp3 or pilot else diagnostics.decode("utf-8", errors="replace")
         tail = "".join(char for char in tail if char.isprintable() or char in "\n\t").strip()
         print(message + (f"\n{tail}" if tail else ""), file=sys.stderr, flush=True)
@@ -261,12 +293,18 @@ def _serve(connection: socket.socket, assets: Path, app_uid: int, *, mp3: bool =
         except FileExistsError:
             print(f"{label} request rejected: duplicate run ID", file=sys.stderr, flush=True)
             return
+    started = time.monotonic()
     result = _run_job(connection, assets, request, app_uid)
     # Never publish if the launcher child could not be reaped or its job
     # cgroup failed to empty. Exit instead and let systemd contain the unit.
     with _ADMISSION_LOCK:
         recovery.settle_run(STATE, UNIT, request.run_id, mp3=mp3)
-    print(f"{label} job settled", flush=True)
+    if pilot:
+        outcome = result["status"] if isinstance(result, dict) else "no_result"
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        print(f"Python job settled run_id={request.run_id} status={outcome} elapsed_ms={elapsed_ms}", flush=True)
+    else:
+        print(f"{label} job settled", flush=True)
     if mp3:
         _reply(connection, {"run_id": request.run_id, **(result or {"status": "unavailable"})})
     elif pilot and result:

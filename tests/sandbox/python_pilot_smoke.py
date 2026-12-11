@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 from app.tools.contract import ToolError
-from app.upstreams.python_probe import PythonProbeRunner
+from app.upstreams.runner.client import PythonRunnerClient
 from tests.sandbox.persistent_probe_smoke import wait_for
 
 
@@ -16,7 +16,7 @@ _HOLD = "import time\ntime.sleep(60)"
 
 
 async def main(identity: Path) -> None:
-    runner = PythonProbeRunner.configured("1", pilot=True)
+    runner = PythonRunnerClient.configured("1")
     assert runner is not None
     loop = asyncio.get_running_loop()
     await wait_for(lambda: runner.available, 8, "Python and status sockets did not open")

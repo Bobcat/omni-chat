@@ -66,8 +66,9 @@ export function transcriptDownload(conversationId, jobId) {
   return `/api/conversations/${conversationId}/jobs/${jobId}/download`;
 }
 
-export async function* streamMessage(conversationId, text, signal, attachmentId = null, controls = {}) {
-  const response = await request(`/api/conversations/${conversationId}/messages`, {
+export async function* streamMessage(conversationId, text, signal, attachmentId = null, controls = {}, dev = false) {
+  const query = dev ? "?dev" : "";
+  const response = await request(`/api/conversations/${conversationId}/messages${query}`, {
     method: "POST", body: { text, ...controls, ...(attachmentId ? { attachment_id: attachmentId } : {}) }, signal,
   });
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -91,7 +92,7 @@ export async function* streamMessage(conversationId, text, signal, attachmentId 
         if (event.type === "error") {
           throw new Error(event.message);
         }
-        if (["delta", "tool_call"].includes(event.type)) {
+        if (["delta", "tool_call", "context_usage"].includes(event.type) || (dev && event.type === "pool_trace")) {
           yield event;
         }
         newline = buffered.indexOf("\n");

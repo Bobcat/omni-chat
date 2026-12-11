@@ -10,7 +10,7 @@ from app import prompts
 from app.conversation.store import ChatStore
 from app.upstreams.asr_worker import ASRWorker
 from app.upstreams.llm_pool import LLMPool, PoolError
-from app.upstreams.mp3_probe import Mp3Probe
+from app.upstreams.runner.client import Mp3InspectionClient
 
 
 SUMMARY_SECTION_CHARS = 6000
@@ -29,7 +29,7 @@ def transcript_text(srt: str) -> str:
 
 class Transcriptions:
     def __init__(self, store: ChatStore, worker: ASRWorker, pool: LLMPool, *,
-                 mp3_probe: Mp3Probe | None = None, pool_timeout: float = 300):
+                 mp3_probe: Mp3InspectionClient | None = None, pool_timeout: float = 300):
         self.store = store
         self.worker = worker
         self.pool = pool

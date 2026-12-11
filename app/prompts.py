@@ -29,7 +29,7 @@ DEFAULT_CLOCK_INSTRUCTIONS = (
     " Use the server clock for date and time questions, adjusting to the requested timezone."
 )
 DEFAULT_TURN_CLOCK_TEMPLATE = (
-    "Current server date and time at the start of this turn: {clock}.\n\n{text}"
+    "Current server date and time at the start of this turn: {clock}."
 )
 
 DEFAULT_WEB_SEARCH_INSTRUCTIONS = (
