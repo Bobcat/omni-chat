@@ -7,6 +7,9 @@ time. Each should see only their own result, even after reopening the chat.
 The [sandbox design](sandbox-run-python-design.md) isolates execution.
 OmniChat owns access, persistence and capacity limits.
 
+The [attachment design](attachments-design.md) maps these rules onto the
+chat's file catalog, upload handling and turn links.
+
 ## What belongs to whom
 
 | Record | Scope |
