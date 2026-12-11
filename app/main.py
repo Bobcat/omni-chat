@@ -95,7 +95,9 @@ async def lifespan(app: FastAPI):
         asr_client = await stack.enter_async_context(
             httpx.AsyncClient(base_url=asr_settings["base_url"], headers=headers, timeout=5.0)
         )
-        app.state.llm_pool = LLMPool(client, model)
+        app.state.llm_pool = LLMPool(
+            client, model, leading_system_only_models=settings["llm_pool"]["leading_system_only_models"],
+        )
         app.state.asr_pool = ASRPool(asr_client, float(asr_settings["timeout_s"]))
         app.state.voice_settings = VoiceSettings(settings["live"])
         app.state.tts_pool = None
@@ -164,8 +166,14 @@ def same_origin(connection: HTTPConnection) -> bool:
         # The tunnel terminates TLS. Match the configured origin instead of
         # letting a request header decide what the public scheme or host is.
         return origins[0] == public_origin
+    server = connection.scope.get("server")
+    if not server:
+        return False
     scheme = {"ws": "http", "wss": "https"}.get(connection.url.scheme, connection.url.scheme)
-    return origins[0] == f"{scheme}://{connection.url.netloc}"
+    port = server[1]
+    suffix = "" if (scheme, port) in {("http", 80), ("https", 443)} else f":{port}"
+    return (hosts[0] in {f"{host}{suffix}" for host in ("127.0.0.1", "localhost", "[::1]")}
+            and origins[0] == f"{scheme}://{hosts[0]}")
 
 
 def require_same_origin(request: Request) -> None:

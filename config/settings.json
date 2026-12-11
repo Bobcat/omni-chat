@@ -1,4 +1,7 @@
 {
+  "llm_pool": {
+    "leading_system_only_models": ["qwen3.8-27b-nvfp4-vllm-serve"]
+  },
   "asr_pool": {
     "base_url": "http://127.0.0.1:8090",
     "token": "",

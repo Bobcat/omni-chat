@@ -157,8 +157,9 @@ class TranscriptionWorkflowTests(unittest.TestCase):
         app.state.llm_pool = self.pool
         app.state.conversations = {}
         app.state.web_search = None
-        self.client = TestClient(app, base_url="https://omni.test", headers={"Origin": "https://omni.test"})
-        self.other = TestClient(app, base_url="https://omni.test", headers={"Origin": "https://omni.test"})
+        origin = "https://127.0.0.1:8016"
+        self.client = TestClient(app, base_url=origin, headers={"Origin": origin})
+        self.other = TestClient(app, base_url=origin, headers={"Origin": origin})
         self.addCleanup(self.client.close)
         self.addCleanup(self.other.close)
         self.base = "/api/conversations/" + self.client.post("/api/conversations").json()["id"]

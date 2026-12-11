@@ -23,7 +23,8 @@ from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.llm_pool import LLMPool, PoolError
 
 
-ORIGIN = "https://testserver"
+ORIGIN = "https://127.0.0.1:8016"
+VOICE_ORIGIN = "wss://127.0.0.1:8016"
 
 
 class TestPool:
@@ -107,6 +108,10 @@ class ConversationRoutesTests(unittest.TestCase):
         self.addCleanup(client.close)
         with patch.dict(app.state._state, {"public_origin": None}):
             self.assertEqual(client.post("/api/conversations", headers=proxy_headers).status_code, 403)
+            # The proxy may already have supplied the public scheme to ASGI.
+            public_client = TestClient(app, base_url=public, client=("127.0.0.1", 52900))
+            self.addCleanup(public_client.close)
+            self.assertEqual(public_client.post("/api/conversations", headers=proxy_headers).status_code, 403)
 
         async def reply(messages, *, tools, **kwargs):
             self.assertNotIn("run_python", [tool["function"]["name"] for tool in tools])
@@ -286,7 +291,7 @@ class ConversationRoutesTests(unittest.TestCase):
             await session.socket.receive()
 
         with patch("app.main.VoiceSession.run", new=run):
-            with self.client.websocket_connect(f"wss://testserver/api/conversations/{active}/voice") as socket:
+            with self.client.websocket_connect(f"{VOICE_ORIGIN}/api/conversations/{active}/voice") as socket:
                 self.assertEqual(socket.receive_json()["type"], "voice_ready")
                 new = self.new_chat()
                 self.assertNotIn(idle, self.conversations)
@@ -320,7 +325,7 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertEqual(other.put(f"{path}/model", json={"model": "test-qwen"}).status_code, 404)
         self.assertEqual(other.delete(path).status_code, 404)
         with self.assertRaises(WebSocketDisconnect) as error:
-            with other.websocket_connect(f"wss://testserver{path}/voice"):
+            with other.websocket_connect(f"{VOICE_ORIGIN}{path}/voice"):
                 self.fail("Another guest's voice connection was accepted.")
         self.assertEqual(error.exception.code, 1008)
         self.assertEqual(self.client.get(path).status_code, 200)
@@ -333,7 +338,7 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/conversations", headers=headers).status_code, 403)
         self.assertEqual(self.client.put(f"{path}/model", json={"model": "test-qwen"}, headers=headers).status_code, 403)
         with self.assertRaises(WebSocketDisconnect):
-            with self.client.websocket_connect(f"wss://testserver{path}/voice", headers=headers):
+            with self.client.websocket_connect(f"{VOICE_ORIGIN}{path}/voice", headers=headers):
                 self.fail("A foreign origin got a voice connection.")
 
     def test_restart_reopens_history_and_sources_and_allows_continuation(self):
@@ -412,7 +417,7 @@ class ConversationRoutesTests(unittest.TestCase):
             await session._reply("Een gesproken vraag.", "voice-test")
 
         with patch("app.main.VoiceSession.run", new=run):
-            with self.client.websocket_connect(f"wss://testserver{path}?thinking=disabled") as socket:
+            with self.client.websocket_connect(f"{VOICE_ORIGIN}{path}?thinking=disabled") as socket:
                 self.assertEqual(socket.receive_json()["type"], "spoken_turn")
                 self.assertEqual(socket.receive_json()["type"], "delta")
                 self.assertEqual(socket.receive_json()["type"], "done")
@@ -444,7 +449,7 @@ class ConversationRoutesTests(unittest.TestCase):
             await session.socket.send_json({"type": "voice_ready"})
 
         with patch("app.main.VoiceSession.run", new=run):
-            with self.client.websocket_connect(f"wss://testserver{path}/voice") as socket:
+            with self.client.websocket_connect(f"{VOICE_ORIGIN}{path}/voice") as socket:
                 self.assertEqual(socket.receive_json()["type"], "voice_ready")
 
         self.conversations.clear()
@@ -472,7 +477,7 @@ class ConversationRoutesTests(unittest.TestCase):
             await session._interrupt()
 
         with patch("app.main.VoiceSession.run", new=run):
-            with self.client.websocket_connect(f"wss://testserver{path}/voice") as socket:
+            with self.client.websocket_connect(f"{VOICE_ORIGIN}{path}/voice") as socket:
                 self.assertFalse(socket.receive_json()["audio"])
                 self.assertEqual(socket.receive_json(), {"type": "delta", "text": "Eerst dit."})
                 self.assertEqual(socket.receive_json()["type"], "interrupted")
@@ -486,6 +491,36 @@ class ConversationRoutesTests(unittest.TestCase):
 
 
 class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_clock_position_uses_model_template_setting(self):
+        requests = []
+
+        def infer(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, text=(
+                'event: response.output_text.delta\ndata: {"delta":"OK"}\n\n'
+                'event: response.completed\ndata: {}\n\n'
+            ))
+
+        clock = "Current server date and time at the start of this turn:"
+        history = [{"role": "user", "content": "Earlier"}, {"role": "assistant", "content": "Understood."}]
+        user = {"role": "user", "content": "What time is it?"}
+        async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer)) as client:
+            pool = LLMPool(client, "ordered", leading_system_only_models=["leading-only"])
+            for model in ("ordered", "leading-only"):
+                conversation = Conversation(model=model, messages=history.copy())
+                events = [event async for event in conversation.reply(pool, user["content"])]
+                self.assertEqual(events[-1], {"type": "done"})
+                self.assertEqual(conversation.messages[:3], [*history, user])
+
+        ordered, leading = requests
+        self.assertEqual(ordered["messages"][:-2], history)
+        self.assertEqual(ordered["messages"][-2]["role"], "system")
+        self.assertTrue(ordered["messages"][-2]["content"].startswith(clock))
+        self.assertEqual(ordered["messages"][-1], user)
+        self.assertNotIn(clock, ordered["instructions"])
+        self.assertEqual(leading["messages"], [*history, user])
+        self.assertTrue(leading["instructions"].startswith(ordered["instructions"] + "\n\n" + clock))
+
     async def test_chat_stream_reports_measured_context_usage(self):
         def infer(request):
             self.assertEqual(json.loads(request.content)["stream_batch_ms"], 40)
@@ -580,6 +615,39 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
                 await anext(pool.stream_reply([{"role": "user", "content": "Hi"}], model="selected"))
         self.assertEqual([call["model"] for call in calls], ["selected"])
         self.assertIs(calls[0]["allow_remote"], False)
+
+    async def test_spoken_reply_does_not_batch_or_publish_context_usage(self):
+        requests = []
+        metrics = {"engine_prompt_tokens": 20, "engine_output_tokens": 5, "engine_context_window": 4096}
+
+        def infer(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, text=(
+                'event: response.output_text.delta\ndata: {"delta":"Hi."}\n\n'
+                f'event: response.metrics\ndata: {json.dumps({"metrics": metrics})}\n\n'
+                'event: response.completed\ndata: {}\n\n'
+            ))
+
+        async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer)) as client:
+            events = [event async for event in Conversation().reply(LLMPool(client, "test-model"), "Hello", spoken=True)]
+        self.assertEqual(events, [{"type": "delta", "text": "Hi."}, {"type": "done"}])
+        [payload] = requests
+        self.assertNotIn("stream_batch_ms", payload)
+
+    async def test_context_usage_requires_a_positive_integer_limit(self):
+        for limit in ({}, {"engine_context_window": 0}, {"engine_context_window": "4096"}):
+            with self.subTest(limit=limit):
+                metrics = {"engine_prompt_tokens": 20, "engine_output_tokens": 5, **limit}
+                body = (
+                    f'event: response.metrics\ndata: {json.dumps({"metrics": metrics})}\n\n'
+                    'event: response.completed\ndata: {}\n\n'
+                )
+                transport = httpx.MockTransport(lambda request: httpx.Response(200, text=body))
+                async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
+                    reply = LLMPool(client, "test-model").stream_reply(
+                        [{"role": "user", "content": "Hello"}], with_context_usage=True,
+                    )
+                    self.assertEqual([event async for event in reply], [])
 
     async def test_pool_trace_keeps_http_error_body(self):
         body = '{"detail":"model not loaded"}'

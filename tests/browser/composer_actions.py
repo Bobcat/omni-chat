@@ -162,6 +162,7 @@ def check_composer(browser, url, mobile):
     assert "reasoning_effort=high" in socket.url
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-1", "text": "Spoken prompt", "audio": False}))
     expect(action).to_have_accessible_name("Stop reply")
+    expect(context).to_be_hidden()
     action.click()
     expect(action).to_have_accessible_name("Turn off voice mode")
     expect(page.get_by_text("Listening…")).to_be_visible()

@@ -267,6 +267,31 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         ])
         runner.run.assert_awaited_once()
 
+    async def test_tool_error_during_prepare_keeps_plain_history(self):
+        runner = SimpleNamespace(available=True, run=AsyncMock())
+        conversation = Conversation()
+
+        async def stream_reply(messages, **kwargs):
+            if messages[-1]["role"] == "user":
+                self.assertIn(RunPython.definition, kwargs["tools"])
+                runner.available = False
+                yield CALL
+            else:
+                self.assertEqual(messages[-1], {
+                    "role": "tool", "tool_call_id": CALL[0]["id"],
+                    "content": '{"error": "Python is not available for another call in this reply."}',
+                })
+                yield "Python was unavailable."
+
+        pool = SimpleNamespace(stream_reply=stream_reply)
+        events = [event async for event in conversation.reply(pool, "Run a calculation.", extra_tools=[RunPython(runner)])]
+        self.assertEqual(events[-1], {"type": "done"})
+        self.assertEqual(conversation.messages, [
+            {"role": "user", "content": "Run a calculation."},
+            {"role": "assistant", "content": "Python was unavailable."},
+        ])
+        runner.run.assert_not_awaited()
+
     async def test_pilot_reads_full_output_and_releases_the_slot_after_failure(self):
         stdout = "\t" * 4096
         replies = iter(({"status": "ok", "stdout": stdout}, {"status": "failed", "reason": "runtime_failed"}))

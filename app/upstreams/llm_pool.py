@@ -1,4 +1,4 @@
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterable
 import json
 from typing import Any
 
@@ -76,9 +76,10 @@ _QWEN_4 = "qwen4-35b-a3b-nvfp4"
 
 
 class LLMPool:
-    def __init__(self, client: httpx.AsyncClient, model: str):
+    def __init__(self, client: httpx.AsyncClient, model: str, *, leading_system_only_models: Iterable[str] = ()):
         self.client = client
         self.model = model
+        self.leading_system_only_models = frozenset(leading_system_only_models)
 
     async def loaded_chat_models(self) -> dict[str, dict[str, list[str]]]:
         try:
@@ -136,6 +137,11 @@ class LLMPool:
             "allow_remote": False,
             "fairness_key": "omni-chat",
         }
+        if model in self.leading_system_only_models:
+            system_text = [message["content"] for message in messages if message["role"] == "system"]
+            if system_text:
+                payload["instructions"] += "\n\n" + "\n\n".join(system_text)
+                payload["messages"] = [message for message in messages if message["role"] != "system"]
         if model == _QWEN_4:
             # https://huggingface.co/Qwen/Qwen4-35B-A3B#api-usage
             if reasoning_effort == "none":

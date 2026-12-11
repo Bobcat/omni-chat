@@ -360,6 +360,8 @@ export function mountChat(root, onHistoryChange) {
         preview.textContent = event.text;
         break;
       case "spoken_turn":
+        contextUsage = null;
+        renderContextUsage();
         if (event.audio) session.playback.begin(event.response_id);
         voiceReply = {
           responseId: event.response_id,

@@ -311,6 +311,11 @@ class FixedLauncherTests(unittest.TestCase):
             marker.symlink_to(work / "data")
             self.assertEqual(launcher._read_phase(work), "unknown")
 
+    def test_setup_phase_write_failure_does_not_stop_the_job(self):
+        with TemporaryDirectory() as directory, patch.object(Path, "open", side_effect=PermissionError):
+            launcher._record_phase(Path(directory), nested_runtime.SetupPhase.START_ROOTLESSKIT)
+            self.assertEqual(launcher._read_phase(Path(directory)), "unknown")
+
     def test_pilot_replies_only_after_cleanup_and_refuses_a_replayed_run_id(self):
         request = fixture_ipc.PythonRequest(RUN_ID, 1, b"print(333833500)")
         def verify_reply(_, payload):

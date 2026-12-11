@@ -237,8 +237,8 @@ class Conversation:
                         batch.append((activity, handler, None, str(exc)))
                     else:
                         batch.append((activity, handler, prepared, None))
-                # Keep whole call/result batches or none of them. A tool must
-                # opt in after validating its arguments.
+                # Keep tool history for the whole turn only if every call
+                # opted in after validating its arguments.
                 retain_model_reply &= all(
                     prepared is not None and prepared.retain_in_model_history for _, _, prepared, _ in batch
                 )
