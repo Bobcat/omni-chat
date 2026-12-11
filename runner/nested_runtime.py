@@ -13,6 +13,7 @@ import struct
 import time
 import traceback
 from collections.abc import Callable
+from enum import StrEnum
 
 from . import fixed_profile, gvisor_lifecycle, mp3_profile
 
@@ -39,6 +40,18 @@ _GUEST_FAILED, _GUEST_DEADLINE = 40, 41
 
 class _RuntimeNotReady(RuntimeError):
     pass
+
+
+class SetupPhase(StrEnum):
+    ATTACH_CGROUP = "attach_cgroup"
+    START_ROOTLESSKIT = "start_rootlesskit"
+    VERIFY_OUTER_NAMESPACE = "verify_outer_namespace"
+    STAGE_ROOT = "stage_root"
+    CREATE_NESTED_NAMESPACE = "create_nested_namespace"
+    MAP_NESTED_IDS = "map_nested_ids"
+    CREATE_GVISOR = "create_gvisor"
+    VERIFY_GVISOR = "verify_gvisor"
+    RUN_GUEST = "run_guest"
 
 
 def _profile_start(mp3: Path | None) -> int:
@@ -276,15 +289,22 @@ def _worker(channel: socket.socket, root: Path, group: Path, run_id: str,
 
 def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher_mount: str,
         protected: tuple[Path, ...], check_cancelled: Callable[[], None], *,
-        launcher_pid_ns: str, mp3: Path | None = None, code: Path | None = None) -> None:
+        launcher_pid_ns: str, mp3: Path | None = None, code: Path | None = None,
+        report_phase: Callable[[SetupPhase], None] | None = None) -> None:
     """The supervisor owns cgroup checks, admission, and final cleanup."""
+    def mark(phase: SetupPhase) -> None:
+        if report_phase is not None:
+            report_phase(phase)
+
     owner = _profile_start(mp3)
+    mark(SetupPhase.STAGE_ROOT)
     _stage(assets, _STAGED_ROOT, launcher_mount, mp3, launcher_pid_ns=launcher_pid_ns, code=code)
     check_cancelled()
     protected = (*protected, group / "cgroup.procs", group.parent / "launcher" / "cgroup.procs",
                  *(group / control for control in limits))
     supervisor, worker = socket.socketpair()
     with supervisor, worker:
+        mark(SetupPhase.CREATE_NESTED_NAMESPACE)
         pid = os.fork()
         if pid == 0:
             supervisor.close()
@@ -304,6 +324,7 @@ def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher
         reaped = False
         try:
             _expect(supervisor, b"N", check_cancelled)
+            mark(SetupPhase.MAP_NESTED_IDS)
             child = Path("/proc") / str(pid)
             # With DirectFS disabled, gVisor maps its own Sentry to nobody
             # in the worker. Use the last ID of this job's existing range.
@@ -311,12 +332,15 @@ def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher
                        if code is not None else f"0 {owner} {_PROFILE_ID_COUNT}\n")
             for kind in ("uid", "gid"):
                 (child / f"{kind}_map").write_text(mapping)
+            mark(SetupPhase.CREATE_GVISOR)
             supervisor.sendall(b"M")
             sentry_pid, = _PID.unpack(_receive(supervisor, _PID.size, check_cancelled))
+            mark(SetupPhase.VERIFY_GVISOR)
             executable = assets / "runtime/gvisor-bin/gvisor_sentry" if code is not None else None
             _wait_for_runtime_members(group, sentry_pid, owner, check_cancelled, executable=executable)
             gvisor_lifecycle._check_limits(group, limits)
             check_cancelled()
+            mark(SetupPhase.RUN_GUEST)
             supervisor.sendall(b"S")
             _, status = os.waitpid(pid, 0)
             reaped = True
