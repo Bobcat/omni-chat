@@ -10,7 +10,7 @@ class TestPool:
     def __init__(self):
         self.calls = []
 
-    async def stream_reply(self, messages, *, spoken, interrupted, model=None, tools=None, tool_instructions=''):
+    async def stream_reply(self, messages, *, spoken, interrupted, model=None, tools=None, tool_instructions='', with_context_usage=False):
         self.calls.append((messages, spoken, interrupted))
         yield "Eerst dit. Daarna dat."
 

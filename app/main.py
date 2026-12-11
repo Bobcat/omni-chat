@@ -22,7 +22,7 @@ from starlette.requests import ClientDisconnect, HTTPConnection
 from starlette.types import Receive, Scope, Send
 
 from app import prompts
-from app.config import VoiceSettings, load_deepseek_key, load_settings
+from app.config import VoiceSettings, load_deepseek_key, load_public_origin, load_settings
 from app.conversation.controller import ChatTurn, Conversation
 from app.conversation.live_voice import VoiceSession
 from app.conversation.store import GUEST_AGE_S, ChatStore
@@ -78,6 +78,7 @@ class ReplyResponse(StreamingResponse):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.public_origin = load_public_origin()
     pool_url = os.environ.get("OMNICHAT_LLM_POOL_URL", "http://127.0.0.1:8011")
     model = os.environ.get(
         "OMNICHAT_MODEL", "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
@@ -103,7 +104,7 @@ async def lifespan(app: FastAPI):
             app.state.tts_pool = TTSPool(channel, tts_settings)
         app.state.web_search = None
         app.state.python_runner = PythonRunnerClient.configured(python_pilot)
-        if python_pilot != "1" and (search_key := load_deepseek_key(settings["web_search"]["env_file"])):
+        if search_key := load_deepseek_key(settings["web_search"]["env_file"]):
             search_client = await stack.enter_async_context(httpx.AsyncClient(
                 base_url="https://api.deepseek.com",
                 headers={"Authorization": f"Bearer {search_key}"},
@@ -115,7 +116,9 @@ async def lifespan(app: FastAPI):
         db_path = os.environ.get("OMNICHAT_CHAT_DB") or data_home / "omni-chat/chats.sqlite3"
         app.state.chat_store = ChatStore(Path(db_path).expanduser())
         app.state.transcription = None
-        if python_pilot != "1" and (queue := os.environ.get("OMNICHAT_TRANSCRIPTION_QUEUE")):
+        # Upload inspection is isolated, but the worker still decodes the original file.
+        if (not app.state.public_origin and python_pilot != "1"
+                and (queue := os.environ.get("OMNICHAT_TRANSCRIPTION_QUEUE"))):
             app.state.transcription = Transcriptions(
                 app.state.chat_store, ASRWorker(Path(queue).expanduser()), app.state.llm_pool,
                 mp3_probe=Mp3InspectionClient.configured(),
@@ -152,8 +155,17 @@ def home() -> HTMLResponse:
 
 
 def same_origin(connection: HTTPConnection) -> bool:
+    origins = connection.headers.getlist("origin")
+    hosts = connection.headers.getlist("host")
+    if len(origins) != 1 or len(hosts) != 1:
+        return False
+    public_origin = getattr(connection.app.state, "public_origin", None)
+    if public_origin and hosts[0] == public_origin.removeprefix("https://"):
+        # The tunnel terminates TLS. Match the configured origin instead of
+        # letting a request header decide what the public scheme or host is.
+        return origins[0] == public_origin
     scheme = {"ws": "http", "wss": "https"}.get(connection.url.scheme, connection.url.scheme)
-    return connection.headers.get("origin") == f"{scheme}://{connection.url.netloc}"
+    return origins[0] == f"{scheme}://{connection.url.netloc}"
 
 
 def require_same_origin(request: Request) -> None:
@@ -161,11 +173,11 @@ def require_same_origin(request: Request) -> None:
         raise HTTPException(403, "Request origin does not match OmniChat.")
 
 
-def is_python_pilot_request(request: Request) -> bool:
-    # This port is reserved for the direct loopback instance, never the public proxy.
-    return (tuple(request.scope.get("server") or ()) == ("127.0.0.1", 8027)
+def is_direct_local_request(request: Request) -> bool:
+    # Only the existing local dc2 instance can offer local diagnostics or Python.
+    return (tuple(request.scope.get("server") or ()) == ("127.0.0.1", 8016)
             and request.client is not None and request.client.host == "127.0.0.1"
-            and request.url.scheme == "http" and request.headers.getlist("host") == ["127.0.0.1:8027"]
+            and request.url.scheme == "http" and request.headers.getlist("host") == ["127.0.0.1:8016"]
             and not any(key == "forwarded" or key.startswith("x-forwarded-") for key in request.headers))
 
 
@@ -429,7 +441,8 @@ async def send_message(
     chat_id = str(conversation_id)
     attachment_id = str(message.attachment_id) if message.attachment_id is not None else None
     handlers = []
-    if attachment_id is None and is_python_pilot_request(request):
+    direct_local = is_direct_local_request(request)
+    if attachment_id is None and direct_local:
         if (python_runner := getattr(request.app.state, "python_runner", None)) is not None:
             await python_runner.refresh()
             handlers.append(RunPython(python_runner))
@@ -487,7 +500,7 @@ async def send_message(
         async with aclosing(conversation.reply(
             request.app.state.llm_pool, text, extra_tools=handlers, turn_notes="\n".join(notes),
             finish_deferred=finish_deferred if attachment_id is not None else None,
-            controls=controls,
+            controls=controls, trace_pool=direct_local and "dev" in request.query_params,
         )) as events:
             async for event in events:
                 yield json.dumps(event, ensure_ascii=False) + "\n"

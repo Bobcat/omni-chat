@@ -61,6 +61,15 @@
             <div class="composer-controls">
               <input id="audio-file" type="file" accept=".mp3,audio/mpeg" hidden>
               <button id="attach-audio" type="button" data-audio-upload hidden aria-label="Attach MP3" title="Attach MP3">+</button>
+              <details id="context-meter" class="context-meter" hidden>
+                <summary aria-label="Context window usage">
+                  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                    <circle cx="8" cy="8" r="5.5" />
+                    <circle class="context-meter-fill" cx="8" cy="8" r="5.5" pathLength="100" />
+                  </svg>
+                </summary>
+                <span></span>
+              </details>
               <div class="model-picker">
                 <label for="chat-model" class="visually-hidden">Model</label>
                 <select id="chat-model" disabled><option>Model</option></select>

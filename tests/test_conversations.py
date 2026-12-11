@@ -14,6 +14,8 @@ import httpx
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from app.config import load_public_origin
+from app.conversation.controller import Conversation
 from app.conversation.store import ChatStore
 from app.main import CONVERSATION_IDLE_S, GUEST_COOKIE, MAX_MESSAGE_CHARS, app
 from app.prompts import INTERRUPTED_MARKER
@@ -90,6 +92,58 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         return UUID(response.json()["id"])
 
+    def test_public_origin_requires_one_exact_https_origin(self):
+        for value in ("http://chat.example.com", "https://chat.example.com/path", "https://*.example.com",
+                      "https://user@chat.example.com", "https://chat.example.com,https://evil.example.com"):
+            with self.subTest(value=value), patch.dict(os.environ, {"OMNICHAT_PUBLIC_ORIGIN": value}):
+                with self.assertRaises(ValueError):
+                    load_public_origin()
+
+    def test_published_origin_works_over_http_without_local_privileges(self):
+        public = "https://chat.example.com"
+        backend = "http://chat.example.com"
+        proxy_headers = {"Origin": public, "X-Forwarded-Proto": "https"}
+        client = TestClient(app, base_url=backend, client=("127.0.0.1", 52900))
+        self.addCleanup(client.close)
+        with patch.dict(app.state._state, {"public_origin": None}):
+            self.assertEqual(client.post("/api/conversations", headers=proxy_headers).status_code, 403)
+
+        async def reply(messages, *, tools, **kwargs):
+            self.assertNotIn("run_python", [tool["function"]["name"] for tool in tools])
+            self.assertNotIn("trace", kwargs)
+            yield "Antwoord."
+
+        async def run_voice(session):
+            await session.socket.send_json({"type": "voice_ready"})
+
+        runner = SimpleNamespace(available=True, refresh=AsyncMock(), run=AsyncMock())
+        with (
+            patch.dict(app.state._state, {"public_origin": public, "python_runner": runner}),
+            patch.object(self.pool, "stream_reply", reply),
+            patch("app.main.VoiceSession.run", new=run_voice),
+        ):
+            for headers in (
+                {"Origin": "http://chat.example.com"},
+                {"Origin": "https://evil.example.com", "X-Forwarded-Host": "evil.example.com"},
+                {"Origin": public, "Host": "other.example.com", "X-Forwarded-Host": "chat.example.com"},
+                [("Origin", public), ("Origin", "https://evil.example.com")],
+                {},
+            ):
+                with self.subTest(headers=headers):
+                    self.assertEqual(client.post("/api/conversations", headers=headers).status_code, 403)
+            created = client.post("/api/conversations", headers=proxy_headers)
+            self.assertEqual(created.status_code, 201)
+            client.headers["cookie"] = f"{GUEST_COOKIE}={client.cookies[GUEST_COOKIE]}"
+            path = f"/api/conversations/{created.json()['id']}"
+            response = client.post(f"{path}/messages?dev", headers=proxy_headers, json={"text": "Hi"})
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('"type": "done"', response.text)
+            self.assertNotIn("pool_trace", response.text)
+            with client.websocket_connect(f"ws://chat.example.com{path}/voice", headers=proxy_headers) as socket:
+                self.assertEqual(socket.receive_json()["type"], "voice_ready")
+        runner.refresh.assert_not_awaited()
+        runner.run.assert_not_awaited()
+
     def test_text_limit_rejects_only_the_oversized_message(self):
         messages = f"/api/conversations/{self.new_chat()}/messages"
         failed = self.client.post(messages, json={"text": "x" * (MAX_MESSAGE_CHARS + 1)})
@@ -98,18 +152,80 @@ class ConversationRoutesTests(unittest.TestCase):
         valid = self.client.post(messages, json={"text": "x" * MAX_MESSAGE_CHARS})
         self.assertEqual(valid.status_code, 200)
 
-    def test_python_pilot_does_not_configure_web_search_or_transcription(self):
-        with (
-            patch.dict(os.environ, {"OMNICHAT_RUN_PYTHON": "1", "OMNICHAT_CHAT_DB": str(self.db),
-                                    "OMNICHAT_TRANSCRIPTION_QUEUE": str(self.db.parent / "queue")}),
-            patch("app.main.load_deepseek_key", return_value="not-a-key") as search_key,
-            patch("app.main.Transcriptions") as transcriptions,
-            self.browser(),
-        ):
-            self.assertIsNone(app.state.web_search)
-            self.assertIsNone(app.state.transcription)
-        search_key.assert_not_called()
-        transcriptions.assert_not_called()
+    def test_search_stays_available_but_transcription_is_disabled_on_pilot_or_public_instance(self):
+        for pilot, origin in (("1", ""), ("", "https://chat.example.com")):
+            with (
+                self.subTest(pilot=pilot, origin=origin),
+                patch.dict(os.environ, {
+                    "OMNICHAT_RUN_PYTHON": pilot,
+                    "OMNICHAT_PUBLIC_ORIGIN": origin,
+                    "OMNICHAT_CHAT_DB": str(self.db),
+                    "OMNICHAT_TRANSCRIPTION_QUEUE": str(self.db.parent / "queue"),
+                }),
+                patch("app.main.load_deepseek_key", return_value="not-a-key"),
+                patch("app.main.Transcriptions") as transcriptions,
+                self.browser(),
+            ):
+                self.assertIsInstance(app.state.web_search, WebSearch)
+                self.assertIsNone(app.state.transcription)
+                transcriptions.assert_not_called()
+
+    def test_dev_trace_shows_each_pool_exchange_only_on_direct_local_requests(self):
+        requests, responses = [], []
+
+        def infer(request):
+            requests.append(request.content.decode())
+            prompt = json.loads(request.content)
+            if prompt["messages"][-1]["role"] == "tool":
+                first = 'event: response.output_text.delta\ndata: {"delta":"Antwoord met bron [1]."}\n\n'
+                completed = {}
+            else:
+                first = 'event: response.reasoning_text.delta\ndata: {"delta":"Check the source first."}\n\n'
+                completed = {"tool_calls": [{
+                    "id": "test-call", "type": "function",
+                    "function": {"name": "web_search", "arguments": '{"query":"test","language":"nl"}'},
+                }]}
+            sse = first + f"event: response.completed\ndata: {json.dumps(completed)}\n\n"
+            responses.append(sse.splitlines()[:-1])
+            return httpx.Response(200, text=sse)
+
+        origin = "http://127.0.0.1:8016"
+        local = TestClient(
+            app, base_url=origin, headers={"Origin": origin}, client=("127.0.0.1", 52900)
+        )
+        self.addCleanup(local.close)
+        chat = f"/api/conversations/{self.new_chat(local)}"
+        local.headers["cookie"] = f"{GUEST_COOKIE}={local.cookies[GUEST_COOKIE]}"
+        public_chat = f"/api/conversations/{self.new_chat()}"
+
+        async_client = httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer))
+        self.addCleanup(lambda: asyncio.run(async_client.aclose()))
+        with patch.dict(app.state._state, {"llm_pool": LLMPool(async_client, self.pool.model)}):
+            body = {"text": "Zoek dit op."}
+            response = local.post(f"{chat}/messages?dev", json=body)
+            self.assertEqual(response.status_code, 200)
+            events = [json.loads(line) for line in response.text.splitlines()]
+            trace = events[-2]
+            self.assertEqual(trace["type"], "pool_trace")
+            self.assertEqual(trace["exchanges"], [
+                {"request": request, "http_status": 200, "response_lines": lines}
+                for request, lines in zip(requests, responses)
+            ])
+            self.assertEqual(len(trace["exchanges"]), 2)
+            self.assertNotIn("tool", [m["role"] for m in json.loads(requests[0])["messages"]])
+            self.assertEqual(json.loads(requests[1])["messages"][-1]["tool_call_id"], "test-call")
+            for client, path, headers in (
+                (local, f"{chat}/messages", {}),
+                (local, f"{chat}/messages?dev", {"X-Forwarded-For": "127.0.0.1"}),
+                (self.client, f"{public_chat}/messages?dev", {}),
+            ):
+                with self.subTest(path=path, headers=headers):
+                    response = client.post(path, headers=headers, json=body)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertNotIn("pool_trace", response.text)
+            self.assertEqual(self.client.post(f"{chat}/messages?dev", json=body).status_code, 404)
+            self.assertNotIn("pool_trace", local.get(chat).text)
+            self.assertNotIn("Check the source first.", local.get(chat).text)
 
     def test_python_tool_is_off_by_default_and_only_offered_on_the_pilot_listener(self):
         calls = []
@@ -127,7 +243,7 @@ class ConversationRoutesTests(unittest.TestCase):
                 yield "Geen Python-proef beschikbaar."
 
         public_messages = f"/api/conversations/{self.new_chat()}/messages"
-        pilot_origin = "http://127.0.0.1:8027"
+        pilot_origin = "http://127.0.0.1:8016"
         pilot = TestClient(app, base_url=pilot_origin, headers={"Origin": pilot_origin}, client=("127.0.0.1", 52900))
         self.addCleanup(pilot.close)
         pilot_messages = f"/api/conversations/{self.new_chat(pilot)}/messages"
@@ -370,6 +486,26 @@ class ConversationRoutesTests(unittest.TestCase):
 
 
 class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_chat_stream_reports_measured_context_usage(self):
+        def infer(request):
+            self.assertEqual(json.loads(request.content)["stream_batch_ms"], 40)
+            return httpx.Response(200, text=(
+                'event: response.output_text.delta\ndata: {"delta":"OK"}\n\n'
+                'event: response.metrics\ndata: {"metrics":{"engine_prompt_tokens":250,'
+                '"engine_output_tokens":25,"engine_context_window":20480}}\n\n'
+                'event: response.completed\ndata: {"finish_reason":"stop"}\n\n'
+            ))
+
+        async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer)) as client:
+            pool = LLMPool(client, "test-model")
+            conversation = Conversation()
+            events = [event async for event in conversation.reply(pool, "Hi")]
+        self.assertEqual(events, [
+            {"type": "delta", "text": "OK"},
+            {"type": "context_usage", "used": 275, "limit": 20480, "model": "test-model"},
+            {"type": "done"},
+        ])
+
     async def test_only_loaded_local_text_tool_chat_profiles_are_advertised(self):
         controls = {"thinking_modes": ["default"], "reasoning_efforts": ["none", "high"]}
         capabilities = {"modalities": ["text", "image"], "multi_turn": True, "tool_calling": True, **controls}
@@ -444,3 +580,16 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
                 await anext(pool.stream_reply([{"role": "user", "content": "Hi"}], model="selected"))
         self.assertEqual([call["model"] for call in calls], ["selected"])
         self.assertIs(calls[0]["allow_remote"], False)
+
+    async def test_pool_trace_keeps_http_error_body(self):
+        body = '{"detail":"model not loaded"}'
+        transport = httpx.MockTransport(lambda request: httpx.Response(409, text=body))
+        trace = []
+        async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
+            pool = LLMPool(client, "test-model")
+            with self.assertRaisesRegex(PoolError, "Model test-model is unavailable"):
+                await anext(pool.stream_reply([{"role": "user", "content": "Hi"}], trace=trace))
+        [exchange] = trace
+        self.assertEqual(json.loads(exchange["request"])["model"], "test-model")
+        self.assertEqual(exchange["http_status"], 409)
+        self.assertEqual(exchange["response_lines"], [body])

@@ -16,7 +16,7 @@ from starlette.requests import Request
 
 from app.conversation.controller import Conversation
 from app.conversation.store import ChatStore
-from app.main import GUEST_COOKIE, app, is_python_pilot_request
+from app.main import GUEST_COOKIE, app, is_direct_local_request
 from app.tools.contract import MalformedToolArguments, ToolError
 from app.tools.run_python import RunPython
 from app.upstreams.runner.client import PythonRunnerClient, _MAX_PYTHON_REPLY
@@ -167,18 +167,20 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         runner.run.assert_not_called()
 
     def test_pilot_denies_proxy_nonlocal_and_wrong_listener_requests(self):
-        scope = {"type": "http", "path": "/", "scheme": "http", "server": ("127.0.0.1", 8027),
-                 "client": ("127.0.0.1", 52900), "headers": [(b"host", b"127.0.0.1:8027")]}
-        self.assertTrue(is_python_pilot_request(Request(scope)))
+        scope = {"type": "http", "path": "/", "scheme": "http", "server": ("127.0.0.1", 8016),
+                 "client": ("127.0.0.1", 52900), "headers": [(b"host", b"127.0.0.1:8016")]}
+        self.assertTrue(is_direct_local_request(Request(scope)))
         for override in (
-            {"server": ("127.0.0.1", 8016)}, {"scheme": "https"}, {"client": ("192.0.2.1", 52900)},
+            {"server": ("127.0.0.1", 8006)}, {"server": ("127.0.0.1", 8027)},
+            {"scheme": "https"}, {"client": ("192.0.2.1", 52900)},
+            {"headers": [(b"host", b"127.0.0.1:8027")]},
             {"headers": [(b"host", b"chat.omniscripta.com")]},
             {"headers": [*scope["headers"], (b"x-forwarded-proto", b"https")]},
             {"headers": [*scope["headers"], (b"forwarded", b"proto=https")]},
             {"headers": [*scope["headers"], (b"host", b"chat.omniscripta.com")]},
         ):
             with self.subTest(override=override):
-                self.assertFalse(is_python_pilot_request(Request({**scope, **override})))
+                self.assertFalse(is_direct_local_request(Request({**scope, **override})))
 
     async def test_pilot_results_reach_model_in_call_order_without_exposing_code_in_activity(self):
         requested = []
@@ -195,6 +197,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         async def stream_reply(messages, **kwargs):
             if not requested:
                 self.assertEqual(kwargs["tools"], [RunPython.definition])
+                yield "I'll calculate both."
                 yield calls
             else:
                 self.assertEqual(kwargs["tools"], [])
@@ -202,15 +205,67 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                                  [{"stdout": stdout} for stdout in expected])
                 yield "The results are 111 and 222."
 
+        saved = []
+        conversation = Conversation(save_turn=saved.append)
+        history = [
+            {"role": "user", "content": "Calculate both."},
+            {"role": "assistant", "content": "I'll calculate both.", "tool_calls": calls},
+            *(
+                {"role": "tool", "tool_call_id": call["id"], "content": json.dumps({"stdout": stdout})}
+                for call, stdout in zip(calls, expected)
+            ),
+            {"role": "assistant", "content": "The results are 111 and 222."},
+        ]
+
+        async def follow_up(messages, **kwargs):
+            self.assertEqual(messages[:-2], history)
+            self.assertEqual(messages[-2]["role"], "system")
+            self.assertEqual(messages[-1], {"role": "user", "content": "An unrelated question."})
+            self.assertEqual(kwargs["tools"], [RunPython.definition])
+            yield "A new answer."
+
         async with self.listen(respond) as runner:
-            conversation = Conversation()
             events = [event async for event in conversation.reply(
                 SimpleNamespace(stream_reply=stream_reply), "Calculate both.", extra_tools=[RunPython(runner)],
+            )]
+            self.assertEqual(conversation.messages, history)
+            follow_up_events = [event async for event in conversation.reply(
+                SimpleNamespace(stream_reply=follow_up), "An unrelated question.", extra_tools=[RunPython(runner)],
             )]
         self.assertEqual(requested, ["print(111)", "print(222)"])
         activity = [event for event in events if event["type"] == "tool_call"]
         self.assertEqual([event["status"] for event in activity], ["started", "started", "completed", "completed"])
         self.assertTrue(all("arguments" not in event and "stdout" not in event for event in activity))
+        self.assertFalse(any(event["type"] == "tool_call" for event in follow_up_events))
+        self.assertEqual(saved[0].assistant, "I'll calculate both.\n\nThe results are 111 and 222.")
+        restored = Conversation()
+        restored.restore(saved[:1])
+        self.assertEqual(restored.messages, [
+            {"role": "user", "content": "Calculate both."},
+            {"role": "assistant", "content": saved[0].assistant},
+        ])
+
+    async def test_history_keeps_a_python_error_as_a_closed_tool_result(self):
+        runner = SimpleNamespace(available=True, run=AsyncMock(side_effect=ToolError("Python timed out.")))
+        requests = []
+
+        async def stream_reply(messages, **kwargs):
+            requests.append(list(messages))
+            if len(requests) == 1:
+                yield CALL
+            else:
+                yield "A reply without a new tool call."
+
+        conversation = Conversation()
+        pool = SimpleNamespace(stream_reply=stream_reply)
+        for text in ("Try the calculation.", "Change the subject."):
+            events = [event async for event in conversation.reply(pool, text, extra_tools=[RunPython(runner)])]
+            self.assertEqual(events[-1], {"type": "done"})
+        self.assertEqual(requests[-1][1:3], [
+            {"role": "assistant", "content": "", "tool_calls": CALL},
+            {"role": "tool", "tool_call_id": CALL[0]["id"], "content": '{"error": "Python timed out."}'},
+        ])
+        runner.run.assert_awaited_once()
 
     async def test_pilot_reads_full_output_and_releases_the_slot_after_failure(self):
         stdout = "\t" * 4096
@@ -496,8 +551,8 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         scope = {
             "type": "http", "asgi": {"version": "3.0", "spec_version": version},
             "http_version": "1.1", "method": "POST", "scheme": "http", "path": path,
-            "query_string": b"", "server": ("127.0.0.1", 8027), "client": ("127.0.0.1", 52900),
-            "headers": [(b"host", b"127.0.0.1:8027"), (b"origin", b"http://127.0.0.1:8027"),
+            "query_string": b"", "server": ("127.0.0.1", 8016), "client": ("127.0.0.1", 52900),
+            "headers": [(b"host", b"127.0.0.1:8016"), (b"origin", b"http://127.0.0.1:8016"),
                         (b"content-type", b"application/json"), (b"cookie", f"{GUEST_COOKIE}={token}".encode())],
         }
 

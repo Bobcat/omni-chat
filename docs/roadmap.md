@@ -93,6 +93,15 @@ outside chat context](https://platform.claude.com/cookbook/tool-use-context-engi
 - **Add chat-specific instructions and attachments.** Keep instructions
   explicit and separate from memory. Try a simple attachment before PDFs.
   Leave PDFs and projects for later.
+- **Measure Python tool latency before adding persistent kernels.** Keep a
+  fresh sandbox per call and use the standard library for small calculations.
+  If we add a pinned analysis profile, benchmark a small calculation and a
+  representative CSV summary. Time sandbox setup, interpreter startup,
+  imports, work and cleanup separately. Report median and p95 across fresh
+  processes. Use [Python import timing](https://docs.python.org/3.12/using/cmdline.html#cmdoption-X)
+  to diagnose expensive imports. If setup dominates, try preparing the
+  read-only image ahead of time. Revisit per-chat kernels only if repeated
+  imports dominate and the savings justify the memory and lifecycle costs.
 
 ## How to evaluate changes
 

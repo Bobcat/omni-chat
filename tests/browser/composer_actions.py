@@ -41,6 +41,7 @@ window.fetch = (input, options) => {
       push({type: 'delta', text: 'Partial reply'});
       window.completeReply = () => {
         push({type: 'delta', text: ' **Done**.'});
+        push({type: 'context_usage', used: 8192, limit: 32768, model: document.querySelector('#chat-model').value});
         push({type: 'done'});
         controller.close();
       };
@@ -90,6 +91,8 @@ def check_composer(browser, url, mobile):
     draft = page.locator("#message")
     model = page.locator("#chat-model")
     reasoning = page.locator("#chat-reasoning")
+    context = page.locator("#context-meter")
+    expect(context).to_be_hidden()
     expect(action).to_have_accessible_name("Turn on voice mode")
     expect(reasoning.locator("option")).to_have_text(["Default", "On", "Off"])
     model.select_option("test-qwen")
@@ -115,6 +118,11 @@ def check_composer(browser, url, mobile):
     expect(page.locator(".message.assistant > .message-copy")).to_have_count(0)
     page.evaluate("window.completeReply()")
     expect(action).to_have_accessible_name("Turn on voice mode")
+    expect(context).to_be_visible()
+    context.locator("summary").click()
+    expect(context.locator("span")).to_contain_text("25%")
+    assert page.locator(".composer-controls").evaluate("(row) => row.scrollWidth <= row.clientWidth")
+    context.locator("summary").click()
 
     user = page.locator(".message.user")
     assistant = page.locator(".message.assistant")

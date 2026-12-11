@@ -135,9 +135,10 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Current server date and time", reply["instructions"])
             self.assertEqual(reply["messages"][:len(history)], history)
             self.assertEqual(reply["messages"][len(history)], {
-                "role": "user",
-                "content": f"Current server date and time at the start of this turn: {clock_text}.\n\nZoek dit op.",
+                "role": "system",
+                "content": f"Current server date and time at the start of this turn: {clock_text}.",
             })
+            self.assertEqual(reply["messages"][len(history) + 1], {"role": "user", "content": "Zoek dit op."})
         self.assertIn("The default shopping market is the Netherlands.", replies[0]["instructions"])
         self.assertEqual(conversation.messages[:len(history)], history)
         self.assertEqual([message["role"] for message in conversation.messages[len(history):]], ["user", "assistant"])

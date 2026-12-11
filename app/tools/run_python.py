@@ -56,7 +56,7 @@ class RunPython:
             except TimeoutError:
                 raise ToolError("Python did not complete before the reply deadline.") from None
 
-        return PreparedCall(run)
+        return PreparedCall(run, retain_in_model_history=True)
 
     def finish(self, result: str) -> Completed:
         return Completed({"stdout": result})

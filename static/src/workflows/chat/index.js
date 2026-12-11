@@ -5,6 +5,7 @@ import {
 import { openAudioCapture } from "./audio-capture.js";
 import { AudioPlayback } from "./audio-playback.js";
 import { renderAssistantMarkdown } from "./markdown.js";
+import { appendPoolTrace } from "./pool-trace.js";
 import { appendReplySources, interruptToolCalls, updateToolCall } from "./tool-activity.js";
 import { transcriptionCards } from "./transcription.js";
 
@@ -92,6 +93,7 @@ function appendMessage(list, role, value) {
 }
 
 export function mountChat(root, onHistoryChange) {
+  const dev = new URLSearchParams(location.search).has("dev");
   const log = root.querySelector(".chat-log");
   const messages = root.querySelector("#messages");
   const form = root.querySelector("#message-form");
@@ -108,6 +110,7 @@ export function mountChat(root, onHistoryChange) {
   const voiceLanguageCode = root.querySelector(".voice-language-code");
   const modelSelect = root.querySelector("#chat-model");
   const reasoningSelect = root.querySelector("#chat-reasoning");
+  const contextMeter = root.querySelector("#context-meter");
   const modelStatus = root.querySelector("#model-status");
   voiceLanguage.value = initialVoiceLanguage(voiceLanguage);
   updateVoiceLanguageTitle();
@@ -131,6 +134,23 @@ export function mountChat(root, onHistoryChange) {
   let readingModels = false;
   let modelChange = null;
   let audio = null;
+  let contextUsage = null;
+
+  function renderContextUsage() {
+    const shown = contextUsage && contextUsage.model === (selectedModel ?? defaultModel);
+    contextMeter.hidden = !shown;
+    if (!shown) {
+      contextMeter.open = false;
+      return;
+    }
+    const { used, limit } = contextUsage;
+    const percent = Math.min(100, 100 * used / limit);
+    const label = `${used.toLocaleString()} / ${limit.toLocaleString()} tokens (${Math.round(percent)}%) · last model round`;
+    contextMeter.style.setProperty("--context-used", percent);
+    contextMeter.querySelector("summary").setAttribute("aria-label", `Context window usage. ${label}`);
+    contextMeter.querySelector("summary").title = label;
+    contextMeter.querySelector("span").textContent = label;
+  }
 
   function selectAudio(selection) {
     audio = selection;
@@ -180,6 +200,7 @@ export function mountChat(root, onHistoryChange) {
     modelSelect.replaceChildren(...options);
     if (current) modelSelect.value = current;
     renderReasoning(current);
+    renderContextUsage();
     updateAction();
   }
 
@@ -606,13 +627,18 @@ export function mountChat(root, onHistoryChange) {
       }
       request.signal.throwIfAborted();
       setStatus("Generating a reply…");
-      for await (const event of streamMessage(id, text, request.signal, selection?.id, replyControls())) {
+      for await (const event of streamMessage(id, text, request.signal, selection?.id, replyControls(), dev)) {
         request.signal.throwIfAborted();
         if (event.type === "tool_call" && event.job_id) {
           accepted = true;
           tasks.watch(id, { id: event.job_id, name: selection?.file.name, state: "pending" }, reply);
         } else if (event.type === "tool_call" && event.name !== "transcribe_audio") {
           updateReply(() => updateToolCall(reply, event));
+        } else if (event.type === "pool_trace") {
+          updateReply(() => appendPoolTrace(reply, event.exchanges));
+        } else if (event.type === "context_usage") {
+          contextUsage = event;
+          renderContextUsage();
         } else if (event.type === "delta") {
           answer += event.text;
           renderFrame ??= requestAnimationFrame(renderReply);
@@ -658,7 +684,7 @@ export function mountChat(root, onHistoryChange) {
         }
         return;
       }
-      if (reply.toolActivity) {
+      if (reply.toolActivity || reply.hasPoolTrace) {
         interruptToolCalls(reply);
         reply.content.replaceChildren();
         markReply(reply, "Failed");
@@ -690,6 +716,7 @@ export function mountChat(root, onHistoryChange) {
     conversation = id === null ? null : Promise.resolve(id);
     conversationId = id;
     selectedModel = model;
+    contextUsage = null;
     modelChange = null;
     input.value = "";
     selectAudio(null);

@@ -21,6 +21,12 @@ checked by the launcher. Disconnect or Stop closes the run socket. No
 second Python run is sent while an earlier one is unresolved. A turn gets
 at most two attempts and sends them in order.
 
+For an active chat, complete Python call and result messages stay in model
+history for the next turn. They are history, not jobs to run again. Code
+and raw results are not added to the saved chat or the tool activity.
+After a server restart, restored chats still have only the saved text and
+activity. Durable tool history and compaction are separate work.
+
 ## Verify before enabling
 
 The unprivileged user-unit smoke runs the original fixed Python and MP3
@@ -49,16 +55,24 @@ bash tests/sandbox/run-persistent-probe-smoke.sh \
 Use the reviewed launcher and status service with the [existing account,
 pin and unit checks](sandbox-runner-recovery.md#fixed-launcher-and-read-only-status-service).
 Set `OMNICHAT_RUN_PYTHON=1` in the launcher environment to expose its Python
-socket instead of the fixed test socket. Do not enable this on the normal
-OmniChat instance.
+socket instead of the fixed test socket. The socket is local. Never make
+the Python tool available through the public proxy.
 
-Run one separate server as the configured app account. Do not proxy port
-8027. Use an authenticated SSH tunnel if browsing from another machine
-and forward local port 8027 to remote port 8027. Open `127.0.0.1:8027`,
-not `localhost:8027`.
+Use the existing local OmniChat listener on dc2 at `127.0.0.1:8016`.
+Keep it on loopback. Use the existing authenticated tunnel if browsing
+from another machine. The public listener on dc1 stays on port 8006.
 The app also refuses to offer Python on any other listener, with a remote
-peer, or with proxy headers. In pilot mode it does not configure web search
-or transcription.
+peer, or with proxy headers. Web search keeps its own configuration.
+Transcription stays disabled in the Python pilot and on instances with
+`OMNICHAT_PUBLIC_ORIGIN` set. Upload inspection is isolated, but the
+transcription worker still decodes the original file.
+
+For a TLS-terminating proxy, set `OMNICHAT_PUBLIC_ORIGIN` to the exact public
+HTTPS origin. The proxy must preserve the public Host and send forwarding
+headers. Keep `--no-proxy-headers` on OmniChat so forwarding headers do not
+change the app's view of the connection.
+
+To start a disposable local instance instead, free port 8016 first.
 
 ```bash
 (
@@ -67,11 +81,11 @@ or transcription.
   trap 'rm -rf -- "$pilot_dir"' EXIT
   OMNICHAT_CHAT_DB="$pilot_dir/chats.sqlite3" OMNICHAT_RUN_PYTHON=1 \
     .venv/bin/python -m uvicorn app.main:app \
-    --host 127.0.0.1 --port 8027 --workers 1 --no-proxy-headers
+    --host 127.0.0.1 --port 8016 --workers 1 --no-proxy-headers
 )
 ```
 
-Open `http://127.0.0.1:8027` and ask OmniChat to use Python to sum the
+Open `http://127.0.0.1:8016` and ask OmniChat to use Python to sum the
 squares from 1 through 1,000. The expected answer is `333833500`, with
 `run_python` marked **Done** in Tool activity. The answer by itself does
 not prove execution.

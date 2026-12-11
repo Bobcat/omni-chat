@@ -110,7 +110,9 @@ class LLMPool:
         tool_instructions: str = "",
         thinking: str | None = None,
         reasoning_effort: str | None = None,
-    ) -> AsyncGenerator[str | list[dict[str, Any]], None]:
+        trace: list[dict[str, Any]] | None = None,
+        with_context_usage: bool = False,
+    ) -> AsyncGenerator[str | dict[str, Any] | list[dict[str, Any]], None]:
         model = model or self.model
         # Qwen 4 also thinks at high effort when the client sends no override.
         thinking_requested = (
@@ -140,6 +142,8 @@ class LLMPool:
                 payload["decoding"].update(temperature=0.7, top_p=0.8, top_k=20, presence_penalty=1.5)
             else:
                 payload["decoding"].update(temperature=1.0, top_p=0.95, top_k=20)
+        if with_context_usage:
+            payload["stream_batch_ms"] = 40
         if thinking is not None:
             payload["thinking"] = thinking
         if reasoning_effort is not None:
@@ -147,16 +151,28 @@ class LLMPool:
         if tools:
             payload["tools"] = tools
             payload["parallel_tool_calls"] = True
+        exchange = None
+        if trace is not None:
+            exchange = {"request": json.dumps(payload, ensure_ascii=False), "http_status": None, "response_lines": []}
+            trace.append(exchange)
         # A model can emit a tool frame as text even after its tools are withdrawn.
         # Only structured tool_calls are executable, and raw frames are not chat text.
         text_filter = _ToolTextFilter() if any(item["role"] == "tool" for item in messages) else None
         has_answer_text = False
         try:
             async with self.client.stream("POST", "/v1/responses", json=payload) as response:
+                if exchange is not None:
+                    exchange["request"] = response.request.content.decode("utf-8")
+                    exchange["http_status"] = response.status_code
+                    if not response.is_success:
+                        await response.aread()
+                        exchange["response_lines"].append(response.text)
                 response.raise_for_status()
                 event = ""
                 # llm-pool emits one JSON data line per SSE event.
                 async for line in response.aiter_lines():
+                    if exchange is not None:
+                        exchange["response_lines"].append(line)
                     if line.startswith("event:"):
                         event = line.removeprefix("event:").strip()
                     elif line.startswith("data:"):
@@ -169,6 +185,13 @@ class LLMPool:
                             has_answer_text |= bool(delta.strip())
                             if delta:
                                 yield delta
+                        elif event == "response.metrics" and with_context_usage:
+                            metrics = json.loads(line.removeprefix("data:")).get("metrics", {})
+                            prompt = metrics.get("engine_prompt_tokens")
+                            output = metrics.get("engine_output_tokens")
+                            limit = metrics.get("engine_context_window")
+                            if all(type(value) is int and value >= 0 for value in (prompt, output, limit)) and limit:
+                                yield {"type": "context_usage", "used": prompt + output, "limit": limit, "model": model}
                         elif event == "response.completed":
                             completed = json.loads(line.removeprefix("data:"))
                             if not isinstance(completed, dict):
