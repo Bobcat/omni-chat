@@ -19,8 +19,9 @@ from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, app, is_python_pilot_request
 from app.tools.contract import MalformedToolArguments, ToolError
 from app.tools.run_python import RunPython
-from app.upstreams.python_probe import PythonProbeRunner
+from app.upstreams.runner.client import PythonRunnerClient, _MAX_PYTHON_REPLY
 from runner import fixture_ipc, launcher, recovery
+from tests.sandbox.python_fixture_client import PythonFixtureClient
 
 
 def python_call(code, call_id="python"):
@@ -29,6 +30,7 @@ def python_call(code, call_id="python"):
 
 
 CALL = [python_call("print(333833500)")]
+CODE = "print(385)"
 LENGTH = struct.Struct("!I")
 
 
@@ -53,12 +55,12 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         self.status = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
         self.status.bind(str(self.status_path))
 
-    def runner(self, uid=None, *, pilot=False):
-        return PythonProbeRunner(self.path, os.geteuid() if uid is None else uid,
-                                 self.status_path, os.geteuid(), pilot=pilot)
+    def runner(self, uid=None, *, fixture=False):
+        client = PythonFixtureClient if fixture else PythonRunnerClient
+        return client(self.path, os.geteuid() if uid is None else uid, self.status_path, os.geteuid())
 
     @asynccontextmanager
-    async def listen(self, respond, *, uid=None, pilot=False):
+    async def listen(self, respond, *, uid=None, fixture=False):
         sessions = []
 
         async def handler(reader, writer):
@@ -71,7 +73,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         def accept(reader, writer):
             sessions.append(asyncio.create_task(handler(reader, writer)))
 
-        runner = self.runner(uid, pilot=pilot)
+        runner = self.runner(uid, fixture=fixture)
         try:
             async with await asyncio.start_unix_server(accept, path=self.path):
                 yield runner
@@ -88,24 +90,23 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(pw_uid={"omnichat-runner": 1001, "omnichat-status": 1002}[name])
 
         with (
-            patch("app.upstreams.python_probe.pwd.getpwnam", side_effect=account),
-            patch("app.upstreams.python_probe.os.geteuid", return_value=1000),
+            patch("app.upstreams.runner.client.pwd.getpwnam", side_effect=account),
+            patch("app.upstreams.runner.client.os.geteuid", return_value=1000),
         ):
             for candidate in ("", "true", str(self.path)):
-                self.assertIsNone(PythonProbeRunner.configured(candidate))
-            runner = PythonProbeRunner.configured("1")
+                self.assertIsNone(PythonRunnerClient.configured(candidate))
+            runner = PythonRunnerClient.configured("1")
             self.assertEqual((runner.runner_uid, runner.status_uid), (1001, 1002))
-            pilot = PythonProbeRunner.configured("1", pilot=True)
-            self.assertTrue(pilot.pilot)
-            self.assertEqual((runner.path.name, pilot.path.name), ("run.sock", "python.sock"))
+            fixture = PythonFixtureClient.for_smoke_test()
+            self.assertEqual((runner.path.name, fixture.path.name), ("python.sock", "run.sock"))
         for uid in (0, 1001, 1002):
             with (
-                patch("app.upstreams.python_probe.pwd.getpwnam", side_effect=account),
-                patch("app.upstreams.python_probe.os.geteuid", return_value=uid),
+                patch("app.upstreams.runner.client.pwd.getpwnam", side_effect=account),
+                patch("app.upstreams.runner.client.os.geteuid", return_value=uid),
             ):
-                self.assertIsNone(PythonProbeRunner.configured("1"))
-        with patch("app.upstreams.python_probe.pwd.getpwnam", side_effect=KeyError):
-            self.assertIsNone(PythonProbeRunner.configured("1"))
+                self.assertIsNone(PythonRunnerClient.configured("1"))
+        with patch("app.upstreams.runner.client.pwd.getpwnam", side_effect=KeyError):
+            self.assertIsNone(PythonRunnerClient.configured("1"))
 
     def test_absent_socket_regular_file_and_symlink_are_unavailable(self):
         runner = self.runner()
@@ -201,7 +202,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                                  [{"stdout": stdout} for stdout in expected])
                 yield "The results are 111 and 222."
 
-        async with self.listen(respond, pilot=True) as runner:
+        async with self.listen(respond) as runner:
             conversation = Conversation()
             events = [event async for event in conversation.reply(
                 SimpleNamespace(stream_reply=stream_reply), "Calculate both.", extra_tools=[RunPython(runner)],
@@ -220,7 +221,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             writer.write(frame({"run_id": request["run_id"], **next(replies)}))
             await writer.drain()
 
-        async with self.listen(respond, pilot=True) as runner:
+        async with self.listen(respond) as runner:
             deadline = asyncio.get_running_loop().time() + 2
             self.assertEqual(await runner.run(deadline, code="print(1)"), stdout)
             with self.assertRaisesRegex(ToolError, "could not complete its setup"):
@@ -240,14 +241,25 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             writer.write(frame({"run_id": request["run_id"], "status": "ok", "stdout": "385"}))
             await writer.drain()
 
-        async with self.listen(respond) as runner:
+        async with self.listen(respond, fixture=True) as runner:
             self.assertTrue(runner.available)
             deadline = asyncio.get_running_loop().time() + 30
-            self.assertEqual(await runner.run(deadline), "385")
+            self.assertEqual(await runner.run_fixture(deadline), "385")
             self.assertTrue(runner.available)
-            self.assertEqual(await runner.run(deadline), "385")
+            self.assertEqual(await runner.run_fixture(deadline), "385")
         self.assertEqual(len(requests), 2)
         self.assertNotEqual(requests[0]["run_id"], requests[1]["run_id"])
+
+    async def test_fixed_fixture_refuses_any_other_output(self):
+        async def respond(reader, writer):
+            request = await receive(reader)
+            writer.write(frame({"run_id": request["run_id"], "status": "ok", "stdout": "386"}))
+            await writer.drain()
+
+        async with self.listen(respond, fixture=True) as runner:
+            with self.assertRaisesRegex(ToolError, "valid result"):
+                await runner.run_fixture(asyncio.get_running_loop().time() + 2)
+            self.assertFalse(runner.available)
 
     async def test_wrong_peer_receives_no_request(self):
         drained = []
@@ -260,10 +272,10 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         async with self.listen(respond, uid=os.geteuid() + 1) as runner:
             self.assertFalse(runner.available)
             with (
-                patch.object(PythonProbeRunner, "available", new_callable=PropertyMock, return_value=True),
+                patch.object(PythonRunnerClient, "available", new_callable=PropertyMock, return_value=True),
                 self.assertRaisesRegex(ToolError, "identity"),
             ):
-                await runner.run(asyncio.get_running_loop().time() + 2)
+                await runner.run(asyncio.get_running_loop().time() + 2, code=CODE)
             await asyncio.wait_for(closed.wait(), timeout=1)
         self.assertEqual(drained, [b""])
 
@@ -277,7 +289,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 if issue == "wrong id":
                     result["run_id"] = "1" * 32
                 elif issue == "wrong output":
-                    result["stdout"] = "386"
+                    result["stdout"] = "\x1b[0m"
                 elif issue == "extra field":
                     result["extra"] = "unexpected"
                 elif issue == "early reply":
@@ -292,8 +304,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                     body = json.dumps(result).removesuffix("}").encode() + b', "stdout": "385"}'
                     writer.write(LENGTH.pack(len(body)) + body)
                 elif issue == "oversized":
-                    body = json.dumps(result).encode().ljust(1025, b" ")
-                    writer.write(LENGTH.pack(len(body)) + body)
+                    writer.write(LENGTH.pack(_MAX_PYTHON_REPLY + 1))
                 elif issue != "EOF":
                     writer.write(frame(result))
                 await writer.drain()
@@ -301,7 +312,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(issue=issue):
                 async with self.listen(respond) as runner:
                     with self.assertRaisesRegex(ToolError, "valid result"):
-                        await runner.run(asyncio.get_running_loop().time() + 2)
+                        await runner.run(asyncio.get_running_loop().time() + 2, code=CODE)
                     self.assertFalse(runner.available)
 
     @unittest.skipIf(os.geteuid() == 0, "The launcher refuses root as the app")
@@ -319,16 +330,16 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                         recovery.reserve(state, "1" * 32)
                         recovery.recover(state, unit)
 
-                run_socket = root / "run.sock"
+                run_socket = root / "python.sock"
                 listener.bind(str(run_socket))
                 listener.listen(1)
                 listener.settimeout(3)
-                runner = PythonProbeRunner(run_socket, uid, self.status_path, uid)
+                runner = PythonRunnerClient(run_socket, uid, self.status_path, uid)
 
                 def serve():
                     connection, _ = listener.accept()
                     with connection:
-                        launcher._serve(connection, root, uid)
+                        launcher._serve(connection, root, uid, pilot=True)
 
                 # Advance only the launcher's admission clock past the app's window.
                 clock = SimpleNamespace(monotonic=time.monotonic,
@@ -342,7 +353,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                     serving = asyncio.create_task(asyncio.to_thread(serve))
                     try:
                         with self.assertRaisesRegex(ToolError, message):
-                            await runner.run(asyncio.get_running_loop().time() + 2)
+                            await runner.run(asyncio.get_running_loop().time() + 2, code=CODE)
                     finally:
                         await serving
                     job.assert_not_called()
@@ -363,11 +374,11 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             closed.set()
 
         for seconds, runner_timeout in ((0.2, 14.0), (10.0, 0.2)):
-            with self.subTest(turn_budget=seconds), patch("app.upstreams.python_probe._TIMEOUT_S", runner_timeout):
+            with self.subTest(turn_budget=seconds), patch("app.upstreams.runner.client._PYTHON_TIMEOUT_S", runner_timeout):
                 closed.clear()
                 async with self.listen(respond) as runner:
                     with self.assertRaisesRegex(ToolError, "timed out"):
-                        await asyncio.wait_for(runner.run(asyncio.get_running_loop().time() + seconds), timeout=1)
+                        await asyncio.wait_for(runner.run(asyncio.get_running_loop().time() + seconds, code=CODE), timeout=1)
                     self.assertFalse(runner.available)
                     await asyncio.wait_for(closed.wait(), timeout=1)
 
@@ -395,12 +406,12 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         self.status_path.unlink()
         async with self.listen(respond) as runner, await asyncio.start_unix_server(status, path=self.status_path):
             loop = asyncio.get_running_loop()
-            task = asyncio.create_task(runner.run(loop.time() + 2))
+            task = asyncio.create_task(runner.run(loop.time() + 2, code=CODE))
             try:
                 await asyncio.wait_for(received.wait(), timeout=1)
                 run_id = runner.pending
                 with self.assertRaisesRegex(ToolError, "not available"):
-                    await runner.run(loop.time() + 2)
+                    await runner.run(loop.time() + 2, code=CODE)
             finally:
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
@@ -431,7 +442,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
 
         conversation = Conversation()
         pool = SimpleNamespace(stream_reply=stream_reply)
-        async with self.listen(respond, pilot=True) as runner:
+        async with self.listen(respond) as runner:
             async with aclosing(conversation.reply(pool, "Run a calculation.", extra_tools=[RunPython(runner)])) as events:
                 self.assertEqual((await anext(events))["status"], "started")
                 pending = asyncio.create_task(anext(events))
@@ -444,6 +455,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(closed.wait(), timeout=1)
             self.assertFalse(conversation.active)
             self.assertFalse(runner.available)
+            self.assertEqual(conversation.messages, [])
 
     async def test_http_disconnect_closes_the_probe_socket(self):
         for version in ("2.3", "2.4"):
@@ -489,7 +501,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                         (b"content-type", b"application/json"), (b"cookie", f"{GUEST_COOKIE}={token}".encode())],
         }
 
-        async with self.listen(respond, pilot=True) as runner:
+        async with self.listen(respond) as runner:
             with patch.dict(app.state._state, {
                 "chat_store": store, "conversations": {}, "web_search": None, "transcription": None,
                 "python_runner": runner, "llm_pool": SimpleNamespace(stream_reply=stream_reply),

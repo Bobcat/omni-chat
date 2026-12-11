@@ -15,8 +15,8 @@ from unittest.mock import patch
 from fastapi import HTTPException, Request
 
 from app.main import inspect_upload
-from app.upstreams import local_runner
-from app.upstreams.mp3_probe import Mp3Probe
+from app.upstreams.runner import ipc
+from app.upstreams.runner.client import Mp3InspectionClient
 from runner import fixture_ipc, launcher, mp3_profile, recovery
 
 
@@ -196,7 +196,7 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
         # A launcher may have bound the socket before granting traversal.
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(str(self.path))
-            probe = Mp3Probe(self.path, os.geteuid())
+            probe = Mp3InspectionClient(self.path, os.geteuid())
             with patch.object(Path, "lstat", side_effect=PermissionError):
                 self.assertFalse(probe.available)
             self.assertTrue(probe.available)
@@ -219,7 +219,7 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
 
         listener = await asyncio.start_unix_server(handler, path=self.path)
         async with listener:
-            probe = Mp3Probe(self.path, os.geteuid())
+            probe = Mp3InspectionClient(self.path, os.geteuid())
             if expected := options.get("error"):
                 with self.assertRaises(expected):
                     await probe.duration(self.audio)
@@ -240,11 +240,11 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
         await self._run_against(lambda _: broken_json, error=OSError)
 
     async def test_empty_and_oversize_staged_uploads_do_not_contact_runner(self):
-        probe = Mp3Probe(self.path, os.geteuid())
+        probe = Mp3InspectionClient(self.path, os.geteuid())
         with (
-            patch.object(local_runner, "socket_exists", return_value=True),
-            patch.object(local_runner, "connect") as connect,
-            patch("app.upstreams.mp3_probe.MAX_AUDIO_BYTES", 1),
+            patch.object(ipc, "socket_exists", return_value=True),
+            patch.object(ipc, "connect") as connect,
+            patch("app.upstreams.runner.client.MAX_AUDIO_BYTES", 1),
         ):
             with self.assertRaises(OSError):
                 await probe.duration(self.audio)
@@ -265,7 +265,7 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
                 writer.close()
                 await writer.wait_closed()
 
-        send = local_runner.send
+        send = ipc.send
 
         async def truncate_after_header(peer, request):
             await send(peer, request)
@@ -273,9 +273,9 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
 
         listener = await asyncio.start_unix_server(handler, path=self.path)
         async with listener:
-            with patch.object(local_runner, "send", side_effect=truncate_after_header):
+            with patch.object(ipc, "send", side_effect=truncate_after_header):
                 with self.assertRaisesRegex(OSError, "Incomplete staged audio"):
-                    await Mp3Probe(self.path, os.geteuid()).duration(self.audio)
+                    await Mp3InspectionClient(self.path, os.geteuid()).duration(self.audio)
             self.assertEqual(await asyncio.wait_for(data_received, 1), (10, b"short"))
 
     async def test_reply_must_match_its_run_and_bounded_duration(self):
@@ -289,7 +289,7 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
                 await self._run_against(lambda req: {"run_id": req["run_id"], **result}, error=OSError)
 
     async def test_one_upload_waits_and_a_third_is_refused(self):
-        probe = Mp3Probe(self.path, os.geteuid())
+        probe = Mp3InspectionClient(self.path, os.geteuid())
         first_started, release = asyncio.Event(), asyncio.Event()
         calls = []
 
@@ -300,7 +300,7 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
                 await release.wait()
             return 2400
 
-        with patch.object(local_runner, "socket_exists", return_value=True), patch.object(probe, "_inspect", side_effect=inspect):
+        with patch.object(ipc, "socket_exists", return_value=True), patch.object(probe, "_inspect", side_effect=inspect):
             first = asyncio.create_task(probe.duration(self.audio))
             await asyncio.wait_for(first_started.wait(), 1)
             second = asyncio.create_task(probe.duration(self.root / "second"))
@@ -318,11 +318,11 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.gather(first, second, return_exceptions=True)
 
     async def test_timeout_while_waiting_does_not_dispatch(self):
-        probe = Mp3Probe(self.path, os.geteuid())
+        probe = Mp3InspectionClient(self.path, os.geteuid())
         async with probe._slot:
             with (
-                patch.object(local_runner, "socket_exists", return_value=True),
-                patch("app.upstreams.mp3_probe._TIMEOUT_S", 0.01),
+                patch.object(ipc, "socket_exists", return_value=True),
+                patch("app.upstreams.runner.client._MP3_TIMEOUT_S", 0.01),
                 patch.object(probe, "_inspect") as inspect,
                 self.assertRaises(TimeoutError),
             ):
@@ -346,10 +346,10 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
         listener = await asyncio.start_unix_server(handler, path=self.path)
         async with listener:
             with (
-                patch.object(local_runner, "socket_exists", return_value=True),
-                self.assertRaises(local_runner.RunnerIdentityError),
+                patch.object(ipc, "socket_exists", return_value=True),
+                self.assertRaises(ipc.RunnerIdentityError),
             ):
-                await Mp3Probe(self.path, os.geteuid() + 1).duration(self.audio)
+                await Mp3InspectionClient(self.path, os.geteuid() + 1).duration(self.audio)
             self.assertEqual(await asyncio.wait_for(seen, 1), b"")
 
     async def test_http_disconnect_closes_mp3_socket(self):
@@ -374,7 +374,7 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
         listener = await asyncio.start_unix_server(handler, path=self.path)
         async with listener:
             request = Request({"type": "http"}, receive=receive)
-            probe = Mp3Probe(self.path, os.geteuid())
+            probe = Mp3InspectionClient(self.path, os.geteuid())
             service = SimpleNamespace(inspect_audio=probe.duration)
             task = asyncio.create_task(inspect_upload(request, service, self.audio))
             try:

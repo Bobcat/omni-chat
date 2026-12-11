@@ -34,8 +34,7 @@ from app.tools.web_search import WebSearch
 from app.upstreams.asr_pool import ASRPool, ASRPoolError
 from app.upstreams.asr_worker import ASRWorker
 from app.upstreams.llm_pool import LLMPool, PoolError
-from app.upstreams.mp3_probe import MAX_AUDIO_BYTES, Mp3Probe
-from app.upstreams.python_probe import PythonProbeRunner
+from app.upstreams.runner.client import MAX_AUDIO_BYTES, Mp3InspectionClient, PythonRunnerClient
 from app.upstreams.tts_pool import TTSPool
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
@@ -103,7 +102,7 @@ async def lifespan(app: FastAPI):
             channel = await stack.enter_async_context(grpc.aio.insecure_channel(tts_settings["target"]))
             app.state.tts_pool = TTSPool(channel, tts_settings)
         app.state.web_search = None
-        app.state.python_runner = PythonProbeRunner.configured(python_pilot, pilot=True)
+        app.state.python_runner = PythonRunnerClient.configured(python_pilot)
         if python_pilot != "1" and (search_key := load_deepseek_key(settings["web_search"]["env_file"])):
             search_client = await stack.enter_async_context(httpx.AsyncClient(
                 base_url="https://api.deepseek.com",
@@ -119,7 +118,7 @@ async def lifespan(app: FastAPI):
         if python_pilot != "1" and (queue := os.environ.get("OMNICHAT_TRANSCRIPTION_QUEUE")):
             app.state.transcription = Transcriptions(
                 app.state.chat_store, ASRWorker(Path(queue).expanduser()), app.state.llm_pool,
-                mp3_probe=Mp3Probe.configured(),
+                mp3_probe=Mp3InspectionClient.configured(),
                 pool_timeout=float(os.environ.get("OMNICHAT_TRANSCRIPTION_POOL_TIMEOUT_S", "300")),
             )
             task = asyncio.create_task(app.state.transcription.run())
