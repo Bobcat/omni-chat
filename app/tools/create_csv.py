@@ -10,7 +10,7 @@ from app import prompts
 from app.attachments import AttachmentError
 from app.attachments.inspection import InvalidCSV, inspect_csv
 from app.attachments.service import Attachments
-from app.tools.contract import Completed, PreparedCall, ToolError
+from app.tools.contract import Completed, PreparedCall, ReplyTool, ToolError
 from app.upstreams.runner.client import MAX_CODE_BYTES, PythonRunnerClient, RunnerError, valid_code, valid_runner_text
 
 
@@ -27,7 +27,7 @@ class CSVOutput:
     data: bytes
 
 
-class CreateCSV:
+class CreateCSV(ReplyTool):
     definition = {
         "type": "function",
         "function": {
@@ -62,9 +62,6 @@ class CreateCSV:
     def available(self) -> bool:
         return (self._preparations_left > 0 and self.runner.available
                 and (self.voice_connected is None or not self.voice_connected()))
-
-    def instructions(self, offered: bool) -> str:
-        return prompts.DEFAULT_CREATE_CSV_INSTRUCTIONS if offered else ""
 
     def close(self) -> None:
         self.output = None

@@ -2,11 +2,11 @@ import asyncio
 import json
 
 from app import prompts
-from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ToolError
+from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ReplyTool, ToolError
 from app.upstreams.runner.client import MAX_CODE_BYTES, PythonRunnerClient, RunnerError, valid_code
 
 
-class RunPython:
+class RunPython(ReplyTool):
     definition = {
         "type": "function",
         "function": {
@@ -29,9 +29,6 @@ class RunPython:
     @property
     def available(self) -> bool:
         return self.attempts < 2 and self.runner.available
-
-    def instructions(self, offered: bool) -> str:
-        return prompts.DEFAULT_RUN_PYTHON_INSTRUCTIONS if offered else ""
 
     def prepare(self, arguments: str) -> PreparedCall:
         error = "Provide one Python code string of up to 4096 UTF-8 bytes."

@@ -164,19 +164,24 @@ class Conversation:
                     if not tools_closed and handler.available
                 }
                 tools = [handler.definition for handler in available.values()]
-                tool_instructions = "".join(
-                    handler.instructions(handler.definition["function"]["name"] in available)
-                    for handler in handlers
-                )
+                instructions = prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
+                if spoken or finish_deferred is not None:
+                    tool_instructions = "".join(
+                        handler.instructions(handler.definition["function"]["name"] in available)
+                        for handler in handlers
+                    )
+                    instructions = reply_instructions(
+                        spoken=spoken, interrupted=bool(self._interrupted), additional=tool_instructions,
+                    )
+                elif self._interrupted:
+                    instructions += prompts.DEFAULT_INTERRUPTION_INSTRUCTIONS
                 calls = []
                 round_chunks = []
                 upstream = pool.stream_reply(
                     messages,
                     model=self.model or None,
                     tools=tools,
-                    instructions=reply_instructions(
-                        spoken=spoken, interrupted=bool(self._interrupted), additional=tool_instructions,
-                    ),
+                    instructions=instructions,
                     **(controls or {}),
                     **stream_options,
                 )

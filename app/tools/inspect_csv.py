@@ -5,11 +5,11 @@ from app import prompts
 from app.attachments import AttachmentError
 from app.attachments.inspection import InvalidCSV, inspect_csv
 from app.attachments.service import Attachments
-from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ToolError
+from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ReplyTool, ToolError
 from app.upstreams.runner.client import PythonRunnerClient, RunnerError
 
 
-class InspectCSV:
+class InspectCSV(ReplyTool):
     definition = {
         "type": "function",
         "function": {
@@ -30,9 +30,6 @@ class InspectCSV:
     @property
     def available(self) -> bool:
         return not self.used
-
-    def instructions(self, offered: bool) -> str:
-        return prompts.DEFAULT_INSPECT_CSV_INSTRUCTIONS if offered else ""
 
     def prepare(self, arguments: str) -> PreparedCall:
         try:

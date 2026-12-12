@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import httpx
 
+from app import prompts
 from app.conversation.controller import Conversation
 from app.conversation.tool_selection import select_reply_tools
 from app.tools.web_search import WebSearch, WebSearchError
@@ -116,11 +117,11 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         if spoken:
             self.assertIn("Keep URLs and citation numbers out of the spoken text", replies[1]["instructions"])
             self.assertNotIn("supplied numbers", replies[1]["instructions"])
+            self.assertIn("The default shopping market is the Netherlands.", replies[0]["instructions"])
             self.assertEqual(events[2]["text"], "Zie de Python-documentatie.")
         else:
-            self.assertIn("without numbered citations.", replies[0]["instructions"])
-            self.assertNotIn("without numbered citations.", replies[1]["instructions"])
-            self.assertIn("by their supplied numbers", replies[1]["instructions"])
+            for reply in replies:
+                self.assertEqual(reply["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
         self.assertTrue(all(reply["parallel_tool_calls"] for reply in replies))
         self.assertEqual(replies[1]["tools"], replies[0]["tools"])
         self.assertEqual(replies[1]["messages"][-2]["tool_calls"], [tool_call])
@@ -140,7 +141,6 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                 "content": f"Current server date and time at the start of this turn: {clock_text}.",
             })
             self.assertEqual(reply["messages"][len(history) + 1], {"role": "user", "content": "Zoek dit op."})
-        self.assertIn("The default shopping market is the Netherlands.", replies[0]["instructions"])
         self.assertEqual(conversation.messages[:len(history)], history)
         self.assertEqual([message["role"] for message in conversation.messages[len(history):]], ["user", "assistant"])
         self.assertEqual(conversation.messages[len(history)]["content"], "Zoek dit op.")
@@ -372,7 +372,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1], {"type": "done"})
         self.assertNotIn("tools", requests[1])
         self.assertNotIn("parallel_tool_calls", requests[1])
-        self.assertIn("The search phase is over", requests[1]["instructions"])
+        self.assertEqual(requests[1]["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
         results = {
             message["tool_call_id"]: json.loads(message["content"])
             for message in requests[1]["messages"] if message["role"] == "tool"

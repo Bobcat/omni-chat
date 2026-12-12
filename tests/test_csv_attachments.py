@@ -17,6 +17,7 @@ from fastapi import HTTPException, Request, Response
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from app import prompts
 from app.attachments.inspection import MAX_CSV_BYTES
 from app.attachments.service import Attachments
 from app.attachments.storage import AttachmentStorage
@@ -464,6 +465,7 @@ class CSVAttachmentTests(unittest.TestCase):
             self.assertEqual(exposed.get(chat + download).status_code, 404)
         for request in self.requests:
             self.assertIs(request["allow_remote"], False)
+            self.assertEqual(request["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
             self.assertNotIn(file["id"], json.dumps(request))
         self.assertIsNone(self.attachments.csv_write_chat)
 

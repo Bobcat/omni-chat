@@ -519,7 +519,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ordered["messages"][-2]["content"].startswith(clock))
         self.assertEqual(ordered["messages"][-1], user)
         self.assertNotIn(clock, ordered["instructions"])
-        self.assertEqual(ordered["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.DEFAULT_CLOCK_INSTRUCTIONS)
+        self.assertEqual(ordered["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
         self.assertEqual(leading["messages"], [*history, user])
         self.assertTrue(leading["instructions"].startswith(ordered["instructions"] + "\n\n" + clock))
 
