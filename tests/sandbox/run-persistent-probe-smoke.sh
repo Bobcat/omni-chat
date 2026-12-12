@@ -15,22 +15,16 @@ if [[ ${2:-} == --pilot ]]; then pilot=1; fi
 mp3=${3:-}
 test "$(id -u)" -ne 0
 test "$(id -Gn omnichat-runner)" = omnichat-runner
-test "$(id -Gn omnichat-status)" = omnichat-status
 test "$(id -u)" -ne "$(id -u omnichat-runner)"
-test "$(id -u)" -ne "$(id -u omnichat-status)"
 launcher=omnichat-launcher.service
-status=omnichat-probe-status.service
 state=/var/lib/omnichat-launcher
-for unit in "$launcher" "$status"; do
-  test "$(systemctl show -p LoadState --value "$unit")" = not-found
-done
+test "$(systemctl show -p LoadState --value "$launcher")" = not-found
 test ! -e "$state"
 test ! -L "$state"
 stage=$(mktemp -d /tmp/omnichat-persistent-smoke.XXXXXX)
 assets=
 created=0
 launcher_started=0
-status_started=0
 client=
 since=
 
@@ -38,9 +32,6 @@ cleanup() {
   if [[ -n $client ]]; then
     kill "$client" 2>/dev/null || true
     wait "$client" 2>/dev/null || true
-  fi
-  if (( status_started )); then
-    stop_ours "$status" "$assets/status.pyz" || return 1
   fi
   if (( launcher_started )); then
     stop_ours "$launcher" "$assets/launcher.pyz" || return 1
@@ -63,7 +54,7 @@ stop_ours() {
 }
 trap 'cleanup || exit 1' EXIT
 
-mkdir -p "$stage/src/runner/"{profiles,sandbox} "$stage/status-src/runner" "$stage/assets" work/gvisor-probe-logs
+mkdir -p "$stage/src/runner/"{profiles,sandbox} "$stage/assets" work/gvisor-probe-logs
 log=$(mktemp work/gvisor-probe-logs/dc2-persistent-probe.XXXXXX.log)
 printf 'Log: %s/%s\n' "$PWD" "$log"
 {
@@ -81,12 +72,10 @@ printf 'Log: %s/%s\n' "$PWD" "$log"
     sha256sum tests/sandbox/python_pilot_smoke.py
   fi
 } >>"$log"
-cp runner/{__init__,ipc,launcher,recovery,status}.py "$stage/src/runner/"
+cp runner/{__init__,ipc,launcher,recovery}.py "$stage/src/runner/"
 cp runner/profiles/{__init__,csv,mp3,python}.py "$stage/src/runner/profiles/"
 cp runner/sandbox/{__init__,bundle,gvisor_lifecycle,nested_runtime}.py "$stage/src/runner/sandbox/"
-cp runner/{__init__,ipc,recovery,status}.py "$stage/status-src/runner/"
 /usr/bin/python3 -m zipapp "$stage/src" --main runner.launcher:main --output "$stage/assets/launcher.pyz"
-/usr/bin/python3 -m zipapp "$stage/status-src" --main runner.status:main --output "$stage/assets/status.pyz"
 cp tests/sandbox/runtime_identity.py "$stage/src/"
 sha256sum "$stage/src/runtime_identity.py" >>"$log"
 /usr/bin/python3 -m zipapp "$stage/src" --main runtime_identity:main --output "$stage/assets/identity.pyz"
@@ -132,8 +121,6 @@ sudo -n chmod 0755 "$assets"
 sudo -n mkdir -m 0700 "$state"
 created=1
 sudo -n chown omnichat-runner:omnichat-runner "$state"
-sudo -n install -d -m 0700 -o omnichat-runner -g omnichat-runner -- "$state/settled"
-sudo -n setfacl -m u:omnichat-status:--x -- "$state/settled"
 
 since=$(date +%s)
 launcher_started=1
@@ -150,15 +137,6 @@ sudo -n systemd-run --unit="$launcher" --no-block --collect --uid=omnichat-runne
   -p TasksMax=128 -p CPUQuota=50% -p CPUQuotaPeriodSec=100ms \
   -p KillMode=control-group -p TimeoutStopSec=5s -p Restart=on-failure -p RestartSec=2s -p RuntimeMaxSec=100s \
   /usr/bin/python3 -I -B "$assets/launcher.pyz" >>"$log" 2>&1
-status_started=1
-sudo -n systemd-run --unit="$status" --no-block --collect --uid=omnichat-status --gid=omnichat-status \
-  --setenv="OMNICHAT_RUNNER_APP_UID=$(id -u)" \
-  -p RuntimeDirectory=omnichat-probe-status -p RuntimeDirectoryMode=0700 -p UMask=0077 \
-  -p "BindReadOnlyPaths=$state/settled:/run/omnichat-probe-status/receipts" \
-  -p PrivateNetwork=yes -p PrivateTmp=yes -p ProtectHome=yes -p ProtectSystem=strict \
-  -p NoNewPrivileges=yes -p RestrictAddressFamilies=AF_UNIX \
-  -p MemoryMax=64M -p MemorySwapMax=0 -p TasksMax=8 -p CPUQuota=10% -p RuntimeMaxSec=100s \
-  /usr/bin/python3 -I -B "$assets/status.pyz" >>"$log" 2>&1
 
 if [[ -n $pilot ]]; then
   if ! .venv/bin/python -B -m tests.sandbox.python_pilot_smoke "$assets/identity.pyz" >>"$log" 2>&1; then
@@ -202,13 +180,13 @@ result=0
 wait "$client" || result=$?
 client=
 if (( result )); then
-  journalctl -u "$launcher" -u "$status" --since "@$since" --no-pager -o cat | tail -n 40 >&2
+  journalctl -u "$launcher" --since "@$since" --no-pager -o cat | tail -n 40 >&2
 fi
 tail -n 25 "$log"
 test "$result" -eq 0
 rg -Fxq 'PASS recorded separate Sentry and gofer host identities' "$log"
 if [[ -n $identity_only ]]; then
-  rg -Fxq 'PASS cancelled job settled through the separate status service' "$log"
+  rg -Fxq 'PASS launcher ran a new job after cancelled job cleanup' "$log"
   exit 0
 fi
 rg -Fxq 'PASS live job recovered after launcher crash, then a new job returned 385' "$log"

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-from runner import ipc, launcher, recovery, status
+from runner import ipc, launcher, recovery
 from runner.profiles import python as python_profile
 from runner.sandbox import bundle, gvisor_lifecycle, nested_runtime
 
@@ -452,7 +452,6 @@ class FixedServiceStartupTests(unittest.TestCase):
                     patch.object(launcher, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), argv=["launcher"])),
                     patch.dict(os.environ, env, clear=True),
                     patch.object(launcher, "_account", return_value=account),
-                    patch.object(launcher.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1002)),
                     patch.object(launcher.pwd, "getpwuid"),
                     patch.object(os, "geteuid", return_value=1001), patch.object(os, "getegid", return_value=1001),
                     patch.object(os, "getgroups", return_value=[1001]),
@@ -484,7 +483,6 @@ class FixedServiceStartupTests(unittest.TestCase):
                 patch.object(launcher, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), argv=["launcher"])),
                 patch.dict(os.environ, env, clear=True),
                 patch.object(launcher, "_account", return_value=account),
-                patch.object(launcher.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1002)),
                 patch.object(launcher.pwd, "getpwuid"),
                 patch.object(os, "geteuid", return_value=1001), patch.object(os, "getegid", return_value=1001),
                 patch.object(os, "getgroups", return_value=[1001]),
@@ -499,14 +497,13 @@ class FixedServiceStartupTests(unittest.TestCase):
                 launcher.main()
             lock.assert_not_called()
 
-    def test_launcher_refuses_invalid_receipts_before_opening_sockets(self):
+    def test_launcher_keeps_sockets_closed_after_failed_recovery(self):
         account = SimpleNamespace(pw_uid=1001, pw_gid=1001)
         env = {"OMNICHAT_RUNNER_APP_UID": "1000", "STATE_DIRECTORY": str(launcher.STATE),
                "RUNTIME_DIRECTORY": str(launcher.RUNTIME)}
         receipt_dir = Path("/receipt-test")
         for module, name, value in (
             (launcher, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), argv=["launcher"])),
-            (launcher.pwd, "getpwnam", Mock(return_value=SimpleNamespace(pw_uid=1002))),
             (launcher.pwd, "getpwuid", Mock()),
             (launcher, "_account", Mock(return_value=account)),
             (os, "geteuid", Mock(return_value=1001)),
@@ -523,16 +520,23 @@ class FixedServiceStartupTests(unittest.TestCase):
             self.enterContext(patch.object(module, name, new=value))
         self.enterContext(patch.dict(os.environ, env, clear=True))
         self.enterContext(patch.object(recovery, "locked_state"))
-        with (
-            patch.object(recovery, "recover", return_value=receipt_dir),
-            patch.object(recovery, "prune_settled", side_effect=RuntimeError("Invalid settled receipt")) as prune,
-            patch.object(ipc, "listen") as socket_open,
-            patch.object(Path, "write_text", side_effect=AssertionError("Runner modified a cgroup")),
-            self.assertRaisesRegex(RuntimeError, "Invalid settled receipt"),
-        ):
-            launcher.main()
-        prune.assert_called_once_with(receipt_dir)
-        socket_open.assert_not_called()
+        for error in ("Runner cgroup did not empty", "Invalid settled receipt"):
+            during_cleanup = error.startswith("Runner cgroup")
+            with (
+                self.subTest(error=error),
+                patch.object(recovery, "recover", return_value=receipt_dir,
+                             side_effect=RuntimeError(error) if during_cleanup else None),
+                patch.object(recovery, "prune_settled", side_effect=RuntimeError("Invalid settled receipt")) as prune,
+                patch.object(ipc, "listen") as socket_open,
+                patch.object(Path, "write_text", side_effect=AssertionError("Runner modified a cgroup")),
+                self.assertRaisesRegex(RuntimeError, error),
+            ):
+                launcher.main()
+            if during_cleanup:
+                prune.assert_not_called()
+            else:
+                prune.assert_called_once_with(receipt_dir)
+            socket_open.assert_not_called()
 
     def test_guest_refuses_an_unexpected_host_uid_or_gid(self):
         account = SimpleNamespace(pw_uid=1001, pw_gid=1001, pw_name="omnichat-runner")
@@ -554,45 +558,9 @@ class FixedServiceStartupTests(unittest.TestCase):
                 patch.object(os, "geteuid", return_value=0), patch.object(os, "getegid", return_value=0),
                 patch.dict(os.environ, {"OMNICHAT_RUNNER_APP_UID": "1000"}),
                 patch.object(launcher.pwd, "getpwuid", return_value=SimpleNamespace(pw_uid=1000, pw_gid=1000)),
-                patch.object(launcher.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1002, pw_gid=1002)),
                 patch.object(Path, "read_text", autospec=True, side_effect=read),
                 patch.object(launcher.nested_runtime, "run") as nested,
                 self.assertRaisesRegex(RuntimeError, "Unexpected rootless UID or GID mapping"),
             ):
                 launcher._child("guest", RUN_ID)
             nested.assert_not_called()
-
-    def test_status_checks_its_account_privileges_and_receipt_mount(self):
-        accounts = {"omnichat-runner": SimpleNamespace(pw_uid=1001, pw_gid=1001),
-                    "omnichat-status": SimpleNamespace(pw_uid=1002, pw_gid=1002)}
-        cases = ((1002, 1, os.ST_RDONLY, "restricted systemd unit"),
-                 (1000, 0, os.ST_RDONLY, "restricted systemd unit"),
-                 (1000, 1, 0, "read-only launcher receipt mount"),
-                 (1000, 1, os.ST_RDONLY, None))
-        for app_uid, no_new_privs, flags, error in cases:
-            listener = Mock()
-            connection = MagicMock()
-            listener.accept.side_effect = [(connection, ""), OSError("end of test")]
-            env = {"OMNICHAT_RUNNER_APP_UID": str(app_uid), "RUNTIME_DIRECTORY": str(status.RUNTIME)}
-            stop = self.assertRaisesRegex(SystemExit, error) if error else self.assertRaisesRegex(OSError, "end of test")
-            with (
-                self.subTest(error=error, app_uid=app_uid, no_new_privs=no_new_privs),
-                patch.object(status, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), argv=["status"])),
-                patch.dict(os.environ, env, clear=True),
-                patch.object(status.pwd, "getpwnam", side_effect=accounts.__getitem__),
-                patch.object(status.pwd, "getpwuid"),
-                patch.object(os, "geteuid", return_value=1002), patch.object(os, "getegid", return_value=1002),
-                patch.object(os, "getgroups", return_value=[1002]), patch.object(os, "umask"),
-                patch.object(Path, "read_text", return_value=f"NoNewPrivs:\t{no_new_privs}\n"),
-                patch.object(Path, "lstat", return_value=SimpleNamespace(st_uid=1001, st_mode=0o40710)),
-                patch.object(os, "statvfs", return_value=SimpleNamespace(f_flag=flags)),
-                patch.object(os, "access", return_value=True),
-                patch.object(ipc, "listen", return_value=nullcontext(listener)) as serve,
-                patch.object(status, "handle_status") as handle,
-            ):
-                with stop:
-                    status.main()
-                if error:
-                    serve.assert_not_called()
-                else:
-                    handle.assert_called_once_with(connection, status.RUNTIME / "receipts", 1000, owner_uid=1001)

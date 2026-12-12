@@ -49,7 +49,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$stage/src/runner/sandbox" "$stage/src/tests/sandbox/recovery_probe" work/gvisor-probe-logs
-cp runner/{__init__,ipc,recovery,status}.py "$stage/src/runner/"
+cp runner/{__init__,ipc,recovery}.py "$stage/src/runner/"
 cp runner/sandbox/{__init__,gvisor_lifecycle}.py "$stage/src/runner/sandbox/"
 cp tests/sandbox/recovery_probe/control_service.py "$stage/src/tests/sandbox/recovery_probe/"
 cp tests/sandbox/runner_restart_smoke.py "$stage/src/"

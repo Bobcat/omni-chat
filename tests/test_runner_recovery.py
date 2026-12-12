@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from runner import ipc, recovery, status
+from runner import ipc, recovery
 from runner.sandbox import gvisor_lifecycle
 from tests.sandbox.recovery_probe import control_service
 
@@ -269,7 +269,7 @@ class RunnerStatusServiceTests(unittest.TestCase):
         with client:
             with server:
                 client.sendall(struct.pack("!I", len(data)) + data)
-                status.handle_status(server, self.directory, app_uid)
+                control_service.handle_status(server, self.directory, app_uid)
             try:
                 return client.recv(1024)
             except ConnectionResetError:

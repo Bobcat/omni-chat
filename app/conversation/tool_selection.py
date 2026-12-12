@@ -29,7 +29,7 @@ def select_reply_tools(
     return handlers
 
 
-async def select_text_tools(
+def select_text_tools(
     runner: PythonRunnerClient | None, attachments: Attachments | None, *,
     owner: str, chat_id: str, private: bool, csv_enabled: bool, csv_file: UUID | None,
     audio_id: str | None, accept_transcription: Callable[[], Deferred],
@@ -43,7 +43,6 @@ async def select_text_tools(
     if runner is None:
         return [], None
 
-    await runner.refresh()
     handlers: list[ReplyTool] = []
     if not private:
         handlers.append(RunPython(runner))

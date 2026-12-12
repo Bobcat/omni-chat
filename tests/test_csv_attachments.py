@@ -55,7 +55,7 @@ class CSVAttachmentTests(unittest.TestCase):
         self.attachments = Attachments(self.store, storage)
         self.requests = []
         self.replies = []
-        self.runner = SimpleNamespace(available=True, refresh=AsyncMock(), inspect_csv=AsyncMock(side_effect=self.inspect),
+        self.runner = SimpleNamespace(available=True, inspect_csv=AsyncMock(side_effect=self.inspect),
                                       run=AsyncMock(return_value=OUTPUT.decode()))
         pool = LLMPool(httpx.AsyncClient(base_url="http://pool.test", transport=httpx.MockTransport(self.pool)), "local")
         self.addCleanup(asyncio.run, pool.client.aclose())

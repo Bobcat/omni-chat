@@ -10,12 +10,12 @@ from app.upstreams.runner.client import RunnerError
 from tests.sandbox.python_fixture_client import PythonFixtureClient
 
 
-def ready_count() -> int:
+def journal_count(message: str) -> int:
     journal = subprocess.check_output(
         ["/usr/bin/journalctl", "-u", "omnichat-launcher.service", "-n", "200", "--no-pager", "-o", "cat"],
         text=True, timeout=2,
     )
-    return journal.splitlines().count("Fixed guest ready")
+    return journal.splitlines().count(message)
 
 
 async def wait_for(check, seconds: float, message: str) -> None:
@@ -30,16 +30,17 @@ async def main(signal_dir: Path, identity_helper: Path, identity_only: bool) -> 
     runner = PythonFixtureClient.for_smoke_test()
     assert runner is not None
     loop = asyncio.get_running_loop()
-    await wait_for(lambda: runner.available, 8, "Launcher and status sockets did not open")
+    await wait_for(lambda: runner.available, 8, "Launcher socket did not open")
 
     async def normal():
         assert await runner.run_fixture(loop.time() + 14) == "385"
 
     async def live_task():
-        count = ready_count()
+        count = journal_count("Fixed guest ready")
         task = asyncio.create_task(runner.run_fixture(loop.time() + 14))
         try:
-            await wait_for(lambda: task.done() or ready_count() > count, 8, "Guest did not reach readiness")
+            await wait_for(lambda: task.done() or journal_count("Fixed guest ready") > count, 8,
+                           "Guest did not reach readiness")
             if task.done():
                 await task
                 raise RuntimeError("Guest exited before the stop or crash check")
@@ -49,25 +50,17 @@ async def main(signal_dir: Path, identity_helper: Path, identity_only: bool) -> 
             await asyncio.gather(task, return_exceptions=True)
             raise
 
-    async def settled():
-        deadline = loop.time() + 12
-        while not runner.available:
-            if loop.time() >= deadline:
-                raise RuntimeError("Did not confirm settlement after cleanup")
-            await runner.refresh()
-            await asyncio.sleep(.1)
-
     if not identity_only:
         await normal()
         await normal()
         print("PASS launcher returned 385 on two successive calls", flush=True)
     task = await live_task()
     try:
-        assert runner.pending is not None
+        assert runner.active_run_id is not None
         await asyncio.to_thread(
             subprocess.run,
             ["/usr/bin/sudo", "-n", "-u", "omnichat-runner", "--", "/usr/bin/python3", "-I", "-B",
-             identity_helper, runner.pending, str(os.geteuid())],
+             identity_helper, runner.active_run_id, str(os.geteuid())],
             stdin=subprocess.DEVNULL, check=True, timeout=3,
         )
     finally:
@@ -78,13 +71,13 @@ async def main(signal_dir: Path, identity_helper: Path, identity_only: bool) -> 
             pass
         else:
             raise RuntimeError("Fixed guest completed before the cancellation check")
-    assert not runner.available and runner.pending is not None
-    await settled()
-    print("PASS cancelled job settled through the separate status service", flush=True)
+    await normal()
+    print("PASS launcher ran a new job after cancelled job cleanup", flush=True)
     if identity_only:
         return
 
     task = await live_task()
+    starts = journal_count("Fixed launcher ready")
     (signal_dir / "crash-ready").touch(exist_ok=False)
     try:
         await task
@@ -92,8 +85,8 @@ async def main(signal_dir: Path, identity_helper: Path, identity_only: bool) -> 
         pass
     else:
         raise RuntimeError("The controlled crash did not interrupt the guest")
-    assert runner.pending is not None and not runner.available
-    await settled()
+    await wait_for(lambda: runner.available and journal_count("Fixed launcher ready") > starts, 15,
+                   "Launcher did not reopen its socket after recovery")
     await normal()
     print("PASS live job recovered after launcher crash, then a new job returned 385", flush=True)
 
