@@ -72,12 +72,13 @@ def _read_phase(work: Path) -> str:
         return "unknown"
 
 
-def _child(mode: str, run_id: str, *, mp3: bool = False, pilot: bool = False) -> None:
+def _child(mode: str, run_id: str, profile: str = "fixed") -> None:
     _require(fixture_ipc.valid_run_id(run_id), "Invalid launcher run ID")
     assets = _assets()
     runner = _account()
     work = STATE / "runs" / run_id
     group = UNIT / f"run-{run_id}"
+    pilot = profile in {"python", "csv"}
     recovery.require_private_directory(work)
     if pilot:
         _record_phase(work, nested_runtime.SetupPhase.ATTACH_CGROUP if mode == "attach"
@@ -90,10 +91,9 @@ def _child(mode: str, run_id: str, *, mp3: bool = False, pilot: bool = False) ->
         _require(_same_cgroup(group), "Launcher child did not enter the job cgroup")
         argv = ["/usr/bin/rootlesskit", f"--state-dir={work / 'namespace'}", "--pidns", "--",
                 *_PYTHON, str(assets / "launcher.pyz"), "guest", run_id]
-        if mp3:
-            argv.append("mp3")
-        elif pilot:
-            argv.append("python")
+        if profile != "fixed":
+            argv.append(profile)
+        if pilot:
             _record_phase(work, nested_runtime.SetupPhase.START_ROOTLESSKIT)
         os.execv(argv[0], argv)
 
@@ -113,8 +113,9 @@ def _child(mode: str, run_id: str, *, mp3: bool = False, pilot: bool = False) ->
         nested_runtime.run(assets, group, run_id, _LIMITS, os.environ["OMNICHAT_LAUNCHER_MOUNT_NS"],
                            (STATE, STATE / "settled", work), check_cancelled,
                            launcher_pid_ns=os.environ["OMNICHAT_LAUNCHER_PID_NS"],
-                           mp3=work / "input.mp3" if mp3 else None, code=work / "code.py" if pilot else None,
-                           csv_input=work / "input.csv" if pilot and (work / "input.csv").exists() else None,
+                           mp3=work / "input.mp3" if profile == "mp3" else None,
+                           code=work / "code.py" if pilot else None,
+                           csv_input=work / "input.csv" if profile == "csv" else None,
                            report_phase=(lambda phase: _record_phase(work, phase)) if pilot else None)
     except (gvisor_lifecycle.GuestFailed, gvisor_lifecycle.GuestDeadline) as error:
         if not pilot:
@@ -211,6 +212,7 @@ def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.Fixtu
     work.mkdir(mode=0o700)
     mp3 = isinstance(request, fixture_ipc.Mp3Request)
     pilot = isinstance(request, fixture_ipc.PythonRequest)
+    csv = isinstance(request, fixture_ipc.CsvRequest)
     if mp3:
         try:
             fixture_ipc.spool_file(connection, request, work / "input.mp3")
@@ -220,7 +222,7 @@ def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.Fixtu
         script = work / "code.py"
         script.write_bytes(request.code)
         script.chmod(0o444)
-        if isinstance(request, fixture_ipc.CsvRequest):
+        if csv:
             try:
                 fixture_ipc.spool_file(connection, request, work / "input.csv")
             except (OSError, ValueError):
@@ -242,7 +244,7 @@ def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.Fixtu
     if mp3:
         command.append("mp3")
     elif pilot:
-        command.append("python")
+        command.append("csv" if csv else "python")
     process = subprocess.Popen(command,
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": _account().pw_dir,
@@ -348,8 +350,8 @@ def main() -> None:
     if len(sys.argv) == 3 and sys.argv[1] in {"attach", "guest"}:
         _child(sys.argv[1], sys.argv[2])
         return
-    if len(sys.argv) == 4 and sys.argv[1] in {"attach", "guest"} and sys.argv[3] in {"mp3", "python"}:
-        _child(sys.argv[1], sys.argv[2], mp3=sys.argv[3] == "mp3", pilot=sys.argv[3] == "python")
+    if len(sys.argv) == 4 and sys.argv[1] in {"attach", "guest"} and sys.argv[3] in {"mp3", "python", "csv"}:
+        _child(sys.argv[1], sys.argv[2], sys.argv[3])
         return
 
     runner = _account()

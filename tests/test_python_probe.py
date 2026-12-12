@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import aclosing, asynccontextmanager
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -307,6 +308,42 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ToolError, "could not complete its setup"):
                 await runner.run(deadline, code="print(2)")
             self.assertTrue(runner.available)
+
+    async def test_early_csv_refusal_releases_only_the_matching_slot(self):
+        data = b"x" * (1024 * 1024)
+        for reason, matches, message in (
+            ("expired", True, "CSV inspection did not start before its admission deadline"),
+            ("receipt_limit", True, "CSV inspection did not start because its receipt limit was reached"),
+            ("expired", False, "The CSV inspection runner did not return a valid result"),
+        ):
+            async def refuse(reader, writer):
+                request = await receive(reader)
+                self.assertEqual((request["profile"], request["size"]), ("csv-inspection", len(data)))
+                writer.transport.pause_reading()
+                run_id = request["run_id"] if matches else "0" * 32
+                writer.write(frame({"run_id": run_id, "status": "not_admitted", "reason": reason}))
+                await writer.drain()
+
+            with self.subTest(reason=reason, matches=matches), BytesIO(data) as source:
+                async with self.listen(refuse) as runner:
+                    with self.assertRaisesRegex(ToolError, message):
+                        await runner.inspect_csv(asyncio.get_running_loop().time() + 2, source, len(data))
+                    self.assertLess(source.tell(), len(data))
+                    self.assertEqual(runner.available, matches)
+
+    async def test_short_csv_stream_is_refused_and_keeps_unconfirmed_slot_pending(self):
+        received = asyncio.get_running_loop().create_future()
+
+        async def respond(reader, writer):
+            request = await receive(reader)
+            received.set_result((request["size"], await reader.read()))
+
+        with BytesIO(b"one") as source:
+            async with self.listen(respond) as runner:
+                with self.assertRaisesRegex(ToolError, "valid result"):
+                    await runner.inspect_csv(asyncio.get_running_loop().time() + 2, source, 8)
+                self.assertFalse(runner.available)
+                self.assertEqual(await asyncio.wait_for(received, timeout=1), (8, b"one"))
 
     async def test_success_releases_the_slot_for_another_fixed_request(self):
         requests = []

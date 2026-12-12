@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
+from functools import partial
 import os
 from pathlib import Path
 import pwd
@@ -22,18 +23,19 @@ _MAX_STDOUT_BYTES = 4096
 _MAX_PYTHON_REPLY = 6 * _MAX_STDOUT_BYTES + 1024
 MAX_AUDIO_BYTES = 128 * 1024 * 1024
 MAX_AUDIO_MS = 2 * 60 * 60 * 1000
+_CSV_LABEL = "CSV inspection"
 _MP3_ADMISSION_S = 10
 _MP3_TIMEOUT_S = 30
 _REFUSALS = {
-    "expired": "Python did not start before its admission deadline.",
-    "receipt_limit": "Python did not start because its receipt limit was reached.",
+    "expired": "{name} did not start before its admission deadline.",
+    "receipt_limit": "{name} did not start because its receipt limit was reached.",
 }
 _FAILURES = {
-    "failed": "Python did not complete successfully.",
-    "runtime_failed": "The isolated Python runtime could not complete its setup.",
-    "deadline": "Python timed out.",
-    "output_limit": "Python exceeded its output limit.",
-    "invalid_output": "Python returned invalid text.",
+    "failed": "{name} did not complete successfully.",
+    "runtime_failed": "The isolated {name} runtime could not complete its setup.",
+    "deadline": "{name} timed out.",
+    "output_limit": "{name} exceeded its output limit.",
+    "invalid_output": "{name} returned invalid text.",
 }
 
 
@@ -49,10 +51,10 @@ def _valid_stdout(stdout) -> bool:
             and len(stdout.encode("utf-8")) <= _MAX_STDOUT_BYTES)
 
 
-def _python_reply(run_id: str, result: object) -> str:
+def _python_reply(run_id: str, result: object, *, name: str = "Python") -> str:
     for reason, message in _FAILURES.items():
         if result == {"run_id": run_id, "status": "failed", "reason": reason}:
-            raise ToolError(message)
+            raise ToolError(message.format(name=name))
     if (not isinstance(result, dict) or result.keys() != {"run_id", "status", "stdout"}
             or result["run_id"] != run_id or result["status"] != "ok"
             or not _valid_stdout(result["stdout"])):
@@ -109,14 +111,16 @@ class PythonRunnerClient:
 
     async def inspect_csv(self, deadline: float, source: BinaryIO, size: int) -> str:
         return await self._exchange(deadline, {"profile": "csv-inspection", "size": size},
-                                    max_reply_bytes=1024, parse_reply=_python_reply, source=source)
+                                    max_reply_bytes=1024, parse_reply=partial(_python_reply, name=_CSV_LABEL),
+                                    source=source, name=_CSV_LABEL)
 
     async def _exchange(self, deadline: float, workload: dict, *, max_reply_bytes: int,
-                        parse_reply: Callable[[str, object], str], source: BinaryIO | None = None) -> str:
+                        parse_reply: Callable[[str, object], str], source: BinaryIO | None = None,
+                        name: str = "Python") -> str:
         loop = asyncio.get_running_loop()
         limit = min(deadline, loop.time() + _PYTHON_TIMEOUT_S)
         if not self.available or limit <= loop.time():
-            raise ToolError("The Python runner is not available.")
+            raise ToolError(f"The {name} runner is not available.")
         # Claim before the first await. All chats share one launcher slot.
         run_id = secrets.token_hex(16)
         self.pending = run_id
@@ -139,13 +143,17 @@ class PythonRunnerClient:
                         chunk = source.read(min(remaining_bytes, 64 * 1024))
                         if not chunk:
                             raise ValueError("Incomplete CSV stream")
-                        await loop.sock_sendall(peer, chunk)
+                        try:
+                            await loop.sock_sendall(peer, chunk)
+                        except (BrokenPipeError, ConnectionResetError):
+                            # A refusal can arrive before the launcher consumes the file.
+                            break
                         remaining_bytes -= len(chunk)
                 result = await ipc.receive(peer, max_bytes=max_reply_bytes)
                 for reason, message in _REFUSALS.items():
                     if result == {"run_id": run_id, "status": "not_admitted", "reason": reason}:
                         definitive = True
-                        raise ToolError(message)
+                        raise ToolError(message.format(name=name))
                 try:
                     stdout = parse_reply(run_id, result)
                 except ToolError:
@@ -154,11 +162,11 @@ class PythonRunnerClient:
                 definitive = True
                 return stdout
         except TimeoutError:
-            raise ToolError("The Python runner timed out.") from None
+            raise ToolError(f"The {name} runner timed out.") from None
         except ipc.RunnerIdentityError:
-            raise ToolError("The Python runner identity could not be verified.") from None
+            raise ToolError(f"The {name} runner identity could not be verified.") from None
         except (OSError, ValueError, RecursionError):
-            raise ToolError("The Python runner did not return a valid result.") from None
+            raise ToolError(f"The {name} runner did not return a valid result.") from None
         finally:
             if definitive or not dispatched:
                 self.pending = None

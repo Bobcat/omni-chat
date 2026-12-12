@@ -41,6 +41,10 @@ class NestedRuntimeTests(unittest.TestCase):
         self.assertEqual(mount.call_args_list, [call(libc, code, image / "code.py"),
                                                 call(libc, csv_input, image / "input.csv")])
 
+        with self.assertRaisesRegex(RuntimeError, "CSV inspection requires the Python workload profile"):
+            nested_runtime._stage(Path("/assets"), scratch, "mnt:[100]", launcher_pid_ns="pid:[100]",
+                                  csv_input=csv_input)
+
     def test_subordinate_map_must_be_contiguous_assigned_and_disjoint(self):
         for rows, protected, acceptable in (
             ("0 1001 1\n1 100000 65536\n", {0, 1000, 128}, True),

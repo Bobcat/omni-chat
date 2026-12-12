@@ -189,12 +189,38 @@ class FixedLauncherTests(unittest.TestCase):
             patch.object(os, "execv", side_effect=OSError("test exec")) as execute,
             self.assertRaisesRegex(OSError, "test exec"),
         ):
-            launcher._child("attach", RUN_ID, pilot=True)
+            launcher._child("attach", RUN_ID, "python")
         self.assertEqual((group / "cgroup.procs").read_text(), "0\n")
         execute.assert_called_once_with("/usr/bin/rootlesskit", [
             "/usr/bin/rootlesskit", f"--state-dir={work / 'namespace'}", "--pidns", "--",
             *launcher._PYTHON, str(assets / "launcher.pyz"), "guest", RUN_ID, "python",
         ])
+
+    def test_csv_job_spools_its_input_before_selecting_the_csv_profile(self):
+        client, server = socket.socketpair()
+        data = b"one,two\n1,2\n"
+        request = fixture_ipc.CsvRequest(RUN_ID, launcher.time.monotonic_ns() + 1_000_000_000, b"fixed", len(data))
+        work = self.state / "runs" / RUN_ID
+        process = Mock()
+        process.poll.return_value = 0
+
+        def launch(command, **_):
+            self.assertEqual(command[-3:], ["attach", RUN_ID, "csv"])
+            self.assertEqual((work / "code.py").read_bytes(), request.code)
+            self.assertEqual((work / "input.csv").read_bytes(), data)
+            self.assertEqual((work / "input.csv").stat().st_mode & 0o777, 0o444)
+            return process
+
+        with (
+            client, server,
+            patch.object(launcher, "_account", return_value=SimpleNamespace(pw_dir="/runner")),
+            patch.object(launcher.subprocess, "Popen", side_effect=launch) as start,
+            patch.object(launcher, "_watch", return_value={"status": "ok", "stdout": "2 2\n"}),
+        ):
+            client.sendall(data)
+            self.assertEqual(launcher._run_job(server, Path("assets"), request, 1000),
+                             {"status": "ok", "stdout": "2 2\n"})
+        start.assert_called_once()
 
     def test_bundle_contains_only_fixed_offline_non_root_fixture(self):
         assets = self.state / "assets"

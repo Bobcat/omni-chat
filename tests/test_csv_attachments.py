@@ -20,12 +20,14 @@ from app.attachments.service import Attachments
 from app.attachments.storage import AttachmentStorage
 from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, app, upload_csv
-from app.tools.contract import ToolError
+from app.tools.contract import MalformedToolArguments, ToolError
+from app.tools.inspect_csv import InspectCSV
 from app.upstreams.llm_pool import LLMPool
 from runner import csv_profile, fixture_ipc
 
 
 LOCAL = "http://127.0.0.1:8016"
+VOICE = "ws://127.0.0.1:8016"
 PUBLIC = "https://chat.example.test"
 INPUT = b"one,two\nPRIVATE_CELL,2\n"
 
@@ -38,7 +40,7 @@ class CSVAttachmentTests(unittest.TestCase):
         self.attachments = Attachments(self.store, storage)
         self.requests = []
         self.replies = []
-        self.runner = SimpleNamespace(refresh=AsyncMock(), inspect_csv=AsyncMock(side_effect=self.inspect))
+        self.runner = SimpleNamespace(available=True, refresh=AsyncMock(), inspect_csv=AsyncMock(side_effect=self.inspect))
         pool = LLMPool(httpx.AsyncClient(base_url="http://pool.test", transport=httpx.MockTransport(self.pool)), "local")
         self.addCleanup(asyncio.run, pool.client.aclose())
         self.enterContext(patch.dict(app.state._state, {
@@ -96,6 +98,19 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual([file["id"] for file in saved["files"]], [file_id])
         self.assertEqual(self.runner.inspect_csv.await_count, 3)
 
+    def test_private_follow_up_offers_no_tools_even_when_python_is_available(self):
+        chat = self.chat()
+        self.upload(chat)
+        app.state.conversations.clear()
+        self.replies.append('event: response.output_text.delta\ndata: {"delta": "Yes."}\n'
+                            'event: response.completed\ndata: {}\n')
+        response = self.client.post(f"{chat}/messages", json={"text": "Can you answer a follow-up?"})
+        self.assertIn('"text": "Yes."', response.text)
+        [payload] = self.requests
+        self.assertIs(payload["allow_remote"], False)
+        self.assertNotIn("tools", payload)
+        self.runner.refresh.assert_awaited_once()  # The upload is the only runner operation.
+
     def test_private_chat_rejects_public_access_other_chats_and_audio(self):
         chat = self.chat()
         file_id = self.upload(chat)
@@ -104,7 +119,7 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual(self.client.post(f"{chat}/attachments?name=x.mp3", content=b"x").status_code, 403)
         self.assertEqual(self.client.post(f"{chat}/messages", json={"text": "Listen.", "attachment_id": file_id}).status_code, 403)
         with self.assertRaises(WebSocketDisconnect):
-            with self.client.websocket_connect(f"{chat}/voice"):
+            with self.client.websocket_connect(f"{VOICE}{chat}/voice"):
                 self.fail("Private chats cannot start voice")
         cookie = self.client.headers["Cookie"]
         with closing(TestClient(app, base_url=PUBLIC, headers={"Origin": PUBLIC, "Cookie": cookie})) as exposed:
@@ -115,19 +130,72 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual(self.client.get(chat, headers={"X-Forwarded-Proto": "https"}).status_code, 404)
         self.assertEqual(self.requests, [])
 
+    def test_voice_route_rejects_private_mode_even_from_local_owner(self):
+        private, ordinary = self.chat(), self.chat(private=False)
+        settings = SimpleNamespace(language=None, runner=SimpleNamespace(vad=SimpleNamespace(enabled=True, venv="test")))
+        with (
+            patch.dict(app.state._state, {"voice_settings": settings, "asr_pool": None, "tts_pool": None}),
+            patch("app.main.is_direct_local_request", return_value=True),
+            patch("app.main.VoiceSession") as session,
+        ):
+            session.return_value.run = AsyncMock()
+            with self.assertRaises(WebSocketDisconnect) as error, self.client.websocket_connect(f"{VOICE}{private}/voice"):
+                self.fail("Private mode should reject before accepting the socket")
+            self.assertEqual(error.exception.code, 1008)
+            session.assert_not_called()
+            with self.client.websocket_connect(f"{VOICE}{ordinary}/voice"):
+                pass
+            session.return_value.run.assert_awaited_once()
+
+    def test_upload_and_selection_require_private_mode_and_enabled_csv(self):
+        ordinary, private = self.chat(private=False), self.chat()
+        file_id = self.upload(private)
+        operations = {"files?name=fixture.csv": {"content": INPUT},
+                      "messages": {"json": {"text": "Count records.", "file_ids": [file_id]}}}
+        for enabled, chat in ((True, ordinary), (False, private)):
+            with patch.dict(app.state._state, {"csv_enabled": enabled}):
+                for path, body in operations.items():
+                    with self.subTest(enabled=enabled, path=path):
+                        self.assertEqual(self.client.post(f"{chat}/{path}", **body).status_code, 403)
+        self.runner.inspect_csv.assert_awaited_once()
+        self.assertEqual(self.requests, [])
+
     def test_upload_rejections_do_not_publish_or_leave_staging(self):
         chat = self.chat()
         url = f"{chat}/files"
-        self.assertEqual(self.client.post(url, params={"name": "bad\u202e.csv"}, content=INPUT).status_code, 422)
+        for name in ("bad\u202e.csv", "wrong.txt", "x" * 125 + ".csv"):
+            with self.subTest(name=name):
+                self.assertEqual(self.client.post(url, params={"name": name}, content=INPUT).status_code, 422)
+        self.assertEqual(self.client.post(f"{url}?name=x.csv", content=INPUT,
+                                          headers={"Content-Length": str(MAX_CSV_BYTES + 1)}).status_code, 413)
         self.assertEqual(self.client.post(f"{url}?name=x.csv", content=iter([b"x" * MAX_CSV_BYTES, b"y"])).status_code, 413)
         self.runner.inspect_csv.assert_not_awaited()
         invalid = AsyncMock(return_value="invalid\n")
         unavailable = AsyncMock(side_effect=ToolError("Runner unavailable"))
-        for inspect, status in ((invalid, 422), (unavailable, 503)):
+        for inspect, status in ((invalid, 422), (unavailable, 503), (AsyncMock(return_value="2 129\n"), 503),
+                                (AsyncMock(return_value="2 records\n"), 503)):
             with patch.object(self.runner, "inspect_csv", inspect):
                 self.assertEqual(self.client.post(f"{url}?name=x.csv", content=INPUT).status_code, status)
         self.assertEqual(self.store.file_ids(), set())
         self.assertEqual(list(self.attachments.storage.root.glob(".stage-*")), [])
+
+    def test_upload_enforces_per_guest_and_instance_quotas(self):
+        def new_guest_chat():
+            self.client.cookies.clear()
+            self.client.headers.pop("Cookie", None)
+            return self.chat()
+
+        with patch("app.main.MAX_FILES_PER_OWNER", 1), patch("app.main.MAX_FILES_TOTAL", 2):
+            first = self.chat()
+            self.upload(first)
+            same_guest = self.chat()
+            self.assertEqual(self.client.post(f"{same_guest}/files?name=x.csv", content=INPUT).status_code, 429)
+            second = new_guest_chat()
+            self.upload(second)
+            third = new_guest_chat()
+            self.assertEqual(self.client.post(f"{third}/files?name=x.csv", content=INPUT).status_code, 429)
+        self.assertEqual(len(self.store.file_ids()), 2)
+        self.assertEqual(self.runner.inspect_csv.await_count, 2)
 
     def test_disconnect_cancels_inspection_and_releases_upload_slot(self):
         chat = self.chat()
@@ -152,6 +220,11 @@ class CSVAttachmentTests(unittest.TestCase):
                     body.clear()
                     return message
                 await started.wait()
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url=LOCAL, headers=self.client.headers,
+                ) as concurrent:
+                    self.assertEqual((await concurrent.post(f"{chat}/files?name=y.csv", content=INPUT)).status_code, 503)
+                    self.assertEqual((await concurrent.delete(chat)).status_code, 409)
                 return {"type": "http.disconnect"}
 
             scope = {"type": "http", "scheme": "http", "server": ("127.0.0.1", 8016),
@@ -185,6 +258,38 @@ class CSVAttachmentTests(unittest.TestCase):
             self.assertEqual(self.client.get(f"{chat}/files/{file_id}/download").status_code, 404)
             self.assertEqual(reader.read(), INPUT)
 
+    def test_new_upload_refreshes_idle_chat_and_expires_with_its_guest(self):
+        chat = self.chat()
+        chat_id = chat.rsplit("/", 1)[-1]
+        owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
+        with self.store._connect() as db:
+            db.execute("UPDATE chats SET updated_at = '2000-01-01' WHERE id = ?", (chat_id,))
+        file_id = self.upload(chat)
+        self.attachments.expire(set())
+        self.assertEqual(self.store.file_ids(), {file_id})
+        with self.store._connect() as db:
+            db.execute("UPDATE guests SET expires_at = 0 WHERE id = ?", (owner,))
+        self.attachments.expire(set())
+        self.assertEqual(self.store.file_ids(), set())
+
+    def test_file_tool_accepts_only_one_argument_free_execution(self):
+        chat = self.chat()
+        file_id = self.upload(chat)
+        owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
+        tool = InspectCSV(self.attachments, self.runner, owner, chat.rsplit("/", 1)[-1], UUID(file_id))
+        with self.assertRaises(MalformedToolArguments):
+            tool.prepare('{"file_id": "another"}')
+        self.assertTrue(tool.available)
+        run = tool.prepare("{}").run
+        self.assertFalse(tool.available)
+        with self.assertRaises(ToolError):
+            tool.prepare("{}")
+
+        async def inspect():
+            return await run(asyncio.get_running_loop().time() + 1)
+
+        self.assertEqual(asyncio.run(inspect()), {"records": 2, "columns": 2})
+
 
 class CSVProfileTests(unittest.TestCase):
     def test_wire_selects_fixed_code_with_own_size_limit(self):
@@ -203,8 +308,9 @@ class CSVProfileTests(unittest.TestCase):
     def test_fixed_program_counts_quoted_fields_and_rejects_malformed_rows(self):
         self.addCleanup(_csv.field_size_limit, _csv.field_size_limit())
         for body, expected in (('a,b\n"quoted, field",2\n', "2 2\n"), ('a,b\n"bad', "invalid\n"),
-                               ("a,b\none\n", "invalid\n"), ("", "invalid\n")):
-            with self.subTest(body=body), redirect_stdout(StringIO()) as output:
+                               ('a,"one"two\n', "invalid\n"), ("a,b\none\n", "invalid\n"),
+                               ("x\n" * 10001, "invalid\n"), ("", "invalid\n")):
+            with self.subTest(body=body[:20], length=len(body)), redirect_stdout(StringIO()) as output:
                 fixture = StringIO(body)
                 namespace = {"open": lambda path, **options: fixture}
                 exec(csv_profile.PROGRAM, namespace)

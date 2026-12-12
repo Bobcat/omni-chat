@@ -160,3 +160,8 @@ instance. Include `runner/csv_profile.py` in `launcher.pyz`. Keep the
 local listener and runner account restrictions in place. The regular chat
 uses the existing models and tools. The private chat can use the fixed
 inspector for its selected upload.
+
+Keep the database and its file directory together when backing up the pilot.
+Earlier builds read private chats as ordinary chats. If you roll back to one
+of those builds, open a copy of the pre-pilot backup and retain the current
+database and files for a build that enforces private mode.
