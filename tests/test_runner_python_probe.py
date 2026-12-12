@@ -12,7 +12,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-from runner import ipc, gvisor_lifecycle
+from runner import ipc
+from runner.sandbox import gvisor_lifecycle
 from tests.sandbox import gvisor_restart_recover, probe
 from tests.sandbox import python_socket_probe as socket_probe
 

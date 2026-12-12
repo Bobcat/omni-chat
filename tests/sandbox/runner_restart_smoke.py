@@ -11,7 +11,8 @@ import subprocess
 import sys
 import time
 
-from runner import ipc, recovery, service
+from runner import ipc, recovery
+from tests.sandbox.recovery_probe import control_service
 
 
 _RUN = "a" * 32
@@ -21,7 +22,7 @@ _HEADER = struct.Struct("!I")
 
 def _check_lab(runtime: Path) -> None:
     if (runtime.parent != Path("/run") or not runtime.name.startswith("omnichat-runner-smoke-")
-            or service._DIRECTORY_NAME.fullmatch(runtime.name) is None):
+            or control_service._DIRECTORY_NAME.fullmatch(runtime.name) is None):
         raise SystemExit("Expected a disposable runner test directory")
 
 
@@ -87,10 +88,10 @@ def _query(runtime: Path, run_id: str) -> str:
 
 def main():
     if len(sys.argv) == 1:
-        state, runtime, unit, app_uid = service.startup()
+        state, runtime, unit, app_uid = control_service.startup()
         _check_lab(runtime)
         _seed_and_crash(state, unit)
-        service.serve(state, runtime, unit, app_uid)
+        control_service.serve(state, runtime, unit, app_uid)
         return
     if len(sys.argv) != 3 or sys.argv[1] not in {"status", "denied"}:
         raise SystemExit("Unknown fixed runner smoke mode")

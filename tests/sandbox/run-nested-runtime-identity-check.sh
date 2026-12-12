@@ -12,8 +12,10 @@ umask 022
 probe_stage=$(mktemp -d /var/tmp/omnichat-subuid-runtime.XXXXXX)
 trap 'rm -rf -- "$probe_stage"' EXIT
 chmod 0755 "$probe_stage"
-mkdir -p "$probe_stage/src/runner" "$probe_stage/assets"
-cp runner/{__init__,csv_profile,sandbox_bundle,ipc,gvisor_lifecycle,launcher,mp3_profile,nested_runtime,recovery,service}.py "$probe_stage/src/runner/"
+mkdir -p "$probe_stage/src/runner/"{profiles,sandbox} "$probe_stage/assets"
+cp runner/{__init__,ipc,launcher,recovery}.py "$probe_stage/src/runner/"
+cp runner/profiles/{__init__,mp3,python}.py "$probe_stage/src/runner/profiles/"
+cp runner/sandbox/{__init__,bundle,gvisor_lifecycle,nested_runtime}.py "$probe_stage/src/runner/sandbox/"
 cp tests/sandbox/runtime_identity.py "$probe_stage/src/"
 cp tests/sandbox/nested_runtime_identity_check.py "$probe_stage/src/"
 /usr/bin/python3 -m zipapp "$probe_stage/src" --main nested_runtime_identity_check:main --output "$probe_stage/check.pyz"
@@ -23,8 +25,8 @@ from pathlib import Path
 import hashlib
 import shutil
 import sys
-from runner.sandbox_bundle import IMAGE_HASHES, RUNTIME_HASHES
-from runner.mp3_profile import FFPROBE_SHA256
+from runner.profiles.mp3 import FFPROBE_SHA256
+from runner.sandbox.bundle import IMAGE_HASHES, RUNTIME_HASHES
 
 assets = Path(sys.argv[1])
 for origin, kind, pins, mode in (
@@ -47,8 +49,9 @@ git rev-parse HEAD
 printf 'Tracked working tree status\n'
 git status --short --untracked-files=no
 sha256sum tests/sandbox/nested_runtime_identity_check.py tests/sandbox/run-nested-runtime-identity-check.sh \
-  tests/sandbox/runtime_identity.py runner/sandbox_bundle.py runner/gvisor_lifecycle.py runner/nested_runtime.py "$probe_stage/check.pyz"
-if [[ -n ${3:-} ]]; then sha256sum "$probe_stage/assets/ffprobe" runner/mp3_profile.py; fi
+  tests/sandbox/runtime_identity.py runner/sandbox/{bundle,gvisor_lifecycle,nested_runtime}.py \
+  runner/profiles/python.py "$probe_stage/check.pyz"
+if [[ -n ${3:-} ]]; then sha256sum "$probe_stage/assets/ffprobe" runner/profiles/mp3.py; fi
 systemd-run --user --unit=omnichat-subuid-runtime-check --wait --pipe --collect \
   -p Delegate=yes -p DelegateSubgroup=launcher -p MemoryMax=384M -p MemorySwapMax=0 \
   -p TasksMax=128 -p CPUQuota=50% -p CPUQuotaPeriodSec=100ms -p RuntimeMaxSec=45s -p UMask=0077 \

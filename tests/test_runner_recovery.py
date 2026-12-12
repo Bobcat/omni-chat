@@ -10,7 +10,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from runner import recovery, service
+from runner import ipc, recovery, status
+from runner.sandbox import gvisor_lifecycle
+from tests.sandbox.recovery_probe import control_service
 
 
 _RUN = "1" * 32
@@ -267,7 +269,7 @@ class RunnerStatusServiceTests(unittest.TestCase):
         with client:
             with server:
                 client.sendall(struct.pack("!I", len(data)) + data)
-                service.handle_status(server, self.directory, app_uid)
+                status.handle_status(server, self.directory, app_uid)
             try:
                 return client.recv(1024)
             except ConnectionResetError:
@@ -292,10 +294,10 @@ class RunnerStatusServiceTests(unittest.TestCase):
     def test_no_listener_is_opened_if_recovery_fails(self):
         with (
             patch.object(recovery, "recover", side_effect=RuntimeError("unfinished cleanup")),
-            patch.object(service, "status_listener") as listen,
+            patch.object(ipc, "listen") as listen,
             self.assertRaisesRegex(RuntimeError, "unfinished cleanup"),
         ):
-            service.serve(self.directory, self.directory, self.directory, os.geteuid() + 1)
+            control_service.serve(self.directory, self.directory, self.directory, os.geteuid() + 1)
         listen.assert_not_called()
 
     def test_only_matched_systemd_managed_directories_are_accepted(self):
@@ -303,7 +305,7 @@ class RunnerStatusServiceTests(unittest.TestCase):
             state = Path("/var/lib") / name
             runtime = Path("/run") / name
             with patch.dict(os.environ, {"STATE_DIRECTORY": str(state), "RUNTIME_DIRECTORY": str(runtime)}):
-                self.assertEqual(service._managed_directories(), (state, runtime))
+                self.assertEqual(control_service._managed_directories(), (state, runtime))
         for state, runtime in (("/tmp/omnichat-runner", "/run/omnichat-runner"),
                                ("/var/lib/omnichat-runner", "/run/omnichat-runner-smoke-01abaZ"),
                                ("/var/lib/omnichat-runner:/var/lib/other", "/run/omnichat-runner")):
@@ -312,19 +314,19 @@ class RunnerStatusServiceTests(unittest.TestCase):
                 patch.dict(os.environ, {"STATE_DIRECTORY": state, "RUNTIME_DIRECTORY": runtime}),
                 self.assertRaisesRegex(RuntimeError, "systemd-managed"),
             ):
-                service._managed_directories()
+                control_service._managed_directories()
 
     def test_listener_refuses_a_non_socket_and_limits_socket_access(self):
         path = self.directory / "control.sock"
         path.write_text("do not remove")
         uid = os.geteuid() + 1
-        with self.assertRaisesRegex(RuntimeError, "unexpected runner socket path"), service.status_listener(
+        with self.assertRaisesRegex(RuntimeError, "unexpected runner socket path"), ipc.listen(
             self.directory, uid,
         ):
             self.fail("runner opened an unexpected socket path")
         self.assertEqual(path.read_text(), "do not remove")
         path.unlink()
-        with patch.object(service, "_grant_access") as grant, service.status_listener(self.directory, uid):
+        with patch.object(ipc, "_grant_access") as grant, ipc.listen(self.directory, uid):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
             self.assertEqual([call.args for call in grant.call_args_list],
                              [(self.directory, uid, "--x"), (path, uid, "rw-")])
@@ -333,9 +335,9 @@ class RunnerStatusServiceTests(unittest.TestCase):
     def test_listener_refuses_non_private_runtime_directory(self):
         self.directory.chmod(0o755)
         with (
-            patch.object(service.socket, "socket") as create,
+            patch.object(ipc.socket, "socket") as create,
             self.assertRaisesRegex(RuntimeError, "socket directory is not private"),
-            service.status_listener(self.directory, os.geteuid() + 1),
+            ipc.listen(self.directory, os.geteuid() + 1),
         ):
             self.fail("runner opened a socket in a non-private directory")
         create.assert_not_called()
@@ -383,14 +385,14 @@ class RunnerStartupTests(unittest.TestCase):
                     return path == writable and mode == os.W_OK
 
                 with (
-                    patch.object(service, "Path", side_effect=paths.__getitem__),
-                    patch.object(service.os, "access", side_effect=can_write),
+                    patch.object(gvisor_lifecycle, "Path", side_effect=paths.__getitem__),
+                    patch.object(gvisor_lifecycle.os, "access", side_effect=can_write),
                 ):
                     if error:
                         with self.assertRaisesRegex(RuntimeError, error):
-                            service._verified_unit()
+                            gvisor_lifecycle.verify_unit(group)
                     else:
-                        self.assertEqual(service._verified_unit(), unit)
+                        self.assertEqual(gvisor_lifecycle.verify_unit(group), unit)
 
     def test_startup_refuses_supplemental_groups_and_invalid_app_uid(self):
         runner_uid = 1001
@@ -405,23 +407,23 @@ class RunnerStartupTests(unittest.TestCase):
             with self.subTest(groups=groups, app_uid=app_uid):
                 env = {} if app_uid is None else {"OMNICHAT_RUNNER_APP_UID": app_uid}
                 with (
-                    patch.object(service, "sys", isolated),
-                    patch.object(service.pwd, "getpwnam", return_value=runner),
-                    patch.object(service.os, "geteuid", return_value=runner_uid),
-                    patch.object(service.os, "getegid", return_value=runner_uid),
-                    patch.object(service.os, "getgroups", return_value=groups),
-                    patch.dict(service.os.environ, env, clear=True),
-                    patch.object(service, "_verified_unit") as verified,
+                    patch.object(control_service, "sys", isolated),
+                    patch.object(control_service.pwd, "getpwnam", return_value=runner),
+                    patch.object(control_service.os, "geteuid", return_value=runner_uid),
+                    patch.object(control_service.os, "getegid", return_value=runner_uid),
+                    patch.object(control_service.os, "getgroups", return_value=groups),
+                    patch.dict(control_service.os.environ, env, clear=True),
+                    patch.object(gvisor_lifecycle, "verify_unit") as verified,
                     self.assertRaisesRegex(SystemExit, error),
                 ):
-                    service.startup()
+                    control_service.startup()
                 verified.assert_not_called()
 
     def test_serve_refuses_the_runner_uid_before_touching_state(self):
         with (
-            patch.object(service.os, "geteuid", return_value=1001),
+            patch.object(control_service.os, "geteuid", return_value=1001),
             patch.object(recovery, "locked_state") as lock,
             self.assertRaisesRegex(RuntimeError, "different non-root accounts"),
         ):
-            service.serve(Path("state"), Path("runtime"), Path("unit"), 1001)
+            control_service.serve(Path("state"), Path("runtime"), Path("unit"), 1001)
         lock.assert_not_called()

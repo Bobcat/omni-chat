@@ -18,7 +18,9 @@ from app.main import while_connected
 from app.upstreams.runner import ipc
 from app.upstreams.runner.client import Mp3InspectionClient
 from runner import ipc as runner_ipc
-from runner import launcher, mp3_profile, recovery
+from runner import launcher, recovery
+from runner.profiles import mp3 as mp3_profile
+from runner.sandbox import bundle
 
 
 _RUN_ID = "a" * 32
@@ -182,7 +184,7 @@ class Mp3ProtocolTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             assets = Path(directory)
             (assets / "ffprobe").write_bytes(b"not the pinned parser")
-            with patch.object(launcher.sandbox_bundle, "trusted_file"), self.assertRaisesRegex(RuntimeError, "does not match"):
+            with patch.object(bundle, "trusted_file"), self.assertRaisesRegex(RuntimeError, "does not match"):
                 launcher._verify_mp3_asset(assets)
 
 

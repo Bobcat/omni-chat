@@ -42,7 +42,7 @@ cleanup() {
 trap 'cleanup || exit 1' EXIT
 mkdir -m 0700 -- "$lab/wire"
 cp -a -- "$runtime" "$lab/runtime"
-install -m 0644 -- tests/sandbox/{probe,python_socket_probe}.py runner/{ipc,gvisor_lifecycle}.py "$lab/"
+install -m 0644 -- tests/sandbox/{probe,python_socket_probe}.py runner/ipc.py runner/sandbox/gvisor_lifecycle.py "$lab/"
 readlink /proc/self/ns/net > "$lab/host-net.txt"
 /usr/bin/python3 -I -B "$lab/python_socket_probe.py" --stage-image
 if [[ ${1:-} == --restart ]]; then
@@ -71,7 +71,7 @@ mkdir -p work/gvisor-probe-logs
 log=$(mktemp work/gvisor-probe-logs/dc2-python-socket.XXXXXX.log)
 {
   printf 'Commit %s\n' "$(git rev-parse HEAD)"
-  source_status=$(git status --porcelain=v1 -- runner/{ipc,gvisor_lifecycle,recovery}.py \
+  source_status=$(git status --porcelain=v1 -- runner/{ipc,recovery}.py runner/sandbox/gvisor_lifecycle.py \
     tests/sandbox/{probe,python_socket_probe,gvisor_restart_recover}.py tests/sandbox/run-python-socket-probe.sh)
   printf 'Probe source status\n%s\n' "${source_status:-(clean)}"
   sha256sum "$lab"/{probe.py,python_socket_probe.py,ipc.py,gvisor_lifecycle.py,python-sha256.json}

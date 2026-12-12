@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from runner.gvisor_lifecycle import RuntimeIdentity
+from runner.sandbox.gvisor_lifecycle import RuntimeIdentity
 from tests.sandbox import runtime_identity as probe
 
 

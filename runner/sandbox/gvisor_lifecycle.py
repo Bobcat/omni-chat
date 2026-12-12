@@ -147,3 +147,29 @@ def run_checked(runtime: list[str], bundle: Path, group: Path, name: str,
     pid = create_checked(runtime, bundle, group, name, seconds)
     _check_limits(group, limits)
     start_checked(runtime, name, pid, seconds, check_cancelled)
+
+
+_UNIT_LIMITS = {
+    "memory.max": "402653184",
+    "memory.swap.max": "0",
+    "pids.max": "128",
+    "cpu.max": "50000 100000",
+}
+
+
+def verify_unit(group_path: str) -> Path:
+    if Path("/proc/self/cgroup").read_text().strip() != f"0::{group_path}/launcher":
+        raise RuntimeError("Start the runner in its delegated systemd unit")
+    unit = Path(f"/sys/fs/cgroup{group_path}")
+    if unit.stat().st_uid != os.geteuid():
+        raise RuntimeError("Runner does not own its delegated cgroup")
+    launcher = unit / "launcher"
+    if ((unit / "cgroup.procs").read_text().split()
+            or (launcher / "cgroup.procs").read_text().split() != [str(os.getpid())]
+            or any(entry.is_dir() for entry in launcher.iterdir())):
+        raise RuntimeError("Unexpected process or cgroup outside managed runs")
+    for controller, expected in _UNIT_LIMITS.items():
+        setting = unit / controller
+        if setting.read_text().strip() != expected or os.access(setting, os.W_OK):
+            raise RuntimeError(f"Runner hard limit is missing or writable: {controller}")
+    return unit

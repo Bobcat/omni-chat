@@ -1,10 +1,14 @@
 """Local socket protocol for runner job and status requests."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
+import os
 import re
 import socket
+import stat
 import struct
+import subprocess
 import time
 from pathlib import Path
 
@@ -134,7 +138,7 @@ def read_mp3_request(connection: socket.socket, *, app_uid: int) -> Mp3Request:
 def read_python_request(connection: socket.socket, *, app_uid: int) -> PythonRequest:
     request = _read_request(connection, app_uid, _PYTHON_REQUEST_BYTES)
     if isinstance(request, dict) and request.get("profile") == "csv-inspection":
-        from . import csv_profile
+        from .profiles import csv as csv_profile
 
         if (request.keys() != _REQUEST_FIELDS | {"size"} or request["op"] != "run"
                 or type(request["size"]) is not int or not 0 < request["size"] <= csv_profile.MAX_BYTES):
@@ -183,3 +187,36 @@ def send_status(connection: socket.socket, run_id: str, *, settled: bool) -> Non
                       separators=(",", ":")).encode("utf-8")
     connection.settimeout(_READ_SECONDS)
     connection.sendall(_HEADER.pack(len(body)) + body)
+
+
+def _grant_access(path: Path, app_uid: int, mode: str) -> None:
+    subprocess.run(["/usr/bin/setfacl", "-m", f"u:{app_uid}:{mode}", "--", path],
+                   stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=2)
+
+
+@contextmanager
+def listen(runtime: Path, app_uid: int, *, name: str = "control.sock"):
+    info = runtime.lstat()
+    # The ACL for traversal adds the group execute mask on a restart.
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) not in {0o700, 0o710}):
+        raise RuntimeError("Runner socket directory is not private")
+    path = runtime / name
+    try:
+        old = path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISSOCK(old.st_mode) or old.st_uid != os.geteuid():
+            raise RuntimeError("Refusing to replace an unexpected runner socket path")
+        path.unlink()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(path))
+        try:
+            path.chmod(0o600)
+            _grant_access(runtime, app_uid, "--x")
+            _grant_access(path, app_uid, "rw-")
+            listener.listen(8)
+            yield listener
+        finally:
+            path.unlink(missing_ok=True)

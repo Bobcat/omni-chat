@@ -48,15 +48,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$stage/src/runner" work/gvisor-probe-logs
-cp runner/{__init__,ipc,recovery,service}.py "$stage/src/runner/"
+mkdir -p "$stage/src/runner/sandbox" "$stage/src/tests/sandbox/recovery_probe" work/gvisor-probe-logs
+cp runner/{__init__,ipc,recovery,status}.py "$stage/src/runner/"
+cp runner/sandbox/{__init__,gvisor_lifecycle}.py "$stage/src/runner/sandbox/"
+cp tests/sandbox/recovery_probe/control_service.py "$stage/src/tests/sandbox/recovery_probe/"
 cp tests/sandbox/runner_restart_smoke.py "$stage/src/"
 /usr/bin/python3 -m zipapp "$stage/src" --main runner_restart_smoke:main --output "$stage/restart.pyz"
 log=$(mktemp work/gvisor-probe-logs/dc2-runner-restart.XXXXXX.log)
 printf 'Log: %s/%s\n' "$PWD" "$log"
 {
   printf 'Commit %s\n' "$(git rev-parse HEAD)"
-  sha256sum "$stage/src"/runner/*.py "$stage/src/runner_restart_smoke.py" "$stage/restart.pyz"
+  sha256sum "$stage/src"/runner/{,sandbox/}*.py "$stage/src/tests/sandbox/recovery_probe/control_service.py" \
+    "$stage/src/runner_restart_smoke.py" "$stage/restart.pyz"
 } >>"$log"
 
 sudo -v

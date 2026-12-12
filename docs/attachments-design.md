@@ -170,7 +170,7 @@ one invalid call before spending its single generation attempt.
 
 ## Local activation
 
-1. Include `runner/csv_profile.py` in `launcher.pyz` and verify the updated
+1. Include `runner/profiles/csv.py` in `launcher.pyz` and verify the updated
    launcher with gVisor. Keep the local listener and runner account
    restrictions in place.
 2. Before enabling uploads, stop OmniChat and back up the SQLite database

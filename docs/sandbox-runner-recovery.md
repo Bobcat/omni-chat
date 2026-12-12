@@ -261,7 +261,7 @@ confirmed that a cancelled call settled, and a call after a launcher
 crash and restart returned `385` again. Both temporary services and their
 state were removed. See `work/gvisor-probe-logs/dc2-persistent-probe.U4fxkI.log`.
 
-The unit definitions expect root-owned `launcher.pyz`, `status.pyz`,
+The definitions in `runner/systemd/` expect root-owned `launcher.pyz`, `status.pyz`,
 `runtime/`, `image/` and `host-net.txt` under
 `/usr/local/lib/omnichat-fixed-runner/`. The smoke wrapper shows how to
 stage those exact bytes. Set `OMNICHAT_RUNNER_APP_UID` and
@@ -273,14 +273,16 @@ this pair. It belongs to the standalone recovery proof.
 
 ## Earlier status-only recovery proof
 
-The unit in `runner/omnichat-runner.service` is not installed. It expects a
-root-owned Python zipapp at `/usr/local/libexec/omnichat-runner.pyz` and the
-app's numeric UID in `/etc/omnichat-runner.conf` under
-`OMNICHAT_RUNNER_APP_UID`. Package `__init__.py`, `ipc.py`,
-`recovery.py` and `service.py` from `runner/` with the entry point
-`runner.service:main`.
+The standalone unit lives at `tests/sandbox/recovery_probe/omnichat-runner.service`.
+It expects a root-owned zipapp at `/usr/local/libexec/omnichat-runner.pyz`
+and the app's numeric UID in `/etc/omnichat-runner.conf` under
+`OMNICHAT_RUNNER_APP_UID`. Preserve the source paths inside the archive.
+Include `runner/{__init__,ipc,recovery,status}.py`,
+`runner/sandbox/{__init__,gvisor_lifecycle}.py` and
+`tests/sandbox/recovery_probe/control_service.py`. The entry point is
+`tests.sandbox.recovery_probe.control_service:main`.
 
 The standalone proof and the fixed launcher use the same
-`runner/gvisor_lifecycle.py` create, verify, start and wait sequence. The
+`runner/sandbox/gvisor_lifecycle.py` create, verify, start and wait sequence. The
 status service keeps `NoNewPrivileges=yes` and does not start RootlessKit.
 `ffprobe` and model code remain outside this phase.

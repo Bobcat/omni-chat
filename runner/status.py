@@ -3,13 +3,27 @@
 import os
 from pathlib import Path
 import pwd
+import socket
 import stat
 import sys
 
-from .service import handle_status, status_listener
+from . import ipc, recovery
 
 
 RUNTIME = Path("/run/omnichat-probe-status")
+
+
+def handle_status(connection: socket.socket, settled_dir: Path, app_uid: int,
+                  *, owner_uid: int | None = None) -> None:
+    try:
+        run_id = ipc.read_status_request(connection, app_uid=app_uid)
+    except (PermissionError, ValueError, TimeoutError, ConnectionError, RecursionError):
+        return
+    settled = recovery.is_settled(settled_dir, run_id, owner_uid=owner_uid)
+    try:
+        ipc.send_status(connection, run_id, settled=settled)
+    except (ConnectionError, TimeoutError):
+        pass
 
 
 def main() -> None:
@@ -33,7 +47,7 @@ def main() -> None:
             or not os.statvfs(receipts).f_flag & os.ST_RDONLY or not os.access(receipts, os.X_OK)):
         raise SystemExit("Status service requires the read-only launcher receipt mount")
     os.umask(0o077)
-    with status_listener(RUNTIME, app_uid) as listener:
+    with ipc.listen(RUNTIME, app_uid) as listener:
         while True:
             connection, _ = listener.accept()
             with connection:

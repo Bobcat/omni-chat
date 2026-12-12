@@ -81,7 +81,7 @@ fallback.
 
 The launcher binds the inspection socket only with
 `OMNICHAT_MP3_INSPECTION=1` and the matching root-owned `ffprobe` file next
-to `launcher.pyz`. Package `runner/mp3_profile.py` with the launcher.
+to `launcher.pyz`. Package `runner/profiles/mp3.py` with the launcher.
 Use the pinned binary from the lab, not `/usr/bin/ffprobe`.
 
 The persistent smoke checks the actual app, launcher and status accounts

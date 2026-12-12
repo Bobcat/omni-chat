@@ -10,7 +10,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-from runner import ipc, launcher, nested_runtime, recovery, sandbox_bundle, status
+from runner import ipc, launcher, recovery, status
+from runner.profiles import python as python_profile
+from runner.sandbox import bundle, gvisor_lifecycle, nested_runtime
 
 
 RUN_ID = "a" * 32
@@ -268,7 +270,7 @@ class FixedLauncherTests(unittest.TestCase):
 
     def test_bundle_contains_only_fixed_offline_non_root_fixture(self):
         assets = self.state / "assets"
-        for name in sandbox_bundle.IMAGE_HASHES:
+        for name in bundle.IMAGE_HASHES:
             source = assets / "image" / name
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_bytes(b"not executable test data")
@@ -276,7 +278,7 @@ class FixedLauncherTests(unittest.TestCase):
         work.mkdir(mode=0o700)
         previous = os.umask(0o077)
         try:
-            sandbox_bundle.stage_bundle(assets, work)
+            bundle.stage_bundle(assets, work, guest=python_profile.FIXED_PROBE_GUEST)
         finally:
             os.umask(previous)
         config = json.loads((work / "config.json").read_text())
@@ -284,11 +286,11 @@ class FixedLauncherTests(unittest.TestCase):
         self.assertTrue(config["process"]["noNewPrivileges"])
         self.assertEqual(config["process"]["user"], {"uid": 65534, "gid": 65534})
         self.assertTrue(all(not caps for caps in config["process"]["capabilities"].values()))
-        pilot = sandbox_bundle.runtime_command(assets, work, pilot=True)
+        pilot = bundle.runtime_command(assets, work, pilot=True)
         self.assertIn("--network=none", pilot)
         self.assertIn("--directfs=false", pilot)
         self.assertEqual([mount["destination"] for mount in config["mounts"]], ["/proc", "/tmp"])
-        self.assertEqual((work / "rootfs/fixture.py").read_text(), sandbox_bundle.GUEST)
+        self.assertEqual((work / "rootfs/fixture.py").read_text(), python_profile.FIXED_PROBE_GUEST)
 
     def test_profile_rejects_runtime_that_cannot_execute(self):
         assets = self.state / "assets"
@@ -296,10 +298,10 @@ class FixedLauncherTests(unittest.TestCase):
         runtime.parent.mkdir(parents=True)
         runtime.write_bytes(b"not executable test data")
         with (
-            patch.object(sandbox_bundle, "trusted_file"),
+            patch.object(bundle, "trusted_file"),
             self.assertRaisesRegex(RuntimeError, "Pinned fixture runtime is not executable: runsc"),
         ):
-            sandbox_bundle.verify_assets(assets)
+            bundle.verify_assets(assets)
 
     def test_guest_output_and_local_diagnostics_are_separate(self):
         cases = ((0, b"ready\n385\n", ""), (1, b"ready\n", "exited with status 1"),
@@ -454,9 +456,9 @@ class FixedServiceStartupTests(unittest.TestCase):
                     patch.object(launcher.pwd, "getpwuid"),
                     patch.object(os, "geteuid", return_value=1001), patch.object(os, "getegid", return_value=1001),
                     patch.object(os, "getgroups", return_value=[1001]),
-                    patch.object(launcher, "_verified_unit"), patch.object(launcher, "_assets", return_value=assets),
-                    patch.object(sandbox_bundle, "verify_assets"),
-                    patch.object(sandbox_bundle, "trusted_file",
+                    patch.object(gvisor_lifecycle, "verify_unit"), patch.object(launcher, "_assets", return_value=assets),
+                    patch.object(bundle, "verify_assets"),
+                    patch.object(bundle, "trusted_file",
                                  side_effect=RuntimeError(error) if reason == "ownership" else None) as trust,
                     patch.object(os, "readlink", return_value="private"),
                     patch.object(socket, "if_nameindex", return_value=[(1, "lo")]),
@@ -486,8 +488,8 @@ class FixedServiceStartupTests(unittest.TestCase):
                 patch.object(launcher.pwd, "getpwuid"),
                 patch.object(os, "geteuid", return_value=1001), patch.object(os, "getegid", return_value=1001),
                 patch.object(os, "getgroups", return_value=[1001]),
-                patch.object(launcher, "_verified_unit"), patch.object(launcher, "_assets", return_value=Path("assets")),
-                patch.object(sandbox_bundle, "verify_assets", side_effect=RuntimeError("invalid assets") if invalid else None),
+                patch.object(gvisor_lifecycle, "verify_unit"), patch.object(launcher, "_assets", return_value=Path("assets")),
+                patch.object(bundle, "verify_assets", side_effect=RuntimeError("invalid assets") if invalid else None),
                 patch.object(os, "readlink", return_value=network),
                 patch.object(socket, "if_nameindex", return_value=list(enumerate(interfaces))),
                 patch.object(Path, "read_text", return_value="host\n"),
@@ -512,9 +514,9 @@ class FixedServiceStartupTests(unittest.TestCase):
             (os, "getgroups", Mock(return_value=[1001])),
             (os, "readlink", Mock(return_value="private")),
             (os, "umask", Mock()),
-            (launcher, "_verified_unit", Mock()),
+            (gvisor_lifecycle, "verify_unit", Mock()),
             (launcher, "_assets", Mock(return_value=Path("assets"))),
-            (sandbox_bundle, "verify_assets", Mock()),
+            (bundle, "verify_assets", Mock()),
             (socket, "if_nameindex", Mock(return_value=[(1, "lo")])),
             (Path, "read_text", Mock(return_value="host\n")),
         ):
@@ -524,7 +526,7 @@ class FixedServiceStartupTests(unittest.TestCase):
         with (
             patch.object(recovery, "recover", return_value=receipt_dir),
             patch.object(recovery, "prune_settled", side_effect=RuntimeError("Invalid settled receipt")) as prune,
-            patch.object(launcher, "status_listener") as socket_open,
+            patch.object(ipc, "listen") as socket_open,
             patch.object(Path, "write_text", side_effect=AssertionError("Runner modified a cgroup")),
             self.assertRaisesRegex(RuntimeError, "Invalid settled receipt"),
         ):
@@ -585,7 +587,7 @@ class FixedServiceStartupTests(unittest.TestCase):
                 patch.object(Path, "lstat", return_value=SimpleNamespace(st_uid=1001, st_mode=0o40710)),
                 patch.object(os, "statvfs", return_value=SimpleNamespace(f_flag=flags)),
                 patch.object(os, "access", return_value=True),
-                patch.object(status, "status_listener", return_value=nullcontext(listener)) as serve,
+                patch.object(ipc, "listen", return_value=nullcontext(listener)) as serve,
                 patch.object(status, "handle_status") as handle,
             ):
                 with stop:

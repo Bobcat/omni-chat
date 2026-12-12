@@ -9,7 +9,8 @@ import struct
 import sys
 import time
 
-from runner import ipc, service
+from runner import ipc
+from tests.sandbox.recovery_probe import control_service
 
 HANDOFF_ID = "d" * 32
 UNKNOWN_ID = "e" * 32
@@ -46,7 +47,7 @@ def main():
     if not sys.flags.isolated:
         raise SystemExit("Start the handoff probe with python3 -I")
     if len(sys.argv) == 1:
-        state, runtime, unit, app_uid = service.startup()
+        state, runtime, unit, app_uid = control_service.startup()
         if not runtime.name.startswith("omnichat-runner-smoke-"):
             raise SystemExit("Expected disposable smoke directories")
         if "NoNewPrivs:\t1" not in Path("/proc/self/status").read_text().splitlines():
@@ -55,7 +56,7 @@ def main():
         if not os.statvfs(receipts).f_flag & os.ST_RDONLY or os.access(receipts, os.W_OK):
             raise SystemExit("The status service must see the launcher receipts as read-only")
         print("PASS status service has no new privileges and the receipts are mounted read-only", flush=True)
-        service.serve(state, runtime, unit, app_uid)
+        control_service.serve(state, runtime, unit, app_uid)
         return
 
     if len(sys.argv) != 3 or sys.argv[1] not in {"before", "after"}:
@@ -63,7 +64,7 @@ def main():
     mode, raw_runtime = sys.argv[1:]
     runtime = Path(raw_runtime)
     if (runtime.parent != Path("/run") or not runtime.name.startswith("omnichat-runner-smoke-")
-            or service._DIRECTORY_NAME.fullmatch(runtime.name) is None):
+            or control_service._DIRECTORY_NAME.fullmatch(runtime.name) is None):
         raise SystemExit("Expected the disposable status socket")
     expected = "unknown" if mode == "before" else "settled"
     if query(runtime, HANDOFF_ID) != expected or query(runtime, UNKNOWN_ID) != "unknown":

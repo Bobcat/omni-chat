@@ -29,7 +29,8 @@ from app.tools.create_csv import CreateCSV
 from app.tools.inspect_csv import InspectCSV
 from app.upstreams.llm_pool import LLMPool
 from app.upstreams.runner.client import RunnerError
-from runner import csv_profile, ipc
+from runner import ipc
+from runner.profiles import csv as csv_profile
 
 
 LOCAL = "http://127.0.0.1:8016"

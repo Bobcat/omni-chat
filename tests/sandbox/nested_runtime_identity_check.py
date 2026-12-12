@@ -10,7 +10,9 @@ import sys
 import tempfile
 import time
 
-from runner import gvisor_lifecycle, mp3_profile, nested_runtime, recovery
+from runner import recovery
+from runner.profiles import mp3 as mp3_profile
+from runner.sandbox import gvisor_lifecycle, nested_runtime
 import runtime_identity
 
 

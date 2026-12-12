@@ -14,8 +14,9 @@ import sys
 import threading
 import time
 
-from . import gvisor_lifecycle, ipc, mp3_profile, nested_runtime, recovery, sandbox_bundle
-from .service import _verified_unit, status_listener
+from . import ipc, recovery
+from .profiles import mp3 as mp3_profile
+from .sandbox import bundle, gvisor_lifecycle, nested_runtime
 
 
 STATE = Path("/var/lib/omnichat-launcher")
@@ -339,7 +340,7 @@ def _listen_mp3(listener: socket.socket, assets: Path, app_uid: int) -> None:
 
 def _verify_mp3_asset(assets: Path) -> None:
     executable = assets / "ffprobe"
-    sandbox_bundle.trusted_file(executable)
+    bundle.trusted_file(executable)
     with executable.open("rb") as binary:
         _require(hashlib.file_digest(binary, "sha256").hexdigest() == mp3_profile.FFPROBE_SHA256,
                  "Pinned ffprobe asset does not match")
@@ -362,9 +363,9 @@ def main() -> None:
              and set(os.getgroups()) <= {runner.pw_gid} and len({0, runner.pw_uid, status_uid, app_uid}) == 4
              and os.environ.get("STATE_DIRECTORY") == str(STATE) and os.environ.get("RUNTIME_DIRECTORY") == str(RUNTIME),
              "Launcher requires its delegated systemd service and separate accounts")
-    _verified_unit(UNIT_PATH)
+    gvisor_lifecycle.verify_unit(UNIT_PATH)
     assets = _assets()
-    sandbox_bundle.verify_assets(assets)
+    bundle.verify_assets(assets)
     mp3 = os.environ.get("OMNICHAT_MP3_INSPECTION") == "1"
     pilot = os.environ.get("OMNICHAT_RUN_PYTHON") == "1"
     if mp3:
@@ -380,9 +381,9 @@ def main() -> None:
                  "Cannot enable job cgroup controllers")
         with ExitStack() as sockets:
             name = "python.sock" if pilot else "run.sock"
-            listener = sockets.enter_context(status_listener(RUNTIME, app_uid, name=name))
+            listener = sockets.enter_context(ipc.listen(RUNTIME, app_uid, name=name))
             if mp3:
-                inspection = sockets.enter_context(status_listener(RUNTIME, app_uid, name="mp3.sock"))
+                inspection = sockets.enter_context(ipc.listen(RUNTIME, app_uid, name="mp3.sock"))
                 threading.Thread(target=_listen_mp3, args=(inspection, assets, app_uid), daemon=True).start()
             print("Fixed launcher ready", flush=True)
             _listen(listener, assets, app_uid, pilot=pilot)

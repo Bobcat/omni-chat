@@ -63,7 +63,7 @@ stop_ours() {
 }
 trap 'cleanup || exit 1' EXIT
 
-mkdir -p "$stage/src/runner" "$stage/status-src/runner" "$stage/assets" work/gvisor-probe-logs
+mkdir -p "$stage/src/runner/"{profiles,sandbox} "$stage/status-src/runner" "$stage/assets" work/gvisor-probe-logs
 log=$(mktemp work/gvisor-probe-logs/dc2-persistent-probe.XXXXXX.log)
 printf 'Log: %s/%s\n' "$PWD" "$log"
 {
@@ -81,8 +81,10 @@ printf 'Log: %s/%s\n' "$PWD" "$log"
     sha256sum tests/sandbox/python_pilot_smoke.py
   fi
 } >>"$log"
-cp runner/{__init__,csv_profile,sandbox_bundle,ipc,gvisor_lifecycle,launcher,mp3_profile,nested_runtime,recovery,service,status}.py "$stage/src/runner/"
-cp runner/{__init__,ipc,recovery,service,status}.py "$stage/status-src/runner/"
+cp runner/{__init__,ipc,launcher,recovery,status}.py "$stage/src/runner/"
+cp runner/profiles/{__init__,csv,mp3,python}.py "$stage/src/runner/profiles/"
+cp runner/sandbox/{__init__,bundle,gvisor_lifecycle,nested_runtime}.py "$stage/src/runner/sandbox/"
+cp runner/{__init__,ipc,recovery,status}.py "$stage/status-src/runner/"
 /usr/bin/python3 -m zipapp "$stage/src" --main runner.launcher:main --output "$stage/assets/launcher.pyz"
 /usr/bin/python3 -m zipapp "$stage/status-src" --main runner.status:main --output "$stage/assets/status.pyz"
 cp tests/sandbox/runtime_identity.py "$stage/src/"
@@ -95,8 +97,8 @@ from pathlib import Path
 import shutil
 import sys
 
-from runner.sandbox_bundle import IMAGE_HASHES, RUNTIME_HASHES
-from runner.mp3_profile import FFPROBE_SHA256
+from runner.profiles.mp3 import FFPROBE_SHA256
+from runner.sandbox.bundle import IMAGE_HASHES, RUNTIME_HASHES
 
 runtime, target = map(Path, sys.argv[1:3])
 for source, name, pins, mode in ((runtime, "runtime", RUNTIME_HASHES, 0o555),
@@ -117,7 +119,7 @@ if sys.argv[3]:
             raise SystemExit("Incorrect pinned ffprobe asset")
     dest.chmod(0o444)
 PY
-sha256sum "$stage/src"/runner/*.py "$stage/assets"/*.pyz >>"$log"
+sha256sum "$stage/src"/runner/{,profiles/,sandbox/}*.py "$stage/assets"/*.pyz >>"$log"
 if [[ -n $mp3 ]]; then sha256sum "$stage/assets/ffprobe" >>"$log"; fi
 
 sudo -v
