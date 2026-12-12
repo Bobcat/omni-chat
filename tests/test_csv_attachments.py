@@ -96,11 +96,15 @@ class CSVAttachmentTests(unittest.TestCase):
             app.state.conversations.clear()
             self.replies += [f"event: response.completed\ndata: {json.dumps({'tool_calls': [tool_call]})}\n",
                              'event: response.output_text.delta\ndata: {"delta": "Two records."}\n' + completed]
+            expected_responses = [reply.splitlines() for reply in self.replies]
             response = self.client.post(f"{chat}/messages?dev", json={"text": "Count records.", "file_ids": [file_id]})
             events = [json.loads(line) for line in response.text.splitlines()]
             self.assertIn({"type": "delta", "text": "Two records."}, events)
-            self.assertNotIn("pool_trace", response.text)
             first, final = self.requests[-2:]
+            [trace] = [event for event in events if event["type"] == "pool_trace"]
+            self.assertEqual([json.loads(exchange["request"]) for exchange in trace["exchanges"]], [first, final])
+            self.assertEqual([exchange["response_lines"] for exchange in trace["exchanges"]], expected_responses)
+            self.assertEqual(response.headers["Cache-Control"], "no-store, no-transform")
             self.assertEqual([tool["function"]["name"] for tool in first["tools"]], ["inspect_csv"])
             self.assertEqual(json.loads(final["messages"][-1]["content"]), {"records": 2, "columns": 2})
             for payload in (first, final):
@@ -108,6 +112,7 @@ class CSVAttachmentTests(unittest.TestCase):
                 for private_value in ("PRIVATE_CELL", "fixture.csv", file_id, "web_search", "run_python"):
                     self.assertNotIn(private_value, json.dumps(payload))
         saved = self.client.get(chat).json()
+        self.assertNotIn("pool_trace", json.dumps(saved))
         self.assertEqual([turn["file_ids"] for turn in saved["turns"]], [[file_id], [file_id]])
         self.assertEqual([file["id"] for file in saved["files"]], [file_id])
         self.assertEqual(self.runner.inspect_csv.await_count, 3)
@@ -120,6 +125,7 @@ class CSVAttachmentTests(unittest.TestCase):
                             'event: response.completed\ndata: {}\n')
         response = self.client.post(f"{chat}/messages", json={"text": "Can you answer a follow-up?"})
         self.assertIn('"text": "Yes."', response.text)
+        self.assertNotIn("pool_trace", response.text)
         [payload] = self.requests
         self.assertIs(payload["allow_remote"], False)
         self.assertEqual([tool["function"]["name"] for tool in payload["tools"]], ["create_csv"])
@@ -157,7 +163,13 @@ class CSVAttachmentTests(unittest.TestCase):
             self.assertEqual(exposed.get("/api/conversations").json(), [])
             for path in (chat, f"{chat}/files", f"{chat}/files/{file_id}/download"):
                 self.assertEqual(exposed.get(path).status_code, 404)
+            self.assertEqual(exposed.post(f"{chat}/messages?dev", json={"text": "Hello."}).status_code, 404)
         self.assertEqual(self.client.get(chat, headers={"X-Forwarded-Proto": "https"}).status_code, 404)
+        self.assertEqual(self.client.post(
+            f"{chat}/messages?dev", headers={"X-Forwarded-Proto": "https"}, json={"text": "Hello."},
+        ).status_code, 404)
+        with closing(TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}, client=("127.0.0.1", 52001))) as guest:
+            self.assertEqual(guest.post(f"{chat}/messages?dev", json={"text": "Hello."}).status_code, 404)
         self.assertEqual(self.requests, [])
 
     def test_voice_route_rejects_private_mode_even_from_local_owner(self):
@@ -421,6 +433,7 @@ class CSVAttachmentTests(unittest.TestCase):
         with patch.dict(app.state._state, {"web_search": SimpleNamespace(market="NL")}):
             chat = self.chat(private=False)
             self.offer_csv()
+            expected_responses = [reply.splitlines() for reply in self.replies]
             with patch.object(self.runner, "inspect_csv", side_effect=self.verify_output):
                 response = self.client.post(f"{chat}/messages?dev", json={"text": "Make a CSV."})
         events = [json.loads(line) for line in response.text.splitlines()]
@@ -428,7 +441,9 @@ class CSVAttachmentTests(unittest.TestCase):
                          ["web_search", "run_python", "create_csv"])
         self.assertNotIn("tools", self.requests[1])
         self.assertIn({"type": "local_reply", "saved": False}, events)
-        self.assertFalse(any(event["type"] == "pool_trace" for event in events))
+        [trace] = [event for event in events if event["type"] == "pool_trace"]
+        self.assertEqual([json.loads(exchange["request"]) for exchange in trace["exchanges"]], self.requests)
+        self.assertEqual([exchange["response_lines"] for exchange in trace["exchanges"]], expected_responses)
         event, done = events[-2:]
         self.assertEqual(done, {"type": "done"})
         self.assertEqual(event["type"], "reply_file")

@@ -694,7 +694,7 @@ async def send_message(
             async with aclosing(conversation.reply(
                 request.app.state.llm_pool, text, handlers=handlers, turn_notes="\n".join(notes),
                 finish_deferred=finish_deferred if attachment_id is not None else None,
-                controls=controls, trace_pool=not private and direct_local and "dev" in request.query_params,
+                controls=controls, trace_pool=direct_local and "dev" in request.query_params,
                 file_ids=file_ids, save_turn=save_csv_turn if creator is not None else None,
                 close_tools=has_output if creator is not None else None,
             )) as events:
@@ -702,8 +702,6 @@ async def send_message(
                     if not local_reply and (private or has_output()):
                         local_reply = True
                         yield json.dumps({"type": "local_reply", "saved": private}) + "\n"
-                    if local_reply and event["type"] == "pool_trace":
-                        continue
                     if event["type"] == "done" and committed_file is not None:
                         yield json.dumps({"type": "reply_file", "file": committed_file}) + "\n"
                     yield json.dumps(event, ensure_ascii=False) + "\n"
