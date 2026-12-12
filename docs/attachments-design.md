@@ -3,14 +3,18 @@
 Status — proposed
 
 A chat remembers the files uploaded to it and the outputs it produced.
-After reopening it, you can find an earlier file, download it or select it
-for a new message. Reopening the chat does not attach anything to a new turn.
-A later sidebar can show **Uploads** and **Outputs** from the same records.
+Start a chat with **New** in the sidebar. Use **+** in the composer to pick a
+file. The file appears in a removable chip and uploads when you send the
+message. Files appear as downloads under the associated messages, including
+after reopening the chat. A later sidebar can show **Uploads** and **Outputs**
+from the same records.
 
 The [ownership design](multi-user-design.md) defines who can use a file and
 when it expires. This document defines where file handling lives and how
-uploads and outputs reach the chat. Start with one selected CSV in a private
-text chat. Do not add a sidebar or a new format just to prove the backend.
+uploads and outputs reach the chat. The first format in the file catalog is
+CSV. Saving a CSV input or output makes the chat accessible only on the
+configured local listener. The file record and that restriction are saved
+in the same transaction.
 
 ## What the chat remembers
 
@@ -76,9 +80,9 @@ The browser builds download links from file records. Serve files as
 attachments, with content sniffing and caching disabled. Open stored bytes
 without following links. Serve only a regular file whose size matches the
 record. Return not found otherwise. Only explicitly selected inputs go to a
-tool. Raw file bytes do not enter the chat prompt. Keep CSV use in private
-chats on the local listener, with the pool's existing `allow_remote: false`
-admission control.
+tool. Raw file bytes do not enter the chat prompt. Limit CSV use and access
+to chats with CSV files to the local listener. Inference uses the pool's
+existing `allow_remote: false` admission control.
 
 ## Cleanup and expiry
 
@@ -137,12 +141,12 @@ service. The tool loop stays file-agnostic.
    Do not expose an upload route yet.
 2. **One CSV input.** Run the fixed CSV inspector inside the offline Python
    guest. It reads UTF-8 comma-separated CSV and returns record and column
-   counts. The first record may be a header. The chat can select a saved
-   file for another turn. Each file can be up to 1 MiB, with up to 10 files
-   per guest and 128 per instance. The instance accepts one upload at a time.
-   Verify private-chat admission, runner availability, streamed size limits,
+   counts. The first record may be a header. Each file can be up to 1 MiB.
+   The limits are 10 files per guest and 128 per instance. The instance
+   accepts one upload at a time.
+   Verify local admission, runner availability, streamed size limits,
    unsafe names, expiry during a write or download, and reuse after restart.
-3. **One CSV output.** In a local private chat, `create_csv` takes a filename
+3. **One CSV output.** In a local text chat, `create_csv` takes a filename
    and rows of text cells. A fixed Python script writes up to 4 KiB of CSV.
    A fresh sandbox verifies the result. Save it with the originating turn
    and show its download under the reply. Count it against the same quotas
@@ -170,8 +174,8 @@ one invalid call before spending its single generation attempt.
 2. Before enabling uploads, stop OmniChat and back up the SQLite database
    together with its `.files` directory. Keep both in the pre-pilot backup.
 3. Start the local instance with `OMNICHAT_CSV_ATTACHMENTS=1` alongside
-   `OMNICHAT_RUN_PYTHON=1`. The private chat can use the fixed inspector for
-   its selected upload.
+   `OMNICHAT_RUN_PYTHON=1`. Chats on the local listener can use the fixed
+   inspector for their selected upload.
 
 Earlier builds read private chats as ordinary chats. For a rollback to one
 of those builds, start it against a copy of the pre-pilot backup. Keep the

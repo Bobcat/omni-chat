@@ -566,8 +566,8 @@ button:disabled {
   align-items: center;
 }
 
-#attach-audio {
-  margin-right: auto;
+#attach-file {
+  margin-inline-end: auto;
   background: transparent;
   border: 0;
   border-radius: .45rem;
@@ -575,66 +575,50 @@ button:disabled {
   font: inherit;
   font-size: 1.15rem;
   min-width: 2rem;
-  min-height: 1.75rem;
+  min-height: var(--composer-control-height);
 }
 
-#attach-audio:hover:not(:disabled) {
+#attach-file:hover:enabled {
   background: rgb(127 127 127 / .1);
 }
 
-.audio-selection:not([hidden]) {
+.attachment-selection:not([hidden]) {
   display: inline-flex;
   align-items: center;
   gap: .4rem;
-  margin: 0 .75rem .25rem;
+  margin: .55rem .75rem 0;
   max-width: calc(100% - 1.5rem);
+  width: fit-content;
+  padding-inline-start: .55rem;
+  border-radius: .5rem;
+  background: var(--hover);
   font-size: .82rem;
 }
 
-.audio-selection span {
+.attachment-selection span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.audio-selection button {
+.attachment-selection button {
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
-}
-
-#csv-controls span, #csv-download {
   flex: none;
-}
-
-#csv-selection {
-  min-width: 0;
-  max-width: 14rem;
-  font: inherit;
-  color: inherit;
-  background: transparent;
-}
-
-.private-chat-button {
-  margin-inline-end: auto;
-  padding: .25rem .4rem;
-  border: 0;
-  border-radius: .4rem;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: .72rem;
-}
-
-.private-chat-button:hover:enabled {
-  background: var(--hover);
+  min-width: 24px;
+  min-height: 24px;
 }
 
 .message-file {
   display: block;
-  align-self: flex-end;
+  width: fit-content;
   max-width: 100%;
+  margin-top: .3rem;
+  padding: .2rem .55rem;
+  border-radius: .5rem;
+  background: var(--hover);
   font-size: .82rem;
   overflow-wrap: anywhere;
 }

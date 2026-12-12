@@ -120,11 +120,13 @@ receipt must not release an unresolved slot.
 
 ## Keep private file data inside OmniChat
 
-Set private mode on the chat row at creation and never clear it. Enable CSV
-inputs and artifacts only in these text chats. Check the persisted mode when
-building **every** model request, including later rounds, retries and restored
-history. Private chats offer only the active file tool. Every inference
-request uses the existing `allow_remote: false` flag. The self-hosted pool
+Enable CSV inputs and artifacts only in text chats on the configured local
+listener. Set private mode on the chat row when saving its first CSV and
+never clear it. Check the persisted mode before running a reply or restoring
+history. Private chats offer only the active file tool. Once the runner
+verifies a generated CSV, close tool access for the remaining rounds of that
+reply. Every inference request uses the existing `allow_remote: false` flag.
+The self-hosted pool
 checks the resolved backend when admitting the request and rejects its
 remote backends. Point OmniChat at this trusted pool.
 

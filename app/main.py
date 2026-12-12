@@ -200,7 +200,7 @@ def home() -> HTMLResponse:
             revision.update(f"{path.relative_to(STATIC_DIR)}:{stat.st_mtime_ns}:{stat.st_size}\n".encode())
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     if getattr(app.state, "transcription", None) is not None:
-        html = html.replace("data-audio-upload hidden", "data-audio-upload")
+        html = html.replace('data-audio-upload="0"', 'data-audio-upload="1"')
     return HTMLResponse(
         html.replace("/static/", f"/assets/{revision.hexdigest()}/"),
         headers={"Cache-Control": "no-store"},
@@ -376,9 +376,10 @@ async def get_conversation(conversation_id: UUID, request: Request, response: Re
 @app.put("/api/conversations/{conversation_id}/model", status_code=204)
 async def select_model(conversation_id: UUID, choice: ModelChoice, request: Request) -> Response:
     require_same_origin(request)
-    owner, _ = require_chat(request, conversation_id)
+    require_chat(request, conversation_id)
     state = request.app.state
     await require_loaded_model(state.llm_pool, choice.model)
+    owner, _ = require_chat(request, conversation_id)
     conversation = state.conversations.get(conversation_id)
     if conversation is not None and conversation.active:
         raise HTTPException(409, "Stop the active reply or voice session before changing model.")
@@ -402,9 +403,12 @@ async def upload_csv(
 ) -> dict:
     require_same_origin(request)
     owner, chat = require_chat(request, conversation_id)
-    if not chat["private"] or not csv_enabled(request):
-        raise HTTPException(403, "Upload CSV files in a private local chat.")
+    if not csv_enabled(request):
+        raise HTTPException(403, "CSV uploads are available on the configured local instance.")
     state = request.app.state
+    conversation = state.conversations.get(conversation_id)
+    if conversation is not None and conversation.active:
+        raise HTTPException(409, "Wait for the active reply or voice session before attaching a file.")
     length = request.headers.get("content-length", "")
     if length.isdecimal() and (len(length) > 10 or int(length) > MAX_CSV_BYTES):
         raise HTTPException(413, "CSV files can be up to 1 MiB.")
@@ -424,9 +428,11 @@ async def upload_csv(
                     source.seek(0)
                     await while_connected(request, inspect_csv(state.python_runner, source, size))
                 if not state.attachments.publish_staged_upload(
-                    owner, chat_id, file_id, name=name, format="csv", size=size,
+                    owner, chat_id, file_id, name=name, format="csv", size=size, local_only=True,
                 ):
                     raise HTTPException(404, "Chat not found.")
+                if not chat["private"]:
+                    state.conversations.pop(conversation_id, None)
     except CSVWriteBusy as exc:
         raise HTTPException(503, str(exc)) from exc
     except CSVStorageFull as exc:
@@ -579,6 +585,7 @@ async def send_message(
         raise HTTPException(422, "Enter a message.")
     state = request.app.state
     private = bool(chat["private"])
+    attachments = getattr(state, "attachments", None)
     if private and message.attachment_id is not None:
         raise HTTPException(403, "Audio attachments are unavailable in private chats.")
     file_ids = tuple(str(file_id) for file_id in message.file_ids)
@@ -598,14 +605,17 @@ async def send_message(
     direct_local = is_direct_local_request(request)
     if file_ids:
         handlers.append(InspectCSV(state.attachments, state.python_runner, owner, chat_id, message.file_ids[0]))
-    elif private and csv_enabled(request):
-        await state.python_runner.refresh()
-        creator = CreateCSV(state.attachments, state.python_runner, owner, chat_id)
-        handlers.append(creator)
-    elif not private and attachment_id is None and direct_local:
+    elif attachment_id is None and direct_local:
         if (python_runner := getattr(request.app.state, "python_runner", None)) is not None:
             await python_runner.refresh()
-            handlers.append(RunPython(python_runner))
+            if not private:
+                handlers.append(RunPython(python_runner))
+            if csv_enabled(request):
+                creator = CreateCSV(
+                    state.attachments, python_runner, owner, chat_id,
+                    voice_connected=lambda: conversation.voice_connections > 0,
+                )
+                handlers.append(creator)
     notes = []
     turn_id = None
 
@@ -654,6 +664,13 @@ async def send_message(
     )
 
     async def lines():
+        current = state.chat_store.get_chat(owner, chat_id)
+        if current is None or bool(current["private"]) != private:
+            yield json.dumps({"type": "error", "message": "The chat changed. Reopen it and try again."}) + "\n"
+            return
+        if attachments is not None and attachments.csv_write_chat == chat_id:
+            yield json.dumps({"type": "error", "message": "A file is being saved in this chat. Try again shortly."}) + "\n"
+            return
         if controls and conversation.model != model:
             yield json.dumps({"type": "error", "message": "The selected model changed. Send the message again."}) + "\n"
             return
@@ -661,6 +678,10 @@ async def send_message(
             yield json.dumps({"type": "error", "message": "The selected CSV is unavailable."}) + "\n"
             return
         committed_file = None
+        local_reply = False
+
+        def has_output() -> bool:
+            return creator is not None and creator.output is not None
 
         def save_csv_turn(turn: ChatTurn) -> None:
             nonlocal committed_file
@@ -671,6 +692,8 @@ async def send_message(
                 committed_file = state.attachments.save_csv_output(
                     owner, chat_id, turn, creator.output.name, creator.output.data,
                 )
+                if not private:
+                    state.conversations.pop(conversation_id, None)
             except (OSError, sqlite3.Error) as exc:
                 logger.warning("Could not save an OmniChat CSV result (%s)", type(exc).__name__)
                 raise PoolError("The reply and CSV could not be saved.") from exc
@@ -681,8 +704,14 @@ async def send_message(
                 finish_deferred=finish_deferred if attachment_id is not None else None,
                 controls=controls, trace_pool=not private and direct_local and "dev" in request.query_params,
                 file_ids=file_ids, save_turn=save_csv_turn if creator is not None else None,
+                close_tools=has_output if creator is not None else None,
             )) as events:
                 async for event in events:
+                    if not local_reply and (private or has_output()):
+                        local_reply = True
+                        yield json.dumps({"type": "local_reply", "saved": private}) + "\n"
+                    if local_reply and event["type"] == "pool_trace":
+                        continue
                     if event["type"] == "done" and committed_file is not None:
                         yield json.dumps({"type": "reply_file", "file": committed_file}) + "\n"
                     yield json.dumps(event, ensure_ascii=False) + "\n"
@@ -707,7 +736,9 @@ async def voice_session(
 ) -> None:
     state = socket.app.state
     result = owned_chat(socket, conversation_id) if same_origin(socket) else None
-    if result is None or result[1]["private"]:
+    attachments = getattr(state, "attachments", None)
+    if (result is None or result[1]["private"]
+            or attachments is not None and attachments.csv_write_chat == str(conversation_id)):
         await socket.close(code=1008)
         return
     owner, chat = result

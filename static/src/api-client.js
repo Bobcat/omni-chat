@@ -19,9 +19,9 @@ export async function listModels() {
   return response.json();
 }
 
-export async function createConversation(model, privateChat = false) {
+export async function createConversation(model) {
   const response = await request("/api/conversations", {
-    method: "POST", body: privateChat ? { model, private: true } : model ? { model } : undefined,
+    method: "POST", body: model ? { model } : undefined,
   });
   const { id } = await response.json();
   return id;
@@ -108,7 +108,8 @@ export async function* streamMessage(conversationId, text, signal, attachmentId 
         if (event.type === "error") {
           throw new Error(event.message);
         }
-        if (["delta", "tool_call", "context_usage", "reply_file"].includes(event.type) || (dev && event.type === "pool_trace")) {
+        if (["delta", "tool_call", "context_usage", "reply_file", "local_reply"].includes(event.type)
+            || (dev && event.type === "pool_trace")) {
           yield event;
         }
         newline = buffered.indexOf("\n");

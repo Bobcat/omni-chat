@@ -99,16 +99,10 @@ export function mountChat(root, onHistoryChange) {
   const form = root.querySelector("#message-form");
   const input = form.querySelector("#message");
   const action = form.querySelector("#composer-action");
-  const attachAudio = form.querySelector("#attach-audio");
-  const audioFile = form.querySelector("#audio-file");
-  const audioSelection = form.querySelector("#audio-selection");
-  const audioEnabled = !attachAudio.hidden;
-  const newPrivateChat = form.querySelector("#private-chat");
-  const csvControls = form.querySelector("#csv-controls");
-  const attachCSV = form.querySelector("#attach-csv");
-  const csvFile = form.querySelector("#csv-file");
-  const csvSelection = form.querySelector("#csv-selection");
-  const csvDownload = form.querySelector("#csv-download");
+  const attachFile = form.querySelector("#attach-file");
+  const fileInput = form.querySelector("#attachment-file");
+  const attachmentSelection = form.querySelector("#attachment-selection");
+  const audioEnabled = attachFile.dataset.audioUpload === "1";
   const tasks = transcriptionCards(updateReply);
   const status = root.querySelector("#chat-status");
   const desktop = matchMedia("(pointer: fine)");
@@ -140,12 +134,10 @@ export function mountChat(root, onHistoryChange) {
   let modelControls = {};
   let readingModels = false;
   let modelChange = null;
-  let audio = null;
+  let attachment = null;
   let contextUsage = null;
   let privateChat = false;
   let csvEnabled = false;
-  let csvFiles = [];
-  let csvUpload = null;
 
   function renderContextUsage() {
     const shown = contextUsage && contextUsage.model === (selectedModel ?? defaultModel);
@@ -163,32 +155,31 @@ export function mountChat(root, onHistoryChange) {
     contextMeter.querySelector("span").textContent = label;
   }
 
-  function selectAudio(selection) {
-    audio = selection;
-    audioSelection.hidden = !audio;
-    audioSelection.querySelector("span").textContent = audio?.file.name ?? "";
+  function selectAttachment(selection) {
+    attachment = selection;
+    attachmentSelection.hidden = !attachment;
+    attachmentSelection.querySelector("span").textContent = attachment?.file.name ?? "";
   }
 
-  attachAudio.addEventListener("click", () => audioFile.click());
-  audioFile.addEventListener("change", () => {
-    if (audioFile.files[0]) selectAudio({ file: audioFile.files[0] });
-    audioFile.value = "";
+  attachFile.addEventListener("click", () => fileInput.click());
+  fileInput.addEventListener("change", () => {
+    const file = fileInput.files[0];
+    fileInput.value = "";
+    if (!file || sending || voice) return;
+    const name = file.name.toLowerCase();
+    if (csvEnabled && name.endsWith(".csv")) selectAttachment({ kind: "csv", file });
+    else if (audioEnabled && !privateChat && name.endsWith(".mp3")) selectAttachment({ kind: "audio", file });
+    else {
+      setStatus("This file type is unavailable for this chat.", true);
+      return;
+    }
+    setStatus("");
+    updateAction();
   });
-  audioSelection.querySelector("button").addEventListener("click", () => selectAudio(null));
-
-  function renderCSVFiles(selected = "") {
-    csvSelection.replaceChildren(new Option("No CSV selected", ""),
-      ...csvFiles.map(({ name, id }) => new Option(name, id)));
-    csvSelection.value = selected;
-    updateCSVDownload();
-  }
-
-  function updateCSVDownload() {
-    const file = csvFiles.find(({ id }) => id === csvSelection.value);
-    csvDownload.hidden = !file;
-    if (file) csvDownload.href = fileDownload(conversationId, file.id);
-    else csvDownload.removeAttribute("href");
-  }
+  attachmentSelection.querySelector("button").addEventListener("click", () => {
+    selectAttachment(null);
+    updateAction();
+  });
 
   function appendFileLink(message, file) {
     if (!file) return;
@@ -200,35 +191,6 @@ export function mountChat(root, onHistoryChange) {
     message.append(link);
   }
 
-  newPrivateChat.addEventListener("click", () => replaceConversation(null, [], selectedModel, [], true));
-  csvSelection.addEventListener("change", updateCSVDownload);
-  attachCSV.addEventListener("click", () => csvFile.click());
-  csvFile.addEventListener("change", async () => {
-    const file = csvFile.files[0];
-    csvFile.value = "";
-    if (!file || !privateChat || !csvEnabled || csvUpload || sending) return;
-    const request = new AbortController();
-    csvUpload = request;
-    updateAction();
-    setStatus("Inspecting CSV…");
-    try {
-      const id = await getConversation();
-      request.signal.throwIfAborted();
-      const saved = await uploadCSV(id, file, request.signal);
-      request.signal.throwIfAborted();
-      csvFiles.push(saved);
-      renderCSVFiles(saved.id);
-      setStatus("");
-    } catch (error) {
-      if (!request.signal.aborted) setStatus(error.message, true);
-    } finally {
-      if (csvUpload === request) {
-        csvUpload = null;
-        updateAction();
-      }
-    }
-  });
-
   function activeVoiceReply() {
     const playback = voice?.playbackReply;
     return voiceReply ?? (playback?.finishing ? null : playback);
@@ -236,28 +198,24 @@ export function mountChat(root, onHistoryChange) {
 
   function updateAction() {
     const activeReply = activeVoiceReply();
-    const mode = sending || activeReply ? "stop" : (privateChat || input.value.trim()) ? "send" : "voice";
+    const mode = sending || activeReply ? "stop" : (privateChat || attachment || input.value.trim()) ? "send" : "voice";
     const label = mode === "stop" ? "Stop reply" : mode === "send" ? "Send message"
       : voice ? "Turn off voice mode" : "Turn on voice mode";
     action.dataset.action = mode;
     action.disabled = Boolean(modelChange || voice?.closing || sending?.signal.aborted || activeReply?.finishing
-      || csvUpload || (privateChat && !sending && !input.value.trim()));
+      || (mode === "send" && !input.value.trim()));
     action.setAttribute("aria-label", label);
     action.title = label;
     if (mode === "voice") action.setAttribute("aria-pressed", String(Boolean(voice)));
     else action.removeAttribute("aria-pressed");
     voiceLanguage.disabled = Boolean(voice);
     voiceLanguage.closest(".voice-language-picker").hidden = privateChat;
-    modelSelect.disabled = Boolean(sending || voice || modelChange || csvUpload || !availableModels.length);
+    modelSelect.disabled = Boolean(sending || voice || modelChange || !availableModels.length);
     reasoningSelect.disabled = modelSelect.disabled;
-    attachAudio.disabled = Boolean(sending || voice);
-    attachAudio.hidden = privateChat || !audioEnabled;
-    newPrivateChat.hidden = privateChat || !csvEnabled;
-    newPrivateChat.disabled = Boolean(sending || voice || modelChange || input.value.trim() || audio);
-    csvControls.hidden = !privateChat;
-    attachCSV.hidden = !csvEnabled;
-    attachCSV.disabled = Boolean(sending || csvUpload);
-    csvSelection.disabled = Boolean(sending || csvUpload || !csvFiles.length);
+    const types = [csvEnabled ? ".csv,text/csv" : "", audioEnabled && !privateChat ? ".mp3,audio/mpeg" : ""];
+    fileInput.accept = types.filter(Boolean).join(",");
+    attachFile.hidden = !fileInput.accept;
+    attachFile.disabled = Boolean(sending || voice);
   }
 
   function renderModels() {
@@ -347,7 +305,7 @@ export function mountChat(root, onHistoryChange) {
 
   function getConversation() {
     if (conversation) return conversation;
-    const pending = createConversation(selectedModel, privateChat).then((id) => {
+    const pending = createConversation(selectedModel).then((id) => {
       if (conversation === pending) {
         conversationId = id;
         onHistoryChange(id);
@@ -666,28 +624,28 @@ export function mountChat(root, onHistoryChange) {
     event.preventDefault();
     const draft = input.value;
     const text = draft.trim();
-    const selection = audio;
-    const file = csvFiles.find(({ id }) => id === csvSelection.value);
-    if (!text || sending || csvUpload || modelChange || activeVoiceReply() || voice?.closing || (selection && voice)) {
+    const selection = attachment;
+    const csv = selection?.kind === "csv";
+    if (!text || sending || modelChange || activeVoiceReply() || voice?.closing || (selection && voice)) {
       return;
     }
-    if (file && !csvEnabled) {
-      setStatus("CSV inspection is unavailable. Clear the selection to send text alone.", true);
+    if (csv && !csvEnabled) {
+      setStatus("CSV attachments are unavailable. Remove the file to send text alone.", true);
       return;
     }
 
     const request = new AbortController();
     sending = request;
-    selectAudio(null);
+    selectAttachment(null);
     input.value = "";
     input.readOnly = true;
     updateAction();
     status.classList.remove("error");
-    status.textContent = selection ? "Uploading audio…" : "Generating a reply…";
+    status.textContent = selection ? "Uploading file…" : "Generating a reply…";
     const user = appendMessage(messages, "user", text);
-    appendFileLink(user.message, file);
     const reply = appendMessage(messages, "assistant", "");
-    if (!privateChat) reply.content.classList.add("message-markdown");
+    let plainReply = privateChat || csv;
+    if (!plainReply) reply.content.classList.add("message-markdown");
     log.scrollTop = log.scrollHeight;
 
     let answer = "";
@@ -699,7 +657,7 @@ export function mountChat(root, onHistoryChange) {
       renderFrame = null;
       if (!request.signal.aborted) {
         updateReply(() => {
-          if (privateChat) reply.text.data = answer;
+          if (plainReply) reply.text.data = answer;
           else reply.content.replaceChildren(renderAssistantMarkdown(answer));
         });
       }
@@ -709,13 +667,21 @@ export function mountChat(root, onHistoryChange) {
       await settleVoicePlayback(voice);
       request.signal.throwIfAborted();
       id = await getConversation();
+      request.signal.throwIfAborted();
       if (selection && !selection.id) {
-        const uploaded = await uploadAudio(id, selection.file, request.signal);
-        selection.id = uploaded.id;
+        const upload = csv ? uploadCSV : uploadAudio;
+        Object.assign(selection, await upload(id, selection.file, request.signal));
       }
       request.signal.throwIfAborted();
+      if (csv) {
+        privateChat = true;
+        updateReply(() => appendFileLink(user.message, selection));
+        updateAction();
+      }
       setStatus("Generating a reply…");
-      for await (const event of streamMessage(id, text, request.signal, selection?.id, replyControls(), dev, file?.id)) {
+      const audioId = csv ? null : selection?.id;
+      const csvId = csv ? selection.id : null;
+      for await (const event of streamMessage(id, text, request.signal, audioId, replyControls(), dev, csvId)) {
         request.signal.throwIfAborted();
         if (event.type === "tool_call" && event.job_id) {
           accepted = true;
@@ -729,6 +695,15 @@ export function mountChat(root, onHistoryChange) {
           renderContextUsage();
         } else if (event.type === "reply_file") {
           output = event.file;
+          privateChat = true;
+        } else if (event.type === "local_reply") {
+          plainReply = true;
+          if (event.saved) privateChat = true;
+          updateReply(() => {
+            reply.content.classList.remove("message-markdown");
+            reply.content.replaceChildren(reply.text);
+            reply.text.data = answer;
+          });
         } else if (event.type === "delta") {
           answer += event.text;
           renderFrame ??= requestAnimationFrame(renderReply);
@@ -740,16 +715,14 @@ export function mountChat(root, onHistoryChange) {
         renderReply();
       }
       updateReply(() => {
-        if (!privateChat) appendReplySources(reply);
+        if (!plainReply) appendReplySources(reply);
         if (output) appendFileLink(reply.message, output);
         appendMessageCopy(reply.message, answer);
       });
-      if (output) csvFiles.push(output);
-      if (file || output) renderCSVFiles();
       onHistoryChange(id);
       setStatus(voice?.ready ? "Listening…" : "");
     } catch (error) {
-      if (!accepted && id && selection?.id && sending === request) {
+      if (!accepted && !csv && id && selection?.id && sending === request) {
         const saved = await readConversation(id, AbortSignal.timeout(3000)).catch(() => null);
         if (sending !== request) return;
         const job = saved?.jobs?.find(({ attachment_id }) => attachment_id === selection.id);
@@ -772,7 +745,7 @@ export function mountChat(root, onHistoryChange) {
           user.message.remove();
           reply.message.remove();
           input.value = draft;
-          selectAudio(selection);
+          selectAttachment(selection);
           setStatus(voice?.ready ? "Listening…" : "Reply stopped.");
         }
         return;
@@ -786,7 +759,7 @@ export function mountChat(root, onHistoryChange) {
         reply.message.remove();
       }
       input.value = draft;
-      selectAudio(selection);
+      selectAttachment(selection);
       status.classList.add("error");
       status.textContent = error.message;
       void refreshModels();
@@ -806,18 +779,15 @@ export function mountChat(root, onHistoryChange) {
   function replaceConversation(id, turns, model, jobs = [], privateMode = false, files = []) {
     sending?.abort();
     sending = null;
-    csvUpload?.abort();
-    csvUpload = null;
     conversation = id === null ? null : Promise.resolve(id);
     conversationId = id;
     privateChat = Boolean(privateMode);
-    csvFiles = files.filter(({ format }) => format === "csv");
-    renderCSVFiles();
+    const csvFiles = files.filter(({ format }) => format === "csv");
     selectedModel = model;
     contextUsage = null;
     modelChange = null;
     input.value = "";
-    selectAudio(null);
+    selectAttachment(null);
     tasks.clear();
     input.readOnly = false;
     stopVoice();

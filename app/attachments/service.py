@@ -59,11 +59,11 @@ class Attachments:
         self.reclaim(self.store.expired_csv(int(now.timestamp()), cutoff, busy))
 
     def publish_staged_upload(
-        self, owner: str, chat_id: str, file_id: UUID, *, name: str, format: str, size: int,
+        self, owner: str, chat_id: str, file_id: UUID, *, name: str, format: str, size: int, local_only: bool = False,
     ) -> bool:
         self.storage.publish_staged(file_id)
         # If commit raises, startup checks whether the blob is referenced.
-        if self.store.add_file(owner, chat_id, str(file_id), "upload", name, format, size):
+        if self.store.add_file(owner, chat_id, str(file_id), "upload", name, format, size, local_only=local_only):
             return True
         self.storage.remove(file_id)
         return False

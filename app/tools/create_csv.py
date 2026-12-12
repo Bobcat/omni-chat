@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
 from io import BytesIO
@@ -43,18 +44,23 @@ class CreateCSV:
         },
     }
 
-    def __init__(self, attachments: Attachments, runner: PythonRunnerClient, owner: str, chat_id: str):
+    def __init__(
+        self, attachments: Attachments, runner: PythonRunnerClient, owner: str, chat_id: str,
+        *, voice_connected: Callable[[], bool] | None = None,
+    ):
         self.attachments = attachments
         self.runner = runner
         self.owner = owner
         self.chat_id = chat_id
+        self.voice_connected = voice_connected
         self._preparations_left = 2
         self.output: CSVOutput | None = None
         self._reservation = ExitStack()
 
     @property
     def available(self) -> bool:
-        return self._preparations_left > 0 and self.runner.available
+        return (self._preparations_left > 0 and self.runner.available
+                and (self.voice_connected is None or not self.voice_connected()))
 
     def instructions(self, offered: bool) -> str:
         return prompts.DEFAULT_CREATE_CSV_INSTRUCTIONS if offered else ""
@@ -75,6 +81,8 @@ class CreateCSV:
         self._preparations_left = 0
 
         async def run(deadline: float) -> CSVOutput:
+            if self.voice_connected is not None and self.voice_connected():
+                raise ToolError("Close the voice session before creating a CSV file.")
             with ExitStack() as reservation:
                 reservation.enter_context(self.attachments.reserve_csv(self.owner, self.chat_id))
                 result = await self.runner.run(deadline, code=code)
