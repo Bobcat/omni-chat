@@ -100,3 +100,10 @@ DEFAULT_INSPECT_CSV_DESCRIPTION = "Count records and columns in the CSV selected
 DEFAULT_INSPECT_CSV_INSTRUCTIONS = (
     " Call inspect_csv for record or column counts. The first record may be a header."
 )
+
+DEFAULT_CREATE_CSV_DESCRIPTION = "Create one downloadable CSV from rows of text cells."
+DEFAULT_CREATE_CSV_INSTRUCTIONS = (
+    " Use create_csv when asked for a CSV file. Give the rows and a short .csv filename."
+    " Preserve the supplied cell values. Explain any cell restriction that prevents creation."
+    " OmniChat attaches the file to the saved reply."
+)

@@ -173,12 +173,22 @@ class ChatStore:
                 """, (owner_id, chat_id))
             ]
 
-    def save_turn(self, owner_id: str, chat_id: str, turn: ChatTurn, *, file_ids: tuple[str, ...] = ()) -> None:
+    def save_turn(
+        self, owner_id: str, chat_id: str, turn: ChatTurn, *, file_ids: tuple[str, ...] = (),
+        csv_output: tuple[str, str, int] | None = None,
+    ) -> int:
         with self._connect() as db:
             turn_id = self._insert_turn(db, owner_id, chat_id, turn)
             if file_ids := file_ids or turn.file_ids:
                 db.executemany("INSERT INTO turn_files VALUES (?, ?, ?)",
                                ((chat_id, turn_id, file_id) for file_id in file_ids))
+            if csv_output is not None:
+                file_id, name, size = csv_output
+                db.execute("""
+                    INSERT INTO files (id, chat_id, kind, name, format, size_bytes, created_at, origin_turn_id)
+                    VALUES (?, ?, 'output', ?, 'csv', ?, ?, ?)
+                """, (file_id, chat_id, name, size, datetime.now(timezone.utc).isoformat(), turn_id))
+            return turn_id
 
     @staticmethod
     def _insert_turn(db: sqlite3.Connection, owner_id: str, chat_id: str, turn: ChatTurn) -> int:

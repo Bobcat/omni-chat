@@ -64,6 +64,11 @@ The text-only pilot drops stderr and returns only bounded plain stdout on
 success. Its pinned image includes built-ins and `math`, not a full Python
 standard library.
 
+For one CSV output, the app builds a fixed Python program from validated
+text cells and reads the CSV from bounded stdout. The tool arguments carry
+the display name. Run the existing CSV inspector in a fresh sandbox before
+committing the output with its turn.
+
 On the same authenticated socket, a bounded status query checks one run ID.
 The runner reports a run settled only when its work has stopped and it cannot
 start later. Count admitted work from reservation through teardown. Deny

@@ -46,8 +46,12 @@ def valid_code(code: str) -> bool:
         return False
 
 
+def valid_runner_text(value: str) -> bool:
+    return all(char.isprintable() or char in "\n\r\t" for char in value)
+
+
 def _valid_stdout(stdout) -> bool:
-    return (isinstance(stdout, str) and all(ch.isprintable() or ch in "\n\r\t" for ch in stdout)
+    return (isinstance(stdout, str) and valid_runner_text(stdout)
             and len(stdout.encode("utf-8")) <= _MAX_STDOUT_BYTES)
 
 
