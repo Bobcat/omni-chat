@@ -154,14 +154,15 @@ this design. The existing MP3 workflow is not enabled or migrated here.
 
 ## Local activation
 
-After verifying the updated launcher with gVisor, set
-`OMNICHAT_CSV_ATTACHMENTS=1` alongside `OMNICHAT_RUN_PYTHON=1` on the local
-instance. Include `runner/csv_profile.py` in `launcher.pyz`. Keep the
-local listener and runner account restrictions in place. The regular chat
-uses the existing models and tools. The private chat can use the fixed
-inspector for its selected upload.
+1. Include `runner/csv_profile.py` in `launcher.pyz` and verify the updated
+   launcher with gVisor. Keep the local listener and runner account
+   restrictions in place.
+2. Before enabling uploads, stop OmniChat and back up the SQLite database
+   together with its `.files` directory. Keep both in the pre-pilot backup.
+3. Start the local instance with `OMNICHAT_CSV_ATTACHMENTS=1` alongside
+   `OMNICHAT_RUN_PYTHON=1`. The private chat can use the fixed inspector for
+   its selected upload.
 
-Keep the database and its file directory together when backing up the pilot.
-Earlier builds read private chats as ordinary chats. If you roll back to one
-of those builds, open a copy of the pre-pilot backup and retain the current
-database and files for a build that enforces private mode.
+Earlier builds read private chats as ordinary chats. For a rollback to one
+of those builds, start it against a copy of the pre-pilot backup. Keep the
+current database and `.files` directory for builds that enforce private mode.

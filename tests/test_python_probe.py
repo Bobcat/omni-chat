@@ -345,6 +345,30 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(runner.available)
                 self.assertEqual(await asyncio.wait_for(received, timeout=1), (8, b"one"))
 
+    async def test_csv_refusal_remains_readable_after_connection_reset(self):
+        loop = asyncio.get_running_loop()
+        sendall = loop.sock_sendall
+        refused = asyncio.Event()
+        data = b"one,two\n"
+
+        async def refuse(reader, writer):
+            request = await receive(reader)
+            writer.write(frame({"run_id": request["run_id"], "status": "not_admitted", "reason": "expired"}))
+            await writer.drain()
+            refused.set()
+
+        async def reset_during_upload(peer, chunk):
+            if chunk == data:
+                await refused.wait()
+                raise ConnectionResetError("CSV peer closed before reading the file")
+            await sendall(peer, chunk)
+
+        with BytesIO(data) as source, patch.object(loop, "sock_sendall", side_effect=reset_during_upload):
+            async with self.listen(refuse) as runner:
+                with self.assertRaisesRegex(ToolError, "CSV inspection did not start before its admission deadline"):
+                    await runner.inspect_csv(loop.time() + 2, source, len(data))
+                self.assertTrue(runner.available)
+
     async def test_success_releases_the_slot_for_another_fixed_request(self):
         requests = []
 

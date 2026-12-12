@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID
 
 import httpx
@@ -19,7 +19,7 @@ from app.attachments.inspection import MAX_CSV_BYTES
 from app.attachments.service import Attachments
 from app.attachments.storage import AttachmentStorage
 from app.conversation.store import ChatStore
-from app.main import GUEST_COOKIE, app, upload_csv
+from app.main import GUEST_COOKIE, app, expire_csv_periodically, upload_csv
 from app.tools.contract import MalformedToolArguments, ToolError
 from app.tools.inspect_csv import InspectCSV
 from app.upstreams.llm_pool import LLMPool
@@ -271,6 +271,18 @@ class CSVAttachmentTests(unittest.TestCase):
             db.execute("UPDATE guests SET expires_at = 0 WHERE id = ?", (owner,))
         self.attachments.expire(set())
         self.assertEqual(self.store.file_ids(), set())
+
+    def test_hourly_expiry_skips_active_reply_and_upload(self):
+        state = SimpleNamespace(
+            conversations={"reply": SimpleNamespace(active=True), "idle": SimpleNamespace(active=False)},
+            csv_upload_chat="upload", attachments=SimpleNamespace(expire=Mock()),
+        )
+        with (
+            patch("app.main.asyncio.sleep", side_effect=[None, asyncio.CancelledError]),
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            asyncio.run(expire_csv_periodically(state))
+        state.attachments.expire.assert_called_once_with({"reply", "upload"})
 
     def test_file_tool_accepts_only_one_argument_free_execution(self):
         chat = self.chat()
