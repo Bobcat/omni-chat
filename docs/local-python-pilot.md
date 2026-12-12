@@ -16,10 +16,11 @@ running the pinned executable. The staged script is one read-only, noexec
 file in a fresh sandbox.
 The host neither imports nor interprets it.
 
-Run IDs, admission deadlines, peer credentials and cleanup receipts are
-checked by the launcher. Disconnect or Stop closes the run socket. No
-second Python run is sent while an earlier one is unresolved. A turn gets
-at most two attempts and sends them in order.
+The launcher checks run IDs, admission deadlines, peer credentials and
+cleanup receipts. Disconnect or Stop closes the request socket. Python
+and CSV share one launcher slot. The launcher finishes cleanup before
+accepting the next request, even if the previous client disconnected.
+A turn gets at most two attempts and sends them in order.
 
 For an active chat, complete Python call and result messages stay in model
 history for the next turn. They are history, not jobs to run again. Code
@@ -39,7 +40,7 @@ bash tests/sandbox/run-nested-runtime-identity-check.sh \
   --mp3 work/mp3-sandbox-lab.msf8dQ/ffprobe
 ```
 
-The separate-account smoke starts the two temporary runner units and
+The separate-account smoke starts one temporary launcher unit and
 verifies output limits, script errors, the running Sentry's seccomp filter,
 stopping a live task, timeout and cleanup. It
 asks for sudo and removes its units and state afterward. It does not
@@ -52,8 +53,7 @@ bash tests/sandbox/run-persistent-probe-smoke.sh \
 
 ## Try it in OmniChat after review
 
-Use the reviewed launcher and status service with the [existing account,
-pin and unit checks](sandbox-runner-recovery.md#fixed-launcher-and-read-only-status-service).
+Use the reviewed launcher with the [existing account, pin and unit checks](sandbox-runner-recovery.md#local-launcher).
 Set `OMNICHAT_RUN_PYTHON=1` in the launcher environment to expose its Python
 socket instead of the fixed test socket. The socket is local. Never make
 the Python tool available through the public proxy.

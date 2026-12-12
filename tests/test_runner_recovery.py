@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from runner import ipc, recovery, status
+from runner import ipc, recovery
 from runner.sandbox import gvisor_lifecycle
 from tests.sandbox.recovery_probe import control_service
 
@@ -42,6 +42,16 @@ class RunnerRecoveryTests(unittest.TestCase):
         (path / "cgroup.kill").touch()
         (path / "cgroup.events").write_text(f"populated {int(not empty)}\nfrozen 0\n")
         return path
+
+    def test_creates_private_receipt_directory_under_the_service_umask(self):
+        self.assertFalse((self.state / "settled").exists())
+        previous = os.umask(0o077)
+        try:
+            with recovery.locked_state(self.state):
+                settled = recovery.recover(self.state, self.unit)
+        finally:
+            os.umask(previous)
+        self.assertEqual(stat.S_IMODE(settled.stat().st_mode), 0o700)
 
     def test_records_settled_only_after_removing_the_job_cgroup(self):
         work, group = self.stage(_RUN), self.group(_RUN)
@@ -269,7 +279,7 @@ class RunnerStatusServiceTests(unittest.TestCase):
         with client:
             with server:
                 client.sendall(struct.pack("!I", len(data)) + data)
-                status.handle_status(server, self.directory, app_uid)
+                control_service.handle_status(server, self.directory, app_uid)
             try:
                 return client.recv(1024)
             except ConnectionResetError:

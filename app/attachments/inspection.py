@@ -25,7 +25,6 @@ def csv_name(provided: str) -> str:
 async def inspect_csv(runner: PythonRunnerClient, source: BinaryIO, size: int, deadline: float | None = None) -> dict:
     if not 0 < size <= MAX_CSV_BYTES:
         raise InvalidCSV("The CSV must contain data and fit within 1 MiB.")
-    await runner.refresh()
     if deadline is None:
         deadline = asyncio.get_running_loop().time() + 14
     result = await runner.inspect_csv(deadline, source, size)

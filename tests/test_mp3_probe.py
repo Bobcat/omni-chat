@@ -71,7 +71,7 @@ class Mp3ProtocolTests(unittest.TestCase):
             state.mkdir(mode=0o700)
             unit = root / "unit"
             unit.mkdir()
-            recovery.recover(state, unit, receipt_mode=0o710)
+            recovery.recover(state, unit)
             client, runner = socket.socketpair()
             with (
                 client, runner, patch.object(launcher, "STATE", state),
@@ -92,7 +92,7 @@ class Mp3ProtocolTests(unittest.TestCase):
             state.mkdir(mode=0o700)
             unit = root / "unit"
             unit.mkdir()
-            recovery.recover(state, unit, receipt_mode=0o710)
+            recovery.recover(state, unit)
             other = "b" * 32
             for run_id in (_RUN_ID, other):
                 recovery.reserve(state, run_id, mp3=run_id == _RUN_ID)

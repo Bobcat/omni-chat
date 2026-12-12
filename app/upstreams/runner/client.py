@@ -1,4 +1,4 @@
-"""App clients for the local launcher and its separate status service."""
+"""App clients for the local sandbox launcher."""
 
 import asyncio
 from collections.abc import Callable
@@ -15,7 +15,6 @@ from . import ipc
 
 
 _PYTHON_SOCKET = Path("/run/omnichat-launcher/python.sock")
-_STATUS_SOCKET = Path("/run/omnichat-probe-status/control.sock")
 _PYTHON_TIMEOUT_S = 14.0
 MAX_CODE_BYTES = 4096
 _MAX_STDOUT_BYTES = 4096
@@ -70,13 +69,10 @@ def _python_reply(run_id: str, result: object, *, name: str = "Python") -> str:
 
 
 class PythonRunnerClient:
-    def __init__(self, path: Path, runner_uid: int, status_path: Path, status_uid: int):
+    def __init__(self, path: Path, runner_uid: int):
         self.path = path
         self.runner_uid = runner_uid
-        self.status_path = status_path
-        self.status_uid = status_uid
-        self.pending: str | None = None
-        self._running = False
+        self.active_run_id: str | None = None
 
     @classmethod
     def configured(cls, enabled: str) -> Self | None:
@@ -85,30 +81,15 @@ class PythonRunnerClient:
             return None
         try:
             runner_uid = pwd.getpwnam("omnichat-runner").pw_uid
-            status_uid = pwd.getpwnam("omnichat-status").pw_uid
         except KeyError:
             return None
-        if len({0, uid, runner_uid, status_uid}) != 4:
+        if len({0, uid, runner_uid}) != 3:
             return None
-        return cls(_PYTHON_SOCKET, runner_uid, _STATUS_SOCKET, status_uid)
+        return cls(_PYTHON_SOCKET, runner_uid)
 
     @property
     def available(self) -> bool:
-        return (self.pending is None and ipc.socket_exists(self.path, self.runner_uid)
-                and ipc.socket_exists(self.status_path, self.status_uid))
-
-    async def refresh(self) -> None:
-        run_id = self.pending
-        if run_id is None or self._running or not ipc.socket_exists(self.status_path, self.status_uid):
-            return
-        try:
-            async with asyncio.timeout(0.5), ipc.connect(self.status_path, self.status_uid) as peer:
-                await ipc.send(peer, {"op": "status", "run_id": run_id})
-                result = await ipc.receive(peer)
-        except (RunnerError, TimeoutError, OSError, ValueError, RecursionError):
-            return
-        if self.pending == run_id and result == {"run_id": run_id, "status": "settled"}:
-            self.pending = None
+        return self.active_run_id is None and ipc.socket_exists(self.path, self.runner_uid)
 
     async def run(self, deadline: float, *, code: str) -> str:
         if not isinstance(code, str) or not valid_code(code):
@@ -128,17 +109,15 @@ class PythonRunnerClient:
         limit = min(deadline, loop.time() + _PYTHON_TIMEOUT_S)
         if not self.available or limit <= loop.time():
             raise RunnerError(f"The {name} runner is not available.")
-        # Claim before the first await. All chats share one launcher slot.
+        # Claim the client connection before the first await. The launcher
+        # accepts the next job only after it has cleaned up the previous one.
         run_id = secrets.token_hex(16)
-        self.pending = run_id
-        self._running = True
-        dispatched = definitive = False
+        self.active_run_id = run_id
         try:
             async with asyncio.timeout_at(limit), ipc.connect(self.path, self.runner_uid) as peer:
                 remaining = limit - loop.time()
                 if remaining <= 0:
                     raise TimeoutError
-                dispatched = True
                 request = {
                     **workload, "op": "run", "run_id": run_id,
                     "admit_before_ns": time.monotonic_ns() + int(min(3.0, remaining) * 1_000_000_000),
@@ -159,15 +138,8 @@ class PythonRunnerClient:
                 result = await ipc.receive(peer, max_bytes=max_reply_bytes)
                 for reason, message in _REFUSALS.items():
                     if result == {"run_id": run_id, "status": "not_admitted", "reason": reason}:
-                        definitive = True
                         raise RunnerError(message.format(name=name))
-                try:
-                    stdout = parse_reply(run_id, result)
-                except RunnerError:
-                    definitive = True
-                    raise
-                definitive = True
-                return stdout
+                return parse_reply(run_id, result)
         except TimeoutError:
             raise RunnerError(f"The {name} runner timed out.") from None
         except ipc.RunnerIdentityError:
@@ -175,9 +147,7 @@ class PythonRunnerClient:
         except (OSError, ValueError, RecursionError):
             raise RunnerError(f"The {name} runner did not return a valid result.") from None
         finally:
-            if definitive or not dispatched:
-                self.pending = None
-            self._running = False
+            self.active_run_id = None
 
 
 class Mp3InspectionClient:

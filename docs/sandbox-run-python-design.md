@@ -69,15 +69,12 @@ text cells and reads the CSV from bounded stdout. The tool arguments carry
 the display name. Run the existing CSV inspector in a fresh sandbox before
 committing the output with its turn.
 
-On the same authenticated socket, a bounded status query checks one run ID.
-The runner reports a run settled only when its work has stopped and it cannot
-start later. Count admitted work from reservation through teardown. Deny
-late or duplicate submissions. After a runner restart, withhold settled
-status until orphan cleanup is complete.
-
-This status contract applies to Python. MP3 inspection replies on its
-original connection after cleanup. It rejects duplicate pending IDs
-and does not retain settled IDs.
+The launcher owns admission through teardown. Each profile listener
+finishes cleanup before accepting another request. Python and CSV share
+one listener. MP3 inspection uses its own listener. The launcher refuses
+late requests and duplicate pending IDs. It retains settled Python and
+CSV IDs to reject replay. After a restart it cleans up orphaned work
+before it opens either socket.
 
 Only collect files after the sandbox and its processes stop. Accept bounded
 regular files from the designated output directory. Reject symlinks, hard
@@ -107,16 +104,13 @@ A failed run or a successful run without files leaves the staged set intact.
 
 Bound the app's connect, execution and teardown waits by the tool deadline.
 If the runner stalls, close the connection and return failure in time for the
-final answer. The runner treats disconnect as cancellation and independently
-enforces its own deadline. Do not release capacity on an unconfirmed stop or
-offer the affected profile again until a status query confirms that the run
-is settled. Retry the bounded check before a later reply so recovery needs no
-app restart. A stalled runner must not keep the chat busy.
+final answer. The runner treats disconnect as cancellation and enforces
+its own deadline. A later call carries a fresh run ID and admission
+deadline. It can start only after the launcher has cleaned up the previous
+job. If cleanup fails, the launcher exits and systemd restarts it.
 
-Define receipt retention before enabling model-generated Python. The fixed
-probe's lifetime cap is not suitable for regular use. Retain receipts
-through the admission and reconciliation windows. An expired or unknown
-receipt must not release an unresolved slot.
+Retain settled receipts through the replay window. Admission depends on
+the launcher's current cleanup state and never on the age of a pending job.
 
 ## Keep private file data inside OmniChat
 

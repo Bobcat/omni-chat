@@ -122,7 +122,7 @@ class ConversationRoutesTests(unittest.TestCase):
         async def run_voice(session):
             await session.socket.send_json({"type": "voice_ready"})
 
-        runner = SimpleNamespace(available=True, refresh=AsyncMock(), run=AsyncMock())
+        runner = SimpleNamespace(available=True, run=AsyncMock())
         with (
             patch.dict(app.state._state, {"public_origin": public, "python_runner": runner}),
             patch.object(self.pool, "stream_reply", reply),
@@ -147,7 +147,6 @@ class ConversationRoutesTests(unittest.TestCase):
             self.assertNotIn("pool_trace", response.text)
             with client.websocket_connect(f"ws://chat.example.com{path}/voice", headers=proxy_headers) as socket:
                 self.assertEqual(socket.receive_json()["type"], "voice_ready")
-        runner.refresh.assert_not_awaited()
         runner.run.assert_not_awaited()
 
     def test_text_limit_rejects_only_the_oversized_message(self):
@@ -263,13 +262,11 @@ class ConversationRoutesTests(unittest.TestCase):
         with patch.object(self.pool, "stream_reply", reply):
             self.assertFalse(any(event["type"] == "tool_call" for event in send(pilot, pilot_messages)))
             self.assertNotIn("run_python", calls[-1])
-            runner = SimpleNamespace(available=False, refresh=AsyncMock(), run=AsyncMock(return_value="333833500"))
+            runner = SimpleNamespace(available=False, run=AsyncMock(return_value="333833500"))
             with patch.dict(app.state._state, {"python_runner": runner}):
                 self.assertFalse(any(event["type"] == "tool_call" for event in send(self.client, public_messages)))
-                runner.refresh.assert_not_awaited()
                 self.assertFalse(any(event["type"] == "tool_call" for event in send(pilot, pilot_messages)))
                 self.assertNotIn("run_python", calls[-1])
-                runner.refresh.assert_awaited_once()
                 runner.run.assert_not_awaited()
                 runner.available = True
                 events = send(pilot, pilot_messages)

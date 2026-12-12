@@ -1,4 +1,4 @@
-"""Local socket protocol for runner job and status requests."""
+"""Local socket protocol for runner job requests."""
 
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -172,21 +172,6 @@ def spool_file(connection: socket.socket, request: Mp3Request | CsvRequest, targ
         target.chmod(0o444)
     finally:
         connection.settimeout(previous_timeout)
-
-
-def read_status_request(connection: socket.socket, *, app_uid: int) -> str:
-    request = _read_request(connection, app_uid)
-    if (not isinstance(request, dict) or request.keys() != {"op", "run_id"}
-            or request["op"] != "status" or not valid_run_id(request["run_id"])):
-        raise ValueError("invalid runner status request")
-    return request["run_id"]
-
-
-def send_status(connection: socket.socket, run_id: str, *, settled: bool) -> None:
-    body = json.dumps({"run_id": run_id, "status": "settled" if settled else "unknown"},
-                      separators=(",", ":")).encode("utf-8")
-    connection.settimeout(_READ_SECONDS)
-    connection.sendall(_HEADER.pack(len(body)) + body)
 
 
 def _grant_access(path: Path, app_uid: int, mode: str) -> None:

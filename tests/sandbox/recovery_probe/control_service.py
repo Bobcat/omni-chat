@@ -1,19 +1,40 @@
 """Status endpoint for the standalone runner recovery probe."""
 
+import json
 import os
 from pathlib import Path
 import pwd
 import re
+import socket
 import subprocess
 import sys
 
-from runner import ipc, recovery, status
+from runner import ipc, recovery
 from runner.sandbox import gvisor_lifecycle
 
 
 _USER = "omnichat-runner"
 _GROUP_PATH = "/system.slice/omnichat-runner.service"
 _DIRECTORY_NAME = re.compile(r"omnichat-runner(?:-smoke-[A-Za-z0-9]{6})?")
+
+
+def handle_status(connection: socket.socket, settled_dir: Path, app_uid: int) -> None:
+    try:
+        request = ipc._read_request(connection, app_uid)
+    except (PermissionError, ValueError, TimeoutError, ConnectionError, RecursionError):
+        return
+    if (not isinstance(request, dict) or request.keys() != {"op", "run_id"}
+            or request["op"] != "status" or not ipc.valid_run_id(request["run_id"])):
+        return
+    run_id = request["run_id"]
+    settled = recovery.is_settled(settled_dir, run_id)
+    body = json.dumps({"run_id": run_id, "status": "settled" if settled else "unknown"},
+                      separators=(",", ":")).encode("utf-8")
+    try:
+        connection.settimeout(ipc._READ_SECONDS)
+        connection.sendall(ipc._HEADER.pack(len(body)) + body)
+    except (ConnectionError, TimeoutError):
+        pass
 
 
 def serve(state: Path, runtime: Path, unit: Path, app_uid: int) -> None:
@@ -26,7 +47,7 @@ def serve(state: Path, runtime: Path, unit: Path, app_uid: int) -> None:
             while True:
                 connection, _ = listener.accept()
                 with connection:
-                    status.handle_status(connection, settled_dir, app_uid)
+                    handle_status(connection, settled_dir, app_uid)
 
 
 def _managed_directories() -> tuple[Path, Path]:

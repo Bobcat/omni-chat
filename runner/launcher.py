@@ -28,7 +28,6 @@ _PYTHON = ("/usr/bin/python3", "-I", "-B")
 _MAX_RECEIPTS = 4096
 _MAX_OUTPUT = ipc.MAX_PYTHON_OUTPUT_BYTES
 _RUN_TIME = 13.0
-_RECEIPT_MODE = 0o710
 _ADMISSION_LOCK = threading.Lock()
 _SETUP_PHASE_FILE = "setup-phase"
 
@@ -101,9 +100,8 @@ def _child(mode: str, run_id: str, profile: str = "fixed") -> None:
     _require(os.geteuid() == 0 and os.getegid() == 0 and _same_cgroup(group),
              "Expected the rootless job namespace and its job cgroup")
     app = pwd.getpwuid(int(os.environ["OMNICHAT_RUNNER_APP_UID"]))
-    status = pwd.getpwnam("omnichat-status")
-    nested_runtime.verify_outer_map("uid", runner.pw_name, runner.pw_uid, {app.pw_uid, status.pw_uid})
-    nested_runtime.verify_outer_map("gid", runner.pw_name, runner.pw_gid, {app.pw_gid, status.pw_gid})
+    nested_runtime.verify_outer_map("uid", runner.pw_name, runner.pw_uid, {app.pw_uid})
+    nested_runtime.verify_outer_map("gid", runner.pw_name, runner.pw_gid, {app.pw_gid})
 
     def check_cancelled() -> None:
         _require(not (work / "cancelled").exists(), "Fixed guest was cancelled")
@@ -326,6 +324,8 @@ def _listen(listener: socket.socket, assets: Path, app_uid: int, *, mp3: bool = 
     while True:
         connection, _ = listener.accept()
         with connection:
+            # Keep each socket serial through teardown, even if its client
+            # disconnects. A cleanup error must escape and restart the unit.
             _serve(connection, assets, app_uid, mp3=mp3, pilot=pilot)
 
 
@@ -357,10 +357,9 @@ def main() -> None:
 
     runner = _account()
     app_uid = int(os.environ["OMNICHAT_RUNNER_APP_UID"])
-    status_uid = pwd.getpwnam("omnichat-status").pw_uid
     pwd.getpwuid(app_uid)
     _require(not sys.argv[1:] and os.geteuid() == runner.pw_uid and os.getegid() == runner.pw_gid
-             and set(os.getgroups()) <= {runner.pw_gid} and len({0, runner.pw_uid, status_uid, app_uid}) == 4
+             and set(os.getgroups()) <= {runner.pw_gid} and len({0, runner.pw_uid, app_uid}) == 3
              and os.environ.get("STATE_DIRECTORY") == str(STATE) and os.environ.get("RUNTIME_DIRECTORY") == str(RUNTIME),
              "Launcher requires its delegated systemd service and separate accounts")
     gvisor_lifecycle.verify_unit(UNIT_PATH)
@@ -374,7 +373,7 @@ def main() -> None:
              and {name for _, name in socket.if_nameindex()} == {"lo"}, "Launcher requires a private network namespace")
     os.umask(0o077)
     with recovery.locked_state(STATE):
-        settled = recovery.recover(STATE, UNIT, receipt_mode=_RECEIPT_MODE)
+        settled = recovery.recover(STATE, UNIT)
         recovery.prune_settled(settled)
         (UNIT / "cgroup.subtree_control").write_text("+cpu +memory +pids\n")
         _require({"cpu", "memory", "pids"} <= set((UNIT / "cgroup.subtree_control").read_text().split()),

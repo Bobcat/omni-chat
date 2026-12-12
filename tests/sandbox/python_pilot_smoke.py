@@ -18,17 +18,10 @@ async def main(identity: Path) -> None:
     runner = PythonRunnerClient.configured("1")
     assert runner is not None
     loop = asyncio.get_running_loop()
-    await wait_for(lambda: runner.available, 8, "Python and status sockets did not open")
+    await wait_for(lambda: runner.available, 8, "Python socket did not open")
 
     async def normal():
         assert await runner.run(loop.time() + 14, code=_CALCULATION) == "333833500\n"
-
-    async def settled():
-        deadline = loop.time() + 12
-        while not runner.available and loop.time() < deadline:
-            await runner.refresh()
-            await asyncio.sleep(.1)
-        assert runner.available, "The status service did not confirm teardown"
 
     await normal()
     print("PASS text Python returned 333833500 through the launcher", flush=True)
@@ -50,12 +43,12 @@ async def main(identity: Path) -> None:
     try:
         deadline = loop.time() + 5
         while loop.time() < deadline and not task.done():
-            if runner.pending is not None:
+            if runner.active_run_id is not None:
                 # Observe live processes with the existing read-only helper.
                 result = await asyncio.to_thread(
                     subprocess.run,
                     ["/usr/bin/sudo", "-n", "-u", "omnichat-runner", "--",
-                     "/usr/bin/python3", "-I", "-B", identity, runner.pending, str(os.geteuid()), "--started"],
+                     "/usr/bin/python3", "-I", "-B", identity, runner.active_run_id, str(os.geteuid()), "--started"],
                     capture_output=True, timeout=2,
                 )
                 sys.stdout.buffer.write(result.stdout)
@@ -75,8 +68,7 @@ async def main(identity: Path) -> None:
         else:
             raise RuntimeError("Python already finished before cancellation")
 
-    assert runner.pending is not None and not runner.available
-    await settled()
+    assert runner.available
     await normal()
     print("PASS stopping live text Python released its slot only after settlement", flush=True)
 
@@ -87,7 +79,6 @@ async def main(identity: Path) -> None:
         assert str(failure) == "Python timed out." and loop.time() - started <= 15, str(failure)
     else:
         raise RuntimeError("A long Python script was not stopped")
-    await settled()
     await normal()
     print("PASS text Python stops over its runtime budget and runs again after cleanup", flush=True)
 

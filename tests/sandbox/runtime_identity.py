@@ -54,9 +54,8 @@ def main() -> None:
         raise SystemExit("Start the identity probe with python3 -I, a run ID and app UID")
     runner = pwd.getpwnam("omnichat-runner")
     app_uid = int(sys.argv[2])
-    status_uid = pwd.getpwnam("omnichat-status").pw_uid
-    restricted = {0, runner.pw_uid, status_uid, app_uid}
-    if (len(restricted) != 4 or app_uid < 0 or os.geteuid() != runner.pw_uid
+    restricted = {0, runner.pw_uid, app_uid}
+    if (len(restricted) != 3 or app_uid < 0 or os.geteuid() != runner.pw_uid
             or os.getegid() != runner.pw_gid or not set(os.getgroups()) <= {runner.pw_gid}):
         raise SystemExit("Start the read-only identity probe as the separate non-root runner account")
     trusted_file(Path(sys.argv[0]))

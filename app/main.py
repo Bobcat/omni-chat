@@ -633,7 +633,7 @@ async def send_message(
             raise HTTPException(404, "Audio attachment not found.")
         notes.append(f"Audio attachment ID for this message: {attachment_id}.")
 
-    text_tools, creator = await select_text_tools(
+    text_tools, creator = select_text_tools(
         getattr(state, "python_runner", None) if direct_local else None, attachments,
         owner=owner, chat_id=chat_id, private=private, csv_enabled=csv_enabled(request),
         csv_file=message.file_ids[0] if file_ids else None, audio_id=attachment_id,

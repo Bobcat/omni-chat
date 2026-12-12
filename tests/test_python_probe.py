@@ -6,11 +6,12 @@ import os
 from pathlib import Path
 import socket
 import struct
+import threading
 from tempfile import TemporaryDirectory
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, PropertyMock, patch
+from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 from uuid import uuid4
 
 from starlette.requests import Request
@@ -52,13 +53,10 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         wire = self.lab / "wire"
         wire.mkdir(parents=True)
         self.path = wire / "probe.sock"
-        self.status_path = self.root / "control.sock"
-        self.status = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
-        self.status.bind(str(self.status_path))
 
     def runner(self, uid=None, *, fixture=False):
         client = PythonFixtureClient if fixture else PythonRunnerClient
-        return client(self.path, os.geteuid() if uid is None else uid, self.status_path, os.geteuid())
+        return client(self.path, os.geteuid() if uid is None else uid)
 
     @asynccontextmanager
     async def listen(self, respond, *, uid=None, fixture=False):
@@ -88,7 +86,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
 
     def test_is_off_without_opt_in_and_separate_accounts(self):
         def account(name):
-            return SimpleNamespace(pw_uid={"omnichat-runner": 1001, "omnichat-status": 1002}[name])
+            return SimpleNamespace(pw_uid={"omnichat-runner": 1001}[name])
 
         with (
             patch("app.upstreams.runner.client.pwd.getpwnam", side_effect=account),
@@ -97,10 +95,10 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             for candidate in ("", "true", str(self.path)):
                 self.assertIsNone(PythonRunnerClient.configured(candidate))
             runner = PythonRunnerClient.configured("1")
-            self.assertEqual((runner.runner_uid, runner.status_uid), (1001, 1002))
+            self.assertEqual(runner.runner_uid, 1001)
             fixture = PythonFixtureClient.for_smoke_test()
             self.assertEqual((runner.path.name, fixture.path.name), ("python.sock", "run.sock"))
-        for uid in (0, 1001, 1002):
+        for uid in (0, 1001):
             with (
                 patch("app.upstreams.runner.client.pwd.getpwnam", side_effect=account),
                 patch("app.upstreams.runner.client.os.geteuid", return_value=uid),
@@ -142,15 +140,14 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         lstat = Path.lstat
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             listener.bind(str(self.path))
-            for foreign in (self.path.parent, self.status_path.parent):
-                def check_owner(path):
-                    info = lstat(path)
-                    if path == foreign:
-                        return SimpleNamespace(st_mode=info.st_mode, st_uid=os.geteuid() + 1)
-                    return info
+            def check_owner(path):
+                info = lstat(path)
+                if path == self.path.parent:
+                    return SimpleNamespace(st_mode=info.st_mode, st_uid=os.geteuid() + 1)
+                return info
 
-                with self.subTest(foreign=foreign.name), patch.object(Path, "lstat", check_owner):
-                    self.assertFalse(runner.available)
+            with patch.object(Path, "lstat", check_owner):
+                self.assertFalse(runner.available)
 
     def test_pilot_schema_refuses_extra_duplicate_and_oversize_arguments(self):
         runner = SimpleNamespace(available=True, run=AsyncMock())
@@ -309,7 +306,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 await runner.run(deadline, code="print(2)")
             self.assertTrue(runner.available)
 
-    async def test_early_csv_refusal_releases_only_the_matching_slot(self):
+    async def test_early_csv_refusal_including_wrong_run_id(self):
         data = b"x" * (1024 * 1024)
         for reason, matches, message in (
             ("expired", True, "CSV inspection did not start before its admission deadline"),
@@ -329,9 +326,9 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaisesRegex(RunnerError, message):
                         await runner.inspect_csv(asyncio.get_running_loop().time() + 2, source, len(data))
                     self.assertLess(source.tell(), len(data))
-                    self.assertEqual(runner.available, matches)
+                    self.assertTrue(runner.available)
 
-    async def test_short_csv_stream_is_refused_and_keeps_unconfirmed_slot_pending(self):
+    async def test_short_csv_stream_closes_the_socket_without_success(self):
         received = asyncio.get_running_loop().create_future()
 
         async def respond(reader, writer):
@@ -342,7 +339,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             async with self.listen(respond) as runner:
                 with self.assertRaisesRegex(RunnerError, "valid result"):
                     await runner.inspect_csv(asyncio.get_running_loop().time() + 2, source, 8)
-                self.assertFalse(runner.available)
+                self.assertTrue(runner.available)
                 self.assertEqual(await asyncio.wait_for(received, timeout=1), (8, b"one"))
 
     async def test_csv_refusal_remains_readable_after_connection_reset(self):
@@ -400,7 +397,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         async with self.listen(respond, fixture=True) as runner:
             with self.assertRaisesRegex(RunnerError, "valid result"):
                 await runner.run_fixture(asyncio.get_running_loop().time() + 2)
-            self.assertFalse(runner.available)
+            self.assertTrue(runner.available)
 
     async def test_wrong_peer_receives_no_request(self):
         drained = []
@@ -454,7 +451,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 async with self.listen(respond) as runner:
                     with self.assertRaisesRegex(RunnerError, "valid result"):
                         await runner.run(asyncio.get_running_loop().time() + 2, code=CODE)
-                    self.assertFalse(runner.available)
+                    self.assertTrue(runner.available)
 
     @unittest.skipIf(os.geteuid() == 0, "The launcher refuses root as the app")
     async def test_real_launcher_refusals_release_the_slot_without_retry(self):
@@ -475,7 +472,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 listener.bind(str(run_socket))
                 listener.listen(1)
                 listener.settimeout(3)
-                runner = PythonRunnerClient(run_socket, uid, self.status_path, uid)
+                runner = PythonRunnerClient(run_socket, uid)
 
                 def serve():
                     connection, _ = listener.accept()
@@ -506,7 +503,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(BlockingIOError):
                     listener.accept()
 
-    async def test_timeout_closes_socket_and_disables_the_probe(self):
+    async def test_timeout_closes_socket_and_releases_the_client(self):
         closed = asyncio.Event()
 
         async def respond(reader, writer):
@@ -520,12 +517,11 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 async with self.listen(respond) as runner:
                     with self.assertRaisesRegex(RunnerError, "timed out"):
                         await asyncio.wait_for(runner.run(asyncio.get_running_loop().time() + seconds, code=CODE), timeout=1)
-                    self.assertFalse(runner.available)
+                    self.assertTrue(runner.available)
                     await asyncio.wait_for(closed.wait(), timeout=1)
 
-    async def test_unknown_run_blocks_new_work_until_its_matching_status_settles(self):
+    async def test_client_refuses_concurrent_work_until_the_connection_closes(self):
         received, closed = asyncio.Event(), asyncio.Event()
-        replies = []
 
         async def respond(reader, writer):
             await receive(reader)
@@ -533,24 +529,12 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await reader.read(), b"")
             closed.set()
 
-        async def status(reader, writer):
-            try:
-                request = await receive(reader)
-                self.assertEqual(request, {"op": "status", "run_id": run_id})
-                writer.write(frame(replies.pop(0)))
-                await writer.drain()
-            finally:
-                writer.close()
-                await writer.wait_closed()
-
-        self.status.close()
-        self.status_path.unlink()
-        async with self.listen(respond) as runner, await asyncio.start_unix_server(status, path=self.status_path):
+        async with self.listen(respond) as runner:
             loop = asyncio.get_running_loop()
             task = asyncio.create_task(runner.run(loop.time() + 2, code=CODE))
             try:
                 await asyncio.wait_for(received.wait(), timeout=1)
-                run_id = runner.pending
+                self.assertIsNotNone(runner.active_run_id)
                 with self.assertRaisesRegex(RunnerError, "not available"):
                     await runner.run(loop.time() + 2, code=CODE)
             finally:
@@ -558,15 +542,89 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(asyncio.CancelledError):
                     await task
             await asyncio.wait_for(closed.wait(), timeout=1)
-            self.assertFalse(runner.available)
-            for record in ({"run_id": run_id, "status": "unknown"},
-                           {"run_id": "0" * 32, "status": "settled"}):
-                replies.append(record)
-                await runner.refresh()
-                self.assertFalse(runner.available)
-            replies.append({"run_id": run_id, "status": "settled"})
-            await runner.refresh()
             self.assertTrue(runner.available)
+
+    @unittest.skipIf(os.geteuid() == 0, "The launcher refuses root as the app")
+    async def test_launcher_serializes_python_and_csv_through_cleanup_after_timeout(self):
+        uid = os.geteuid()
+        loop = asyncio.get_running_loop()
+        data = b"one,two\n"
+        for first_csv in (False, True):
+            with self.subTest(first_csv=first_csv), TemporaryDirectory() as directory:
+                root = Path(directory)
+                state, unit = root / "state", root / "unit"
+                state.mkdir(mode=0o700)
+                unit.mkdir()
+                recovery.recover(state, unit)
+
+                run_path = root / "python.sock"
+                cleanup_waiting, cleanup_release = threading.Event(), threading.Event()
+                jobs = []
+
+                def run_job(connection, _assets, request, _uid):
+                    jobs.append(request.run_id)
+                    if isinstance(request, ipc.CsvRequest):
+                        self.assertEqual(connection.recv(request.size, socket.MSG_WAITALL), data)
+                    if len(jobs) == 1:
+                        self.assertEqual(connection.recv(1), b"")
+                    return {"status": "ok", "stdout": "2 2"}
+
+                def settle_run(*args, **kwargs):
+                    if len(jobs) == 1:
+                        cleanup_waiting.set()
+                        self.assertTrue(cleanup_release.wait(3))
+                    real_settle(*args, **kwargs)
+
+                async def request(runner, csv, deadline):
+                    if csv:
+                        with BytesIO(data) as source:
+                            return await runner.inspect_csv(deadline, source, len(data))
+                    return await runner.run(deadline, code=CODE)
+
+                real_settle = recovery.settle_run
+                with socket.socket(socket.AF_UNIX) as listener:
+                    listener.bind(str(run_path))
+                    listener.listen(2)
+                    listener.settimeout(3)
+                    accept = Mock(side_effect=[None, None, StopIteration])
+
+                    def receive_connection():
+                        accept()
+                        return listener.accept()
+
+                    def serve():
+                        with self.assertRaises(StopIteration):
+                            launcher._listen(SimpleNamespace(accept=receive_connection), root, uid, pilot=True)
+
+                    runner = PythonRunnerClient(run_path, uid)
+                    with (
+                        patch.object(launcher, "STATE", state),
+                        patch.object(launcher, "UNIT", unit),
+                        patch.object(launcher, "_run_job", side_effect=run_job),
+                        patch.object(recovery, "settle_run", side_effect=settle_run),
+                    ):
+                        serving = asyncio.create_task(asyncio.to_thread(serve))
+                        second = None
+                        try:
+                            with self.assertRaisesRegex(RunnerError, "timed out"):
+                                await request(runner, first_csv, loop.time() + .2)
+                            self.assertTrue(await asyncio.to_thread(cleanup_waiting.wait, 1))
+                            second = asyncio.create_task(request(runner, not first_csv, loop.time() + 2))
+                            # Give the next request time to connect and send while cleanup is blocked.
+                            with self.assertRaises(TimeoutError):
+                                await asyncio.wait_for(asyncio.shield(second), .05)
+                            self.assertEqual(accept.call_count, 1)
+                            self.assertEqual(len(jobs), 1)
+                            cleanup_release.set()
+                            self.assertEqual(await second, "2 2")
+                        finally:
+                            cleanup_release.set()
+                            if second is not None and not second.done():
+                                second.cancel()
+                                await asyncio.gather(second, return_exceptions=True)
+                            await serving
+                self.assertEqual(len(jobs), 2)
+                self.assertTrue(all(recovery.is_settled(state / "settled", job) for job in jobs))
 
     async def test_cancelling_the_conversation_closes_the_probe_socket(self):
         received, closed = asyncio.Event(), asyncio.Event()
@@ -595,7 +653,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                         await pending
                 await asyncio.wait_for(closed.wait(), timeout=1)
             self.assertFalse(conversation.active)
-            self.assertFalse(runner.available)
+            self.assertTrue(runner.available)
             self.assertEqual(conversation.messages, [])
 
     async def test_http_disconnect_closes_the_probe_socket(self):
