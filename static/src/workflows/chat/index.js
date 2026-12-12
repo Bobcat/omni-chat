@@ -709,7 +709,7 @@ export function mountChat(root, onHistoryChange) {
         renderReply();
       }
       updateReply(() => {
-        if (!localReply) appendReplySources(reply);
+        appendReplySources(reply);
         if (output) appendFileLink(reply.message, output);
         appendMessageCopy(reply.message, answer);
       });
@@ -807,7 +807,7 @@ export function mountChat(root, onHistoryChange) {
         interruptToolCalls(reply);
         markReply(reply, "Interrupted");
       }
-      if (!privateChat) appendReplySources(reply);
+      appendReplySources(reply);
       for (const file of csvFiles) {
         if (file.kind === "output" && file.origin_turn_id === turn.id) appendFileLink(reply.message, file);
       }
