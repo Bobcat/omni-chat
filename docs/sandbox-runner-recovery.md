@@ -263,14 +263,17 @@ launcher creates its settled directory with mode `0700` at startup. The older
 
 ### Upgrade from the separate status service
 
-Stop OmniChat, the launcher and `omnichat-probe-status.service` before
-replacing the launcher archive. Check that `/var/lib/omnichat-launcher/settled`
-is a directory owned by `omnichat-runner`. Remove its old access ACL with
-`setfacl -b` and set mode `0700`. Keep the receipt files for replay protection.
+Stop OmniChat and the launcher before replacing the launcher archive.
+Stop the old status unit and clear any enablement links with
+`systemctl disable --now omnichat-probe-status.service`. Check that
+`/var/lib/omnichat-launcher/settled` is a directory owned by
+`omnichat-runner`. Remove its old access ACL with `setfacl -b` and set
+mode `0700`. Keep the receipt files for replay protection.
 
 Remove the retired systemd unit and `status.pyz` from the installation.
-Reload systemd, then start the new launcher and OmniChat. The new launcher
-uses the `omnichat-runner` account alone.
+Reload systemd, then start the new launcher and OmniChat. The
+`omnichat-status` account may stay. Retire it only after all older
+launcher archives are out of use.
 
 ## Earlier status-only recovery proof
 
