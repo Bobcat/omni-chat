@@ -6,7 +6,6 @@ from uuid import UUID
 from app.attachments.service import Attachments
 from app.tools.contract import Deferred, ReplyTool
 from app.tools.create_csv import CreateCSV
-from app.tools.inspect_csv import InspectCSV
 from app.tools.run_python import RunPython
 from app.tools.transcribe_audio import TranscribeAudio
 from app.tools.web_search import SearchTurn, WebSearch
@@ -34,14 +33,11 @@ def select_reply_tools(
 def select_text_tools(
     runner: PythonRunnerClient | None, attachments: Attachments | None, *,
     owner: str, chat_id: str, private: bool, allow_csv_output: bool, csv_file: UUID | None,
-    python_csv: bool, audio_id: str | None, accept_transcription: Callable[[], Deferred],
+    audio_id: str | None, accept_transcription: Callable[[], Deferred],
     voice_connected: Callable[[], bool],
 ) -> tuple[list[ReplyTool], CreateCSV | None]:
     if audio_id is not None:
         return [TranscribeAudio(audio_id, accept_transcription)], None
-    if csv_file is not None and not python_csv:
-        assert attachments is not None and runner is not None
-        return [InspectCSV(attachments, runner, owner, chat_id, csv_file)], None
     if runner is None:
         return [], None
 

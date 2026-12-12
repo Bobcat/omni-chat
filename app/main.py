@@ -296,13 +296,17 @@ async def list_models(request: Request, response: Response) -> dict:
     models = await loaded_chat_models(pool)
     response.headers["Cache-Control"] = "no-store"
     result = {"default_model": pool.model, "models": list(models), "model_controls": models}
-    if csv_enabled(request):
+    if csv_input_enabled(request):
         result["csv_attachments"] = True
     return result
 
 
 def csv_enabled(request: Request) -> bool:
     return getattr(request.app.state, "csv_enabled", False) and is_direct_local_request(request)
+
+
+def csv_input_enabled(request: Request) -> bool:
+    return getattr(request.app.state, "python_csv", False) and csv_enabled(request)
 
 
 async def reply_controls(
@@ -401,8 +405,8 @@ async def upload_csv(
 ) -> dict:
     require_same_origin(request)
     owner, chat = require_chat(request, conversation_id)
-    if not csv_enabled(request):
-        raise HTTPException(403, "CSV uploads are available on the configured local instance.")
+    if not csv_input_enabled(request):
+        raise HTTPException(403, "CSV uploads require local Python file access.")
     state = request.app.state
     conversation = state.conversations.get(conversation_id)
     if conversation is not None and conversation.active:
@@ -587,11 +591,10 @@ async def send_message(
     if private and message.attachment_id is not None:
         raise HTTPException(403, "Audio attachments are unavailable in private chats.")
     file_ids = tuple(str(file_id) for file_id in message.file_ids)
-    local_csv = csv_enabled(request)
-    if file_ids and (not private or not local_csv):
-        raise HTTPException(403, "Select CSV files in a private local chat.")
+    python_csv = private and csv_input_enabled(request)
+    if file_ids and not python_csv:
+        raise HTTPException(403, "CSV input requires local Python file access in a private chat.")
     chat_id = str(conversation_id)
-    python_csv = private and local_csv and getattr(state, "python_csv", False)
     csv_file = message.file_ids[0] if file_ids else None
     if csv_file is not None:
         record = state.chat_store.file(owner, chat_id, str(csv_file))
@@ -644,8 +647,8 @@ async def send_message(
 
     text_tools, creator = select_text_tools(
         getattr(state, "python_runner", None) if direct_local else None, attachments,
-        owner=owner, chat_id=chat_id, private=private, allow_csv_output=local_csv and not file_ids,
-        csv_file=csv_file, python_csv=python_csv, audio_id=attachment_id,
+        owner=owner, chat_id=chat_id, private=private, allow_csv_output=csv_enabled(request) and not file_ids,
+        csv_file=csv_file, audio_id=attachment_id,
         accept_transcription=accept, voice_connected=lambda: conversation.voice_connections > 0,
     )
     if transcription is not None:

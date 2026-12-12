@@ -175,9 +175,9 @@ one invalid call before spending its single generation attempt.
    restrictions in place.
 2. Before enabling uploads, stop OmniChat and back up the SQLite database
    together with its `.files` directory. Keep both in the pre-pilot backup.
-3. Start the local instance with `OMNICHAT_CSV_ATTACHMENTS=1` alongside
-   `OMNICHAT_RUN_PYTHON=1`. Chats on the local listener can use the fixed
-   inspector for their selected upload.
+3. Start the local instance with `OMNICHAT_RUN_PYTHON=1` and
+   `OMNICHAT_CSV_ATTACHMENTS=1` to enable CSV creation. For uploads, also
+   enable `OMNICHAT_PYTHON_CSV=1` with a launcher that accepts `python-csv`.
 
 Earlier builds read private chats as ordinary chats. For a rollback to one
 of those builds, start it against a copy of the pre-pilot backup. Keep the
@@ -185,10 +185,9 @@ current database and `.files` directory for builds that enforce private mode.
 
 ## Python with a CSV attachment
 
-Enable `OMNICHAT_PYTHON_CSV=1` in the local app after installing a launcher
-that accepts `python-csv` requests. On a turn with a CSV, the pilot offers
-`run_python` in place of `inspect_csv`. The app uses the explicitly selected
-file or the chat's sole CSV upload. With several uploads it requires an
+The app offers `run_python` for the explicitly selected file or the
+chat's sole CSV upload. The fixed inspector validates uploads and generated
+CSVs inside the runner. With several uploads the app requires an
 explicit selection. The app checks chat ownership again when opening the file.
 On a follow-up that uses the sole upload, `create_csv` is also available.
 Both tools take turns on the launcher. When the Python call succeeds, the
@@ -201,10 +200,10 @@ normal time and stdout limits apply. The model sees stdout in the current
 reply. The chat saves the visible reply and tool status.
 
 This pilot covers reading CSVs and returning text. It uses the direct
-local text route and `allow_remote: false`. Generated files and other input
-formats need their own design. To compare the two tools, ask each model to
-read a specific cell and filter several rows. Reopen the chat and repeat a
-question using the original upload.
+local text route and `allow_remote: false`. Writing files from Python and
+supporting other input formats need their own design. To test CSV input, ask
+a model to read a specific cell and filter several rows. Reopen the chat and
+repeat a question using the original upload.
 
 For rollback, unset `OMNICHAT_PYTHON_CSV` and restart the app before
 reinstalling an older launcher.

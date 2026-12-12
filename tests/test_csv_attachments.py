@@ -24,9 +24,8 @@ from app.attachments.storage import AttachmentStorage
 from app.conversation.model import ChatTurn
 from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, MessageRequest, app, expire_csv_periodically, send_message, upload_csv
-from app.tools.contract import MalformedToolArguments, ToolError
+from app.tools.contract import ToolError
 from app.tools.create_csv import CreateCSV
-from app.tools.inspect_csv import InspectCSV
 from app.upstreams.llm_pool import LLMPool
 from app.upstreams.runner.client import RunnerError
 from runner import ipc
@@ -61,7 +60,7 @@ class CSVAttachmentTests(unittest.TestCase):
         self.addCleanup(asyncio.run, pool.client.aclose())
         self.enterContext(patch.dict(app.state._state, {
             "chat_store": self.store, "attachments": self.attachments, "conversations": {},
-            "public_origin": PUBLIC, "python_runner": self.runner, "csv_enabled": True,
+            "public_origin": PUBLIC, "python_runner": self.runner, "csv_enabled": True, "python_csv": True,
             "web_search": object(), "transcription": None, "llm_pool": pool,
         }))
         self.client = self.enterContext(closing(TestClient(
@@ -88,44 +87,14 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["id"]
 
-    def test_selected_file_is_reusable_and_only_counts_reach_the_pool(self):
-        chat = self.chat()
-        file_id = self.upload(chat)
-        self.assertEqual(self.client.get(f"{chat}/files/{file_id}/download").content, INPUT)
-        tool_call = {"id": "csv_1", "type": "function", "function": {"name": "inspect_csv", "arguments": "{}"}}
-        completed = 'event: response.completed\ndata: {}\n'
-        for _ in range(2):
-            app.state.conversations.clear()
-            self.replies += [f"event: response.completed\ndata: {json.dumps({'tool_calls': [tool_call]})}\n",
-                             'event: response.output_text.delta\ndata: {"delta": "Two records."}\n' + completed]
-            expected_responses = [reply.splitlines() for reply in self.replies]
-            response = self.client.post(f"{chat}/messages?dev", json={"text": "Count records.", "file_ids": [file_id]})
-            events = [json.loads(line) for line in response.text.splitlines()]
-            self.assertIn({"type": "delta", "text": "Two records."}, events)
-            first, final = self.requests[-2:]
-            [trace] = [event for event in events if event["type"] == "pool_trace"]
-            self.assertEqual([json.loads(exchange["request"]) for exchange in trace["exchanges"]], [first, final])
-            self.assertEqual([exchange["response_lines"] for exchange in trace["exchanges"]], expected_responses)
-            self.assertEqual(response.headers["Cache-Control"], "no-store, no-transform")
-            self.assertEqual([tool["function"]["name"] for tool in first["tools"]], ["inspect_csv"])
-            self.assertEqual(json.loads(final["messages"][-1]["content"]), {"records": 2, "columns": 2})
-            for payload in (first, final):
-                self.assertIs(payload["allow_remote"], False)
-                for private_value in ("PRIVATE_CELL", "fixture.csv", file_id, "web_search", "run_python"):
-                    self.assertNotIn(private_value, json.dumps(payload))
-        saved = self.client.get(chat).json()
-        self.assertNotIn("pool_trace", json.dumps(saved))
-        self.assertEqual([turn["file_ids"] for turn in saved["turns"]], [[file_id], [file_id]])
-        self.assertEqual([file["id"] for file in saved["files"]], [file_id])
-        self.assertEqual(self.runner.inspect_csv.await_count, 3)
-
-    def test_private_follow_up_offers_only_csv_creation(self):
+    def test_private_follow_up_offers_csv_creation_with_input_disabled(self):
         chat = self.chat()
         self.upload(chat)
         app.state.conversations.clear()
         self.replies.append('event: response.output_text.delta\ndata: {"delta": "Yes."}\n'
                             'event: response.completed\ndata: {}\n')
-        response = self.client.post(f"{chat}/messages", json={"text": "Can you answer a follow-up?"})
+        with patch.dict(app.state._state, {"python_csv": False}):
+            response = self.client.post(f"{chat}/messages", json={"text": "Can you answer a follow-up?"})
         self.assertIn('"text": "Yes."', response.text)
         self.assertNotIn("pool_trace", response.text)
         [payload] = self.requests
@@ -136,9 +105,9 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual(turn["assistant"], "Yes.")
 
     def test_python_can_read_one_current_chat_csv_on_a_follow_up(self):
-        self.enterContext(patch.dict(app.state._state, {"python_csv": True}))
         chat = self.chat()
         file_id = self.upload(chat)
+        self.assertEqual(self.client.get(f"{chat}/files/{file_id}/download").content, INPUT)
         sources = []
         code = "import _csv\nprint(list(_csv.reader(open('/input.csv')))[1][0])"
 
@@ -157,9 +126,14 @@ class CSVAttachmentTests(unittest.TestCase):
             self.replies += [f"event: response.completed\ndata: {json.dumps({'tool_calls': [tool_call]})}\n",
                              'event: response.output_text.delta\ndata: {"delta": "I read the requested cell."}\n'
                              'event: response.completed\ndata: {}\n']
-            response = self.client.post(f"{chat}/messages", json={"text": "Read a cell.", "file_ids": selected})
+            expected_responses = [reply.splitlines() for reply in self.replies]
+            response = self.client.post(f"{chat}/messages?dev", json={"text": "Read a cell.", "file_ids": selected})
             self.assertIn('"text": "I read the requested cell."', response.text)
             first, final = self.requests[-2:]
+            [trace] = [event for event in map(json.loads, response.text.splitlines()) if event["type"] == "pool_trace"]
+            self.assertEqual([json.loads(exchange["request"]) for exchange in trace["exchanges"]], [first, final])
+            self.assertEqual([exchange["response_lines"] for exchange in trace["exchanges"]], expected_responses)
+            self.assertEqual(response.headers["Cache-Control"], "no-store, no-transform")
             expected_tools = ["run_python"] if selected else ["run_python", "create_csv"]
             self.assertEqual([tool["function"]["name"] for tool in first["tools"]], expected_tools)
             tool = first["tools"][0]
@@ -172,10 +146,12 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual(self.runner.run.await_count, 2)
         self.assertEqual(self.runner.inspect_csv.await_count, 1)
         self.assertTrue(all(source.closed for source in sources))
-        self.assertEqual([turn["file_ids"] for turn in self.client.get(chat).json()["turns"]], [[file_id], [file_id]])
+        saved = self.client.get(chat).json()
+        self.assertNotIn("pool_trace", json.dumps(saved))
+        self.assertEqual([turn["file_ids"] for turn in saved["turns"]], [[file_id], [file_id]])
+        self.assertEqual([file["id"] for file in saved["files"]], [file_id])
 
     def test_follow_up_can_export_and_link_only_a_csv_that_python_read(self):
-        self.enterContext(patch.dict(app.state._state, {"python_csv": True}))
         chat = self.chat()
         file_id = self.upload(chat)
         python_call = {"id": "py_1", "type": "function", "function": {"name": "run_python",
@@ -223,7 +199,6 @@ class CSVAttachmentTests(unittest.TestCase):
                 self.assertEqual(self.client.get(chat).json()["turns"][-1]["file_ids"], expected_files)
 
     def test_python_does_not_choose_between_multiple_uploads(self):
-        self.enterContext(patch.dict(app.state._state, {"python_csv": True}))
         chat = self.chat()
         self.upload(chat)
         self.upload(chat)
@@ -250,7 +225,6 @@ class CSVAttachmentTests(unittest.TestCase):
                 self.assertEqual([tool["function"]["name"] for tool in self.requests[-1].get("tools", [])], tools)
 
     def test_private_chat_rejects_public_access_other_chats_and_audio(self):
-        self.enterContext(patch.dict(app.state._state, {"python_csv": True}))
         chat = self.chat()
         file_id = self.upload(chat)
         other = self.chat()
@@ -310,9 +284,13 @@ class CSVAttachmentTests(unittest.TestCase):
         file_id = self.upload(private)
         operations = {"files?name=fixture.csv": {"content": INPUT},
                       "messages": {"json": {"text": "Count records.", "file_ids": [file_id]}}}
-        with patch.dict(app.state._state, {"csv_enabled": False}):
-            for path, body in operations.items():
-                self.assertEqual(self.client.post(f"{private}/{path}", **body).status_code, 403)
+        with patch("app.main.loaded_chat_models", return_value={}):
+            self.assertIs(self.client.get("/api/models").json()["csv_attachments"], True)
+            for flag in ("csv_enabled", "python_csv"):
+                with self.subTest(disabled=flag), patch.dict(app.state._state, {flag: False}):
+                    self.assertNotIn("csv_attachments", self.client.get("/api/models").json())
+                    for path, body in operations.items():
+                        self.assertEqual(self.client.post(f"{private}/{path}", **body).status_code, 403)
         self.assertEqual(self.client.post(f"{ordinary}/messages", **operations["messages"]).status_code, 403)
         headers = {"Origin": PUBLIC, "Cookie": self.client.headers["Cookie"]}
         with closing(TestClient(app, base_url=PUBLIC, headers=headers)) as exposed:
@@ -502,24 +480,6 @@ class CSVAttachmentTests(unittest.TestCase):
         ):
             asyncio.run(expire_csv_periodically(state))
         state.attachments.expire.assert_called_once_with({"reply", "upload"})
-
-    def test_file_tool_accepts_only_one_argument_free_execution(self):
-        chat = self.chat()
-        file_id = self.upload(chat)
-        owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
-        tool = InspectCSV(self.attachments, self.runner, owner, chat.rsplit("/", 1)[-1], UUID(file_id))
-        with self.assertRaises(MalformedToolArguments):
-            tool.prepare('{"file_id": "another"}')
-        self.assertTrue(tool.available)
-        run = tool.prepare("{}").run
-        self.assertFalse(tool.available)
-        with self.assertRaises(ToolError):
-            tool.prepare("{}")
-
-        async def inspect():
-            return await run(asyncio.get_running_loop().time() + 1)
-
-        self.assertEqual(asyncio.run(inspect()), {"records": 2, "columns": 2})
 
     def offer_csv(self, *calls):
         self.replies += [f"event: response.completed\ndata: {json.dumps({'tool_calls': calls or (csv_call(),)})}\n",
