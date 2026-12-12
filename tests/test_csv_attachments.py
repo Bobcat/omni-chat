@@ -20,6 +20,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.attachments.inspection import MAX_CSV_BYTES
 from app.attachments.service import Attachments
 from app.attachments.storage import AttachmentStorage
+from app.conversation.controller import ChatTurn
 from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, MessageRequest, app, expire_csv_periodically, send_message, upload_csv
 from app.tools.contract import MalformedToolArguments, ToolError
@@ -122,6 +123,20 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertIs(payload["allow_remote"], False)
         self.assertEqual([tool["function"]["name"] for tool in payload["tools"]], ["create_csv"])
         self.runner.run.assert_not_awaited()
+        [turn] = self.client.get(chat).json()["turns"]
+        self.assertEqual(turn["assistant"], "Yes.")
+
+    def test_create_csv_requires_private_chat_and_csv_switch(self):
+        for private, enabled, tools in ((False, True, ["run_python"]), (True, False, [])):
+            with self.subTest(private=private), patch.dict(app.state._state, {"web_search": None}):
+                chat = self.chat(private=private)
+                self.replies.append('event: response.output_text.delta\ndata: {"delta": "Hello."}\n'
+                                    'event: response.completed\ndata: {}\n')
+                runner = self.runner if enabled else None
+                with patch.dict(app.state._state, {"csv_enabled": enabled, "python_runner": runner}):
+                    response = self.client.post(f"{chat}/messages", json={"text": "Hello."})
+                self.assertIn('"type": "done"', response.text)
+                self.assertEqual([tool["function"]["name"] for tool in self.requests[-1].get("tools", [])], tools)
 
     def test_private_chat_rejects_public_access_other_chats_and_audio(self):
         chat = self.chat()
@@ -320,6 +335,7 @@ class CSVAttachmentTests(unittest.TestCase):
                          'event: response.completed\ndata: {}\n']
 
     async def verify_output(self, deadline, source, size):
+        self.assertEqual(deadline, self.runner.run.await_args.args[0])
         self.assertEqual(size, len(OUTPUT))
         self.assertEqual(source.read(), OUTPUT)
         return "2 2\n"
@@ -367,11 +383,11 @@ class CSVAttachmentTests(unittest.TestCase):
             async with aclosing(response.body_iterator) as events:
                 async for line in events:
                     event = json.loads(line)
-                    if event.get("name") == "create_csv" and event.get("status") == "completed":
+                    if event == {"type": "delta", "text": "Result."}:
                         self.assertEqual(self.attachments.csv_write_chat, str(chat_id))
                         self.assertEqual(self.store.file_ids(), set())
                         return
-            self.fail("The CSV tool did not finish before cancellation")
+            self.fail("The final reply did not start before cancellation")
 
         with patch.object(self.runner, "inspect_csv", side_effect=self.verify_output):
             asyncio.run(stop_after_generation())
@@ -406,6 +422,36 @@ class CSVAttachmentTests(unittest.TestCase):
         self.runner.run.assert_not_awaited()
         self.assertEqual(self.store.file_ids(), {existing})
         self.assertIsNone(self.attachments.csv_write_chat)
+
+    def test_csv_output_counts_toward_upload_quota_and_expires(self):
+        chat = self.chat()
+        chat_id = chat.rsplit("/", 1)[-1]
+        self.offer_csv()
+        with patch.object(self.runner, "inspect_csv", side_effect=self.verify_output):
+            response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
+        self.assertIn("reply_file", response.text)
+        [file_id] = self.store.file_ids()
+        with patch("app.attachments.service.MAX_FILES_PER_OWNER", 1):
+            response = self.client.post(f"{chat}/files?name=fixture.csv", content=INPUT)
+        self.assertEqual(response.status_code, 429)
+        with self.store._connect() as db:
+            db.execute("UPDATE chats SET updated_at = '2000-01-01' WHERE id = ?", (chat_id,))
+        self.attachments.expire(set())
+        self.assertEqual(self.store.file_ids(), set())
+        self.assertFalse((self.attachments.storage.root / file_id).exists())
+        self.assertEqual(self.client.get(f"{chat}/files/{file_id}/download").status_code, 404)
+        self.assertEqual(len(self.client.get(chat).json()["turns"]), 1)
+
+    def test_output_insert_failure_rolls_back_turn_in_same_transaction(self):
+        chat = self.chat()
+        chat_id = chat.rsplit("/", 1)[-1]
+        owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
+        file_id = self.upload(chat)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.save_turn(owner, chat_id, ChatTurn("Write a CSV.", "Result.", "local", []),
+                                 csv_output=(file_id, "report.csv", len(OUTPUT)))
+        self.assertEqual(self.store.turns(owner, chat_id), [])
+        self.assertEqual(self.store.file_ids(), {file_id})
 
     def test_unverified_output_is_not_saved(self):
         for result, error in (("2 3\n", "unexpected dimensions"), ("invalid\n", "could not be verified")):
@@ -452,6 +498,9 @@ class CSVAttachmentTests(unittest.TestCase):
             tool = CreateCSV(self.attachments, self.runner, "guest", "chat")
             with self.subTest(fields=str(fields)[:80]), self.assertRaises(ToolError):
                 tool.prepare(json.dumps({"filename": "report.csv", "rows": OUTPUT_ROWS} | fields))
+        tool = CreateCSV(self.attachments, self.runner, "guest", "chat")
+        with self.assertRaisesRegex(ToolError, "Provide a .csv filename"):
+            tool.prepare(json.dumps({"name": "report.csv", "rows": OUTPUT_ROWS}))
         for cell, error in (("-1+2", "spreadsheet formulas"), ("+SUM(1,2)", "spreadsheet formulas"),
                             (" =1", "spreadsheet formulas"), ("＝1", "spreadsheet formulas"),
                             ("-", "spreadsheet formulas"), ("1\u00a0234", "printable characters"),
