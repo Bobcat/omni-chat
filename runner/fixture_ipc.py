@@ -39,6 +39,11 @@ class PythonRequest(FixtureRequest):
     code: bytes
 
 
+@dataclass(frozen=True)
+class CsvRequest(PythonRequest):
+    size: int
+
+
 class ExpiredFixtureRequest(ValueError):
     def __init__(self, run_id: str):
         super().__init__("fixture admission deadline expired")
@@ -128,6 +133,13 @@ def read_mp3_request(connection: socket.socket, *, app_uid: int) -> Mp3Request:
 
 def read_python_request(connection: socket.socket, *, app_uid: int) -> PythonRequest:
     request = _read_request(connection, app_uid, _PYTHON_REQUEST_BYTES)
+    if isinstance(request, dict) and request.get("profile") == "csv-inspection":
+        from . import csv_profile
+
+        if (request.keys() != _REQUEST_FIELDS | {"size"} or request["op"] != "run"
+                or type(request["size"]) is not int or not 0 < request["size"] <= csv_profile.MAX_BYTES):
+            raise ValueError("invalid CSV inspection request")
+        return CsvRequest(*_admission(request, _MAX_ADMISSION_NS), csv_profile.PROGRAM, request["size"])
     if (not isinstance(request, dict) or request.keys() != _REQUEST_FIELDS | {"code"}
             or request["op"] != "run" or request["profile"] != "python-text"
             or not isinstance(code := request["code"], str) or not code.strip() or "\0" in code):
@@ -138,7 +150,7 @@ def read_python_request(connection: socket.socket, *, app_uid: int) -> PythonReq
     return PythonRequest(*_admission(request, _MAX_ADMISSION_NS), data)
 
 
-def spool_mp3(connection: socket.socket, request: Mp3Request, target: Path) -> None:
+def spool_file(connection: socket.socket, request: Mp3Request | CsvRequest, target: Path) -> None:
     previous_timeout = connection.gettimeout()
     try:
         with target.open("xb") as file:
@@ -146,11 +158,11 @@ def spool_mp3(connection: socket.socket, request: Mp3Request, target: Path) -> N
             while remaining:
                 timeout = (request.admit_before_ns - time.monotonic_ns()) / 1_000_000_000
                 if timeout <= 0:
-                    raise TimeoutError("MP3 upload deadline expired")
+                    raise TimeoutError("File upload deadline expired")
                 connection.settimeout(timeout)
                 chunk = connection.recv(min(remaining, 64 * 1024))
                 if not chunk:
-                    raise ValueError("Incomplete MP3 stream")
+                    raise ValueError("Incomplete file stream")
                 file.write(chunk)
                 remaining -= len(chunk)
         target.chmod(0o444)

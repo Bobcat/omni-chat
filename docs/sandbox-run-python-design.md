@@ -118,12 +118,10 @@ receipt must not release an unresolved slot.
 Set private mode on the chat row at creation and never clear it. Enable CSV
 inputs and artifacts only in these text chats. Check the persisted mode when
 building **every** model request, including later rounds, retries and restored
-history. Do not add web tools or their instructions. Keep `allow_remote: false`
-and require the self-hosted pool to admit only positively identified local
-backends for these requests. Check the actual route at admission, not a
-model label or an earlier admin lookup. Unknown routes are denied. This
-positive admission rule in llm-pool is a prerequisite for phase 4 because
-the current check only blocks known remote backends.
+history. Private chats offer only the active file tool. Every inference
+request uses the existing `allow_remote: false` flag. The self-hosted pool
+checks the resolved backend when admitting the request and rejects its
+remote backends. Point OmniChat at this trusted pool.
 
 Refuse voice connections and other file tools on the server for private
 chats. Any future branch, memory or export workflow must preserve the
@@ -166,7 +164,7 @@ or moving audio into the [attachment catalog](attachments-design.md).
    verify teardown without stopping another owner's run.
 4. **Enable CSV.** Run the multi-user tests. Inspect actual pool payloads and
    admissions for private chats, including on restart and during model changes.
-   Reject unknown backends, voice and incompatible tools. Test Markdown links,
+   Reject remote backends, voice and incompatible tools. Test Markdown links,
    bare URLs and images for inert rendering. Check that invalid CSV or unsafe
    names cannot surface as files. Only committed records become downloads.
 

@@ -29,7 +29,8 @@ class ChatStore:
                     id TEXT PRIMARY KEY,
                     owner_id TEXT NOT NULL REFERENCES guests(id),
                     title TEXT,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1))
                 );
                 CREATE INDEX IF NOT EXISTS chats_owner_updated
                     ON chats(owner_id, updated_at DESC);
@@ -88,8 +89,11 @@ class ChatStore:
                 );
                 CREATE INDEX IF NOT EXISTS transcription_jobs_chat ON transcription_jobs(chat_id, turn_id);
             """)
-            if "model" not in {column["name"] for column in db.execute("PRAGMA table_info(chats)")}:
+            columns = {column["name"] for column in db.execute("PRAGMA table_info(chats)")}
+            if "model" not in columns:
                 db.execute("ALTER TABLE chats ADD COLUMN model TEXT")
+            if "private" not in columns:
+                db.execute("ALTER TABLE chats ADD COLUMN private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1))")
 
     @contextmanager
     def _connect(self):
@@ -109,7 +113,7 @@ class ChatStore:
             ).fetchone()
         return row["id"] if row is not None else None
 
-    def create_chat(self, owner_id: str | None, chat_id: str, model: str) -> tuple[str, str | None]:
+    def create_chat(self, owner_id: str | None, chat_id: str, model: str, *, private: bool = False) -> tuple[str, str | None]:
         token = None
         with self._connect() as db:
             if owner_id is None:
@@ -120,22 +124,23 @@ class ChatStore:
                     (owner_id, sha256(token.encode()).hexdigest(), int(time()) + GUEST_AGE_S),
                 )
             db.execute(
-                "INSERT INTO chats (id, owner_id, updated_at, model) VALUES (?, ?, ?, ?)",
-                (chat_id, owner_id, datetime.now(timezone.utc).isoformat(), model),
+                "INSERT INTO chats (id, owner_id, updated_at, model, private) VALUES (?, ?, ?, ?, ?)",
+                (chat_id, owner_id, datetime.now(timezone.utc).isoformat(), model, private),
             )
         return owner_id, token
 
-    def list_chats(self, owner_id: str) -> list[dict]:
+    def list_chats(self, owner_id: str, *, include_private: bool = False) -> list[dict]:
         with self._connect() as db:
             return [dict(row) for row in db.execute(
-                "SELECT id, title, updated_at FROM chats WHERE owner_id = ? ORDER BY updated_at DESC, id",
-                (owner_id,),
+                "SELECT id, title, updated_at FROM chats WHERE owner_id = ? AND (private = 0 OR ?) "
+                "ORDER BY updated_at DESC, id",
+                (owner_id, include_private),
             )]
 
     def get_chat(self, owner_id: str, chat_id: str) -> dict | None:
         with self._connect() as db:
             row = db.execute(
-                "SELECT id, title, updated_at, model FROM chats WHERE owner_id = ? AND id = ?",
+                "SELECT id, title, updated_at, model, private FROM chats WHERE owner_id = ? AND id = ?",
                 (owner_id, chat_id),
             ).fetchone()
         return dict(row) if row is not None else None
@@ -150,10 +155,17 @@ class ChatStore:
 
     def turns(self, owner_id: str, chat_id: str) -> list[ChatTurn]:
         with self._connect() as db:
+            links: dict[int, list[str]] = {}
+            for row in db.execute("""
+                SELECT turn_files.turn_id, turn_files.file_id FROM turn_files JOIN chats ON chats.id = turn_files.chat_id
+                WHERE chats.owner_id = ? AND chats.id = ?
+            """, (owner_id, chat_id)):
+                links.setdefault(row["turn_id"], []).append(row["file_id"])
             return [
                 ChatTurn(
                     row["user_text"], row["assistant_text"], row["model"],
                     json.loads(row["tool_activity"]), bool(row["interrupted"]), row["id"],
+                    tuple(links.get(row["id"], ())),
                 )
                 for row in db.execute("""
                     SELECT turns.* FROM turns JOIN chats ON chats.id = turns.chat_id
@@ -164,7 +176,7 @@ class ChatStore:
     def save_turn(self, owner_id: str, chat_id: str, turn: ChatTurn, *, file_ids: tuple[str, ...] = ()) -> None:
         with self._connect() as db:
             turn_id = self._insert_turn(db, owner_id, chat_id, turn)
-            if file_ids:
+            if file_ids := file_ids or turn.file_ids:
                 db.executemany("INSERT INTO turn_files VALUES (?, ?, ?)",
                                ((chat_id, turn_id, file_id) for file_id in file_ids))
 
@@ -189,12 +201,14 @@ class ChatStore:
         self, owner_id: str, chat_id: str, file_id: str, kind: str, name: str, format: str,
         size_bytes: int, *, origin_turn_id: int | None = None,
     ) -> bool:
+        created_at = datetime.now(timezone.utc).isoformat()
         with self._connect() as db:
             result = db.execute("""
                 INSERT INTO files (id, chat_id, kind, name, format, size_bytes, created_at, origin_turn_id)
                 SELECT ?, id, ?, ?, ?, ?, ?, ? FROM chats WHERE owner_id = ? AND id = ?
-            """, (file_id, kind, name, format, size_bytes, datetime.now(timezone.utc).isoformat(),
-                  origin_turn_id, owner_id, chat_id))
+            """, (file_id, kind, name, format, size_bytes, created_at, origin_turn_id, owner_id, chat_id))
+            if result.rowcount:
+                db.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (created_at, chat_id))
             return bool(result.rowcount)
 
     def files(self, owner_id: str, chat_id: str) -> list[dict]:
@@ -215,6 +229,25 @@ class ChatStore:
     def file_ids(self) -> set[str]:
         with self._connect() as db:
             return {row["id"] for row in db.execute("SELECT id FROM files")}
+
+    def csv_counts(self, owner: str) -> tuple[int, int]:
+        with self._connect() as db:
+            row = db.execute("""
+                SELECT COUNT(*) AS total, COUNT(CASE WHEN chats.owner_id = ? THEN 1 END) AS owner_count
+                FROM files JOIN chats ON files.chat_id = chats.id WHERE files.format = 'csv'
+            """, (owner,)).fetchone()
+            return row["owner_count"], row["total"]
+
+    def expired_csv(self, now: int, cutoff: str, busy: set[str]) -> list[str]:
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            expired = [row["id"] for row in db.execute("""
+                SELECT files.id, files.chat_id FROM files JOIN chats ON files.chat_id = chats.id
+                JOIN guests ON chats.owner_id = guests.id
+                WHERE files.format = 'csv' AND (guests.expires_at <= ? OR chats.updated_at < ?)
+            """, (now, cutoff)) if row["chat_id"] not in busy]
+            db.executemany("DELETE FROM files WHERE id = ?", ((file_id,) for file_id in expired))
+            return expired
 
     def add_audio(self, owner_id: str, chat_id: str, attachment_id: str, name: str, duration_ms: int) -> bool:
         with self._connect() as db:

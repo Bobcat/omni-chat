@@ -186,15 +186,85 @@ class FixedLauncherTests(unittest.TestCase):
             patch.object(recovery, "require_private_directory"),
             patch.object(launcher.gvisor_lifecycle, "_check_limits"),
             patch.object(os, "geteuid", return_value=1001),
-            patch.object(os, "execv", side_effect=OSError("test exec")) as execute,
-            self.assertRaisesRegex(OSError, "test exec"),
         ):
-            launcher._child("attach", RUN_ID, pilot=True)
-        self.assertEqual((group / "cgroup.procs").read_text(), "0\n")
-        execute.assert_called_once_with("/usr/bin/rootlesskit", [
-            "/usr/bin/rootlesskit", f"--state-dir={work / 'namespace'}", "--pidns", "--",
-            *launcher._PYTHON, str(assets / "launcher.pyz"), "guest", RUN_ID, "python",
-        ])
+            for profile in ("fixed", "python", "mp3", "csv"):
+                with self.subTest(profile=profile):
+                    with (
+                        patch.object(os, "execv", side_effect=OSError("test exec")) as execute,
+                        self.assertRaisesRegex(OSError, "test exec"),
+                    ):
+                        launcher._child("attach", RUN_ID, profile)
+                    self.assertEqual((group / "cgroup.procs").read_text(), "0\n")
+                    args = [] if profile == "fixed" else [profile]
+                    execute.assert_called_once_with("/usr/bin/rootlesskit", [
+                        "/usr/bin/rootlesskit", f"--state-dir={work / 'namespace'}", "--pidns", "--",
+                        *launcher._PYTHON, str(assets / "launcher.pyz"), "guest", RUN_ID, *args,
+                    ])
+
+    def test_guest_command_selects_only_the_profile_inputs(self):
+        account = SimpleNamespace(pw_uid=1001, pw_gid=1001, pw_name="omnichat-runner")
+        work = self.state / "runs" / RUN_ID
+        work.mkdir(mode=0o700)
+        (work / "input.csv").touch()
+        inputs = {
+            "fixed": (None, None, None, False),
+            "python": (None, work / "code.py", None, True),
+            "mp3": (work / "input.mp3", None, None, False),
+            "csv": (None, work / "code.py", work / "input.csv", True),
+        }
+        env = {"OMNICHAT_RUNNER_APP_UID": "1000", "OMNICHAT_LAUNCHER_MOUNT_NS": "mnt:[100]",
+               "OMNICHAT_LAUNCHER_PID_NS": "pid:[200]"}
+        with (
+            patch.object(launcher, "_assets", return_value=Path("assets")),
+            patch.object(launcher, "_account", return_value=account),
+            patch.object(launcher, "_same_cgroup", return_value=True),
+            patch.object(recovery, "require_private_directory"),
+            patch.object(launcher.gvisor_lifecycle, "_check_limits"),
+            patch.object(os, "geteuid", return_value=0), patch.object(os, "getegid", return_value=0),
+            patch.dict(os.environ, env),
+            patch.object(launcher.pwd, "getpwuid", return_value=SimpleNamespace(pw_uid=1000, pw_gid=1000)),
+            patch.object(launcher.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1002, pw_gid=1002)),
+            patch.object(nested_runtime, "verify_outer_map"),
+        ):
+            for profile, expected in inputs.items():
+                args = [] if profile == "fixed" else [profile]
+                cli = SimpleNamespace(flags=SimpleNamespace(isolated=True), argv=["launcher", "guest", RUN_ID, *args])
+                with (
+                    self.subTest(profile=profile),
+                    patch.object(launcher, "sys", cli),
+                    patch.object(nested_runtime, "run") as run,
+                ):
+                    launcher.main()
+                    run.assert_called_once()
+                    options = run.call_args.kwargs
+                    self.assertEqual((options["mp3"], options["code"], options["csv_input"],
+                                      options["report_phase"] is not None), expected)
+
+    def test_csv_job_spools_its_input_before_selecting_the_csv_profile(self):
+        client, server = socket.socketpair()
+        data = b"one,two\n1,2\n"
+        request = fixture_ipc.CsvRequest(RUN_ID, launcher.time.monotonic_ns() + 1_000_000_000, b"fixed", len(data))
+        work = self.state / "runs" / RUN_ID
+        process = Mock()
+        process.poll.return_value = 0
+
+        def launch(command, **_):
+            self.assertEqual(command[-3:], ["attach", RUN_ID, "csv"])
+            self.assertEqual((work / "code.py").read_bytes(), request.code)
+            self.assertEqual((work / "input.csv").read_bytes(), data)
+            self.assertEqual((work / "input.csv").stat().st_mode & 0o777, 0o444)
+            return process
+
+        with (
+            client, server,
+            patch.object(launcher, "_account", return_value=SimpleNamespace(pw_dir="/runner")),
+            patch.object(launcher.subprocess, "Popen", side_effect=launch) as start,
+            patch.object(launcher, "_watch", return_value={"status": "ok", "stdout": "2 2\n"}),
+        ):
+            client.sendall(data)
+            self.assertEqual(launcher._run_job(server, Path("assets"), request, 1000),
+                             {"status": "ok", "stdout": "2 2\n"})
+        start.assert_called_once()
 
     def test_bundle_contains_only_fixed_offline_non_root_fixture(self):
         assets = self.state / "assets"

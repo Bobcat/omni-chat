@@ -604,6 +604,41 @@ button:disabled {
   font: inherit;
 }
 
+#csv-controls span, #csv-download {
+  flex: none;
+}
+
+#csv-selection {
+  min-width: 0;
+  max-width: 14rem;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+}
+
+.private-chat-button {
+  margin-inline-end: auto;
+  padding: .25rem .4rem;
+  border: 0;
+  border-radius: .4rem;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: .72rem;
+}
+
+.private-chat-button:hover:enabled {
+  background: var(--hover);
+}
+
+.message-file {
+  display: block;
+  align-self: flex-end;
+  max-width: 100%;
+  font-size: .82rem;
+  overflow-wrap: anywhere;
+}
+
 .transcription-card {
   display: grid;
   gap: .35rem;
@@ -787,6 +822,10 @@ button:disabled {
   border-radius: 0.55rem;
   color: var(--muted);
   font-size: 0.72rem;
+}
+
+.voice-language-picker[hidden] {
+  display: none;
 }
 
 .voice-language-picker:hover:has(select:enabled) {

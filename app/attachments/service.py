@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import BinaryIO
 from uuid import UUID, uuid4
 
@@ -20,16 +21,31 @@ class Attachments:
     def list_files(self, owner: str, chat_id: str) -> list[dict]:
         return self.store.files(owner, chat_id)
 
+    def expire(self, busy: set[str]) -> None:
+        now = datetime.now(timezone.utc)
+        cutoff = (now - timedelta(days=30)).isoformat()
+        self.reclaim(self.store.expired_csv(int(now.timestamp()), cutoff, busy))
+
+    def publish_staged_upload(
+        self, owner: str, chat_id: str, file_id: UUID, *, name: str, format: str, size: int,
+    ) -> bool:
+        self.storage.publish_staged(file_id)
+        # If commit raises, startup checks whether the blob is referenced.
+        if self.store.add_file(owner, chat_id, str(file_id), "upload", name, format, size):
+            return True
+        self.storage.remove(file_id)
+        return False
+
     def publish_upload(
         self, owner: str, chat_id: str, *, name: str, format: str, data: bytes,
     ) -> UUID | None:
-        """Publish already-validated bytes. Phase 1 has no upload route."""
+        """Publish already-validated bytes from trusted callers."""
         file_id = uuid4()
-        self.storage.publish(file_id, data)
-        # If commit raises, startup checks whether the blob is referenced.
-        if self.store.add_file(owner, chat_id, str(file_id), "upload", name, format, len(data)):
-            return file_id
-        self.storage.remove(file_id)
+        with self.storage.stage(file_id) as writer:
+            writer.write(data)
+            writer.flush()
+            if self.publish_staged_upload(owner, chat_id, file_id, name=name, format=format, size=len(data)):
+                return file_id
         return None
 
     def open(self, owner: str, chat_id: str, file_id: UUID) -> tuple[dict, BinaryIO] | None:

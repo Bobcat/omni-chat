@@ -105,9 +105,11 @@ def _mount_input(libc, source: Path, destination: Path) -> None:
 
 
 def _stage(assets: Path, root: Path, launcher_mount: str, mp3: Path | None = None, *,
-           launcher_pid_ns: str, code: Path | None = None) -> None:
+           launcher_pid_ns: str, code: Path | None = None, csv_input: Path | None = None) -> None:
     if mp3 is not None and code is not None:
         raise RuntimeError("A runner job cannot use two workload profiles")
+    if csv_input is not None and code is None:
+        raise RuntimeError("CSV inspection requires the Python workload profile")
     if not launcher_mount or os.readlink("/proc/self/ns/mnt") == launcher_mount or os.geteuid() != 0:
         raise RuntimeError("Staging requires the separate RootlessKit mount namespace")
     if not launcher_pid_ns or os.readlink("/proc/self/ns/pid") == launcher_pid_ns:
@@ -155,6 +157,8 @@ def _stage(assets: Path, root: Path, launcher_mount: str, mp3: Path | None = Non
     if code is not None:
         fixed_profile.stage_bundle(assets, scratch, guest=fixed_profile.PYTHON_GUEST)
         _mount_input(libc, code, image / "code.py")
+        if csv_input is not None:
+            _mount_input(libc, csv_input, image / "input.csv")
     elif mp3 is None:
         fixed_profile.stage_bundle(assets, scratch)
     else:
@@ -289,7 +293,7 @@ def _worker(channel: socket.socket, root: Path, group: Path, run_id: str,
 
 def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher_mount: str,
         protected: tuple[Path, ...], check_cancelled: Callable[[], None], *,
-        launcher_pid_ns: str, mp3: Path | None = None, code: Path | None = None,
+        launcher_pid_ns: str, mp3: Path | None = None, code: Path | None = None, csv_input: Path | None = None,
         report_phase: Callable[[SetupPhase], None] | None = None) -> None:
     """The supervisor owns cgroup checks, admission, and final cleanup."""
     def mark(phase: SetupPhase) -> None:
@@ -298,7 +302,7 @@ def run(assets: Path, group: Path, run_id: str, limits: dict[str, str], launcher
 
     owner = _profile_start(mp3)
     mark(SetupPhase.STAGE_ROOT)
-    _stage(assets, _STAGED_ROOT, launcher_mount, mp3, launcher_pid_ns=launcher_pid_ns, code=code)
+    _stage(assets, _STAGED_ROOT, launcher_mount, mp3, launcher_pid_ns=launcher_pid_ns, code=code, csv_input=csv_input)
     check_cancelled()
     protected = (*protected, group / "cgroup.procs", group.parent / "launcher" / "cgroup.procs",
                  *(group / control for control in limits))

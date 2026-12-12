@@ -40,21 +40,25 @@ class AttachmentStorage:
         finally:
             os.close(fd)
 
-    def publish(self, file_id: UUID, data: bytes) -> None:
+    @contextmanager
+    def stage(self, file_id: UUID):
+        staged = self.root / f".stage-{file_id}"
+        fd = os.open(staged, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, "w+b") as writer:
+                yield writer
+        finally:
+            staged.unlink(missing_ok=True)
+
+    def publish_staged(self, file_id: UUID) -> None:
         final = self.root / str(file_id)
         if os.path.lexists(final):
             raise FileExistsError(final)
         staged = self.root / f".stage-{file_id}"
-        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as writer:
-                writer.write(data)
-                writer.flush()
-                os.fsync(writer.fileno())
-            staged.replace(final)
-            self._sync_directory(self.root)
-        finally:
-            staged.unlink(missing_ok=True)
+        with staged.open("rb") as source:
+            os.fsync(source.fileno())
+        staged.replace(final)
+        self._sync_directory(self.root)
 
     def open(self, file_id: UUID, size: int) -> BinaryIO:
         fd = os.open(self.root / str(file_id), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)

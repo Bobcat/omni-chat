@@ -16,6 +16,35 @@ def _job_namespace_links(path):
 
 
 class NestedRuntimeTests(unittest.TestCase):
+    def test_csv_profile_stages_only_its_script_and_read_only_input(self):
+        scratch = Path(self.enterContext(TemporaryDirectory())) / "runtime"
+        scratch.mkdir()
+        libc = MagicMock()
+        libc.mount.return_value = 0
+        code = Path("/work/code.py")
+        csv_input = Path("/work/input.csv")
+
+        def stage_bundle(_, bundle, *, guest):
+            self.assertEqual(guest, nested_runtime.fixed_profile.PYTHON_GUEST)
+            (bundle / "config.json").touch()
+
+        with (
+            patch.object(nested_runtime.os, "readlink", side_effect=_job_namespace_links),
+            patch.object(nested_runtime.os, "geteuid", return_value=0),
+            patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
+            patch.object(nested_runtime.fixed_profile, "stage_bundle", side_effect=stage_bundle),
+            patch.object(nested_runtime, "_mount_input") as mount,
+        ):
+            nested_runtime._stage(Path("/assets"), scratch, "mnt:[100]", launcher_pid_ns="pid:[100]",
+                                  code=code, csv_input=csv_input)
+        image = scratch / "job/rootfs"
+        self.assertEqual(mount.call_args_list, [call(libc, code, image / "code.py"),
+                                                call(libc, csv_input, image / "input.csv")])
+
+        with self.assertRaisesRegex(RuntimeError, "CSV inspection requires the Python workload profile"):
+            nested_runtime._stage(Path("/assets"), scratch, "mnt:[100]", launcher_pid_ns="pid:[100]",
+                                  csv_input=csv_input)
+
     def test_subordinate_map_must_be_contiguous_assigned_and_disjoint(self):
         for rows, protected, acceptable in (
             ("0 1001 1\n1 100000 65536\n", {0, 1000, 128}, True),

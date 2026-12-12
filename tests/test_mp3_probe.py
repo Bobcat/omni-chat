@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException, Request
 
-from app.main import inspect_upload
+from app.main import while_connected
 from app.upstreams.runner import ipc
 from app.upstreams.runner.client import Mp3InspectionClient
 from runner import fixture_ipc, launcher, mp3_profile, recovery
@@ -375,8 +375,7 @@ class Mp3ClientTests(unittest.IsolatedAsyncioTestCase):
         async with listener:
             request = Request({"type": "http"}, receive=receive)
             probe = Mp3InspectionClient(self.path, os.geteuid())
-            service = SimpleNamespace(inspect_audio=probe.duration)
-            task = asyncio.create_task(inspect_upload(request, service, self.audio))
+            task = asyncio.create_task(while_connected(request, probe.duration(self.audio)))
             try:
                 await asyncio.wait_for(uploaded.wait(), 1)
                 disconnect.set()
