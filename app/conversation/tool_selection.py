@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Callable, Iterable
 from functools import partial
 from uuid import UUID
@@ -32,26 +33,29 @@ def select_reply_tools(
 
 def select_text_tools(
     runner: PythonRunnerClient | None, attachments: Attachments | None, *,
-    owner: str, chat_id: str, private: bool, csv_enabled: bool, csv_file: UUID | None,
+    owner: str, chat_id: str, private: bool, allow_csv_output: bool, csv_file: UUID | None,
     python_csv: bool, audio_id: str | None, accept_transcription: Callable[[], Deferred],
     voice_connected: Callable[[], bool],
 ) -> tuple[list[ReplyTool], CreateCSV | None]:
     if audio_id is not None:
         return [TranscribeAudio(audio_id, accept_transcription)], None
-    if csv_file is not None:
+    if csv_file is not None and not python_csv:
         assert attachments is not None and runner is not None
-        if python_csv:
-            return [RunPython(runner, open_csv=partial(attachments.open, owner, chat_id, csv_file))], None
         return [InspectCSV(attachments, runner, owner, chat_id, csv_file)], None
     if runner is None:
         return [], None
 
     handlers: list[ReplyTool] = []
-    if not private:
-        handlers.append(RunPython(runner))
-    creator = None
-    if csv_enabled:
+    # Python and CSV creation share one launcher slot per reply.
+    serial = asyncio.Lock()
+    if csv_file is not None:
         assert attachments is not None
-        creator = CreateCSV(attachments, runner, owner, chat_id, voice_connected=voice_connected)
+        handlers.append(RunPython(runner, open_csv=partial(attachments.open, owner, chat_id, csv_file), serial=serial))
+    elif not private:
+        handlers.append(RunPython(runner, serial=serial))
+    creator = None
+    if allow_csv_output:
+        assert attachments is not None
+        creator = CreateCSV(attachments, runner, owner, chat_id, voice_connected=voice_connected, serial=serial)
         handlers.append(creator)
     return handlers, creator

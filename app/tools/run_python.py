@@ -25,11 +25,12 @@ class RunPython(ReplyTool):
 
     def __init__(
         self, runner: PythonRunnerClient, *, open_csv: Callable[[], tuple[dict, BinaryIO] | None] | None = None,
+        serial: asyncio.Lock | None = None,
     ):
         self.runner = runner
         self.open_csv = open_csv
         self.attempts = 0
-        self._serial = asyncio.Lock()
+        self._serial = serial if serial is not None else asyncio.Lock()
         if open_csv is not None:
             self.definition = {
                 **self.definition,

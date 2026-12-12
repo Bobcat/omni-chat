@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -47,13 +48,14 @@ class CreateCSV(ReplyTool):
 
     def __init__(
         self, attachments: Attachments, runner: PythonRunnerClient, owner: str, chat_id: str,
-        *, voice_connected: Callable[[], bool] | None = None,
+        *, voice_connected: Callable[[], bool] | None = None, serial: asyncio.Lock | None = None,
     ):
         self.attachments = attachments
         self.runner = runner
         self.owner = owner
         self.chat_id = chat_id
         self.voice_connected = voice_connected
+        self._serial = serial if serial is not None else asyncio.Lock()
         self._preparations_left = 2
         self.output: CSVOutput | None = None
         self._reservation = ExitStack()
@@ -79,21 +81,24 @@ class CreateCSV(ReplyTool):
         self._preparations_left = 0
 
         async def run(deadline: float) -> CSVOutput:
-            if self.voice_connected is not None and self.voice_connected():
-                raise ToolError("Close the voice session before creating a CSV file.")
             try:
-                with ExitStack() as reservation:
-                    reservation.enter_context(self.attachments.reserve_csv(self.owner, self.chat_id))
-                    result = await self.runner.run(deadline, code=code)
-                    data = result.encode("utf-8")
-                    if not 0 < len(data) <= MAX_OUTPUT_BYTES:
-                        raise ToolError("The generated CSV exceeds the output bounds.")
-                    with BytesIO(data) as source:
-                        counts = await inspect_csv(self.runner, source, len(data), deadline)
-                    if counts != {"records": len(rows), "columns": len(rows[0])}:
-                        raise ToolError("The generated CSV has unexpected dimensions.")
-                    self._reservation = reservation.pop_all()
-                    return CSVOutput(name, data)
+                async with asyncio.timeout_at(deadline), self._serial:
+                    if self.voice_connected is not None and self.voice_connected():
+                        raise ToolError("Close the voice session before creating a CSV file.")
+                    with ExitStack() as reservation:
+                        reservation.enter_context(self.attachments.reserve_csv(self.owner, self.chat_id))
+                        result = await self.runner.run(deadline, code=code)
+                        data = result.encode("utf-8")
+                        if not 0 < len(data) <= MAX_OUTPUT_BYTES:
+                            raise ToolError("The generated CSV exceeds the output bounds.")
+                        with BytesIO(data) as source:
+                            counts = await inspect_csv(self.runner, source, len(data), deadline)
+                        if counts != {"records": len(rows), "columns": len(rows[0])}:
+                            raise ToolError("The generated CSV has unexpected dimensions.")
+                        self._reservation = reservation.pop_all()
+                        return CSVOutput(name, data)
+            except TimeoutError:
+                raise ToolError("CSV creation did not complete before the reply deadline.") from None
             except InvalidCSV as exc:
                 raise ToolError("The generated CSV could not be verified.") from exc
             except (AttachmentError, RunnerError) as exc:

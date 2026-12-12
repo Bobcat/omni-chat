@@ -117,9 +117,10 @@ the launcher's current cleanup state and never on the age of a pending job.
 Enable CSV inputs and artifacts only in text chats on the configured local
 listener. Set private mode on the chat row when saving its first CSV and
 never clear it. Check the persisted mode before running a reply or restoring
-history. Private chats offer only the active file tool. Once the runner
-verifies a generated CSV, close tool access for the remaining rounds of that
-reply. Every inference request uses the existing `allow_remote: false` flag.
+history. Private text turns offer file tools as described in the
+[attachment design](attachments-design.md). Once the runner verifies a
+generated CSV, close tool access for the remaining rounds of that reply.
+Every inference request uses the existing `allow_remote: false` flag.
 The self-hosted pool
 checks the resolved backend when admitting the request and rejects its
 remote backends. Point OmniChat at this trusted pool.

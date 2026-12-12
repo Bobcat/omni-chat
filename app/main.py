@@ -644,7 +644,7 @@ async def send_message(
 
     text_tools, creator = select_text_tools(
         getattr(state, "python_runner", None) if direct_local else None, attachments,
-        owner=owner, chat_id=chat_id, private=private, csv_enabled=local_csv,
+        owner=owner, chat_id=chat_id, private=private, allow_csv_output=local_csv and not file_ids,
         csv_file=csv_file, python_csv=python_csv, audio_id=attachment_id,
         accept_transcription=accept, voice_connected=lambda: conversation.voice_connections > 0,
     )
@@ -682,6 +682,10 @@ async def send_message(
 
         def save_csv_turn(turn: ChatTurn) -> None:
             nonlocal committed_file
+            if csv_file is not None and not turn.file_ids and any(
+                event.get("name") == "run_python" and event.get("status") == "completed" for event in turn.tool_activity
+            ):
+                turn = replace(turn, file_ids=(str(csv_file),))
             if creator.output is None:
                 conversation.save_turn(turn)
                 return

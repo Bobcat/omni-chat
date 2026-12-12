@@ -160,8 +160,9 @@ class CSVAttachmentTests(unittest.TestCase):
             response = self.client.post(f"{chat}/messages", json={"text": "Read a cell.", "file_ids": selected})
             self.assertIn('"text": "I read the requested cell."', response.text)
             first, final = self.requests[-2:]
-            [tool] = first["tools"]
-            self.assertEqual(tool["function"]["name"], "run_python")
+            expected_tools = ["run_python"] if selected else ["run_python", "create_csv"]
+            self.assertEqual([tool["function"]["name"] for tool in first["tools"]], expected_tools)
+            tool = first["tools"][0]
             self.assertIn("/input.csv", tool["function"]["description"])
             self.assertEqual(json.loads(final["messages"][-1]["content"]), {"stdout": "PRIVATE_CELL\n"})
             self.assertNotIn("PRIVATE_CELL", json.dumps(first))
@@ -171,6 +172,43 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual(self.runner.run.await_count, 2)
         self.assertEqual(self.runner.inspect_csv.await_count, 1)
         self.assertTrue(all(source.closed for source in sources))
+        self.assertEqual([turn["file_ids"] for turn in self.client.get(chat).json()["turns"]], [[file_id], [file_id]])
+
+    def test_follow_up_can_export_and_link_only_a_csv_that_python_read(self):
+        self.enterContext(patch.dict(app.state._state, {"python_csv": True}))
+        chat = self.chat()
+        file_id = self.upload(chat)
+        python_call = {"id": "py_1", "type": "function", "function": {"name": "run_python",
+                       "arguments": json.dumps({"code": "print(open('/input.csv').read())"})}}
+        order = []
+
+        async def run(deadline, *, code, csv_input=None):
+            if csv_input is None:
+                order.append("create")
+                await asyncio.sleep(0)
+                return OUTPUT.decode()
+            order.append("read")
+            source, _ = csv_input
+            self.assertEqual(source.read(), INPUT)
+            return "two records\n"
+
+        async def inspect(deadline, source, size):
+            order.append("verify")
+            await asyncio.sleep(0)
+            return await self.verify_output(deadline, source, size)
+
+        self.runner.run.side_effect = run
+        for calls, expected in (((csv_call(),), []), ((csv_call(), python_call), [file_id])):
+            self.offer_csv(*calls)
+            order.clear()
+            with patch.object(self.runner, "inspect_csv", side_effect=inspect):
+                response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
+            events = [json.loads(line) for line in response.text.splitlines()]
+            self.assertEqual(events[-1], {"type": "done"})
+            [output] = [event["file"] for event in events if event["type"] == "reply_file"]
+            self.assertEqual(self.client.get(f"{chat}/files/{output['id']}/download").content, OUTPUT)
+            self.assertEqual(order, ["create", "verify", "read"] if expected else ["create", "verify"])
+            self.assertEqual(self.client.get(chat).json()["turns"][-1]["file_ids"], expected)
 
     def test_python_does_not_choose_between_multiple_uploads(self):
         self.enterContext(patch.dict(app.state._state, {"python_csv": True}))

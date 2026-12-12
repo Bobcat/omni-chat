@@ -190,6 +190,9 @@ that accepts `python-csv` requests. On a turn with a CSV, the pilot offers
 `run_python` in place of `inspect_csv`. The app uses the explicitly selected
 file or the chat's sole CSV upload. With several uploads it requires an
 explicit selection. The app checks chat ownership again when opening the file.
+On a follow-up that uses the sole upload, `create_csv` is also available.
+Both tools take turns on the launcher. When the Python call succeeds, the
+saved turn links to the CSV it received.
 
 The runner takes one stream of up to 1 MiB and mounts it read-only at
 `/input.csv` in the existing offline Python sandbox. The model supplies
@@ -202,3 +205,6 @@ local text route and `allow_remote: false`. Generated files and other input
 formats need their own design. To compare the two tools, ask each model to
 read a specific cell and filter several rows. Reopen the chat and repeat a
 question using the original upload.
+
+For rollback, unset `OMNICHAT_PYTHON_CSV` and restart the app before
+reinstalling an older launcher.
