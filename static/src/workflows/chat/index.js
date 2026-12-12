@@ -693,6 +693,7 @@ export function mountChat(root, onHistoryChange) {
     let answer = "";
     let id = null;
     let accepted = false;
+    let output = null;
     let renderFrame = null;
     const renderReply = () => {
       renderFrame = null;
@@ -726,6 +727,8 @@ export function mountChat(root, onHistoryChange) {
         } else if (event.type === "context_usage") {
           contextUsage = event;
           renderContextUsage();
+        } else if (event.type === "reply_file") {
+          output = event.file;
         } else if (event.type === "delta") {
           answer += event.text;
           renderFrame ??= requestAnimationFrame(renderReply);
@@ -738,9 +741,11 @@ export function mountChat(root, onHistoryChange) {
       }
       updateReply(() => {
         if (!privateChat) appendReplySources(reply);
+        if (output) appendFileLink(reply.message, output);
         appendMessageCopy(reply.message, answer);
       });
-      if (file) renderCSVFiles();
+      if (output) csvFiles.push(output);
+      if (file || output) renderCSVFiles();
       onHistoryChange(id);
       setStatus(voice?.ready ? "Listening…" : "");
     } catch (error) {
@@ -839,6 +844,9 @@ export function mountChat(root, onHistoryChange) {
         markReply(reply, "Interrupted");
       }
       if (!privateChat) appendReplySources(reply);
+      for (const file of csvFiles) {
+        if (file.kind === "output" && file.origin_turn_id === turn.id) appendFileLink(reply.message, file);
+      }
       for (const job of turnJobs) tasks.watch(id, job, reply);
       appendMessageCopy(reply.message, turn.assistant);
     }

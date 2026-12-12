@@ -8,8 +8,6 @@ from app.upstreams.runner.client import PythonRunnerClient
 
 
 MAX_CSV_BYTES = 1024 * 1024
-MAX_FILES_PER_OWNER = 10
-MAX_FILES_TOTAL = 128
 
 
 class InvalidCSV(ValueError):

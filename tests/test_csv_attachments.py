@@ -1,9 +1,11 @@
 import _csv
+import ast
 import asyncio
-from contextlib import closing, redirect_stdout
+from contextlib import aclosing, closing, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -19,8 +21,9 @@ from app.attachments.inspection import MAX_CSV_BYTES
 from app.attachments.service import Attachments
 from app.attachments.storage import AttachmentStorage
 from app.conversation.store import ChatStore
-from app.main import GUEST_COOKIE, app, expire_csv_periodically, upload_csv
+from app.main import GUEST_COOKIE, MessageRequest, app, expire_csv_periodically, send_message, upload_csv
 from app.tools.contract import MalformedToolArguments, ToolError
+from app.tools.create_csv import CreateCSV
 from app.tools.inspect_csv import InspectCSV
 from app.upstreams.llm_pool import LLMPool
 from runner import csv_profile, fixture_ipc
@@ -30,6 +33,8 @@ LOCAL = "http://127.0.0.1:8016"
 VOICE = "ws://127.0.0.1:8016"
 PUBLIC = "https://chat.example.test"
 INPUT = b"one,two\nPRIVATE_CELL,2\n"
+OUTPUT_ROWS = [["name", "amount"], ["paper, blue", "-2"]]
+OUTPUT = b'name,amount\r\n"paper, blue",-2\r\n'
 
 
 class CSVAttachmentTests(unittest.TestCase):
@@ -40,12 +45,13 @@ class CSVAttachmentTests(unittest.TestCase):
         self.attachments = Attachments(self.store, storage)
         self.requests = []
         self.replies = []
-        self.runner = SimpleNamespace(available=True, refresh=AsyncMock(), inspect_csv=AsyncMock(side_effect=self.inspect))
+        self.runner = SimpleNamespace(available=True, refresh=AsyncMock(), inspect_csv=AsyncMock(side_effect=self.inspect),
+                                      run=AsyncMock(return_value=OUTPUT.decode()))
         pool = LLMPool(httpx.AsyncClient(base_url="http://pool.test", transport=httpx.MockTransport(self.pool)), "local")
         self.addCleanup(asyncio.run, pool.client.aclose())
         self.enterContext(patch.dict(app.state._state, {
             "chat_store": self.store, "attachments": self.attachments, "conversations": {},
-            "public_origin": PUBLIC, "python_runner": self.runner, "csv_enabled": True, "csv_upload_chat": None,
+            "public_origin": PUBLIC, "python_runner": self.runner, "csv_enabled": True,
             "web_search": object(), "transcription": None, "llm_pool": pool,
         }))
         self.client = self.enterContext(closing(TestClient(
@@ -98,7 +104,7 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual([file["id"] for file in saved["files"]], [file_id])
         self.assertEqual(self.runner.inspect_csv.await_count, 3)
 
-    def test_private_follow_up_offers_no_tools_even_when_python_is_available(self):
+    def test_private_follow_up_offers_only_csv_creation(self):
         chat = self.chat()
         self.upload(chat)
         app.state.conversations.clear()
@@ -108,8 +114,8 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertIn('"text": "Yes."', response.text)
         [payload] = self.requests
         self.assertIs(payload["allow_remote"], False)
-        self.assertNotIn("tools", payload)
-        self.runner.refresh.assert_awaited_once()  # The upload is the only runner operation.
+        self.assertEqual([tool["function"]["name"] for tool in payload["tools"]], ["create_csv"])
+        self.runner.run.assert_not_awaited()
 
     def test_private_chat_rejects_public_access_other_chats_and_audio(self):
         chat = self.chat()
@@ -185,7 +191,7 @@ class CSVAttachmentTests(unittest.TestCase):
             self.client.headers.pop("Cookie", None)
             return self.chat()
 
-        with patch("app.main.MAX_FILES_PER_OWNER", 1), patch("app.main.MAX_FILES_TOTAL", 2):
+        with patch("app.attachments.service.MAX_FILES_PER_OWNER", 1), patch("app.attachments.service.MAX_FILES_TOTAL", 2):
             first = self.chat()
             self.upload(first)
             same_guest = self.chat()
@@ -240,7 +246,7 @@ class CSVAttachmentTests(unittest.TestCase):
         asyncio.run(run())
         self.assertEqual(self.store.file_ids(), set())
         self.assertEqual(list(self.attachments.storage.root.glob(".stage-*")), [])
-        self.assertIsNone(app.state.csv_upload_chat)
+        self.assertIsNone(self.attachments.csv_write_chat)
 
     def test_expiry_skips_busy_chat_and_revokes_download_afterwards(self):
         chat = self.chat()
@@ -275,7 +281,7 @@ class CSVAttachmentTests(unittest.TestCase):
     def test_hourly_expiry_skips_active_reply_and_upload(self):
         state = SimpleNamespace(
             conversations={"reply": SimpleNamespace(active=True), "idle": SimpleNamespace(active=False)},
-            csv_upload_chat="upload", attachments=SimpleNamespace(expire=Mock()),
+            attachments=SimpleNamespace(expire=Mock(), csv_write_chat="upload"),
         )
         with (
             patch("app.main.asyncio.sleep", side_effect=[None, asyncio.CancelledError]),
@@ -301,6 +307,127 @@ class CSVAttachmentTests(unittest.TestCase):
             return await run(asyncio.get_running_loop().time() + 1)
 
         self.assertEqual(asyncio.run(inspect()), {"records": 2, "columns": 2})
+
+    def offer_csv(self):
+        call = {"id": "csv-output", "type": "function", "function": {"name": "create_csv", "arguments": json.dumps({
+            "filename": "report.csv", "rows": OUTPUT_ROWS,
+        })}}
+        self.replies += [f"event: response.completed\ndata: {json.dumps({'tool_calls': [call]})}\n",
+                         'event: response.output_text.delta\ndata: {"delta": "Result."}\n'
+                         'event: response.completed\ndata: {}\n']
+
+    async def verify_output(self, deadline, source, size):
+        self.assertEqual(size, len(OUTPUT))
+        self.assertEqual(source.read(), OUTPUT)
+        return "2 2\n"
+
+    def test_created_csv_is_downloadable_only_after_turn_commit(self):
+        chat = self.chat()
+        self.offer_csv()
+        with patch.object(self.runner, "inspect_csv", side_effect=self.verify_output):
+            response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
+        events = [json.loads(line) for line in response.text.splitlines()]
+        event, done = events[-2:]
+        self.assertEqual(done, {"type": "done"})
+        self.assertEqual(event["type"], "reply_file")
+        file = event["file"]
+        self.assertEqual(file["name"], "report.csv")
+        self.assertEqual(file["kind"], "output")
+        self.assertEqual(file["format"], "csv")
+        restored = self.client.get(chat).json()
+        self.assertEqual(restored["turns"][0]["id"], file["origin_turn_id"])
+        [record] = restored["files"]
+        self.assertEqual(record["id"], file["id"])
+        self.assertEqual(ChatStore(self.store.path).file_ids(), {file["id"]})
+        download = f"/files/{file['id']}/download"
+        self.assertEqual(self.client.get(chat + download).content, OUTPUT)
+        self.assertEqual(self.client.get(self.chat() + download).status_code, 404)
+        with closing(TestClient(app, base_url=PUBLIC, headers={"Cookie": self.client.headers["Cookie"]})) as exposed:
+            self.assertEqual(exposed.get(chat + download).status_code, 404)
+        for request in self.requests:
+            self.assertIs(request["allow_remote"], False)
+            self.assertNotIn(file["id"], json.dumps(request))
+        self.assertIsNone(self.attachments.csv_write_chat)
+
+    def test_cancelled_reply_never_publishes_generated_csv(self):
+        chat = self.chat()
+        self.offer_csv()
+
+        async def stop_after_generation():
+            scope = {"type": "http", "scheme": "http", "server": ("127.0.0.1", 8016),
+                     "client": ("127.0.0.1", 52000), "path": chat + "/messages", "app": app,
+                     "headers": [(b"host", b"127.0.0.1:8016"), *(
+                         (key.encode(), value.encode()) for key, value in self.client.headers.items()
+                     )]}
+            chat_id = UUID(chat.rsplit("/", 1)[-1])
+            response = await send_message(chat_id, MessageRequest(text="Make a CSV."), Request(scope))
+            async with aclosing(response.body_iterator) as events:
+                async for line in events:
+                    event = json.loads(line)
+                    if event.get("name") == "create_csv" and event.get("status") == "completed":
+                        self.assertEqual(self.attachments.csv_write_chat, str(chat_id))
+                        self.assertEqual(self.store.file_ids(), set())
+                        return
+            self.fail("The CSV tool did not finish before cancellation")
+
+        with patch.object(self.runner, "inspect_csv", side_effect=self.verify_output):
+            asyncio.run(stop_after_generation())
+        self.assertEqual(self.client.get(chat).json()["turns"], [])
+        self.assertEqual(self.store.file_ids(), set())
+        self.assertIsNone(self.attachments.csv_write_chat)
+        self.assertEqual([path.name for path in self.attachments.storage.root.iterdir()], [".lock"])
+
+    def test_failed_output_commit_does_not_expose_a_download(self):
+        chat = self.chat()
+        self.offer_csv()
+        with (patch.object(self.runner, "inspect_csv", side_effect=self.verify_output),
+              patch.object(self.store, "save_turn", side_effect=sqlite3.OperationalError("test write failure"))):
+            response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
+        events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertNotIn("reply_file", response.text)
+        self.assertEqual(self.client.get(chat).json()["turns"], [])
+        self.assertEqual(self.store.file_ids(), set())
+        self.assertIsNone(self.attachments.csv_write_chat)
+        self.attachments.sweep()
+        self.assertEqual([path.name for path in self.attachments.storage.root.iterdir()], [".lock"])
+
+    def test_create_csv_shares_storage_quota_with_uploads(self):
+        chat = self.chat()
+        existing = self.upload(chat)
+        self.offer_csv()
+        with patch("app.attachments.service.MAX_FILES_PER_OWNER", 1):
+            response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
+        self.assertIn("CSV storage is full", response.text)
+        self.assertNotIn("reply_file", response.text)
+        self.runner.run.assert_not_awaited()
+        self.assertEqual(self.store.file_ids(), {existing})
+        self.assertIsNone(self.attachments.csv_write_chat)
+
+    def test_unverified_output_is_not_saved(self):
+        chat = self.chat()
+        self.offer_csv()
+        with patch.object(self.runner, "inspect_csv", AsyncMock(return_value="2 3\n")):
+            response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
+        self.assertIn("unexpected dimensions", response.text)
+        self.assertNotIn("reply_file", response.text)
+        self.assertEqual(self.store.file_ids(), set())
+        self.assertIsNone(self.attachments.csv_write_chat)
+
+    def test_csv_creation_validates_arguments_and_escapes_text_as_data(self):
+        for fields in ({"filename": "../out.csv"}, {"rows": [["=1+2"]]}, {"rows": [["a"], ["b", "c"]]},
+                       {"rows": [[7]]}, {"rows": [["x" * 5000]]}):
+            tool = CreateCSV(self.attachments, self.runner, "guest", "chat")
+            with self.subTest(fields=str(fields)[:80]), self.assertRaises(ToolError):
+                tool.prepare(json.dumps({"filename": "report.csv", "rows": OUTPUT_ROWS} | fields))
+        self.runner.run.assert_not_awaited()
+        chat = self.chat()
+        self.offer_csv()
+        with patch.object(self.runner, "inspect_csv", side_effect=self.verify_output):
+            self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
+        code = self.runner.run.await_args.kwargs["code"]
+        output_call = ast.parse(code).body[-1].value
+        self.assertEqual(ast.literal_eval(output_call.args[0]), OUTPUT_ROWS)
 
 
 class CSVProfileTests(unittest.TestCase):

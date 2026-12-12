@@ -23,10 +23,8 @@ from starlette.requests import ClientDisconnect, HTTPConnection
 from starlette.types import Receive, Scope, Send
 
 from app import prompts
-from app.attachments.inspection import (
-    MAX_CSV_BYTES, MAX_FILES_PER_OWNER, MAX_FILES_TOTAL, InvalidCSV, csv_name, inspect_csv,
-)
-from app.attachments.service import Attachments
+from app.attachments.inspection import MAX_CSV_BYTES, InvalidCSV, csv_name, inspect_csv
+from app.attachments.service import Attachments, CSVStorageFull, CSVWriteBusy
 from app.attachments.storage import AttachmentStorage
 from app.config import VoiceSettings, load_deepseek_key, load_public_origin, load_settings
 from app.conversation.controller import ChatTurn, Conversation
@@ -34,6 +32,7 @@ from app.conversation.live_voice import VoiceSession
 from app.conversation.store import GUEST_AGE_S, ChatStore
 from app.conversation.transcription import Transcriptions
 from app.tools.contract import Deferred, ToolError
+from app.tools.create_csv import CreateCSV
 from app.tools.inspect_csv import InspectCSV
 from app.tools.run_python import RunPython
 from app.tools.transcribe_audio import TranscribeAudio
@@ -110,8 +109,8 @@ async def expire_csv_periodically(state) -> None:
     while True:
         await asyncio.sleep(3600)
         busy = {str(chat_id) for chat_id, chat in state.conversations.items() if chat.active}
-        if state.csv_upload_chat is not None:
-            busy.add(str(state.csv_upload_chat))
+        if state.attachments.csv_write_chat is not None:
+            busy.add(state.attachments.csv_write_chat)
         try:
             state.attachments.expire(busy)
         except sqlite3.Error:
@@ -150,7 +149,6 @@ async def lifespan(app: FastAPI):
         app.state.python_runner = PythonRunnerClient.configured(python_pilot)
         app.state.csv_enabled = (os.environ.get("OMNICHAT_CSV_ATTACHMENTS") == "1"
                                  and app.state.python_runner is not None)
-        app.state.csv_upload_chat = None
         if search_key := load_deepseek_key(settings["web_search"]["env_file"]):
             search_client = await stack.enter_async_context(httpx.AsyncClient(
                 base_url="https://api.deepseek.com",
@@ -410,30 +408,29 @@ async def upload_csv(
     length = request.headers.get("content-length", "")
     if length.isdecimal() and (len(length) > 10 or int(length) > MAX_CSV_BYTES):
         raise HTTPException(413, "CSV files can be up to 1 MiB.")
-    if state.csv_upload_chat is not None:
-        raise HTTPException(503, "A CSV upload is in progress. Try again shortly.")
-    count, total = state.chat_store.csv_counts(owner)
-    if count >= MAX_FILES_PER_OWNER or total >= MAX_FILES_TOTAL:
-        raise HTTPException(429, "CSV storage is full. Delete a chat with CSVs or try again later.")
-
+    chat_id = str(conversation_id)
     file_id = uuid4()
-    state.csv_upload_chat = conversation_id
     try:
-        name = csv_name(name)
-        size = 0
-        with state.attachments.storage.stage(file_id) as source:
-            async with asyncio.timeout(30):
-                async for chunk in request.stream():
-                    size += len(chunk)
-                    if size > MAX_CSV_BYTES:
-                        raise HTTPException(413, "CSV files can be up to 1 MiB.")
-                    source.write(chunk)
-                source.seek(0)
-                await while_connected(request, inspect_csv(state.python_runner, source, size))
-            if not state.attachments.publish_staged_upload(
-                owner, str(conversation_id), file_id, name=name, format="csv", size=size,
-            ):
-                raise HTTPException(404, "Chat not found.")
+        with state.attachments.reserve_csv(owner, chat_id):
+            name = csv_name(name)
+            size = 0
+            with state.attachments.storage.stage(file_id) as source:
+                async with asyncio.timeout(30):
+                    async for chunk in request.stream():
+                        size += len(chunk)
+                        if size > MAX_CSV_BYTES:
+                            raise HTTPException(413, "CSV files can be up to 1 MiB.")
+                        source.write(chunk)
+                    source.seek(0)
+                    await while_connected(request, inspect_csv(state.python_runner, source, size))
+                if not state.attachments.publish_staged_upload(
+                    owner, chat_id, file_id, name=name, format="csv", size=size,
+                ):
+                    raise HTTPException(404, "Chat not found.")
+    except CSVWriteBusy as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except CSVStorageFull as exc:
+        raise HTTPException(429, str(exc)) from exc
     except InvalidCSV as exc:
         raise HTTPException(422, str(exc)) from exc
     except ClientDisconnect as exc:
@@ -441,8 +438,6 @@ async def upload_csv(
     except (OSError, sqlite3.Error, TimeoutError, ToolError) as exc:
         logger.warning("CSV upload failed before acceptance (%s)", type(exc).__name__)
         raise HTTPException(503, "The CSV could not be inspected or saved.") from exc
-    finally:
-        state.csv_upload_chat = None
     response.headers["Cache-Control"] = "no-store"
     return {"id": file_id, "name": name}
 
@@ -462,8 +457,9 @@ async def delete_conversation(conversation_id: UUID, request: Request) -> Respon
     owner, _ = require_chat(request, conversation_id)
     state = request.app.state
     conversation = state.conversations.get(conversation_id)
-    if getattr(state, "csv_upload_chat", None) == conversation_id:
-        raise HTTPException(409, "Wait for the upload to finish before deleting this chat.")
+    attachments = getattr(state, "attachments", None)
+    if attachments is not None and attachments.csv_write_chat == str(conversation_id):
+        raise HTTPException(409, "Wait for the CSV to finish saving before deleting this chat.")
     if conversation is not None and conversation.active:
         raise HTTPException(409, "Stop the active reply or voice session before deleting this chat.")
     audio_ids = state.chat_store.audio_ids(str(conversation_id)) if state.transcription is not None else []
@@ -591,16 +587,21 @@ async def send_message(
     chat_id = str(conversation_id)
     if file_ids:
         record = state.chat_store.file(owner, chat_id, file_ids[0])
-        if record is None or record["format"] != "csv" or record["kind"] != "upload":
+        if record is None or record["format"] != "csv":
             raise HTTPException(404, "CSV file not found.")
     conversation = live_chat(state, owner, conversation_id, chat["model"], private=private)
     conversation.last_activity = monotonic()
     transcription = None if private else state.transcription
     attachment_id = str(message.attachment_id) if message.attachment_id is not None else None
     handlers = []
+    creator = None
     direct_local = is_direct_local_request(request)
     if file_ids:
         handlers.append(InspectCSV(state.attachments, state.python_runner, owner, chat_id, message.file_ids[0]))
+    elif private and csv_enabled(request):
+        await state.python_runner.refresh()
+        creator = CreateCSV(state.attachments, state.python_runner, owner, chat_id)
+        handlers.append(creator)
     elif not private and attachment_id is None and direct_local:
         if (python_runner := getattr(request.app.state, "python_runner", None)) is not None:
             await python_runner.refresh()
@@ -659,14 +660,35 @@ async def send_message(
         if file_ids and state.chat_store.file(owner, chat_id, file_ids[0]) is None:
             yield json.dumps({"type": "error", "message": "The selected CSV is unavailable."}) + "\n"
             return
-        async with aclosing(conversation.reply(
-            request.app.state.llm_pool, text, extra_tools=handlers, turn_notes="\n".join(notes),
-            finish_deferred=finish_deferred if attachment_id is not None else None,
-            controls=controls, trace_pool=not private and direct_local and "dev" in request.query_params,
-            file_ids=file_ids,
-        )) as events:
-            async for event in events:
-                yield json.dumps(event, ensure_ascii=False) + "\n"
+        committed_file = None
+
+        def save_csv_turn(turn: ChatTurn) -> None:
+            nonlocal committed_file
+            if creator.output is None:
+                conversation.save_turn(turn)
+                return
+            try:
+                committed_file = state.attachments.save_csv_output(
+                    owner, chat_id, turn, creator.output.name, creator.output.data,
+                )
+            except (OSError, sqlite3.Error) as exc:
+                logger.warning("Could not save an OmniChat CSV result (%s)", type(exc).__name__)
+                raise PoolError("The reply and CSV could not be saved.") from exc
+
+        try:
+            async with aclosing(conversation.reply(
+                request.app.state.llm_pool, text, extra_tools=handlers, turn_notes="\n".join(notes),
+                finish_deferred=finish_deferred if attachment_id is not None else None,
+                controls=controls, trace_pool=not private and direct_local and "dev" in request.query_params,
+                file_ids=file_ids, save_turn=save_csv_turn if creator is not None else None,
+            )) as events:
+                async for event in events:
+                    if event["type"] == "done" and committed_file is not None:
+                        yield json.dumps({"type": "reply_file", "file": committed_file}) + "\n"
+                    yield json.dumps(event, ensure_ascii=False) + "\n"
+        finally:
+            if creator is not None:
+                creator.close()
 
     return ReplyResponse(
         lines(),

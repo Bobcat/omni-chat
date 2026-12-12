@@ -142,9 +142,12 @@ service. The tool loop stays file-agnostic.
    per guest and 128 per instance. The instance accepts one upload at a time.
    Verify private-chat admission, runner availability, streamed size limits,
    unsafe names, expiry during a write or download, and reuse after restart.
-3. **One CSV output.** Publish a verified runner output with its turn and
-   show a download. Test failure and cancellation before publication,
-   restart after publication, and concurrent guests with the same filename.
+3. **One CSV output.** In a local private chat, `create_csv` takes a filename
+   and rows of text cells. A fixed Python script writes up to 4 KiB of CSV.
+   A fresh sandbox verifies the result. Save it with the originating turn
+   and show its download under the reply. Count it against the same quotas
+   as uploads. Test cancellation, failed commits, reopening the reply and
+   refusing access from a different chat.
 4. **Later.** Build the sidebar from the catalog. Keep the existing MP3
    records and transcription jobs separate until end-to-end decoding is
    isolated and migration is designed. Add other formats one at a time.

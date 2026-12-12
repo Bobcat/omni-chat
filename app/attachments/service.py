@@ -1,19 +1,51 @@
+from contextlib import contextmanager
 import logging
 from datetime import datetime, timedelta, timezone
+import sqlite3
 from typing import BinaryIO
 from uuid import UUID, uuid4
 
 from app.attachments.storage import AttachmentStorage
+from app.conversation.controller import ChatTurn
 from app.conversation.store import ChatStore
+from app.tools.contract import ToolError
 
 
 logger = logging.getLogger(__name__)
+MAX_FILES_PER_OWNER = 10
+MAX_FILES_TOTAL = 128
+
+
+class CSVWriteBusy(ToolError):
+    pass
+
+
+class CSVStorageFull(ToolError):
+    pass
 
 
 class Attachments:
     def __init__(self, store: ChatStore, storage: AttachmentStorage):
         self.store = store
         self.storage = storage
+        self.csv_write_chat: str | None = None
+
+    @contextmanager
+    def reserve_csv(self, owner: str, chat_id: str):
+        if self.csv_write_chat is not None:
+            raise CSVWriteBusy("Another CSV is being saved. Try again shortly.")
+        try:
+            count, total = self.store.csv_counts(owner)
+        except sqlite3.Error as exc:
+            logger.warning("Could not check CSV capacity (%s)", type(exc).__name__)
+            raise ToolError("CSV storage is unavailable.") from exc
+        if count >= MAX_FILES_PER_OWNER or total >= MAX_FILES_TOTAL:
+            raise CSVStorageFull("CSV storage is full. Delete a chat with CSVs or try again later.")
+        self.csv_write_chat = chat_id
+        try:
+            yield
+        finally:
+            self.csv_write_chat = None
 
     def sweep(self) -> None:
         self.storage.sweep(self.store.file_ids())
@@ -35,6 +67,16 @@ class Attachments:
             return True
         self.storage.remove(file_id)
         return False
+
+    def save_csv_output(self, owner: str, chat_id: str, turn: ChatTurn, name: str, data: bytes) -> dict:
+        file_id = uuid4()
+        with self.storage.stage(file_id) as writer:
+            writer.write(data)
+            writer.flush()
+            self.storage.publish_staged(file_id)
+        # If commit raises, startup checks whether the blob is referenced.
+        turn_id = self.store.save_turn(owner, chat_id, turn, csv_output=(str(file_id), name, len(data)))
+        return {"id": str(file_id), "name": name, "format": "csv", "kind": "output", "origin_turn_id": turn_id}
 
     def publish_upload(
         self, owner: str, chat_id: str, *, name: str, format: str, data: bytes,
