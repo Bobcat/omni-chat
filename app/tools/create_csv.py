@@ -9,7 +9,7 @@ from app import prompts
 from app.attachments.inspection import InvalidCSV, inspect_csv
 from app.attachments.service import Attachments
 from app.tools.contract import Completed, PreparedCall, ToolError
-from app.upstreams.runner.client import MAX_CODE_BYTES, PythonRunnerClient, valid_code
+from app.upstreams.runner.client import MAX_CODE_BYTES, PythonRunnerClient, valid_code, valid_runner_text
 
 
 MAX_OUTPUT_BYTES = 4096
@@ -48,13 +48,13 @@ class CreateCSV:
         self.runner = runner
         self.owner = owner
         self.chat_id = chat_id
-        self.used = False
+        self._preparations_left = 2
         self.output: CSVOutput | None = None
         self._reservation = ExitStack()
 
     @property
     def available(self) -> bool:
-        return not self.used and self.runner.available
+        return self._preparations_left > 0 and self.runner.available
 
     def instructions(self, offered: bool) -> str:
         return prompts.DEFAULT_CREATE_CSV_INSTRUCTIONS if offered else ""
@@ -66,12 +66,13 @@ class CreateCSV:
     def prepare(self, arguments: str) -> PreparedCall:
         if not self.available:
             raise ToolError("CSV creation is not available for another call in this reply.")
-        self.used = True
+        self._preparations_left -= 1
         name, rows = self._arguments(arguments)
         # ascii() writes only Python literals for the validated lists and strings.
         code = f"import _csv\nimport sys\n_csv.writer(sys.stdout).writerows({ascii(rows)})\n"
         if not valid_code(code):
             raise ToolError("The CSV data is too large for this tool.")
+        self._preparations_left = 0
 
         async def run(deadline: float) -> CSVOutput:
             with ExitStack() as reservation:
@@ -116,11 +117,19 @@ class CreateCSV:
         columns = len(rows[0])
         if not 1 <= columns <= _MAX_COLUMNS:
             raise ToolError(error)
-        for row in rows:
+        for row_number, row in enumerate(rows, start=1):
             if not isinstance(row, list) or len(row) != columns or not all(isinstance(cell, str) for cell in row):
                 raise ToolError(error)
-            for cell in row:
+            for column_number, cell in enumerate(row, start=1):
+                if not valid_runner_text(cell):
+                    raise ToolError(
+                        f"CSV cell at row {row_number}, column {column_number} must use printable characters, "
+                        "regular spaces, tabs or line breaks."
+                    )
                 value = unicodedata.normalize("NFKC", cell).lstrip()
                 if value.startswith(("=", "+", "-", "@")) and not _SIGNED_NUMBER.fullmatch(value):
-                    raise ToolError("CSV cells must contain plain values without spreadsheet formulas.")
+                    raise ToolError(
+                        f"CSV cell at row {row_number}, column {column_number} must contain a plain value "
+                        "without spreadsheet formulas."
+                    )
         return name, rows

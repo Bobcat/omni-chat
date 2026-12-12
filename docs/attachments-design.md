@@ -155,6 +155,13 @@ service. The tool loop stays file-agnostic.
 No accounts, cross-chat file library, previews or automatic retrieval in
 this design. The existing MP3 workflow is not enabled or migrated here.
 
+Generated CSV cells use printable text, ordinary spaces, tabs and line
+breaks. After trimming leading whitespace and normalizing Unicode for the
+check, `=`, `+`, `-` and `@` are refused at the start of a cell. Signed
+numbers with at most one decimal point or comma are allowed. The tool
+reports rejected cells without rewriting their values. The model can fix
+one invalid call before spending its single generation attempt.
+
 ## Local activation
 
 1. Include `runner/csv_profile.py` in `launcher.pyz` and verify the updated

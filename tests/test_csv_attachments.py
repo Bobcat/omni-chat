@@ -37,6 +37,12 @@ OUTPUT_ROWS = [["name", "amount"], ["paper, blue", "-2"]]
 OUTPUT = b'name,amount\r\n"paper, blue",-2\r\n'
 
 
+def csv_call(call_id="csv-output", filename="report.csv"):
+    return {"id": call_id, "type": "function", "function": {"name": "create_csv", "arguments": json.dumps({
+        "filename": filename, "rows": OUTPUT_ROWS,
+    })}}
+
+
 class CSVAttachmentTests(unittest.TestCase):
     def setUp(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "chats.sqlite3"
@@ -308,11 +314,8 @@ class CSVAttachmentTests(unittest.TestCase):
 
         self.assertEqual(asyncio.run(inspect()), {"records": 2, "columns": 2})
 
-    def offer_csv(self):
-        call = {"id": "csv-output", "type": "function", "function": {"name": "create_csv", "arguments": json.dumps({
-            "filename": "report.csv", "rows": OUTPUT_ROWS,
-        })}}
-        self.replies += [f"event: response.completed\ndata: {json.dumps({'tool_calls': [call]})}\n",
+    def offer_csv(self, *calls):
+        self.replies += [f"event: response.completed\ndata: {json.dumps({'tool_calls': calls or (csv_call(),)})}\n",
                          'event: response.output_text.delta\ndata: {"delta": "Result."}\n'
                          'event: response.completed\ndata: {}\n']
 
@@ -405,21 +408,63 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertIsNone(self.attachments.csv_write_chat)
 
     def test_unverified_output_is_not_saved(self):
+        for result, error in (("2 3\n", "unexpected dimensions"), ("invalid\n", "could not be verified")):
+            with self.subTest(result=result), patch.object(self.runner, "inspect_csv", AsyncMock(return_value=result)):
+                chat = self.chat()
+                self.offer_csv()
+                response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
+                self.assertIn(error, response.text)
+                self.assertNotIn("reply_file", response.text)
+                self.assertNotIn("tools", self.requests[-1])
+                self.assertEqual(self.store.file_ids(), set())
+                self.assertIsNone(self.attachments.csv_write_chat)
+
+    def test_create_csv_is_unavailable_without_a_ready_runner(self):
         chat = self.chat()
-        self.offer_csv()
-        with patch.object(self.runner, "inspect_csv", AsyncMock(return_value="2 3\n")):
+        self.replies.append('event: response.output_text.delta\ndata: {"delta": "Can’t create CSV."}\n'
+                            'event: response.completed\ndata: {}\n')
+        with patch.object(self.runner, "available", False):
             response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
-        self.assertIn("unexpected dimensions", response.text)
-        self.assertNotIn("reply_file", response.text)
-        self.assertEqual(self.store.file_ids(), set())
+        self.assertIn('"type": "done"', response.text)
+        self.assertNotIn("tools", self.requests[0])
+        self.runner.run.assert_not_awaited()
+
+    def test_create_csv_retries_invalid_arguments_once_and_runs_once(self):
+        chat = self.chat()
+        invalid = {"tool_calls": [csv_call("bad-filename", "sales report.csv")]}
+        self.replies.append(f"event: response.completed\ndata: {json.dumps(invalid)}\n")
+        self.offer_csv(csv_call("valid"), csv_call("extra"))
+        with patch.object(self.runner, "inspect_csv", side_effect=self.verify_output):
+            response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
+        events = [json.loads(line) for line in response.text.splitlines()]
+        calls = {event["id"]: event for event in events if event["type"] == "tool_call"}
+        self.assertEqual(calls["bad-filename"]["status"], "failed")
+        self.assertEqual(calls["valid"]["status"], "completed")
+        self.assertEqual(calls["extra"]["status"], "failed")
+        self.assertEqual(sum(event["type"] == "reply_file" for event in events), 1)
+        self.assertEqual(len(self.store.file_ids()), 1)
+        self.runner.run.assert_awaited_once()
         self.assertIsNone(self.attachments.csv_write_chat)
 
     def test_csv_creation_validates_arguments_and_escapes_text_as_data(self):
-        for fields in ({"filename": "../out.csv"}, {"rows": [["=1+2"]]}, {"rows": [["a"], ["b", "c"]]},
+        for fields in ({"filename": "../out.csv"}, {"rows": [["a"], ["b", "c"]]},
                        {"rows": [[7]]}, {"rows": [["x" * 5000]]}):
             tool = CreateCSV(self.attachments, self.runner, "guest", "chat")
             with self.subTest(fields=str(fields)[:80]), self.assertRaises(ToolError):
                 tool.prepare(json.dumps({"filename": "report.csv", "rows": OUTPUT_ROWS} | fields))
+        for cell, error in (("-1+2", "spreadsheet formulas"), ("+SUM(1,2)", "spreadsheet formulas"),
+                            (" =1", "spreadsheet formulas"), ("＝1", "spreadsheet formulas"),
+                            ("-", "spreadsheet formulas"), ("1\u00a0234", "printable characters"),
+                            ("a\u200db", "printable characters"), ("\ufeff=1+2", "printable characters")):
+            tool = CreateCSV(self.attachments, self.runner, "guest", "chat")
+            arguments = json.dumps({"filename": "report.csv", "rows": [[cell]]})
+            with self.subTest(cell=cell):
+                with self.assertRaisesRegex(ToolError, error):
+                    tool.prepare(arguments)
+                self.assertTrue(tool.available)
+                with self.assertRaisesRegex(ToolError, error):
+                    tool.prepare(arguments)
+                self.assertFalse(tool.available)
         self.runner.run.assert_not_awaited()
         chat = self.chat()
         self.offer_csv()
