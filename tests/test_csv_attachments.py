@@ -453,8 +453,7 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertIsNone(self.attachments.csv_write_chat)
 
     def test_cancelled_reply_never_publishes_generated_csv(self):
-        with patch.dict(app.state._state, {"web_search": None}):
-            chat = self.chat(private=False)
+        chat = self.chat(private=False)
         self.offer_csv()
 
         async def stop_after_generation():
@@ -475,7 +474,8 @@ class CSVAttachmentTests(unittest.TestCase):
                         return
             self.fail("The final reply did not start before cancellation")
 
-        with patch.object(self.runner, "inspect_csv", side_effect=self.verify_output):
+        with (patch.dict(app.state._state, {"web_search": None}),
+              patch.object(self.runner, "inspect_csv", side_effect=self.verify_output)):
             asyncio.run(stop_after_generation())
         saved = self.client.get(chat).json()
         self.assertEqual(saved["turns"], [])

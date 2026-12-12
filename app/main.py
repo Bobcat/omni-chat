@@ -32,12 +32,9 @@ from app.conversation.controller import Conversation
 from app.conversation.live_voice import VoiceSession
 from app.conversation.model import ChatTurn
 from app.conversation.store import GUEST_AGE_S, ChatStore
+from app.conversation.tool_selection import select_reply_tools, select_text_tools
 from app.conversation.transcription import Transcriptions
 from app.tools.contract import Deferred, ToolError
-from app.tools.create_csv import CreateCSV
-from app.tools.inspect_csv import InspectCSV
-from app.tools.run_python import RunPython
-from app.tools.transcribe_audio import TranscribeAudio
 from app.tools.web_search import WebSearch
 from app.upstreams.asr_pool import ASRPool, ASRPoolError
 from app.upstreams.asr_worker import ASRWorker
@@ -262,7 +259,7 @@ def require_chat(request: Request, conversation_id: UUID) -> tuple[str, dict]:
     return result
 
 
-def live_chat(state, owner: str, conversation_id: UUID, model: str | None, *, private: bool = False) -> Conversation:
+def live_chat(state, owner: str, conversation_id: UUID, model: str | None) -> Conversation:
     conversation = state.conversations.get(conversation_id)
     if conversation is not None:
         return conversation
@@ -274,9 +271,7 @@ def live_chat(state, owner: str, conversation_id: UUID, model: str | None, *, pr
             logger.exception("Could not save an OmniChat turn")
             raise PoolError("The reply could not be saved.") from exc
 
-    conversation = Conversation(
-        web_search=None if private else state.web_search, model=model or state.llm_pool.model, save_turn=save_turn,
-    )
+    conversation = Conversation(model=model or state.llm_pool.model, save_turn=save_turn)
     conversation.restore(state.chat_store.turns(owner, str(conversation_id)))
     state.conversations[conversation_id] = conversation
     return conversation
@@ -357,7 +352,7 @@ async def create_conversation(request: Request, response: Response, choice: Chat
             GUEST_COOKIE, token, max_age=GUEST_AGE_S, httponly=True, secure=True, samesite="lax",
         )
     response.headers["Cache-Control"] = "no-store"
-    live_chat(state, owner, conversation_id, model, private=private)
+    live_chat(state, owner, conversation_id, model)
     return {"id": conversation_id}
 
 
@@ -598,26 +593,11 @@ async def send_message(
         record = state.chat_store.file(owner, chat_id, file_ids[0])
         if record is None or record["format"] != "csv":
             raise HTTPException(404, "CSV file not found.")
-    conversation = live_chat(state, owner, conversation_id, chat["model"], private=private)
+    conversation = live_chat(state, owner, conversation_id, chat["model"])
     conversation.last_activity = monotonic()
     transcription = None if private else state.transcription
     attachment_id = str(message.attachment_id) if message.attachment_id is not None else None
-    handlers = []
-    creator = None
     direct_local = is_direct_local_request(request)
-    if file_ids:
-        handlers.append(InspectCSV(state.attachments, state.python_runner, owner, chat_id, message.file_ids[0]))
-    elif attachment_id is None and direct_local:
-        if (python_runner := getattr(request.app.state, "python_runner", None)) is not None:
-            await python_runner.refresh()
-            if not private:
-                handlers.append(RunPython(python_runner))
-            if csv_enabled(request):
-                creator = CreateCSV(
-                    state.attachments, python_runner, owner, chat_id,
-                    voice_connected=lambda: conversation.voice_connections > 0,
-                )
-                handlers.append(creator)
     notes = []
     turn_id = None
 
@@ -651,8 +631,14 @@ async def send_message(
         transcription = require_transcription(request)
         if transcription.store.audio(owner, chat_id, attachment_id) is None:
             raise HTTPException(404, "Audio attachment not found.")
-        handlers.append(TranscribeAudio(attachment_id, accept))
         notes.append(f"Audio attachment ID for this message: {attachment_id}.")
+
+    text_tools, creator = await select_text_tools(
+        getattr(state, "python_runner", None) if direct_local else None, attachments,
+        owner=owner, chat_id=chat_id, private=private, csv_enabled=csv_enabled(request),
+        csv_file=message.file_ids[0] if file_ids else None, audio_id=attachment_id,
+        accept_transcription=accept, voice_connected=lambda: conversation.voice_connections > 0,
+    )
     if transcription is not None:
         for job in transcription.store.transcription_jobs(chat_id)[-3:]:
             note = f"Audio job for attachment {job['attachment_id']}: {job['state']}."
@@ -701,8 +687,12 @@ async def send_message(
                 raise PoolError("The reply and CSV could not be saved.") from exc
 
         try:
+            handlers = select_reply_tools(
+                None if private else getattr(state, "web_search", None),
+                follow_up=bool(conversation.messages), other_tools=text_tools,
+            )
             async with aclosing(conversation.reply(
-                request.app.state.llm_pool, text, extra_tools=handlers, turn_notes="\n".join(notes),
+                request.app.state.llm_pool, text, handlers=handlers, turn_notes="\n".join(notes),
                 finish_deferred=finish_deferred if attachment_id is not None else None,
                 controls=controls, trace_pool=not private and direct_local and "dev" in request.query_params,
                 file_ids=file_ids, save_turn=save_csv_turn if creator is not None else None,
@@ -767,7 +757,7 @@ async def voice_session(
         session = VoiceSession(
             socket, conversation, state.asr_pool, state.llm_pool, settings, state.tts_pool,
             language=None if language == "auto" else language or settings.language,
-            controls=controls,
+            controls=controls, web_search=getattr(state, "web_search", None),
         )
         await session.run()
     except WebSocketDisconnect:

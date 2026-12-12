@@ -70,7 +70,7 @@ class FixtureRunner:
 
 async def turn(pool: LLMPool, conversation: Conversation, prompt: str, stdout: str | None):
     runner = FixtureRunner(stdout)
-    return [event async for event in conversation.reply(pool, prompt, extra_tools=[RunPython(runner)])]
+    return [event async for event in conversation.reply(pool, prompt, handlers=[RunPython(runner)])]
 
 
 async def evaluate(pool: LLMPool, case, *, exercise_first_turn: bool = False):

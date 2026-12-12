@@ -227,11 +227,11 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.listen(respond) as runner:
             events = [event async for event in conversation.reply(
-                SimpleNamespace(stream_reply=stream_reply), "Calculate both.", extra_tools=[RunPython(runner)],
+                SimpleNamespace(stream_reply=stream_reply), "Calculate both.", handlers=[RunPython(runner)],
             )]
             self.assertEqual(conversation.messages, history)
             follow_up_events = [event async for event in conversation.reply(
-                SimpleNamespace(stream_reply=follow_up), "An unrelated question.", extra_tools=[RunPython(runner)],
+                SimpleNamespace(stream_reply=follow_up), "An unrelated question.", handlers=[RunPython(runner)],
             )]
         self.assertEqual(requested, ["print(111)", "print(222)"])
         activity = [event for event in events if event["type"] == "tool_call"]
@@ -260,7 +260,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         conversation = Conversation()
         pool = SimpleNamespace(stream_reply=stream_reply)
         for text in ("Try the calculation.", "Change the subject."):
-            events = [event async for event in conversation.reply(pool, text, extra_tools=[RunPython(runner)])]
+            events = [event async for event in conversation.reply(pool, text, handlers=[RunPython(runner)])]
             self.assertEqual(events[-1], {"type": "done"})
         self.assertEqual(requests[-1][1:3], [
             {"role": "assistant", "content": "", "tool_calls": CALL},
@@ -285,7 +285,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 yield "Python was unavailable."
 
         pool = SimpleNamespace(stream_reply=stream_reply)
-        events = [event async for event in conversation.reply(pool, "Run a calculation.", extra_tools=[RunPython(runner)])]
+        events = [event async for event in conversation.reply(pool, "Run a calculation.", handlers=[RunPython(runner)])]
         self.assertEqual(events[-1], {"type": "done"})
         self.assertEqual(conversation.messages, [
             {"role": "user", "content": "Run a calculation."},
@@ -584,7 +584,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         conversation = Conversation()
         pool = SimpleNamespace(stream_reply=stream_reply)
         async with self.listen(respond) as runner:
-            async with aclosing(conversation.reply(pool, "Run a calculation.", extra_tools=[RunPython(runner)])) as events:
+            async with aclosing(conversation.reply(pool, "Run a calculation.", handlers=[RunPython(runner)])) as events:
                 self.assertEqual((await anext(events))["status"], "started")
                 pending = asyncio.create_task(anext(events))
                 try:
