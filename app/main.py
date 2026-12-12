@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 from time import monotonic
-from typing import Literal
+from typing import BinaryIO, Literal
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -22,6 +22,8 @@ from starlette.requests import ClientDisconnect, HTTPConnection
 from starlette.types import Receive, Scope, Send
 
 from app import prompts
+from app.attachments.service import Attachments
+from app.attachments.storage import AttachmentStorage
 from app.config import VoiceSettings, load_deepseek_key, load_public_origin, load_settings
 from app.conversation.controller import ChatTurn, Conversation
 from app.conversation.live_voice import VoiceSession
@@ -76,6 +78,22 @@ class ReplyResponse(StreamingResponse):
             await self.background()
 
 
+class AttachmentDownload(StreamingResponse):
+    def __init__(self, record: dict, file: BinaryIO):
+        self.file = file
+        name = quote(record["name"], safe="")
+        super().__init__(iter(lambda: file.read(64 * 1024), b""), media_type="application/octet-stream", headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f"attachment; filename*=UTF-8''{name}",
+            "Content-Length": str(record["size_bytes"]),
+            "X-Content-Type-Options": "nosniff",
+        })
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        with self.file:
+            await super().__call__(scope, receive, send)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.public_origin = load_public_origin()
@@ -115,8 +133,12 @@ async def lifespan(app: FastAPI):
             app.state.web_search = WebSearch(search_client, market=settings["web_search"]["market"])
         app.state.conversations = {}
         data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        db_path = os.environ.get("OMNICHAT_CHAT_DB") or data_home / "omni-chat/chats.sqlite3"
-        app.state.chat_store = ChatStore(Path(db_path).expanduser())
+        database = Path(os.environ.get("OMNICHAT_CHAT_DB") or data_home / "omni-chat/chats.sqlite3")
+        database = database.expanduser().resolve()
+        storage = stack.enter_context(AttachmentStorage(database).locked())
+        app.state.chat_store = ChatStore(database)
+        app.state.attachments = Attachments(app.state.chat_store, storage)
+        app.state.attachments.sweep()
         app.state.transcription = None
         # Upload inspection is isolated, but the worker still decodes the original file.
         if (not app.state.public_origin and python_pilot != "1"
@@ -325,6 +347,22 @@ async def select_model(conversation_id: UUID, choice: ModelChoice, request: Requ
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/conversations/{conversation_id}/files")
+async def list_files(conversation_id: UUID, request: Request, response: Response) -> list[dict]:
+    owner, _ = require_chat(request, conversation_id)
+    response.headers["Cache-Control"] = "no-store"
+    return request.app.state.attachments.list_files(owner, str(conversation_id))
+
+
+@app.get("/api/conversations/{conversation_id}/files/{file_id}/download")
+async def download_file(conversation_id: UUID, file_id: UUID, request: Request) -> AttachmentDownload:
+    owner, _ = require_chat(request, conversation_id)
+    result = request.app.state.attachments.open(owner, str(conversation_id), file_id)
+    if result is None:
+        raise HTTPException(404, "File not found.")
+    return AttachmentDownload(*result)
+
+
 @app.delete("/api/conversations/{conversation_id}", status_code=204)
 async def delete_conversation(conversation_id: UUID, request: Request) -> Response:
     require_same_origin(request)
@@ -334,9 +372,12 @@ async def delete_conversation(conversation_id: UUID, request: Request) -> Respon
     if conversation is not None and conversation.active:
         raise HTTPException(409, "Stop the active reply or voice session before deleting this chat.")
     audio_ids = state.chat_store.audio_ids(str(conversation_id)) if state.transcription is not None else []
-    if not state.chat_store.delete_chat(owner, str(conversation_id)):
+    file_ids = state.chat_store.delete_chat(owner, str(conversation_id))
+    if file_ids is None:
         raise HTTPException(404, "Chat not found.")
     state.conversations.pop(conversation_id, None)
+    if file_ids:
+        state.attachments.reclaim(file_ids)
     for attachment_id in audio_ids:
         state.transcription.audio_path(attachment_id).unlink(missing_ok=True)
     return Response(status_code=204, headers={"Cache-Control": "no-store"})

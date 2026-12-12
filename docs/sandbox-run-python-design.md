@@ -134,17 +134,13 @@ verified artifact records can produce clickable file downloads there.
 
 ## Existing MP3 path
 
-The existing dc2 instance on port 8016 offers MP3 uploads up to 128 MiB and
-two hours. A broader audience, additional formats or higher limits would
-expand that exposure. The [upload probe](../app/conversation/transcription.py)
-runs `ffprobe` on the host. [Job submission](../app/upstreams/asr_worker.py)
-copies the original MP3 into the worker queue. The worker and ASR backend may
-inspect or decode those bytes. Their active parsers and isolation are unverified.
-Moving the upload probe does not isolate the end-to-end transcription path.
-Trace the active worker and pool on the test instance before calling MP3
-handling isolated. Document each parser and its boundary. If the original
-MP3 is decoded outside isolation, fix that in separate work before expanding
-audio exposure. Do not change transcription job handling in this PR.
+Where MP3 uploads are enabled, the [upload probe](sandbox-mp3-inspection.md)
+runs `ffprobe` in gVisor with a 128 MiB upload cap and a two-hour duration
+limit. That probe does not isolate the full transcription path.
+[Job submission](../app/upstreams/asr_worker.py) still sends the original MP3
+to the worker queue. The Python pilot and instances with a public origin keep
+transcription disabled. Isolate the worker's decoding before widening access
+or moving audio into the [attachment catalog](attachments-design.md).
 
 ## Phases and gates
 

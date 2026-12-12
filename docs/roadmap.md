@@ -90,9 +90,11 @@ outside chat context](https://platform.claude.com/cookbook/tool-use-context-engi
 - **Search and branch saved chats.** Start with text search. Later, branch
   from an earlier message to try a different approach without overwriting
   the original thread.
-- **Add chat-specific instructions and attachments.** Keep instructions
-  explicit and separate from memory. Try a simple attachment before PDFs.
-  Leave PDFs and projects for later.
+- **Add chat-specific instructions.** Keep them explicit and separate
+  from memory.
+- **Keep files with their chat.** Start with the catalog and one CSV input
+  and output. Leave the sidebar and additional formats for later.
+  [Attachment design](attachments-design.md)
 - **Measure Python tool latency before adding persistent kernels.** Keep a
   fresh sandbox per call and use the standard library for small calculations.
   If we add a pinned analysis profile, benchmark a small calculation and a
