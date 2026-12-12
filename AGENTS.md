@@ -27,8 +27,8 @@ disabled. Never run it directly on the OmniChat host as a fallback.
   the existing tool results and HTTP responses at their call sites.
 - File tools use the attachment service. The service uses the conversation
   model and store for file records and turn links.
-- `run_python` accepts code. CSV inspection and creation use their existing
-  handlers. File access for Python jobs requires a separate design.
+- `run_python` accepts code. The local CSV pilot can pass one read-only file
+  authorized by the app. Keep file access within the documented pilot scope.
 
 The static import checks in `tests/test_architecture.py` enforce these
 dependency directions. Declare the dependencies of a new backend package

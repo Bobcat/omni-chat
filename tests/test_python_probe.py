@@ -306,6 +306,24 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 await runner.run(deadline, code="print(2)")
             self.assertTrue(runner.available)
 
+    async def test_csv_and_model_code_are_sent_as_one_python_job(self):
+        data = b"one,two\nred,blue\n"
+        code = "print(open('/input.csv').readlines()[1].strip())"
+
+        async def respond(reader, writer):
+            request = await receive(reader)
+            self.assertEqual(request["profile"], "python-csv")
+            self.assertEqual(request["code"], code)
+            self.assertEqual(request["size"], len(data))
+            self.assertEqual(await reader.readexactly(len(data)), data)
+            writer.write(frame({"run_id": request["run_id"], "status": "ok", "stdout": "red,blue\n"}))
+            await writer.drain()
+
+        with BytesIO(data) as source:
+            async with self.listen(respond) as runner:
+                deadline = asyncio.get_running_loop().time() + 2
+                self.assertEqual(await runner.run(deadline, code=code, csv_input=(source, len(data))), "red,blue\n")
+
     async def test_early_csv_refusal_including_wrong_run_id(self):
         data = b"x" * (1024 * 1024)
         for reason, matches, message in (

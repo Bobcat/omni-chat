@@ -91,10 +91,15 @@ class PythonRunnerClient:
     def available(self) -> bool:
         return self.active_run_id is None and ipc.socket_exists(self.path, self.runner_uid)
 
-    async def run(self, deadline: float, *, code: str) -> str:
+    async def run(self, deadline: float, *, code: str, csv_input: tuple[BinaryIO, int] | None = None) -> str:
         if not isinstance(code, str) or not valid_code(code):
             raise RunnerError("Invalid Python code for this runner profile.")
-        return await self._exchange(deadline, {"profile": "python-text", "code": code},
+        workload: dict[str, str | int] = {"profile": "python-text", "code": code}
+        source = None
+        if csv_input is not None:
+            source, size = csv_input
+            workload.update(profile="python-csv", size=size)
+        return await self._exchange(deadline, workload, source=source,
                                     max_reply_bytes=_MAX_PYTHON_REPLY, parse_reply=_python_reply)
 
     async def inspect_csv(self, deadline: float, source: BinaryIO, size: int) -> str:
