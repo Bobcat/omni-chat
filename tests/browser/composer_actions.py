@@ -9,10 +9,19 @@ import json
 from playwright.sync_api import expect, sync_playwright
 
 
-LOCAL_MARKDOWN = "**Records**\n\n- 23 rows\n- 17 columns\n\n[Details](https://example.invalid) ![Preview](https://example.invalid/chart.png)"
+LOCAL_MARKDOWN = (
+    "**Records** [1]\n\n- 23 rows\n- 17 columns\n\n"
+    "[Details](https://example.invalid) ![Preview](https://example.invalid/chart.png)"
+)
 
 
 MOCK_MESSAGES = """
+const searchActivity = [
+  {type: 'tool_call', id: 'search-test', name: 'web_search', status: 'started', arguments: {query: 'Records'}},
+  {type: 'tool_call', id: 'search-test', name: 'web_search', status: 'completed',
+    sources: [{title: 'Records source', url: 'https://sources.example.invalid/records'}]},
+];
+const csvOutput = {id: 'csv-test', name: 'test.csv', format: 'csv', kind: 'output', origin_turn_id: 1};
 const fetchFromApp = window.fetch;
 window.fetch = (input, options) => {
   const path = new URL(input, location.href).pathname;
@@ -40,8 +49,8 @@ window.fetch = (input, options) => {
   if (path === '/api/conversations/saved-local') {
     return Promise.resolve(Response.json({
       id: 'saved-local', model: 'test-gemma', private: true,
-      turns: [{id: 1, user: 'Upload prompt', assistant: window.localMarkdown, tool_activity: [], file_ids: ['csv-test']}],
-      files: [{id: 'csv-test', name: 'test.csv', format: 'csv', kind: 'upload'}],
+      turns: [{id: 1, user: 'Saved search and export', assistant: window.localMarkdown, tool_activity: searchActivity}],
+      files: [csvOutput],
     }));
   }
   if (path === '/api/conversations/saved-local/messages') {
@@ -60,6 +69,15 @@ window.fetch = (input, options) => {
     window.lastMessage = JSON.parse(options.body);
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
+      if (window.lastMessage.text === 'Search and export') {
+        searchActivity.forEach(push);
+        push({type: 'local_reply', saved: false});
+        push({type: 'delta', text: window.localMarkdown});
+        push({type: 'reply_file', file: csvOutput});
+        push({type: 'done'});
+        controller.close();
+        return;
+      }
       push({type: 'delta', text: 'Partial reply'});
       window.completeReply = () => {
         push({type: 'delta', text: ' **Done**.'});
@@ -80,6 +98,16 @@ window.fetch = (input, options) => {
   return fetchFromApp(input, options);
 };
 """
+
+
+def check_export_sources(reply):
+    expect(reply.locator("a.message-file")).to_have_attribute("download", "")
+    sources = reply.get_by_role("list", name="Sources", exact=True)
+    expect(sources.get_by_role("link", name="Records source")).to_have_attribute(
+        "href", "https://sources.example.invalid/records",
+    )
+    expect(reply.locator(".message-text")).to_contain_text("[1]")
+    expect(reply.locator(".message-text").locator("a, img")).to_have_count(0)
 
 
 def check_composer(browser, url, mobile):
@@ -210,11 +238,15 @@ def check_composer(browser, url, mobile):
         assistant_copy.click()
         expect(assistant_copy).to_have_accessible_name("Copied")
         assert page.evaluate("navigator.clipboard.readText()") == "Saved **reply**."
+        page.locator("#new-chat").click()
+        draft.fill("Search and export")
+        action.click()
+        check_export_sources(assistant)
         page.get_by_role("button", name="Saved local", exact=True).click()
-        expect(user.locator("a.message-file")).to_have_attribute("download", "")
+        expect(page.get_by_text("Saved search and export", exact=True)).to_be_visible()
+        check_export_sources(assistant)
         expect(assistant.locator("strong")).to_have_text("Records")
-        expect(assistant.locator("li")).to_have_text(["23 rows", "17 columns"])
-        expect(assistant.locator("a, img")).to_have_count(0)
+        expect(assistant.locator(".message-text li")).to_have_text(["23 rows", "17 columns"])
         expect(assistant.locator(".message-text")).to_contain_text("Details Preview")
         draft.fill("Count the records again")
         action.click()
@@ -222,6 +254,7 @@ def check_composer(browser, url, mobile):
         expect(streaming.locator("strong")).to_have_text("Records")
         expect(streaming.locator("li")).to_have_text(["23 rows", "17 columns"])
         expect(streaming.locator("a, img")).to_have_count(0)
+        expect(streaming.get_by_role("list", name="Sources", exact=True)).to_have_count(0)
         page.evaluate("window.completeLocalReply()")
         expect(action).to_have_accessible_name("Send message")
     assert not errors, errors
