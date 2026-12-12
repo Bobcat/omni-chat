@@ -81,8 +81,8 @@ commit can leave an orphan, but not a visible download.
 The browser builds download links from file records. Serve files as
 attachments, with content sniffing and caching disabled. Open stored bytes
 without following links. Serve only a regular file whose size matches the
-record. Return not found otherwise. Only explicitly selected inputs go to a
-tool. Raw file bytes do not enter the chat prompt. Limit CSV use and access
+record. Return not found otherwise. A tool gets the selected file. The CSV
+pilot can use the chat's sole CSV upload for follow-ups. Limit CSV use and access
 to chats with CSV files to the local listener. Inference uses the pool's
 existing `allow_remote: false` admission control.
 
@@ -182,3 +182,23 @@ one invalid call before spending its single generation attempt.
 Earlier builds read private chats as ordinary chats. For a rollback to one
 of those builds, start it against a copy of the pre-pilot backup. Keep the
 current database and `.files` directory for builds that enforce private mode.
+
+## Python with a CSV attachment
+
+Enable `OMNICHAT_PYTHON_CSV=1` in the local app after installing a launcher
+that accepts `python-csv` requests. On a turn with a CSV, the pilot offers
+`run_python` in place of `inspect_csv`. The app uses the explicitly selected
+file or the chat's sole CSV upload. With several uploads it requires an
+explicit selection. The app checks chat ownership again when opening the file.
+
+The runner takes one stream of up to 1 MiB and mounts it read-only at
+`/input.csv` in the existing offline Python sandbox. The model supplies
+only `code` and can use `_csv.reader` in the minimal Python image. The
+normal time and stdout limits apply. The model sees stdout in the current
+reply. The chat saves the visible reply and tool status.
+
+This pilot covers reading CSVs and returning text. It uses the direct
+local text route and `allow_remote: false`. Generated files and other input
+formats need their own design. To compare the two tools, ask each model to
+read a specific cell and filter several rows. Reopen the chat and repeat a
+question using the original upload.

@@ -137,20 +137,27 @@ def read_mp3_request(connection: socket.socket, *, app_uid: int) -> Mp3Request:
 
 def read_python_request(connection: socket.socket, *, app_uid: int) -> PythonRequest:
     request = _read_request(connection, app_uid, _PYTHON_REQUEST_BYTES)
-    if isinstance(request, dict) and request.get("profile") == "csv-inspection":
+    if not isinstance(request, dict) or request.get("op") != "run":
+        raise ValueError("invalid Python request")
+    profile = request.get("profile")
+    fields = _REQUEST_FIELDS
+    if profile in ("csv-inspection", "python-csv"):
         from .profiles import csv as csv_profile
 
-        if (request.keys() != _REQUEST_FIELDS | {"size"} or request["op"] != "run"
-                or type(request["size"]) is not int or not 0 < request["size"] <= csv_profile.MAX_BYTES):
-            raise ValueError("invalid CSV inspection request")
-        return CsvRequest(*_admission(request, _MAX_ADMISSION_NS), csv_profile.PROGRAM, request["size"])
-    if (not isinstance(request, dict) or request.keys() != _REQUEST_FIELDS | {"code"}
-            or request["op"] != "run" or request["profile"] != "python-text"
+        size = request.get("size")
+        if type(size) is not int or not 0 < size <= csv_profile.MAX_BYTES:
+            raise ValueError("invalid CSV input size")
+        fields = fields | {"size"}
+        if profile == "csv-inspection" and request.keys() == fields:
+            return CsvRequest(*_admission(request, _MAX_ADMISSION_NS), csv_profile.PROGRAM, size)
+    if (profile not in ("python-text", "python-csv") or request.keys() != fields | {"code"}
             or not isinstance(code := request["code"], str) or not code.strip() or "\0" in code):
         raise ValueError("invalid Python request")
     data = code.encode("utf-8")
     if len(data) > MAX_CODE_BYTES:
         raise ValueError("Python code exceeds its byte limit")
+    if profile == "python-csv":
+        return CsvRequest(*_admission(request, _MAX_ADMISSION_NS), data, size)
     return PythonRequest(*_admission(request, _MAX_ADMISSION_NS), data)
 
 

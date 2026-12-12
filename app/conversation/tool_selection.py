@@ -1,4 +1,5 @@
 from collections.abc import Callable, Iterable
+from functools import partial
 from uuid import UUID
 
 from app.attachments.service import Attachments
@@ -32,13 +33,15 @@ def select_reply_tools(
 def select_text_tools(
     runner: PythonRunnerClient | None, attachments: Attachments | None, *,
     owner: str, chat_id: str, private: bool, csv_enabled: bool, csv_file: UUID | None,
-    audio_id: str | None, accept_transcription: Callable[[], Deferred],
+    python_csv: bool, audio_id: str | None, accept_transcription: Callable[[], Deferred],
     voice_connected: Callable[[], bool],
 ) -> tuple[list[ReplyTool], CreateCSV | None]:
     if audio_id is not None:
         return [TranscribeAudio(audio_id, accept_transcription)], None
     if csv_file is not None:
         assert attachments is not None and runner is not None
+        if python_csv:
+            return [RunPython(runner, open_csv=partial(attachments.open, owner, chat_id, csv_file))], None
         return [InspectCSV(attachments, runner, owner, chat_id, csv_file)], None
     if runner is None:
         return [], None

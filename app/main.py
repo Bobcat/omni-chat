@@ -148,6 +148,7 @@ async def lifespan(app: FastAPI):
         app.state.python_runner = PythonRunnerClient.configured(python_pilot)
         app.state.csv_enabled = (os.environ.get("OMNICHAT_CSV_ATTACHMENTS") == "1"
                                  and app.state.python_runner is not None)
+        app.state.python_csv = os.environ.get("OMNICHAT_PYTHON_CSV") == "1"
         if search_key := load_deepseek_key(settings["web_search"]["env_file"]):
             search_client = await stack.enter_async_context(httpx.AsyncClient(
                 base_url="https://api.deepseek.com",
@@ -586,13 +587,21 @@ async def send_message(
     if private and message.attachment_id is not None:
         raise HTTPException(403, "Audio attachments are unavailable in private chats.")
     file_ids = tuple(str(file_id) for file_id in message.file_ids)
-    if file_ids and (not private or not csv_enabled(request)):
+    local_csv = csv_enabled(request)
+    if file_ids and (not private or not local_csv):
         raise HTTPException(403, "Select CSV files in a private local chat.")
     chat_id = str(conversation_id)
-    if file_ids:
-        record = state.chat_store.file(owner, chat_id, file_ids[0])
+    python_csv = private and local_csv and getattr(state, "python_csv", False)
+    csv_file = message.file_ids[0] if file_ids else None
+    if csv_file is not None:
+        record = state.chat_store.file(owner, chat_id, str(csv_file))
         if record is None or record["format"] != "csv":
             raise HTTPException(404, "CSV file not found.")
+    elif python_csv:
+        uploads = [file for file in state.chat_store.files(owner, chat_id)
+                   if file["format"] == "csv" and file["kind"] == "upload"]
+        if len(uploads) == 1:
+            csv_file = UUID(uploads[0]["id"])
     conversation = live_chat(state, owner, conversation_id, chat["model"])
     conversation.last_activity = monotonic()
     transcription = None if private else state.transcription
@@ -635,8 +644,8 @@ async def send_message(
 
     text_tools, creator = select_text_tools(
         getattr(state, "python_runner", None) if direct_local else None, attachments,
-        owner=owner, chat_id=chat_id, private=private, csv_enabled=csv_enabled(request),
-        csv_file=message.file_ids[0] if file_ids else None, audio_id=attachment_id,
+        owner=owner, chat_id=chat_id, private=private, csv_enabled=local_csv,
+        csv_file=csv_file, python_csv=python_csv, audio_id=attachment_id,
         accept_transcription=accept, voice_connected=lambda: conversation.voice_connections > 0,
     )
     if transcription is not None:
@@ -662,7 +671,7 @@ async def send_message(
         if controls and conversation.model != model:
             yield json.dumps({"type": "error", "message": "The selected model changed. Send the message again."}) + "\n"
             return
-        if file_ids and state.chat_store.file(owner, chat_id, file_ids[0]) is None:
+        if csv_file is not None and state.chat_store.file(owner, chat_id, str(csv_file)) is None:
             yield json.dumps({"type": "error", "message": "The selected CSV is unavailable."}) + "\n"
             return
         committed_file = None

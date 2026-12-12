@@ -1,5 +1,7 @@
 import asyncio
+from collections.abc import Callable
 import json
+from typing import BinaryIO
 
 from app import prompts
 from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ReplyTool, ToolError
@@ -21,10 +23,21 @@ class RunPython(ReplyTool):
         },
     }
 
-    def __init__(self, runner: PythonRunnerClient):
+    def __init__(
+        self, runner: PythonRunnerClient, *, open_csv: Callable[[], tuple[dict, BinaryIO] | None] | None = None,
+    ):
         self.runner = runner
+        self.open_csv = open_csv
         self.attempts = 0
         self._serial = asyncio.Lock()
+        if open_csv is not None:
+            self.definition = {
+                **self.definition,
+                "function": {
+                    **self.definition["function"],
+                    "description": prompts.DEFAULT_RUN_PYTHON_CSV_DESCRIPTION,
+                },
+            }
 
     @property
     def available(self) -> bool:
@@ -49,13 +62,22 @@ class RunPython(ReplyTool):
         async def run(deadline: float) -> str:
             try:
                 async with asyncio.timeout_at(deadline), self._serial:
-                    return await self.runner.run(deadline, code=code)
+                    if self.open_csv is None:
+                        return await self.runner.run(deadline, code=code)
+                    opened = self.open_csv()
+                    if opened is None:
+                        raise ToolError("The selected CSV is unavailable.")
+                    record, source = opened
+                    with source:
+                        if record["format"] != "csv":
+                            raise ToolError("The selected file is not a CSV.")
+                        return await self.runner.run(deadline, code=code, csv_input=(source, record["size_bytes"]))
             except TimeoutError:
                 raise ToolError("Python did not complete before the reply deadline.") from None
             except RunnerError as exc:
                 raise ToolError(str(exc)) from exc
 
-        return PreparedCall(run, retain_in_model_history=True)
+        return PreparedCall(run, retain_in_model_history=self.open_csv is None)
 
     def finish(self, result: str) -> Completed:
         return Completed({"stdout": result})
