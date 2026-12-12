@@ -10,7 +10,8 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
-from app.conversation.controller import ChatTurn, Conversation
+from app.conversation.controller import Conversation
+from app.conversation.model import ChatTurn
 from app.conversation.store import ChatStore
 from app.conversation.transcription import Transcriptions, transcript_text
 from app.main import app

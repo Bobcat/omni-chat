@@ -6,7 +6,7 @@ from typing import BinaryIO
 from uuid import UUID, uuid4
 
 from app.attachments.storage import AttachmentStorage
-from app.conversation.controller import ChatTurn
+from app.conversation.model import ChatTurn
 from app.conversation.store import ChatStore
 from app.tools.contract import ToolError
 

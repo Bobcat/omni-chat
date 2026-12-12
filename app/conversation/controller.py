@@ -8,6 +8,7 @@ from time import monotonic
 from typing import Any
 
 from app import prompts
+from app.conversation.model import ChatTurn
 from app.tools.contract import Deferred, MalformedToolArguments, ReplyTool, ToolError
 from app.tools.web_search import SearchTurn, WebSearch
 from app.upstreams.llm_pool import LLMPool, PoolError
@@ -29,17 +30,6 @@ class SpokenReply:
     audio_finished: bool = False
     audio_failed: bool = False
     text_chunks: list[str] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class ChatTurn:
-    user: str
-    assistant: str
-    model: str
-    tool_activity: list[dict[str, Any]]
-    interrupted: bool = False
-    id: int | None = None
-    file_ids: tuple[str, ...] = ()
 
 
 @dataclass

@@ -27,8 +27,9 @@ from app.attachments.inspection import MAX_CSV_BYTES, InvalidCSV, csv_name, insp
 from app.attachments.service import Attachments, CSVStorageFull, CSVWriteBusy
 from app.attachments.storage import AttachmentStorage
 from app.config import VoiceSettings, load_deepseek_key, load_public_origin, load_settings
-from app.conversation.controller import ChatTurn, Conversation
+from app.conversation.controller import Conversation
 from app.conversation.live_voice import VoiceSession
+from app.conversation.model import ChatTurn
 from app.conversation.store import GUEST_AGE_S, ChatStore
 from app.conversation.transcription import Transcriptions
 from app.tools.contract import Deferred, ToolError

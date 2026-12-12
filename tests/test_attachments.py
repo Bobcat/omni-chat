@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from app.attachments.service import Attachments
 from app.attachments.storage import AttachmentStorage
-from app.conversation.controller import ChatTurn
+from app.conversation.model import ChatTurn
 from app.conversation.store import ChatStore
 from app.main import AttachmentDownload, GUEST_COOKIE, app
 

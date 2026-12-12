@@ -20,7 +20,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.attachments.inspection import MAX_CSV_BYTES
 from app.attachments.service import Attachments
 from app.attachments.storage import AttachmentStorage
-from app.conversation.controller import ChatTurn
+from app.conversation.model import ChatTurn
 from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, MessageRequest, app, expire_csv_periodically, send_message, upload_csv
 from app.tools.contract import MalformedToolArguments, ToolError
