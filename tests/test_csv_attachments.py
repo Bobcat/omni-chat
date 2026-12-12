@@ -190,6 +190,8 @@ class CSVAttachmentTests(unittest.TestCase):
             order.append("read")
             source, _ = csv_input
             self.assertEqual(source.read(), INPUT)
+            if read_status == "failed":
+                raise RunnerError("The Python script failed.")
             return "two records\n"
 
         async def inspect(deadline, source, size):
@@ -198,17 +200,27 @@ class CSVAttachmentTests(unittest.TestCase):
             return await self.verify_output(deadline, source, size)
 
         self.runner.run.side_effect = run
-        for calls, expected in (((csv_call(),), []), ((csv_call(), python_call), [file_id])):
-            self.offer_csv(*calls)
-            order.clear()
-            with patch.object(self.runner, "inspect_csv", side_effect=inspect):
-                response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
-            events = [json.loads(line) for line in response.text.splitlines()]
-            self.assertEqual(events[-1], {"type": "done"})
-            [output] = [event["file"] for event in events if event["type"] == "reply_file"]
-            self.assertEqual(self.client.get(f"{chat}/files/{output['id']}/download").content, OUTPUT)
-            self.assertEqual(order, ["create", "verify", "read"] if expected else ["create", "verify"])
-            self.assertEqual(self.client.get(chat).json()["turns"][-1]["file_ids"], expected)
+        cases = (
+            ((csv_call(),), ["create", "verify"], None),
+            ((csv_call(), python_call), ["create", "verify", "read"], "completed"),
+            ((python_call, csv_call()), ["read", "create", "verify"], "completed"),
+            ((python_call, csv_call()), ["read", "create", "verify"], "failed"),
+        )
+        for calls, expected_order, read_status in cases:
+            with self.subTest(order=expected_order, read_status=read_status):
+                self.offer_csv(*calls)
+                order.clear()
+                with patch.object(self.runner, "inspect_csv", side_effect=inspect):
+                    response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
+                events = [json.loads(line) for line in response.text.splitlines()]
+                self.assertEqual(events[-1], {"type": "done"})
+                [output] = [event["file"] for event in events if event["type"] == "reply_file"]
+                self.assertEqual(self.client.get(f"{chat}/files/{output['id']}/download").content, OUTPUT)
+                self.assertEqual(order, expected_order)
+                if read_status is not None:
+                    self.assertIn(read_status, [event.get("status") for event in events if event.get("name") == "run_python"])
+                expected_files = [file_id] if read_status == "completed" else []
+                self.assertEqual(self.client.get(chat).json()["turns"][-1]["file_ids"], expected_files)
 
     def test_python_does_not_choose_between_multiple_uploads(self):
         self.enterContext(patch.dict(app.state._state, {"python_csv": True}))
