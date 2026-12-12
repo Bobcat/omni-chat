@@ -644,8 +644,8 @@ export function mountChat(root, onHistoryChange) {
     status.textContent = selection ? "Uploading file…" : "Generating a reply…";
     const user = appendMessage(messages, "user", text);
     const reply = appendMessage(messages, "assistant", "");
-    let plainReply = privateChat || csv;
-    if (!plainReply) reply.content.classList.add("message-markdown");
+    let localReply = privateChat || csv;
+    reply.content.classList.add("message-markdown");
     log.scrollTop = log.scrollHeight;
 
     let answer = "";
@@ -653,14 +653,12 @@ export function mountChat(root, onHistoryChange) {
     let accepted = false;
     let output = null;
     let renderFrame = null;
+    const renderAnswer = () => updateReply(() => {
+      reply.content.replaceChildren(renderAssistantMarkdown(answer, { allowLinks: !localReply }));
+    });
     const renderReply = () => {
       renderFrame = null;
-      if (!request.signal.aborted) {
-        updateReply(() => {
-          if (plainReply) reply.text.data = answer;
-          else reply.content.replaceChildren(renderAssistantMarkdown(answer));
-        });
-      }
+      if (!request.signal.aborted) renderAnswer();
     };
 
     try {
@@ -697,13 +695,9 @@ export function mountChat(root, onHistoryChange) {
           output = event.file;
           privateChat = true;
         } else if (event.type === "local_reply") {
-          plainReply = true;
+          localReply = true;
           if (event.saved) privateChat = true;
-          updateReply(() => {
-            reply.content.classList.remove("message-markdown");
-            reply.content.replaceChildren(reply.text);
-            reply.text.data = answer;
-          });
+          renderAnswer();
         } else if (event.type === "delta") {
           answer += event.text;
           renderFrame ??= requestAnimationFrame(renderReply);
@@ -715,7 +709,7 @@ export function mountChat(root, onHistoryChange) {
         renderReply();
       }
       updateReply(() => {
-        if (!plainReply) appendReplySources(reply);
+        if (!localReply) appendReplySources(reply);
         if (output) appendFileLink(reply.message, output);
         appendMessageCopy(reply.message, answer);
       });
@@ -803,11 +797,9 @@ export function mountChat(root, onHistoryChange) {
       }
       const turnJobs = jobs.filter((job) => job.turn_id === turn.id);
       if (!turn.assistant && !turn.tool_activity.length && !turnJobs.length) continue;
-      const reply = appendMessage(messages, "assistant", privateChat ? turn.assistant : "");
-      if (!privateChat) {
-        reply.content.classList.add("message-markdown");
-        reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant));
-      }
+      const reply = appendMessage(messages, "assistant", "");
+      reply.content.classList.add("message-markdown");
+      reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant, { allowLinks: !privateChat }));
       for (const event of turn.tool_activity) {
         if (event.name !== "transcribe_audio") updateToolCall(reply, event);
       }
