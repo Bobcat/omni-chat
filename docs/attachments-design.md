@@ -26,6 +26,8 @@ in the same transaction.
 
 An accepted upload appears in the chat's file list even before it is used.
 Removing a file from the composer only clears its selection for that message.
+When a chat reopens, put the newest upload without a saved message back
+in the attachment chip. Sending it again uses the existing file.
 Save a turn and its input links in the same SQLite transaction. Reject links
 to files from another chat, even if both chats belong to the same guest.
 Resolve IDs and check ownership on upload, list, selection and download.

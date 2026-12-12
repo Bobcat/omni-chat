@@ -158,7 +158,7 @@ export function mountChat(root, onHistoryChange) {
   function selectAttachment(selection) {
     attachment = selection;
     attachmentSelection.hidden = !attachment;
-    attachmentSelection.querySelector("span").textContent = attachment?.file.name ?? "";
+    attachmentSelection.querySelector("span").textContent = attachment?.name ?? attachment?.file?.name ?? "";
   }
 
   attachFile.addEventListener("click", () => fileInput.click());
@@ -783,11 +783,13 @@ export function mountChat(root, onHistoryChange) {
     conversationId = id;
     privateChat = Boolean(privateMode);
     const csvFiles = files.filter(({ format }) => format === "csv");
+    const sentFiles = new Set(turns.flatMap((turn) => turn.file_ids ?? []));
+    const pendingFile = csvFiles.findLast(({ id, kind }) => kind === "upload" && !sentFiles.has(id));
     selectedModel = model;
     contextUsage = null;
     modelChange = null;
     input.value = "";
-    selectAttachment(null);
+    selectAttachment(pendingFile ? { ...pendingFile, kind: "csv" } : null);
     tasks.clear();
     input.readOnly = false;
     stopVoice();
