@@ -9,6 +9,9 @@ import json
 from playwright.sync_api import expect, sync_playwright
 
 
+LOCAL_MARKDOWN = "**Records**\n\n- 23 rows\n- 17 columns\n\n[Details](https://example.invalid) ![Preview](https://example.invalid/chart.png)"
+
+
 MOCK_MESSAGES = """
 const fetchFromApp = window.fetch;
 window.fetch = (input, options) => {
@@ -26,13 +29,32 @@ window.fetch = (input, options) => {
   }
   if (path === '/api/conversations') {
     return Promise.resolve(Response.json(options.method === 'POST'
-      ? {id: 'composer-test'} : [{id: 'saved-copy', title: 'Saved copy'}]));
+      ? {id: 'composer-test'} : [{id: 'saved-copy', title: 'Saved copy'}, {id: 'saved-local', title: 'Saved local'}]));
   }
   if (path === '/api/conversations/saved-copy') {
     return Promise.resolve(Response.json({
       id: 'saved-copy', model: 'test-gemma',
       turns: [{id: 1, user: 'Saved prompt', assistant: 'Saved **reply**.', tool_activity: []}],
     }));
+  }
+  if (path === '/api/conversations/saved-local') {
+    return Promise.resolve(Response.json({
+      id: 'saved-local', model: 'test-gemma', private: true,
+      turns: [{id: 1, user: 'Upload prompt', assistant: window.localMarkdown, tool_activity: [], file_ids: ['csv-test']}],
+      files: [{id: 'csv-test', name: 'test.csv', format: 'csv', kind: 'upload'}],
+    }));
+  }
+  if (path === '/api/conversations/saved-local/messages') {
+    const stream = new ReadableStream({start(controller) {
+      const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
+      push({type: 'local_reply', saved: true});
+      push({type: 'delta', text: window.localMarkdown});
+      window.completeLocalReply = () => {
+        push({type: 'done'});
+        controller.close();
+      };
+    }});
+    return Promise.resolve(new Response(stream));
   }
   if (path === '/api/conversations/composer-test/messages') {
     window.lastMessage = JSON.parse(options.body);
@@ -84,7 +106,7 @@ def check_composer(browser, url, mobile):
 
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.route_web_socket("**/voice?*", connect_voice)
-    page.add_init_script(MOCK_MESSAGES)
+    page.add_init_script(f"window.localMarkdown = {json.dumps(LOCAL_MARKDOWN)};\n{MOCK_MESSAGES}")
     page.goto(url, wait_until="domcontentloaded")
     expect(page.locator(".composer-actions button")).to_have_count(1)
     action = page.locator("#composer-action")
@@ -188,6 +210,20 @@ def check_composer(browser, url, mobile):
         assistant_copy.click()
         expect(assistant_copy).to_have_accessible_name("Copied")
         assert page.evaluate("navigator.clipboard.readText()") == "Saved **reply**."
+        page.get_by_role("button", name="Saved local", exact=True).click()
+        expect(user.locator("a.message-file")).to_have_attribute("download", "")
+        expect(assistant.locator("strong")).to_have_text("Records")
+        expect(assistant.locator("li")).to_have_text(["23 rows", "17 columns"])
+        expect(assistant.locator("a, img")).to_have_count(0)
+        expect(assistant.locator(".message-text")).to_contain_text("Details Preview")
+        draft.fill("Count the records again")
+        action.click()
+        streaming = assistant.last
+        expect(streaming.locator("strong")).to_have_text("Records")
+        expect(streaming.locator("li")).to_have_text(["23 rows", "17 columns"])
+        expect(streaming.locator("a, img")).to_have_count(0)
+        page.evaluate("window.completeLocalReply()")
+        expect(action).to_have_accessible_name("Send message")
     assert not errors, errors
     page.close()
 
