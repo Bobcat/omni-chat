@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Coroutine
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import asdict, replace
 from hashlib import blake2s
@@ -8,7 +9,7 @@ import os
 from pathlib import Path
 import sqlite3
 from time import monotonic
-from typing import BinaryIO, Literal
+from typing import Any, BinaryIO, Literal, TypeVar
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -22,6 +23,9 @@ from starlette.requests import ClientDisconnect, HTTPConnection
 from starlette.types import Receive, Scope, Send
 
 from app import prompts
+from app.attachments.inspection import (
+    MAX_CSV_BYTES, MAX_FILES_PER_OWNER, MAX_FILES_TOTAL, InvalidCSV, csv_name, inspect_csv,
+)
 from app.attachments.service import Attachments
 from app.attachments.storage import AttachmentStorage
 from app.config import VoiceSettings, load_deepseek_key, load_public_origin, load_settings
@@ -30,6 +34,7 @@ from app.conversation.live_voice import VoiceSession
 from app.conversation.store import GUEST_AGE_S, ChatStore
 from app.conversation.transcription import Transcriptions
 from app.tools.contract import Deferred, ToolError
+from app.tools.inspect_csv import InspectCSV
 from app.tools.run_python import RunPython
 from app.tools.transcribe_audio import TranscribeAudio
 from app.tools.web_search import WebSearch
@@ -43,18 +48,25 @@ STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 CONVERSATION_IDLE_S = 24 * 60 * 60
 MAX_MESSAGE_CHARS = 16_000
 GUEST_COOKIE = "__Host-omnichat-guest"
+T = TypeVar("T")
 logger = logging.getLogger(__name__)
 
 
 class MessageRequest(BaseModel):
     text: str
     attachment_id: UUID | None = None
+    file_ids: list[UUID] = Field(default_factory=list, max_length=1)
     thinking: Literal["enabled", "disabled"] | None = None
     reasoning_effort: str | None = Field(default=None, min_length=1, max_length=32)
 
 
 class ModelChoice(BaseModel):
     model: str
+
+
+class ChatChoice(BaseModel):
+    model: str | None = None
+    private: bool = False
 
 
 class ReplyResponse(StreamingResponse):
@@ -94,6 +106,18 @@ class AttachmentDownload(StreamingResponse):
             await super().__call__(scope, receive, send)
 
 
+async def expire_csv_periodically(state) -> None:
+    while True:
+        await asyncio.sleep(3600)
+        busy = {str(chat_id) for chat_id, chat in state.conversations.items() if chat.active}
+        if state.csv_upload_chat is not None:
+            busy.add(str(state.csv_upload_chat))
+        try:
+            state.attachments.expire(busy)
+        except sqlite3.Error:
+            logger.exception("Could not expire CSV attachments")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.public_origin = load_public_origin()
@@ -124,6 +148,9 @@ async def lifespan(app: FastAPI):
             app.state.tts_pool = TTSPool(channel, tts_settings)
         app.state.web_search = None
         app.state.python_runner = PythonRunnerClient.configured(python_pilot)
+        app.state.csv_enabled = (os.environ.get("OMNICHAT_CSV_ATTACHMENTS") == "1"
+                                 and app.state.python_runner is not None)
+        app.state.csv_upload_chat = None
         if search_key := load_deepseek_key(settings["web_search"]["env_file"]):
             search_client = await stack.enter_async_context(httpx.AsyncClient(
                 base_url="https://api.deepseek.com",
@@ -139,6 +166,7 @@ async def lifespan(app: FastAPI):
         app.state.chat_store = ChatStore(database)
         app.state.attachments = Attachments(app.state.chat_store, storage)
         app.state.attachments.sweep()
+        app.state.attachments.expire(set())
         app.state.transcription = None
         # Upload inspection is isolated, but the worker still decodes the original file.
         if (not app.state.public_origin and python_pilot != "1"
@@ -149,9 +177,12 @@ async def lifespan(app: FastAPI):
                 pool_timeout=float(os.environ.get("OMNICHAT_TRANSCRIPTION_POOL_TIMEOUT_S", "300")),
             )
             task = asyncio.create_task(app.state.transcription.run())
+        expiry_task = asyncio.create_task(expire_csv_periodically(app.state))
         try:
             yield
         finally:
+            expiry_task.cancel()
+            await asyncio.gather(expiry_task, return_exceptions=True)
             if app.state.transcription is not None:
                 await app.state.transcription.close()
                 await task
@@ -203,7 +234,7 @@ def require_same_origin(request: Request) -> None:
         raise HTTPException(403, "Request origin does not match OmniChat.")
 
 
-def is_direct_local_request(request: Request) -> bool:
+def is_direct_local_request(request: HTTPConnection) -> bool:
     # Only the existing local dc2 instance can offer local diagnostics or Python.
     return (tuple(request.scope.get("server") or ()) == ("127.0.0.1", 8016)
             and request.client is not None and request.client.host == "127.0.0.1"
@@ -219,7 +250,7 @@ def owned_chat(connection: HTTPConnection, conversation_id: UUID) -> tuple[str, 
     owner = guest_owner(connection)
     if owner is not None:
         chat = connection.app.state.chat_store.get_chat(owner, str(conversation_id))
-        if chat is not None:
+        if chat is not None and (not chat["private"] or is_direct_local_request(connection)):
             return owner, chat
     return None
 
@@ -231,7 +262,7 @@ def require_chat(request: Request, conversation_id: UUID) -> tuple[str, dict]:
     return result
 
 
-def live_chat(state, owner: str, conversation_id: UUID, model: str | None) -> Conversation:
+def live_chat(state, owner: str, conversation_id: UUID, model: str | None, *, private: bool = False) -> Conversation:
     conversation = state.conversations.get(conversation_id)
     if conversation is not None:
         return conversation
@@ -244,7 +275,7 @@ def live_chat(state, owner: str, conversation_id: UUID, model: str | None) -> Co
             raise PoolError("The reply could not be saved.") from exc
 
     conversation = Conversation(
-        web_search=state.web_search, model=model or state.llm_pool.model, save_turn=save_turn,
+        web_search=None if private else state.web_search, model=model or state.llm_pool.model, save_turn=save_turn,
     )
     conversation.restore(state.chat_store.turns(owner, str(conversation_id)))
     state.conversations[conversation_id] = conversation
@@ -268,7 +299,14 @@ async def list_models(request: Request, response: Response) -> dict:
     pool = request.app.state.llm_pool
     models = await loaded_chat_models(pool)
     response.headers["Cache-Control"] = "no-store"
-    return {"default_model": pool.model, "models": list(models), "model_controls": models}
+    result = {"default_model": pool.model, "models": list(models), "model_controls": models}
+    if csv_enabled(request):
+        result["csv_attachments"] = True
+    return result
+
+
+def csv_enabled(request: Request) -> bool:
+    return getattr(request.app.state, "csv_enabled", False) and is_direct_local_request(request)
 
 
 async def reply_controls(
@@ -292,15 +330,20 @@ async def reply_controls(
 async def list_conversations(request: Request, response: Response) -> list[dict]:
     response.headers["Cache-Control"] = "no-store"
     owner = guest_owner(request)
-    return request.app.state.chat_store.list_chats(owner) if owner is not None else []
+    if owner is None:
+        return []
+    return request.app.state.chat_store.list_chats(owner, include_private=is_direct_local_request(request))
 
 
 @app.post("/api/conversations", status_code=201)
-async def create_conversation(request: Request, response: Response, choice: ModelChoice | None = None) -> dict[str, UUID]:
+async def create_conversation(request: Request, response: Response, choice: ChatChoice | None = None) -> dict[str, UUID]:
     require_same_origin(request)
     state = request.app.state
     model = state.llm_pool.model
-    if choice is not None:
+    private = choice is not None and choice.private
+    if private and not csv_enabled(request):
+        raise HTTPException(403, "Private file chats are available only on the configured local instance.")
+    if choice is not None and choice.model is not None:
         await require_loaded_model(state.llm_pool, choice.model)
         model = choice.model
     cutoff = monotonic() - CONVERSATION_IDLE_S
@@ -308,13 +351,13 @@ async def create_conversation(request: Request, response: Response, choice: Mode
         if conversation.idle_before(cutoff):
             del state.conversations[conversation_id]
     conversation_id = uuid4()
-    owner, token = state.chat_store.create_chat(guest_owner(request), str(conversation_id), model)
+    owner, token = state.chat_store.create_chat(guest_owner(request), str(conversation_id), model, private=private)
     if token is not None:
         response.set_cookie(
             GUEST_COOKIE, token, max_age=GUEST_AGE_S, httponly=True, secure=True, samesite="lax",
         )
     response.headers["Cache-Control"] = "no-store"
-    live_chat(state, owner, conversation_id, model)
+    live_chat(state, owner, conversation_id, model, private=private)
     return {"id": conversation_id}
 
 
@@ -326,8 +369,9 @@ async def get_conversation(conversation_id: UUID, request: Request, response: Re
         **chat,
         "model": chat["model"] or request.app.state.llm_pool.model,
         "turns": [asdict(turn) for turn in request.app.state.chat_store.turns(owner, str(conversation_id))],
+        **({"files": request.app.state.attachments.list_files(owner, str(conversation_id))} if chat["private"] else {}),
         **({"jobs": request.app.state.chat_store.transcription_jobs(str(conversation_id))}
-           if request.app.state.transcription is not None else {}),
+           if not chat["private"] and request.app.state.transcription is not None else {}),
     }
 
 
@@ -354,6 +398,55 @@ async def list_files(conversation_id: UUID, request: Request, response: Response
     return request.app.state.attachments.list_files(owner, str(conversation_id))
 
 
+@app.post("/api/conversations/{conversation_id}/files", status_code=201)
+async def upload_csv(
+    conversation_id: UUID, request: Request, response: Response, name: str = Query(min_length=1, max_length=255),
+) -> dict:
+    require_same_origin(request)
+    owner, chat = require_chat(request, conversation_id)
+    if not chat["private"] or not csv_enabled(request):
+        raise HTTPException(403, "Upload CSV files in a private local chat.")
+    state = request.app.state
+    length = request.headers.get("content-length", "")
+    if length.isdecimal() and (len(length) > 10 or int(length) > MAX_CSV_BYTES):
+        raise HTTPException(413, "CSV files can be up to 1 MiB.")
+    if state.csv_upload_chat is not None:
+        raise HTTPException(503, "A CSV upload is in progress. Try again shortly.")
+    count, total = state.chat_store.csv_counts(owner)
+    if count >= MAX_FILES_PER_OWNER or total >= MAX_FILES_TOTAL:
+        raise HTTPException(429, "CSV storage is full. Delete a chat with CSVs or try again later.")
+
+    file_id = uuid4()
+    state.csv_upload_chat = conversation_id
+    try:
+        name = csv_name(name)
+        size = 0
+        with state.attachments.storage.stage(file_id) as source:
+            async with asyncio.timeout(30):
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > MAX_CSV_BYTES:
+                        raise HTTPException(413, "CSV files can be up to 1 MiB.")
+                    source.write(chunk)
+                source.seek(0)
+                await while_connected(request, inspect_csv(state.python_runner, source, size))
+            if not state.attachments.publish_staged_upload(
+                owner, str(conversation_id), file_id, name=name, format="csv", size=size,
+            ):
+                raise HTTPException(404, "Chat not found.")
+    except InvalidCSV as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except ClientDisconnect as exc:
+        raise HTTPException(499, "Upload disconnected.") from exc
+    except (OSError, sqlite3.Error, TimeoutError, ToolError) as exc:
+        logger.warning("CSV upload failed before acceptance (%s)", type(exc).__name__)
+        raise HTTPException(503, "The CSV could not be inspected or saved.") from exc
+    finally:
+        state.csv_upload_chat = None
+    response.headers["Cache-Control"] = "no-store"
+    return {"id": file_id, "name": name}
+
+
 @app.get("/api/conversations/{conversation_id}/files/{file_id}/download")
 async def download_file(conversation_id: UUID, file_id: UUID, request: Request) -> AttachmentDownload:
     owner, _ = require_chat(request, conversation_id)
@@ -369,6 +462,8 @@ async def delete_conversation(conversation_id: UUID, request: Request) -> Respon
     owner, _ = require_chat(request, conversation_id)
     state = request.app.state
     conversation = state.conversations.get(conversation_id)
+    if getattr(state, "csv_upload_chat", None) == conversation_id:
+        raise HTTPException(409, "Wait for the upload to finish before deleting this chat.")
     if conversation is not None and conversation.active:
         raise HTTPException(409, "Stop the active reply or voice session before deleting this chat.")
     audio_ids = state.chat_store.audio_ids(str(conversation_id)) if state.transcription is not None else []
@@ -390,12 +485,12 @@ def require_transcription(request: Request) -> Transcriptions:
     return transcription
 
 
-async def inspect_upload(request: Request, transcription: Transcriptions, path: Path) -> int:
+async def while_connected(request: Request, operation: Coroutine[Any, Any, T]) -> T:
     async def wait_for_disconnect():
         while (await request.receive())["type"] != "http.disconnect":
             pass
 
-    inspection = asyncio.create_task(transcription.inspect_audio(path))
+    inspection = asyncio.create_task(operation)
     disconnect = asyncio.create_task(wait_for_disconnect())
     try:
         await asyncio.wait({inspection, disconnect}, return_when=asyncio.FIRST_COMPLETED)
@@ -414,7 +509,9 @@ async def upload_audio(
     conversation_id: UUID, request: Request, name: str = Query(min_length=1, max_length=255),
 ) -> Response:
     require_same_origin(request)
-    owner, _ = require_chat(request, conversation_id)
+    owner, chat = require_chat(request, conversation_id)
+    if chat["private"]:
+        raise HTTPException(403, "Audio uploads are unavailable in private chats.")
     transcription = require_transcription(request)
     name = Path(name.replace("\\", "/")).name
     if not name.lower().endswith(".mp3"):
@@ -434,7 +531,7 @@ async def upload_audio(
                     raise HTTPException(413, "MP3 files can be up to 128 MiB.")
                 audio.write(chunk)
         try:
-            duration = await inspect_upload(request, transcription, path)
+            duration = await while_connected(request, transcription.inspect_audio(path))
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         except (OSError, TimeoutError) as exc:
@@ -484,14 +581,27 @@ async def send_message(
     text = message.text.strip()
     if not text:
         raise HTTPException(422, "Enter a message.")
-    conversation = live_chat(request.app.state, owner, conversation_id, chat["model"])
-    conversation.last_activity = monotonic()
-    transcription = request.app.state.transcription
+    state = request.app.state
+    private = bool(chat["private"])
+    if private and message.attachment_id is not None:
+        raise HTTPException(403, "Audio attachments are unavailable in private chats.")
+    file_ids = tuple(str(file_id) for file_id in message.file_ids)
+    if file_ids and (not private or not csv_enabled(request)):
+        raise HTTPException(403, "Select CSV files in a private local chat.")
     chat_id = str(conversation_id)
+    if file_ids:
+        record = state.chat_store.file(owner, chat_id, file_ids[0])
+        if record is None or record["format"] != "csv" or record["kind"] != "upload":
+            raise HTTPException(404, "CSV file not found.")
+    conversation = live_chat(state, owner, conversation_id, chat["model"], private=private)
+    conversation.last_activity = monotonic()
+    transcription = None if private else state.transcription
     attachment_id = str(message.attachment_id) if message.attachment_id is not None else None
     handlers = []
     direct_local = is_direct_local_request(request)
-    if attachment_id is None and direct_local:
+    if file_ids:
+        handlers.append(InspectCSV(state.attachments, state.python_runner, owner, chat_id, message.file_ids[0]))
+    elif not private and attachment_id is None and direct_local:
         if (python_runner := getattr(request.app.state, "python_runner", None)) is not None:
             await python_runner.refresh()
             handlers.append(RunPython(python_runner))
@@ -546,10 +656,14 @@ async def send_message(
         if controls and conversation.model != model:
             yield json.dumps({"type": "error", "message": "The selected model changed. Send the message again."}) + "\n"
             return
+        if file_ids and state.chat_store.file(owner, chat_id, file_ids[0]) is None:
+            yield json.dumps({"type": "error", "message": "The selected CSV is unavailable."}) + "\n"
+            return
         async with aclosing(conversation.reply(
             request.app.state.llm_pool, text, extra_tools=handlers, turn_notes="\n".join(notes),
             finish_deferred=finish_deferred if attachment_id is not None else None,
-            controls=controls, trace_pool=direct_local and "dev" in request.query_params,
+            controls=controls, trace_pool=not private and direct_local and "dev" in request.query_params,
+            file_ids=file_ids,
         )) as events:
             async for event in events:
                 yield json.dumps(event, ensure_ascii=False) + "\n"
@@ -571,7 +685,7 @@ async def voice_session(
 ) -> None:
     state = socket.app.state
     result = owned_chat(socket, conversation_id) if same_origin(socket) else None
-    if result is None:
+    if result is None or result[1]["private"]:
         await socket.close(code=1008)
         return
     owner, chat = result

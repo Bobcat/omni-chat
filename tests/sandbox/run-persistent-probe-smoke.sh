@@ -81,7 +81,7 @@ printf 'Log: %s/%s\n' "$PWD" "$log"
     sha256sum tests/sandbox/python_pilot_smoke.py
   fi
 } >>"$log"
-cp runner/{__init__,fixed_profile,fixture_ipc,gvisor_lifecycle,launcher,mp3_profile,nested_runtime,recovery,service,status}.py "$stage/src/runner/"
+cp runner/{__init__,csv_profile,fixed_profile,fixture_ipc,gvisor_lifecycle,launcher,mp3_profile,nested_runtime,recovery,service,status}.py "$stage/src/runner/"
 cp runner/{__init__,fixture_ipc,recovery,service,status}.py "$stage/status-src/runner/"
 /usr/bin/python3 -m zipapp "$stage/src" --main runner.launcher:main --output "$stage/assets/launcher.pyz"
 /usr/bin/python3 -m zipapp "$stage/status-src" --main runner.status:main --output "$stage/assets/status.pyz"

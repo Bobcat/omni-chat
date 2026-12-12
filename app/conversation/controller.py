@@ -39,6 +39,7 @@ class ChatTurn:
     tool_activity: list[dict[str, Any]]
     interrupted: bool = False
     id: int | None = None
+    file_ids: tuple[str, ...] = ()
 
 
 @dataclass
@@ -75,9 +76,9 @@ class Conversation:
 
     def _commit(
         self, user: str, assistant: str, activity: list[dict[str, Any]], *,
-        interrupted: bool = False, model_reply: list[dict[str, Any]] | None = None,
+        interrupted: bool = False, model_reply: list[dict[str, Any]] | None = None, file_ids: tuple[str, ...] = (),
     ) -> None:
-        turn = ChatTurn(user, assistant, self.model, activity, interrupted)
+        turn = ChatTurn(user, assistant, self.model, activity, interrupted, file_ids=file_ids)
         if self.save_turn is not None:
             self.save_turn(turn)
         self._append_history(turn, model_reply)
@@ -116,6 +117,7 @@ class Conversation:
         finish_deferred: Callable[[ChatTurn], ChatTurn | None] | None = None,
         controls: dict[str, str] | None = None,
         trace_pool: bool = False,
+        file_ids: tuple[str, ...] = (),
     ) -> AsyncGenerator[dict[str, Any], None]:
         if self._replying or self.playback is not None:
             yield {"type": "error", "message": "A reply is already in progress."}
@@ -302,7 +304,7 @@ class Conversation:
                 model_reply = None
                 if retain_model_reply and len(messages) > reply_start:
                     model_reply = [*messages[reply_start:], {"role": "assistant", "content": "".join(round_chunks)}]
-                self._commit(text, reply, tool_activity, model_reply=model_reply)
+                self._commit(text, reply, tool_activity, model_reply=model_reply, file_ids=file_ids)
             terminal = {"type": "done"}
         except (asyncio.CancelledError, GeneratorExit):
             partial = "".join(chunks)

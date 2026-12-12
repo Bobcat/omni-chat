@@ -118,7 +118,7 @@ class AttachmentTests(unittest.TestCase):
             self.assertEqual(other.get(file_url).status_code, 404)
             self.assertEqual(other.get(f"{other_url}/files/{two}/download").content, b"two")
             self.assertNotEqual(one, two)
-            self.assertEqual(client.post(f"{url}/files", content=b"not accepted").status_code, 405)
+            self.assertEqual(client.post(f"{url}/files?name=data.csv", content=b"not accepted").status_code, 403)
             cookie = client.cookies[GUEST_COOKIE]
 
         with self.browser() as client:

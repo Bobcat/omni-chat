@@ -19,9 +19,9 @@ export async function listModels() {
   return response.json();
 }
 
-export async function createConversation(model) {
+export async function createConversation(model, privateChat = false) {
   const response = await request("/api/conversations", {
-    method: "POST", body: model ? { model } : undefined,
+    method: "POST", body: privateChat ? { model, private: true } : model ? { model } : undefined,
   });
   const { id } = await response.json();
   return id;
@@ -45,9 +45,9 @@ export async function selectConversationModel(id, model) {
   await request(`/api/conversations/${id}/model`, { method: "PUT", body: { model } });
 }
 
-export async function uploadAudio(conversationId, file, signal) {
+async function uploadFile(conversationId, route, file, signal) {
   const query = new URLSearchParams({ name: file.name });
-  const response = await fetch(`/api/conversations/${conversationId}/attachments?${query}`, {
+  const response = await fetch(`/api/conversations/${conversationId}/${route}?${query}`, {
     method: "POST", body: file, signal,
   });
   if (!response.ok) {
@@ -55,6 +55,18 @@ export async function uploadAudio(conversationId, file, signal) {
     throw new Error(typeof error?.detail === "string" ? error.detail : `Upload failed (HTTP ${response.status}).`);
   }
   return response.json();
+}
+
+export function uploadAudio(conversationId, file, signal) {
+  return uploadFile(conversationId, "attachments", file, signal);
+}
+
+export function uploadCSV(conversationId, file, signal) {
+  return uploadFile(conversationId, "files", file, signal);
+}
+
+export function fileDownload(conversationId, fileId) {
+  return `/api/conversations/${conversationId}/files/${fileId}/download`;
 }
 
 export async function getTranscription(conversationId, jobId, signal) {
@@ -66,10 +78,14 @@ export function transcriptDownload(conversationId, jobId) {
   return `/api/conversations/${conversationId}/jobs/${jobId}/download`;
 }
 
-export async function* streamMessage(conversationId, text, signal, attachmentId = null, controls = {}, dev = false) {
+export async function* streamMessage(conversationId, text, signal, attachmentId = null, controls = {}, dev = false, fileId = null) {
   const query = dev ? "?dev" : "";
   const response = await request(`/api/conversations/${conversationId}/messages${query}`, {
-    method: "POST", body: { text, ...controls, ...(attachmentId ? { attachment_id: attachmentId } : {}) }, signal,
+    method: "POST", signal,
+    body: {
+      text, ...controls, ...(attachmentId ? { attachment_id: attachmentId } : {}),
+      ...(fileId ? { file_ids: [fileId] } : {}),
+    },
   });
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffered = "";

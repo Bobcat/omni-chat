@@ -8,7 +8,7 @@ import pwd
 import secrets
 import stat
 import time
-from typing import Self
+from typing import BinaryIO, Self
 
 from app.tools.contract import ToolError
 from . import ipc
@@ -107,8 +107,12 @@ class PythonRunnerClient:
         return await self._exchange(deadline, {"profile": "python-text", "code": code},
                                     max_reply_bytes=_MAX_PYTHON_REPLY, parse_reply=_python_reply)
 
+    async def inspect_csv(self, deadline: float, source: BinaryIO, size: int) -> str:
+        return await self._exchange(deadline, {"profile": "csv-inspection", "size": size},
+                                    max_reply_bytes=1024, parse_reply=_python_reply, source=source)
+
     async def _exchange(self, deadline: float, workload: dict, *, max_reply_bytes: int,
-                        parse_reply: Callable[[str, object], str]) -> str:
+                        parse_reply: Callable[[str, object], str], source: BinaryIO | None = None) -> str:
         loop = asyncio.get_running_loop()
         limit = min(deadline, loop.time() + _PYTHON_TIMEOUT_S)
         if not self.available or limit <= loop.time():
@@ -129,6 +133,14 @@ class PythonRunnerClient:
                     "admit_before_ns": time.monotonic_ns() + int(min(3.0, remaining) * 1_000_000_000),
                 }
                 await ipc.send(peer, request)
+                if source is not None:
+                    remaining_bytes = workload["size"]
+                    while remaining_bytes:
+                        chunk = source.read(min(remaining_bytes, 64 * 1024))
+                        if not chunk:
+                            raise ValueError("Incomplete CSV stream")
+                        await loop.sock_sendall(peer, chunk)
+                        remaining_bytes -= len(chunk)
                 result = await ipc.receive(peer, max_bytes=max_reply_bytes)
                 for reason, message in _REFUSALS.items():
                     if result == {"run_id": run_id, "status": "not_admitted", "reason": reason}:

@@ -13,7 +13,7 @@ probe_stage=$(mktemp -d /var/tmp/omnichat-subuid-runtime.XXXXXX)
 trap 'rm -rf -- "$probe_stage"' EXIT
 chmod 0755 "$probe_stage"
 mkdir -p "$probe_stage/src/runner" "$probe_stage/assets"
-cp runner/{__init__,fixed_profile,fixture_ipc,gvisor_lifecycle,launcher,mp3_profile,nested_runtime,recovery,service}.py "$probe_stage/src/runner/"
+cp runner/{__init__,csv_profile,fixed_profile,fixture_ipc,gvisor_lifecycle,launcher,mp3_profile,nested_runtime,recovery,service}.py "$probe_stage/src/runner/"
 cp tests/sandbox/runtime_identity.py "$probe_stage/src/"
 cp tests/sandbox/nested_runtime_identity_check.py "$probe_stage/src/"
 /usr/bin/python3 -m zipapp "$probe_stage/src" --main nested_runtime_identity_check:main --output "$probe_stage/check.pyz"

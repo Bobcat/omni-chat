@@ -33,7 +33,7 @@ originating turn in the same chat with `(chat_id, origin_turn_id)`. An
 upload has no originating turn. A SQLite `CHECK` enforces which kind needs
 a turn, even when the foreign key is `NULL`. A file deletion cascades to its
 `turn_files` links. Reopening an old turn after its file expires shows the
-original text without the file chip.
+original text without the file link.
 
 Use `/api/conversations/{chat_id}/files` for the metadata list and uploads.
 The server validates each upload before publishing it. The
@@ -61,8 +61,8 @@ If the profile is unavailable, the upload cannot become an accepted file.
 
 Keep only the upload's base name. Reject empty names, `.`, `..`, control
 characters, bidirectional formatting characters and names over 128
-characters. Render names as text. Use file IDs as tool arguments and
-encode download names as UTF-8 in `Content-Disposition: filename*`.
+characters. Render names as text. Bind the selected file ID to the tool on
+the server. Encode download names as UTF-8 in `Content-Disposition: filename*`.
 Output names keep the sandbox design's stricter rule.
 
 `fsync` the validated staged file, rename it to its private final path on
@@ -76,9 +76,9 @@ The browser builds download links from file records. Serve files as
 attachments, with content sniffing and caching disabled. Open stored bytes
 without following links. Serve only a regular file whose size matches the
 record. Return not found otherwise. Only explicitly selected inputs go to a
-tool. Raw file bytes do not enter the chat prompt. Keep CSV use behind the
-private-chat design, including no web tools and pool admission to verified
-local backends.
+tool. Raw file bytes do not enter the chat prompt. Keep CSV use in private
+chats on the local listener, with the pool's existing `allow_remote: false`
+admission control.
 
 ## Cleanup and expiry
 
@@ -135,11 +135,13 @@ service. The tool loop stays file-agnostic.
    crash on either side of commit, a truncated file, and a second process
    trying to open the store.
    Do not expose an upload route yet.
-2. **One CSV input.** Add expiry, the isolated inspector and one-file
-   selection. Enable it only once private-chat and local-pool admission
-   checks pass. Test an unavailable inspector, rejected files, streamed
-   size limits, unsafe names, expiry during a write or an open download,
-   and reusing a file without reuploading.
+2. **One CSV input.** Run the fixed CSV inspector inside the offline Python
+   guest. It reads UTF-8 comma-separated CSV and returns record and column
+   counts. The first record may be a header. The chat can select a saved
+   file for another turn. Each file can be up to 1 MiB, with up to 10 files
+   per guest and 128 per instance. The instance accepts one upload at a time.
+   Verify private-chat admission, runner availability, streamed size limits,
+   unsafe names, expiry during a write or download, and reuse after restart.
 3. **One CSV output.** Publish a verified runner output with its turn and
    show a download. Test failure and cancellation before publication,
    restart after publication, and concurrent guests with the same filename.
@@ -149,3 +151,12 @@ service. The tool loop stays file-agnostic.
 
 No accounts, cross-chat file library, previews or automatic retrieval in
 this design. The existing MP3 workflow is not enabled or migrated here.
+
+## Local activation
+
+After verifying the updated launcher with gVisor, set
+`OMNICHAT_CSV_ATTACHMENTS=1` alongside `OMNICHAT_RUN_PYTHON=1` on the local
+instance. Include `runner/csv_profile.py` in `launcher.pyz`. Keep the
+local listener and runner account restrictions in place. The regular chat
+uses the existing models and tools. The private chat can use the fixed
+inspector for its selected upload.

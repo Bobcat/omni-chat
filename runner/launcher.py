@@ -114,6 +114,7 @@ def _child(mode: str, run_id: str, *, mp3: bool = False, pilot: bool = False) ->
                            (STATE, STATE / "settled", work), check_cancelled,
                            launcher_pid_ns=os.environ["OMNICHAT_LAUNCHER_PID_NS"],
                            mp3=work / "input.mp3" if mp3 else None, code=work / "code.py" if pilot else None,
+                           csv_input=work / "input.csv" if pilot and (work / "input.csv").exists() else None,
                            report_phase=(lambda phase: _record_phase(work, phase)) if pilot else None)
     except (gvisor_lifecycle.GuestFailed, gvisor_lifecycle.GuestDeadline) as error:
         if not pilot:
@@ -212,13 +213,18 @@ def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.Fixtu
     pilot = isinstance(request, fixture_ipc.PythonRequest)
     if mp3:
         try:
-            fixture_ipc.spool_mp3(connection, request, work / "input.mp3")
+            fixture_ipc.spool_file(connection, request, work / "input.mp3")
         except (OSError, ValueError):
             return False
     elif pilot:
         script = work / "code.py"
         script.write_bytes(request.code)
         script.chmod(0o444)
+        if isinstance(request, fixture_ipc.CsvRequest):
+            try:
+                fixture_ipc.spool_file(connection, request, work / "input.csv")
+            except (OSError, ValueError):
+                return {"status": "not_admitted", "reason": "expired"}
     group = UNIT / f"run-{run_id}"
     group.mkdir()
     for controller, value in _LIMITS.items():
