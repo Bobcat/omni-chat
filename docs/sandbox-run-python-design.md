@@ -134,6 +134,10 @@ Refuse voice connections and other file tools on the server for private
 chats. Any future branch, memory or export workflow must preserve the
 boundary or refuse private chat data.
 
+The chat owner can view llm-pool requests and responses with `?dev` on the
+direct local listener. The trace is sent with the reply and omitted from
+saved chat history.
+
 Render model-written links and images as inert text in private chats. Only
 verified artifact records can produce clickable file downloads there.
 
