@@ -23,6 +23,7 @@ from starlette.requests import ClientDisconnect, HTTPConnection
 from starlette.types import Receive, Scope, Send
 
 from app import prompts
+from app.attachments import AttachmentError
 from app.attachments.inspection import MAX_CSV_BYTES, InvalidCSV, csv_name, inspect_csv
 from app.attachments.service import Attachments, CSVStorageFull, CSVWriteBusy
 from app.attachments.storage import AttachmentStorage
@@ -41,7 +42,7 @@ from app.tools.web_search import WebSearch
 from app.upstreams.asr_pool import ASRPool, ASRPoolError
 from app.upstreams.asr_worker import ASRWorker
 from app.upstreams.llm_pool import LLMPool, PoolError
-from app.upstreams.runner.client import MAX_AUDIO_BYTES, Mp3InspectionClient, PythonRunnerClient
+from app.upstreams.runner.client import MAX_AUDIO_BYTES, Mp3InspectionClient, PythonRunnerClient, RunnerError
 from app.upstreams.tts_pool import TTSPool
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
@@ -442,7 +443,7 @@ async def upload_csv(
         raise HTTPException(422, str(exc)) from exc
     except ClientDisconnect as exc:
         raise HTTPException(499, "Upload disconnected.") from exc
-    except (OSError, sqlite3.Error, TimeoutError, ToolError) as exc:
+    except (OSError, sqlite3.Error, TimeoutError, AttachmentError, RunnerError) as exc:
         logger.warning("CSV upload failed before acceptance (%s)", type(exc).__name__)
         raise HTTPException(503, "The CSV could not be inspected or saved.") from exc
     response.headers["Cache-Control"] = "no-store"

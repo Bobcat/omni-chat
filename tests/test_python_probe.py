@@ -20,7 +20,7 @@ from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, app, is_direct_local_request
 from app.tools.contract import MalformedToolArguments, ToolError
 from app.tools.run_python import RunPython
-from app.upstreams.runner.client import PythonRunnerClient, _MAX_PYTHON_REPLY
+from app.upstreams.runner.client import PythonRunnerClient, RunnerError, _MAX_PYTHON_REPLY
 from runner import fixture_ipc, launcher, recovery
 from tests.sandbox.python_fixture_client import PythonFixtureClient
 
@@ -247,7 +247,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         ])
 
     async def test_history_keeps_a_python_error_as_a_closed_tool_result(self):
-        runner = SimpleNamespace(available=True, run=AsyncMock(side_effect=ToolError("Python timed out.")))
+        runner = SimpleNamespace(available=True, run=AsyncMock(side_effect=RunnerError("Python timed out.")))
         requests = []
 
         async def stream_reply(messages, **kwargs):
@@ -305,7 +305,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         async with self.listen(respond) as runner:
             deadline = asyncio.get_running_loop().time() + 2
             self.assertEqual(await runner.run(deadline, code="print(1)"), stdout)
-            with self.assertRaisesRegex(ToolError, "could not complete its setup"):
+            with self.assertRaisesRegex(RunnerError, "could not complete its setup"):
                 await runner.run(deadline, code="print(2)")
             self.assertTrue(runner.available)
 
@@ -326,7 +326,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
 
             with self.subTest(reason=reason, matches=matches), BytesIO(data) as source:
                 async with self.listen(refuse) as runner:
-                    with self.assertRaisesRegex(ToolError, message):
+                    with self.assertRaisesRegex(RunnerError, message):
                         await runner.inspect_csv(asyncio.get_running_loop().time() + 2, source, len(data))
                     self.assertLess(source.tell(), len(data))
                     self.assertEqual(runner.available, matches)
@@ -340,7 +340,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
 
         with BytesIO(b"one") as source:
             async with self.listen(respond) as runner:
-                with self.assertRaisesRegex(ToolError, "valid result"):
+                with self.assertRaisesRegex(RunnerError, "valid result"):
                     await runner.inspect_csv(asyncio.get_running_loop().time() + 2, source, 8)
                 self.assertFalse(runner.available)
                 self.assertEqual(await asyncio.wait_for(received, timeout=1), (8, b"one"))
@@ -365,7 +365,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
 
         with BytesIO(data) as source, patch.object(loop, "sock_sendall", side_effect=reset_during_upload):
             async with self.listen(refuse) as runner:
-                with self.assertRaisesRegex(ToolError, "CSV inspection did not start before its admission deadline"):
+                with self.assertRaisesRegex(RunnerError, "CSV inspection did not start before its admission deadline"):
                     await runner.inspect_csv(loop.time() + 2, source, len(data))
                 self.assertTrue(runner.available)
 
@@ -398,7 +398,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             await writer.drain()
 
         async with self.listen(respond, fixture=True) as runner:
-            with self.assertRaisesRegex(ToolError, "valid result"):
+            with self.assertRaisesRegex(RunnerError, "valid result"):
                 await runner.run_fixture(asyncio.get_running_loop().time() + 2)
             self.assertFalse(runner.available)
 
@@ -414,7 +414,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(runner.available)
             with (
                 patch.object(PythonRunnerClient, "available", new_callable=PropertyMock, return_value=True),
-                self.assertRaisesRegex(ToolError, "identity"),
+                self.assertRaisesRegex(RunnerError, "identity"),
             ):
                 await runner.run(asyncio.get_running_loop().time() + 2, code=CODE)
             await asyncio.wait_for(closed.wait(), timeout=1)
@@ -452,7 +452,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
 
             with self.subTest(issue=issue):
                 async with self.listen(respond) as runner:
-                    with self.assertRaisesRegex(ToolError, "valid result"):
+                    with self.assertRaisesRegex(RunnerError, "valid result"):
                         await runner.run(asyncio.get_running_loop().time() + 2, code=CODE)
                     self.assertFalse(runner.available)
 
@@ -493,7 +493,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 ):
                     serving = asyncio.create_task(asyncio.to_thread(serve))
                     try:
-                        with self.assertRaisesRegex(ToolError, message):
+                        with self.assertRaisesRegex(RunnerError, message):
                             await runner.run(asyncio.get_running_loop().time() + 2, code=CODE)
                     finally:
                         await serving
@@ -518,7 +518,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(turn_budget=seconds), patch("app.upstreams.runner.client._PYTHON_TIMEOUT_S", runner_timeout):
                 closed.clear()
                 async with self.listen(respond) as runner:
-                    with self.assertRaisesRegex(ToolError, "timed out"):
+                    with self.assertRaisesRegex(RunnerError, "timed out"):
                         await asyncio.wait_for(runner.run(asyncio.get_running_loop().time() + seconds, code=CODE), timeout=1)
                     self.assertFalse(runner.available)
                     await asyncio.wait_for(closed.wait(), timeout=1)
@@ -551,7 +551,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             try:
                 await asyncio.wait_for(received.wait(), timeout=1)
                 run_id = runner.pending
-                with self.assertRaisesRegex(ToolError, "not available"):
+                with self.assertRaisesRegex(RunnerError, "not available"):
                     await runner.run(loop.time() + 2, code=CODE)
             finally:
                 task.cancel()

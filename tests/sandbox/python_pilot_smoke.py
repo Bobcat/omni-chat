@@ -6,8 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from app.tools.contract import ToolError
-from app.upstreams.runner.client import PythonRunnerClient
+from app.upstreams.runner.client import PythonRunnerClient, RunnerError
 from tests.sandbox.persistent_probe_smoke import wait_for
 
 
@@ -41,7 +40,7 @@ async def main(identity: Path) -> None:
     ):
         try:
             await runner.run(loop.time() + 14, code=code)
-        except ToolError as failure:
+        except RunnerError as failure:
             assert str(failure) == error and runner.available, str(failure)
         else:
             raise RuntimeError("The launcher accepted unexpected output")
@@ -84,7 +83,7 @@ async def main(identity: Path) -> None:
     started = loop.time()
     try:
         await runner.run(started + 14, code=_HOLD)
-    except ToolError as failure:
+    except RunnerError as failure:
         assert str(failure) == "Python timed out." and loop.time() - started <= 15, str(failure)
     else:
         raise RuntimeError("A long Python script was not stopped")

@@ -2,10 +2,11 @@ import json
 from uuid import UUID
 
 from app import prompts
+from app.attachments import AttachmentError
 from app.attachments.inspection import InvalidCSV, inspect_csv
 from app.attachments.service import Attachments
 from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ToolError
-from app.upstreams.runner.client import PythonRunnerClient
+from app.upstreams.runner.client import PythonRunnerClient, RunnerError
 
 
 class InspectCSV:
@@ -54,7 +55,7 @@ class InspectCSV:
                     raise ToolError("The selected file is not a CSV.")
                 try:
                     return await inspect_csv(self.runner, source, record["size_bytes"], deadline)
-                except InvalidCSV as exc:
+                except (InvalidCSV, AttachmentError, RunnerError) as exc:
                     raise ToolError(str(exc)) from exc
 
         return PreparedCall(run)

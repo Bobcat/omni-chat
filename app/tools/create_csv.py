@@ -7,10 +7,11 @@ import re
 import unicodedata
 
 from app import prompts
+from app.attachments import AttachmentError
 from app.attachments.inspection import InvalidCSV, inspect_csv
 from app.attachments.service import Attachments
 from app.tools.contract import Completed, PreparedCall, ToolError
-from app.upstreams.runner.client import MAX_CODE_BYTES, PythonRunnerClient, valid_code, valid_runner_text
+from app.upstreams.runner.client import MAX_CODE_BYTES, PythonRunnerClient, RunnerError, valid_code, valid_runner_text
 
 
 MAX_OUTPUT_BYTES = 4096
@@ -83,21 +84,23 @@ class CreateCSV:
         async def run(deadline: float) -> CSVOutput:
             if self.voice_connected is not None and self.voice_connected():
                 raise ToolError("Close the voice session before creating a CSV file.")
-            with ExitStack() as reservation:
-                reservation.enter_context(self.attachments.reserve_csv(self.owner, self.chat_id))
-                result = await self.runner.run(deadline, code=code)
-                data = result.encode("utf-8")
-                if not 0 < len(data) <= MAX_OUTPUT_BYTES:
-                    raise ToolError("The generated CSV exceeds the output bounds.")
-                with BytesIO(data) as source:
-                    try:
+            try:
+                with ExitStack() as reservation:
+                    reservation.enter_context(self.attachments.reserve_csv(self.owner, self.chat_id))
+                    result = await self.runner.run(deadline, code=code)
+                    data = result.encode("utf-8")
+                    if not 0 < len(data) <= MAX_OUTPUT_BYTES:
+                        raise ToolError("The generated CSV exceeds the output bounds.")
+                    with BytesIO(data) as source:
                         counts = await inspect_csv(self.runner, source, len(data), deadline)
-                    except InvalidCSV as exc:
-                        raise ToolError("The generated CSV could not be verified.") from exc
-                if counts != {"records": len(rows), "columns": len(rows[0])}:
-                    raise ToolError("The generated CSV has unexpected dimensions.")
-                self._reservation = reservation.pop_all()
-                return CSVOutput(name, data)
+                    if counts != {"records": len(rows), "columns": len(rows[0])}:
+                        raise ToolError("The generated CSV has unexpected dimensions.")
+                    self._reservation = reservation.pop_all()
+                    return CSVOutput(name, data)
+            except InvalidCSV as exc:
+                raise ToolError("The generated CSV could not be verified.") from exc
+            except (AttachmentError, RunnerError) as exc:
+                raise ToolError(str(exc)) from exc
 
         return PreparedCall(run)
 

@@ -3,7 +3,7 @@ from pathlib import PurePosixPath
 import unicodedata
 from typing import BinaryIO
 
-from app.tools.contract import ToolError
+from app.attachments import AttachmentError
 from app.upstreams.runner.client import PythonRunnerClient
 
 
@@ -33,8 +33,8 @@ async def inspect_csv(runner: PythonRunnerClient, source: BinaryIO, size: int, d
         raise InvalidCSV("Expected a UTF-8 comma-separated CSV with consistent columns.")
     fields = result.split()
     if (len(fields) != 2 or not all(field.isascii() and field.isdecimal() and len(field) <= 5 for field in fields)):
-        raise ToolError("The CSV inspector returned an invalid result.")
+        raise AttachmentError("The CSV inspector returned an invalid result.")
     rows, columns = map(int, fields)
     if not 0 < rows <= 10000 or not 0 < columns <= 128:
-        raise ToolError("The CSV inspector returned an invalid result.")
+        raise AttachmentError("The CSV inspector returned an invalid result.")
     return {"records": rows, "columns": columns}
