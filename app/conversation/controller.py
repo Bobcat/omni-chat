@@ -121,6 +121,7 @@ class Conversation:
         trace_pool: bool = False,
         file_ids: tuple[str, ...] = (),
         save_turn: Callable[[ChatTurn], None] | None = None,
+        close_tools: Callable[[], bool] | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
         if self._replying or self.playback is not None:
             yield {"type": "error", "message": "A reply is already in progress."}
@@ -175,6 +176,7 @@ class Conversation:
             seen_ids: set[str] = set()
             while True:
                 tools_closed |= tool_deadline is not None and loop.time() >= tool_deadline
+                tools_closed |= close_tools is not None and close_tools()
                 available = {
                     handler.definition["function"]["name"]: handler for handler in handlers
                     if not tools_closed and handler.available

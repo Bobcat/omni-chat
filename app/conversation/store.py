@@ -188,6 +188,7 @@ class ChatStore:
                     INSERT INTO files (id, chat_id, kind, name, format, size_bytes, created_at, origin_turn_id)
                     VALUES (?, ?, 'output', ?, 'csv', ?, ?, ?)
                 """, (file_id, chat_id, name, size, datetime.now(timezone.utc).isoformat(), turn_id))
+                db.execute("UPDATE chats SET private = 1 WHERE id = ?", (chat_id,))
             return turn_id
 
     @staticmethod
@@ -209,7 +210,7 @@ class ChatStore:
 
     def add_file(
         self, owner_id: str, chat_id: str, file_id: str, kind: str, name: str, format: str,
-        size_bytes: int, *, origin_turn_id: int | None = None,
+        size_bytes: int, *, origin_turn_id: int | None = None, local_only: bool = False,
     ) -> bool:
         created_at = datetime.now(timezone.utc).isoformat()
         with self._connect() as db:
@@ -218,7 +219,8 @@ class ChatStore:
                 SELECT ?, id, ?, ?, ?, ?, ?, ? FROM chats WHERE owner_id = ? AND id = ?
             """, (file_id, kind, name, format, size_bytes, created_at, origin_turn_id, owner_id, chat_id))
             if result.rowcount:
-                db.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (created_at, chat_id))
+                db.execute("UPDATE chats SET updated_at = ?, private = MAX(private, ?) WHERE id = ?",
+                           (created_at, local_only, chat_id))
             return bool(result.rowcount)
 
     def files(self, owner_id: str, chat_id: str) -> list[dict]:

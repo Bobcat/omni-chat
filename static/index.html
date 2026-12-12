@@ -52,23 +52,15 @@
             <p id="chat-status" class="chat-status" role="status"></p>
           </div>
           <form id="message-form">
+            <div id="attachment-selection" class="attachment-selection" hidden>
+              <span></span>
+              <button type="button" aria-label="Remove attachment" title="Remove attachment">×</button>
+            </div>
             <label for="message" class="visually-hidden">Message</label>
             <textarea id="message" name="message" rows="1" placeholder="Message OmniChat" maxlength="16000" required></textarea>
-            <div id="audio-selection" class="audio-selection" hidden>
-              <span></span>
-              <button type="button" aria-label="Remove audio attachment" title="Remove audio attachment">×</button>
-            </div>
-            <div id="csv-controls" class="audio-selection" hidden>
-              <span>Private chat</span>
-              <input id="csv-file" type="file" accept=".csv,text/csv" hidden>
-              <button id="attach-csv" type="button" title="Upload CSV" aria-label="Upload CSV">+</button>
-              <select id="csv-selection" aria-label="CSV for this message"></select>
-              <a id="csv-download" download hidden>Download</a>
-            </div>
             <div class="composer-controls">
-              <button id="private-chat" class="private-chat-button" type="button" hidden>New private chat</button>
-              <input id="audio-file" type="file" accept=".mp3,audio/mpeg" hidden>
-              <button id="attach-audio" type="button" data-audio-upload hidden aria-label="Attach MP3" title="Attach MP3">+</button>
+              <input id="attachment-file" type="file" hidden>
+              <button id="attach-file" type="button" data-audio-upload="0" hidden aria-label="Attach file" title="Attach file">+</button>
               <details id="context-meter" class="context-meter" hidden>
                 <summary aria-label="Context window usage">
                   <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
