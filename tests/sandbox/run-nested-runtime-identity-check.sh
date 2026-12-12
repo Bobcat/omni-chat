@@ -13,7 +13,7 @@ probe_stage=$(mktemp -d /var/tmp/omnichat-subuid-runtime.XXXXXX)
 trap 'rm -rf -- "$probe_stage"' EXIT
 chmod 0755 "$probe_stage"
 mkdir -p "$probe_stage/src/runner" "$probe_stage/assets"
-cp runner/{__init__,csv_profile,fixed_profile,fixture_ipc,gvisor_lifecycle,launcher,mp3_profile,nested_runtime,recovery,service}.py "$probe_stage/src/runner/"
+cp runner/{__init__,csv_profile,sandbox_bundle,ipc,gvisor_lifecycle,launcher,mp3_profile,nested_runtime,recovery,service}.py "$probe_stage/src/runner/"
 cp tests/sandbox/runtime_identity.py "$probe_stage/src/"
 cp tests/sandbox/nested_runtime_identity_check.py "$probe_stage/src/"
 /usr/bin/python3 -m zipapp "$probe_stage/src" --main nested_runtime_identity_check:main --output "$probe_stage/check.pyz"
@@ -23,7 +23,7 @@ from pathlib import Path
 import hashlib
 import shutil
 import sys
-from runner.fixed_profile import IMAGE_HASHES, RUNTIME_HASHES
+from runner.sandbox_bundle import IMAGE_HASHES, RUNTIME_HASHES
 from runner.mp3_profile import FFPROBE_SHA256
 
 assets = Path(sys.argv[1])
@@ -47,7 +47,7 @@ git rev-parse HEAD
 printf 'Tracked working tree status\n'
 git status --short --untracked-files=no
 sha256sum tests/sandbox/nested_runtime_identity_check.py tests/sandbox/run-nested-runtime-identity-check.sh \
-  tests/sandbox/runtime_identity.py runner/fixed_profile.py runner/gvisor_lifecycle.py runner/nested_runtime.py "$probe_stage/check.pyz"
+  tests/sandbox/runtime_identity.py runner/sandbox_bundle.py runner/gvisor_lifecycle.py runner/nested_runtime.py "$probe_stage/check.pyz"
 if [[ -n ${3:-} ]]; then sha256sum "$probe_stage/assets/ffprobe" runner/mp3_profile.py; fi
 systemd-run --user --unit=omnichat-subuid-runtime-check --wait --pipe --collect \
   -p Delegate=yes -p DelegateSubgroup=launcher -p MemoryMax=384M -p MemorySwapMax=0 \

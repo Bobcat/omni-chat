@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from runner import fixture_ipc
+from runner import ipc
 
 
 _NOW = 10_000_000_000
@@ -26,18 +26,18 @@ def frame(payload):
 
 
 @unittest.skipUnless(sys.platform == "linux", "SO_PEERCRED is a Linux socket option")
-class FixtureIPCTests(unittest.TestCase):
+class RunnerIPCTests(unittest.TestCase):
     def test_denies_other_uid_before_reading_any_request(self):
         client, server = socket.socketpair()
-        with client, server, patch.object(fixture_ipc, "_read_exact") as read:
+        with client, server, patch.object(ipc, "_read_exact") as read:
             with self.assertRaises(PermissionError):
-                fixture_ipc.read_fixture_request(server, app_uid=os.geteuid() + 1)
+                ipc.read_fixture_request(server, app_uid=os.geteuid() + 1)
             read.assert_not_called()
 
     def test_denies_non_unix_stream(self):
         client, server = socket.socketpair(type=socket.SOCK_DGRAM)
         with client, server, self.assertRaisesRegex(PermissionError, "Unix stream"):
-            fixture_ipc.read_fixture_request(server, app_uid=os.geteuid())
+            ipc.read_fixture_request(server, app_uid=os.geteuid())
 
     @unittest.skipIf(os.geteuid() == 0, "The runner refuses root as the app")
     def test_accepts_fixed_request_from_expected_peer(self):
@@ -45,7 +45,7 @@ class FixtureIPCTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as directory,
             socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener,
             socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client,
-            patch.object(fixture_ipc.time, "monotonic_ns", return_value=_NOW),
+            patch.object(ipc.time, "monotonic_ns", return_value=_NOW),
         ):
             address = str(Path(directory) / "runner.sock")
             listener.bind(address)
@@ -56,15 +56,15 @@ class FixtureIPCTests(unittest.TestCase):
                 server.settimeout(4.0)
                 client.sendall(frame(json.dumps(_REQUEST).encode()))
                 self.assertEqual(
-                    fixture_ipc.read_fixture_request(server, app_uid=os.geteuid()),
-                    fixture_ipc.FixtureRequest(_REQUEST["run_id"], _ADMIT_BEFORE),
+                    ipc.read_fixture_request(server, app_uid=os.geteuid()),
+                    ipc.JobRequest(_REQUEST["run_id"], _ADMIT_BEFORE),
                 )
                 self.assertEqual(server.gettimeout(), 4.0)
 
     @unittest.skipIf(os.geteuid() == 0, "The runner refuses root as the app")
     def test_expired_request_has_a_validated_run_id(self):
         payload = {**_REQUEST, "admit_before_ns": _NOW}
-        with self.assertRaises(fixture_ipc.ExpiredFixtureRequest) as refused:
+        with self.assertRaises(ipc.ExpiredJobRequest) as refused:
             self.read_wire(frame(json.dumps(payload).encode()))
         self.assertEqual(refused.exception.run_id, _REQUEST["run_id"])
 
@@ -90,7 +90,7 @@ class FixtureIPCTests(unittest.TestCase):
             with self.subTest(name=name):
                 with self.assertRaises(ValueError) as rejected:
                     self.read_wire(frame(payload))
-                self.assertNotIsInstance(rejected.exception, fixture_ipc.ExpiredFixtureRequest)
+                self.assertNotIsInstance(rejected.exception, ipc.ExpiredJobRequest)
 
     @unittest.skipIf(os.geteuid() == 0, "The runner refuses root as the app")
     def test_does_not_read_an_overlong_or_empty_frame(self):
@@ -107,7 +107,7 @@ class FixtureIPCTests(unittest.TestCase):
     @unittest.skipIf(os.geteuid() == 0, "The runner refuses root as the app")
     def test_header_and_body_share_one_read_deadline(self):
         with (
-            patch.object(fixture_ipc.time, "monotonic", side_effect=[0.0, 0.1, 0.9, 1.1]),
+            patch.object(ipc.time, "monotonic", side_effect=[0.0, 0.1, 0.9, 1.1]),
             self.assertRaisesRegex(TimeoutError, "request timed out"),
         ):
             self.read_wire(struct.pack("!I", 10) + b"{}")
@@ -115,21 +115,21 @@ class FixtureIPCTests(unittest.TestCase):
     @unittest.skipIf(os.geteuid() == 0, "The runner refuses root as the app")
     def test_pilot_accepts_only_bounded_utf8_code_in_its_own_profile(self):
         body = {**_REQUEST, "profile": "python-text", "code": "# " + "é" * 2047}
-        request = self.read_wire(frame(json.dumps(body).encode()), fixture_ipc.read_python_request)
+        request = self.read_wire(frame(json.dumps(body).encode()), ipc.read_python_request)
         self.assertEqual(len(request.code), 4096)
         for invalid in (
             {**body, "code": body["code"] + "x"}, {**body, "code": "\ud800"}, {**body, "code": "\0"},
             {**body, "profile": "python-fixture"}, {**body, "path": "/home"}, {**body, "code": "  "},
         ):
             with self.subTest(case=invalid.keys()), self.assertRaises(ValueError):
-                self.read_wire(frame(json.dumps(invalid).encode()), fixture_ipc.read_python_request)
-        with self.assertRaises(fixture_ipc.ExpiredFixtureRequest):
+                self.read_wire(frame(json.dumps(invalid).encode()), ipc.read_python_request)
+        with self.assertRaises(ipc.ExpiredJobRequest):
             late = {**body, "admit_before_ns": _NOW}
-            self.read_wire(frame(json.dumps(late).encode()), fixture_ipc.read_python_request)
+            self.read_wire(frame(json.dumps(late).encode()), ipc.read_python_request)
 
-    def read_wire(self, wire, read=fixture_ipc.read_fixture_request):
+    def read_wire(self, wire, read=ipc.read_fixture_request):
         client, server = socket.socketpair()
-        with client, server, patch.object(fixture_ipc.time, "monotonic_ns", return_value=_NOW):
+        with client, server, patch.object(ipc.time, "monotonic_ns", return_value=_NOW):
             client.sendall(wire)
             client.shutdown(socket.SHUT_WR)
             return read(server, app_uid=os.geteuid())

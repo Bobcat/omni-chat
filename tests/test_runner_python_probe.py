@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-from runner import fixture_ipc, gvisor_lifecycle
+from runner import ipc, gvisor_lifecycle
 from tests.sandbox import gvisor_restart_recover, probe
 from tests.sandbox import python_socket_probe as socket_probe
 
@@ -484,7 +484,7 @@ class PythonSocketProbeTests(unittest.TestCase):
                 listener.__enter__.return_value = listener
                 connection.__enter__.return_value = connection
                 listener.accept.return_value = connection, None
-                request = fixture_ipc.FixtureRequest("f" * 32, 2)
+                request = ipc.JobRequest("f" * 32, 2)
                 lab = Mock()
                 lab.stat.return_value.st_uid = 1000
                 directories = []
@@ -513,8 +513,8 @@ class PythonSocketProbeTests(unittest.TestCase):
                     patch.object(probe, "delegated_unit"),
                     patch.object(probe, "verify_runtime"),
                     patch.object(socket_probe, "verify_image"),
-                    patch.object(socket_probe, "fixture_ipc", fixture_ipc, create=True),
-                    patch.object(fixture_ipc, "read_fixture_request", return_value=request) as read,
+                    patch.object(socket_probe, "ipc", ipc, create=True),
+                    patch.object(ipc, "read_fixture_request", return_value=request) as read,
                     patch.object(socket_probe.os, "umask"),
                     patch.object(socket_probe.socket, "socket", return_value=listener),
                     patch.object(socket_probe, "run_rootless", side_effect=run_rootless),
@@ -547,7 +547,7 @@ class PythonSocketProbeTests(unittest.TestCase):
     def test_disconnect_mode_sends_readiness_before_teardown_and_no_cancelled_result(self):
         for cancelled in (True, False):
             with self.subTest(cancelled=cancelled):
-                request = fixture_ipc.FixtureRequest("f" * 32, 2)
+                request = ipc.JobRequest("f" * 32, 2)
                 connection = Mock(recv=Mock(side_effect=BlockingIOError))
                 frames = []
                 directories = []
@@ -563,8 +563,8 @@ class PythonSocketProbeTests(unittest.TestCase):
 
                 connection.sendall.side_effect = send
                 with (
-                    patch.object(socket_probe, "fixture_ipc", fixture_ipc, create=True),
-                    patch.object(fixture_ipc, "read_fixture_request", return_value=request),
+                    patch.object(socket_probe, "ipc", ipc, create=True),
+                    patch.object(ipc, "read_fixture_request", return_value=request),
                     patch.object(socket_probe, "run_rootless", side_effect=run),
                     patch("builtins.print"),
                 ):
@@ -576,7 +576,7 @@ class PythonSocketProbeTests(unittest.TestCase):
                 self.assertEqual(frames, expected)
 
     def test_external_hold_sends_no_ready_frame_and_rejects_late_stop(self):
-        request = fixture_ipc.FixtureRequest("f" * 32, 2)
+        request = ipc.JobRequest("f" * 32, 2)
         for outcome, cancelled in (("385", False), ("cancelled", True), ("385", True)):
             client, server = socket.socketpair()
             with self.subTest(outcome=outcome, cancelled=cancelled), client, server:
@@ -592,8 +592,8 @@ class PythonSocketProbeTests(unittest.TestCase):
                     return 0, f"ready\n{name} cgroup empty\n{outcome}\n".encode(), cancelled
 
                 with (
-                    patch.object(socket_probe, "fixture_ipc", fixture_ipc, create=True),
-                    patch.object(fixture_ipc, "read_fixture_request", return_value=request),
+                    patch.object(socket_probe, "ipc", ipc, create=True),
+                    patch.object(ipc, "read_fixture_request", return_value=request),
                     patch.object(socket_probe, "run_rootless", side_effect=run),
                     patch("builtins.print"),
                 ):
@@ -605,18 +605,18 @@ class PythonSocketProbeTests(unittest.TestCase):
                         self.assertEqual(result, "cancelled" if cancelled else "ok")
                 if not cancelled:
                     deadline = time.monotonic() + 1
-                    size, = struct.unpack("!I", fixture_ipc._read_exact(client, 4, deadline))
-                    self.assertEqual(json.loads(fixture_ipc._read_exact(client, size, deadline)),
+                    size, = struct.unpack("!I", ipc._read_exact(client, 4, deadline))
+                    self.assertEqual(json.loads(ipc._read_exact(client, size, deadline)),
                                      {"run_id": request.run_id, "status": "ok", "stdout": "385"})
 
     def test_external_cli_dispatches_to_the_selected_fixture(self):
-        modules = {"fixture_ipc": fixture_ipc, "gvisor_lifecycle": gvisor_lifecycle, "probe": probe}
+        modules = {"ipc": ipc, "gvisor_lifecycle": gvisor_lifecycle, "probe": probe}
         for mode, hold in (("--external-client", False), ("--external-hold", True)):
             args = SimpleNamespace(flags=SimpleNamespace(isolated=1), argv=["probe.py", "--serve", mode])
             with (
                 self.subTest(mode=mode),
                 patch.object(socket_probe, "sys", args),
-                patch.object(socket_probe, "fixture_ipc", fixture_ipc, create=True),
+                patch.object(socket_probe, "ipc", ipc, create=True),
                 patch.object(socket_probe, "load_lab_module", side_effect=lambda name, *, runner_mode: modules[name]) as load,
                 patch.object(socket_probe, "serve") as serve,
             ):
@@ -728,13 +728,13 @@ class PythonSocketProbeTests(unittest.TestCase):
     def test_import_loads_the_staged_module_not_an_existing_module(self):
         with tempfile.TemporaryDirectory() as directory:
             lab = Path(directory)
-            source = lab / "fixture_ipc.py"
+            source = lab / "ipc.py"
             source.write_text("SOURCE = 'staged'\n")
             with (
                 patch.object(socket_probe, "LAB", lab),
-                patch.dict(sys.modules, {"fixture_ipc": SimpleNamespace(SOURCE="other")}),
+                patch.dict(sys.modules, {"ipc": SimpleNamespace(SOURCE="other")}),
             ):
-                module = socket_probe.load_lab_module("fixture_ipc", runner_mode=False)
+                module = socket_probe.load_lab_module("ipc", runner_mode=False)
                 self.assertEqual(Path(module.__file__), source)
                 self.assertEqual(module.SOURCE, "staged")
                 with (
@@ -742,7 +742,7 @@ class PythonSocketProbeTests(unittest.TestCase):
                     patch.object(os, "access", side_effect=lambda path, _: path == source),
                     self.assertRaisesRegex(SystemExit, "Stage read-only lab files"),
                 ):
-                    socket_probe.load_lab_module("fixture_ipc", runner_mode=True)
+                    socket_probe.load_lab_module("ipc", runner_mode=True)
 
     def test_failed_runtime_reports_exit_status_and_only_the_stderr_tail(self):
         with (

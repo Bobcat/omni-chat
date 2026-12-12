@@ -10,7 +10,7 @@ import struct
 import time
 import uuid
 
-from .fixture_ipc import valid_run_id
+from .ipc import valid_run_id
 
 
 _RUN_PREFIX = "run-"

@@ -29,7 +29,7 @@ from app.tools.create_csv import CreateCSV
 from app.tools.inspect_csv import InspectCSV
 from app.upstreams.llm_pool import LLMPool
 from app.upstreams.runner.client import RunnerError
-from runner import csv_profile, fixture_ipc
+from runner import csv_profile, ipc
 
 
 LOCAL = "http://127.0.0.1:8016"
@@ -645,16 +645,16 @@ class CSVAttachmentTests(unittest.TestCase):
 class CSVProfileTests(unittest.TestCase):
     def test_wire_selects_fixed_code_with_own_size_limit(self):
         fields = {"op": "run", "profile": "csv-inspection", "size": 3}
-        with patch.object(fixture_ipc, "_admission", return_value=("a" * 32, 1)):
+        with patch.object(ipc, "_admission", return_value=("a" * 32, 1)):
             fields.update(run_id="a" * 32, admit_before_ns=1)
-            with patch.object(fixture_ipc, "_read_request", return_value=fields):
-                request = fixture_ipc.read_python_request(None, app_uid=1000)
-                self.assertIsInstance(request, fixture_ipc.CsvRequest)
+            with patch.object(ipc, "_read_request", return_value=fields):
+                request = ipc.read_python_request(None, app_uid=1000)
+                self.assertIsInstance(request, ipc.CsvRequest)
                 self.assertEqual((request.code, request.size), (csv_profile.PROGRAM, 3))
             for override in ({"size": True}, {"size": csv_profile.MAX_BYTES + 1}, {"code": "print(2)"}):
-                with patch.object(fixture_ipc, "_read_request", return_value=fields | override):
+                with patch.object(ipc, "_read_request", return_value=fields | override):
                     with self.assertRaises(ValueError):
-                        fixture_ipc.read_python_request(None, app_uid=1000)
+                        ipc.read_python_request(None, app_uid=1000)
 
     def test_fixed_program_counts_quoted_fields_and_rejects_malformed_rows(self):
         self.addCleanup(_csv.field_size_limit, _csv.field_size_limit())

@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from runner import fixture_ipc, recovery, service
+from runner import ipc, recovery, service
 
 
 _RUN = "a" * 32
@@ -76,10 +76,10 @@ def _query(runtime: Path, run_id: str) -> str:
         body = json.dumps({"op": "status", "run_id": run_id}).encode()
         connection.sendall(_HEADER.pack(len(body)) + body)
         deadline = time.monotonic() + 2
-        size, = _HEADER.unpack(fixture_ipc._read_exact(connection, _HEADER.size, deadline))
+        size, = _HEADER.unpack(ipc._read_exact(connection, _HEADER.size, deadline))
         if not 0 < size <= 1024:
             raise SystemExit("Unexpected status reply size")
-        reply = json.loads(fixture_ipc._read_exact(connection, size, deadline))
+        reply = json.loads(ipc._read_exact(connection, size, deadline))
         if reply.keys() != {"run_id", "status"} or reply["run_id"] != run_id:
             raise SystemExit("Unexpected status reply")
         return reply["status"]

@@ -15,7 +15,7 @@ import traceback
 from collections.abc import Callable
 from enum import StrEnum
 
-from . import fixed_profile, gvisor_lifecycle, mp3_profile
+from . import gvisor_lifecycle, mp3_profile, sandbox_bundle
 
 
 _SUBORDINATE_COUNT = 65536
@@ -138,7 +138,7 @@ def _stage(assets: Path, root: Path, launcher_mount: str, mp3: Path | None = Non
         target = root / "dev" / name
         target.touch()
         _bind(libc, device, target, _MS_NOSUID | _MS_NOEXEC)
-    for name in fixed_profile.RUNTIME_HASHES:
+    for name in sandbox_bundle.RUNTIME_HASHES:
         target = root / "runtime" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.parent.chmod(0o755)
@@ -155,14 +155,14 @@ def _stage(assets: Path, root: Path, launcher_mount: str, mp3: Path | None = Non
     _checked(libc.mount(b"tmpfs", os.fsencode(image), b"tmpfs", ctypes.c_ulong(_MS_NOSUID | _MS_NODEV),
                         b"size=32m,mode=0755"), "mount fixed image")
     if code is not None:
-        fixed_profile.stage_bundle(assets, scratch, guest=fixed_profile.PYTHON_GUEST)
+        sandbox_bundle.stage_bundle(assets, scratch, guest=sandbox_bundle.PYTHON_GUEST)
         _mount_input(libc, code, image / "code.py")
         if csv_input is not None:
             _mount_input(libc, csv_input, image / "input.csv")
     elif mp3 is None:
-        fixed_profile.stage_bundle(assets, scratch)
+        sandbox_bundle.stage_bundle(assets, scratch)
     else:
-        fixed_profile.stage_bundle(assets, scratch, guest=mp3_profile.GUEST)
+        sandbox_bundle.stage_bundle(assets, scratch, guest=mp3_profile.GUEST)
         executable = image / "usr/bin/ffprobe"
         shutil.copyfile(assets / "ffprobe", executable)
         executable.chmod(0o555)
@@ -282,7 +282,7 @@ def _worker(channel: socket.socket, root: Path, group: Path, run_id: str,
         raise RuntimeError("Nested runtime can resolve a supervisor root")
     if pilot and os.statvfs(_SCRATCH / "rootfs/code.py").f_flag & _SEALED_STAT != _SEALED_STAT:
         raise RuntimeError("Python input is not sealed")
-    runtime = fixed_profile.runtime_command(Path("/"), _SCRATCH, pilot=pilot)
+    runtime = sandbox_bundle.runtime_command(Path("/"), _SCRATCH, pilot=pilot)
     sentry = gvisor_lifecycle.create_checked(runtime, _SCRATCH, group, run_id, _PHASE_SECONDS)
     # The supervisor checks this PID in the actual job cgroup before starting.
     channel.sendall(_PID.pack(sentry))

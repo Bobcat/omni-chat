@@ -17,7 +17,8 @@ from fastapi import HTTPException, Request
 from app.main import while_connected
 from app.upstreams.runner import ipc
 from app.upstreams.runner.client import Mp3InspectionClient
-from runner import fixture_ipc, launcher, mp3_profile, recovery
+from runner import ipc as runner_ipc
+from runner import launcher, mp3_profile, recovery
 
 
 _RUN_ID = "a" * 32
@@ -44,22 +45,22 @@ class Mp3ProtocolTests(unittest.TestCase):
         self.assertIn("MP3 request rejected", log.getvalue())
 
     def test_only_bounded_audio_bytes_are_accepted(self):
-        for changes in ({"path": "/test"}, {"code": "test"}, {"size": fixture_ipc.MAX_MP3_BYTES + 1},
+        for changes in ({"path": "/test"}, {"code": "test"}, {"size": runner_ipc.MAX_MP3_BYTES + 1},
                         {"size": True}, {"size": 0}, {"size": -1}, {"profile": "python-fixture"}):
             with self.subTest(changes=changes):
                 client, runner = socket.socketpair()
                 with client, runner, self.assertRaises(ValueError):
                     client.sendall(_frame(_header(**changes)))
-                    fixture_ipc.read_mp3_request(runner, app_uid=os.geteuid())
+                    runner_ipc.read_mp3_request(runner, app_uid=os.geteuid())
 
     def test_wrong_peer_and_late_admission_are_rejected(self):
         client, runner = socket.socketpair()
         with client, runner, self.assertRaises(PermissionError):
-            fixture_ipc.read_mp3_request(runner, app_uid=os.geteuid() + 1)
+            runner_ipc.read_mp3_request(runner, app_uid=os.geteuid() + 1)
         client, runner = socket.socketpair()
-        with client, runner, self.assertRaises(fixture_ipc.ExpiredFixtureRequest):
+        with client, runner, self.assertRaises(runner_ipc.ExpiredJobRequest):
             client.sendall(_frame(_header(admit_before_ns=time.monotonic_ns() - 1)))
-            fixture_ipc.read_mp3_request(runner, app_uid=os.geteuid())
+            runner_ipc.read_mp3_request(runner, app_uid=os.geteuid())
 
     def test_incomplete_stream_cannot_start_a_sandbox(self):
         with TemporaryDirectory() as directory:
@@ -181,7 +182,7 @@ class Mp3ProtocolTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             assets = Path(directory)
             (assets / "ffprobe").write_bytes(b"not the pinned parser")
-            with patch.object(launcher.fixed_profile, "trusted_file"), self.assertRaisesRegex(RuntimeError, "does not match"):
+            with patch.object(launcher.sandbox_bundle, "trusted_file"), self.assertRaisesRegex(RuntimeError, "does not match"):
                 launcher._verify_mp3_asset(assets)
 
 

@@ -9,7 +9,7 @@ import struct
 import sys
 import time
 
-from runner import fixture_ipc, service
+from runner import ipc, service
 
 HANDOFF_ID = "d" * 32
 UNKNOWN_ID = "e" * 32
@@ -33,10 +33,10 @@ def query(runtime: Path, run_id: str) -> str:
         request = json.dumps({"op": "status", "run_id": run_id}).encode()
         connection.sendall(struct.pack("!I", len(request)) + request)
         deadline = time.monotonic() + 2
-        size, = struct.unpack("!I", fixture_ipc._read_exact(connection, 4, deadline))
+        size, = struct.unpack("!I", ipc._read_exact(connection, 4, deadline))
         if not 0 < size <= 1024:
             raise SystemExit("Unexpected status reply size")
-        response = json.loads(fixture_ipc._read_exact(connection, size, deadline))
+        response = json.loads(ipc._read_exact(connection, size, deadline))
         if response.keys() != {"run_id", "status"} or response["run_id"] != run_id:
             raise SystemExit("Unexpected status reply")
         return response["status"]

@@ -5,8 +5,8 @@ from pathlib import Path
 import pwd
 import sys
 
-from runner.fixed_profile import trusted_file
-from runner.fixture_ipc import valid_run_id
+from runner.sandbox_bundle import trusted_file
+from runner.ipc import valid_run_id
 from runner.gvisor_lifecycle import runtime_members
 from runner.launcher import UNIT_PATH
 

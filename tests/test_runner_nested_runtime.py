@@ -25,14 +25,14 @@ class NestedRuntimeTests(unittest.TestCase):
         csv_input = Path("/work/input.csv")
 
         def stage_bundle(_, bundle, *, guest):
-            self.assertEqual(guest, nested_runtime.fixed_profile.PYTHON_GUEST)
+            self.assertEqual(guest, nested_runtime.sandbox_bundle.PYTHON_GUEST)
             (bundle / "config.json").touch()
 
         with (
             patch.object(nested_runtime.os, "readlink", side_effect=_job_namespace_links),
             patch.object(nested_runtime.os, "geteuid", return_value=0),
             patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
-            patch.object(nested_runtime.fixed_profile, "stage_bundle", side_effect=stage_bundle),
+            patch.object(nested_runtime.sandbox_bundle, "stage_bundle", side_effect=stage_bundle),
             patch.object(nested_runtime, "_mount_input") as mount,
         ):
             nested_runtime._stage(Path("/assets"), scratch, "mnt:[100]", launcher_pid_ns="pid:[100]",
@@ -101,7 +101,7 @@ class NestedRuntimeTests(unittest.TestCase):
                 patch.object(nested_runtime.os, "readlink", side_effect=_job_namespace_links),
                 patch.object(nested_runtime.os, "geteuid", return_value=0),
                 patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
-                patch.object(nested_runtime.fixed_profile, "stage_bundle", side_effect=setup),
+                patch.object(nested_runtime.sandbox_bundle, "stage_bundle", side_effect=setup),
                 patch.object(nested_runtime, "_mount_input") as attach,
             ):
                 nested_runtime._stage(assets, scratch, "mnt:[100]", source, launcher_pid_ns="pid:[100]")
@@ -119,7 +119,7 @@ class NestedRuntimeTests(unittest.TestCase):
             sources = [entry.args[0] for entry in binds if entry.args[0] is not None]
             self.assertEqual(sources, [b"/proc", b"/proc/sys", b"/dev/null", b"/dev/zero", b"/dev/random", b"/dev/urandom",
                                        *(os.fsencode(assets / "runtime" / name)
-                                         for name in nested_runtime.fixed_profile.RUNTIME_HASHES)])
+                                         for name in nested_runtime.sandbox_bundle.RUNTIME_HASHES)])
             self.assertEqual(temp.args[1], os.fsencode(scratch / "tmp"))
             self.assertEqual(temp.args[3].value, 14)  # nosuid, nodev, noexec
             self.assertEqual(temp.args[4], b"size=2097152,mode=1777")
@@ -159,7 +159,7 @@ class NestedRuntimeTests(unittest.TestCase):
             patch.object(nested_runtime.os, "readlink", side_effect=["mnt:[200]", "pid:[200]", "-1"]),
             patch.object(nested_runtime.os, "geteuid", return_value=0),
             patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
-            patch.object(nested_runtime.fixed_profile, "stage_bundle") as stage,
+            patch.object(nested_runtime.sandbox_bundle, "stage_bundle") as stage,
             self.assertRaisesRegex(RuntimeError, "procfs does not show job-local PIDs"),
         ):
             nested_runtime._stage(Path("/assets"), Path("/tmp"), "mnt:[100]", launcher_pid_ns="pid:[100]")
@@ -174,7 +174,7 @@ class NestedRuntimeTests(unittest.TestCase):
                 patch.object(nested_runtime.os, "readlink", side_effect=_job_namespace_links),
                 patch.object(nested_runtime.os, "geteuid", return_value=0),
                 patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
-                patch.object(nested_runtime.fixed_profile, "stage_bundle") as stage,
+                patch.object(nested_runtime.sandbox_bundle, "stage_bundle") as stage,
                 self.assertRaisesRegex(OSError, error),
             ):
                 nested_runtime._stage(Path("/assets"), Path("/scratch"), "mnt:[100]", launcher_pid_ns="pid:[100]")
@@ -188,7 +188,7 @@ class NestedRuntimeTests(unittest.TestCase):
             patch.object(nested_runtime.os, "readlink", side_effect=_job_namespace_links),
             patch.object(nested_runtime.os, "geteuid", return_value=0),
             patch.object(nested_runtime.ctypes, "CDLL", return_value=libc),
-            patch.object(nested_runtime.fixed_profile, "stage_bundle"),
+            patch.object(nested_runtime.sandbox_bundle, "stage_bundle"),
             patch.object(Path, "mkdir"),
             patch.object(Path, "chmod"),
             patch.object(Path, "touch"),

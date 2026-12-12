@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-from runner import fixed_profile, fixture_ipc, launcher, nested_runtime, recovery, status
+from runner import ipc, launcher, nested_runtime, recovery, sandbox_bundle, status
 
 
 RUN_ID = "a" * 32
@@ -28,8 +28,8 @@ class FixedLauncherTests(unittest.TestCase):
         recovery.recover(self.state, self.unit, receipt_mode=0o710)
         self.enterContext(patch.object(launcher, "STATE", self.state))
         self.enterContext(patch.object(launcher, "UNIT", self.unit))
-        self.enterContext(patch.object(fixture_ipc, "read_fixture_request",
-                                       return_value=fixture_ipc.FixtureRequest(RUN_ID, 1)))
+        self.enterContext(patch.object(ipc, "read_fixture_request",
+                                       return_value=ipc.JobRequest(RUN_ID, 1)))
 
     def test_receipt_precedes_reply_and_a_settled_id_cannot_start_again(self):
         connection = Mock()
@@ -74,15 +74,15 @@ class FixedLauncherTests(unittest.TestCase):
         recovery.reserve(self.state, "b" * 32)
         recovery.recover(self.state, self.unit, receipt_mode=0o710)
         for reason, error, message in (
-            ("expired", fixture_ipc.ExpiredFixtureRequest(RUN_ID), "deadline expired"),
+            ("expired", ipc.ExpiredJobRequest(RUN_ID), "deadline expired"),
             ("receipt_limit", None, "receipt limit reached"),
             (None, ValueError("unvalidated request contents"), "invalid peer or request"),
         ):
             connection = Mock()
             with (
                 self.subTest(reason=reason),
-                patch.object(fixture_ipc, "read_fixture_request", side_effect=error,
-                             return_value=fixture_ipc.FixtureRequest(RUN_ID, 1)),
+                patch.object(ipc, "read_fixture_request", side_effect=error,
+                             return_value=ipc.JobRequest(RUN_ID, 1)),
                 patch.object(launcher, "_MAX_RECEIPTS", 1),
                 patch.object(launcher, "_run_job") as job,
                 redirect_stderr(StringIO()) as log,
@@ -111,8 +111,8 @@ class FixedLauncherTests(unittest.TestCase):
                 recovery.recover(self.state, self.unit, receipt_mode=0o710)
             with (
                 patch.object(recovery.time, "monotonic_ns", return_value=recovery._RECEIPT_AGE_NS + 1),
-                patch.object(fixture_ipc, "read_python_request",
-                             return_value=fixture_ipc.PythonRequest(RUN_ID, 1, b"print(385)")),
+                patch.object(ipc, "read_python_request",
+                             return_value=ipc.PythonRequest(RUN_ID, 1, b"print(385)")),
                 patch.object(launcher, "_MAX_RECEIPTS", 1),
                 patch.object(launcher, "_run_job", return_value={"status": "ok", "stdout": "385"}) as job,
                 patch.object(launcher, "_reply") as reply,
@@ -135,7 +135,7 @@ class FixedLauncherTests(unittest.TestCase):
                 patch.object(launcher.subprocess, "Popen") as launch,
                 redirect_stderr(StringIO()),
             ):
-                request = fixture_ipc.FixtureRequest(str(index) * 32, 1)
+                request = ipc.JobRequest(str(index) * 32, 1)
                 self.assertFalse(launcher._run_job(server, Path("assets"), request, 1000))
                 launch.assert_not_called()
 
@@ -164,7 +164,7 @@ class FixedLauncherTests(unittest.TestCase):
                                                      "/proc/self/ns/pid": "pid:[200]"}.__getitem__),
         ):
             self.assertFalse(launcher._run_job(
-                server, Path("assets"), fixture_ipc.PythonRequest(RUN_ID, 1, b"print(385)"), 1000
+                server, Path("assets"), ipc.PythonRequest(RUN_ID, 1, b"print(385)"), 1000
             ))
         self.assertEqual(launch.call_args.args[0][-3:], ["attach", RUN_ID, "python"])
         self.assertEqual(launch.call_args.kwargs["env"]["OMNICHAT_LAUNCHER_PID_NS"], "pid:[200]")
@@ -243,7 +243,7 @@ class FixedLauncherTests(unittest.TestCase):
     def test_csv_job_spools_its_input_before_selecting_the_csv_profile(self):
         client, server = socket.socketpair()
         data = b"one,two\n1,2\n"
-        request = fixture_ipc.CsvRequest(RUN_ID, launcher.time.monotonic_ns() + 1_000_000_000, b"fixed", len(data))
+        request = ipc.CsvRequest(RUN_ID, launcher.time.monotonic_ns() + 1_000_000_000, b"fixed", len(data))
         work = self.state / "runs" / RUN_ID
         process = Mock()
         process.poll.return_value = 0
@@ -268,7 +268,7 @@ class FixedLauncherTests(unittest.TestCase):
 
     def test_bundle_contains_only_fixed_offline_non_root_fixture(self):
         assets = self.state / "assets"
-        for name in fixed_profile.IMAGE_HASHES:
+        for name in sandbox_bundle.IMAGE_HASHES:
             source = assets / "image" / name
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_bytes(b"not executable test data")
@@ -276,7 +276,7 @@ class FixedLauncherTests(unittest.TestCase):
         work.mkdir(mode=0o700)
         previous = os.umask(0o077)
         try:
-            fixed_profile.stage_bundle(assets, work)
+            sandbox_bundle.stage_bundle(assets, work)
         finally:
             os.umask(previous)
         config = json.loads((work / "config.json").read_text())
@@ -284,11 +284,11 @@ class FixedLauncherTests(unittest.TestCase):
         self.assertTrue(config["process"]["noNewPrivileges"])
         self.assertEqual(config["process"]["user"], {"uid": 65534, "gid": 65534})
         self.assertTrue(all(not caps for caps in config["process"]["capabilities"].values()))
-        pilot = fixed_profile.runtime_command(assets, work, pilot=True)
+        pilot = sandbox_bundle.runtime_command(assets, work, pilot=True)
         self.assertIn("--network=none", pilot)
         self.assertIn("--directfs=false", pilot)
         self.assertEqual([mount["destination"] for mount in config["mounts"]], ["/proc", "/tmp"])
-        self.assertEqual((work / "rootfs/fixture.py").read_text(), fixed_profile.GUEST)
+        self.assertEqual((work / "rootfs/fixture.py").read_text(), sandbox_bundle.GUEST)
 
     def test_profile_rejects_runtime_that_cannot_execute(self):
         assets = self.state / "assets"
@@ -296,10 +296,10 @@ class FixedLauncherTests(unittest.TestCase):
         runtime.parent.mkdir(parents=True)
         runtime.write_bytes(b"not executable test data")
         with (
-            patch.object(fixed_profile, "trusted_file"),
+            patch.object(sandbox_bundle, "trusted_file"),
             self.assertRaisesRegex(RuntimeError, "Pinned fixture runtime is not executable: runsc"),
         ):
-            fixed_profile.verify_assets(assets)
+            sandbox_bundle.verify_assets(assets)
 
     def test_guest_output_and_local_diagnostics_are_separate(self):
         cases = ((0, b"ready\n385\n", ""), (1, b"ready\n", "exited with status 1"),
@@ -387,7 +387,7 @@ class FixedLauncherTests(unittest.TestCase):
             self.assertEqual(launcher._read_phase(Path(directory)), "unknown")
 
     def test_pilot_replies_only_after_cleanup_and_refuses_a_replayed_run_id(self):
-        request = fixture_ipc.PythonRequest(RUN_ID, 1, b"print(333833500)")
+        request = ipc.PythonRequest(RUN_ID, 1, b"print(333833500)")
         def verify_reply(_, payload):
             self.assertFalse((self.state / "pending" / RUN_ID).exists())
             self.assertTrue(recovery.is_settled(self.receipts, RUN_ID))
@@ -395,7 +395,7 @@ class FixedLauncherTests(unittest.TestCase):
 
         conn = Mock()
         with (
-            patch.object(fixture_ipc, "read_python_request", return_value=request) as read,
+            patch.object(ipc, "read_python_request", return_value=request) as read,
             patch.object(launcher, "_run_job", return_value={"status": "ok", "stdout": "333833500\n"}) as run,
             patch.object(launcher, "_reply", side_effect=verify_reply) as reply,
             redirect_stderr(StringIO()),
@@ -455,8 +455,8 @@ class FixedServiceStartupTests(unittest.TestCase):
                     patch.object(os, "geteuid", return_value=1001), patch.object(os, "getegid", return_value=1001),
                     patch.object(os, "getgroups", return_value=[1001]),
                     patch.object(launcher, "_verified_unit"), patch.object(launcher, "_assets", return_value=assets),
-                    patch.object(fixed_profile, "verify_assets"),
-                    patch.object(fixed_profile, "trusted_file",
+                    patch.object(sandbox_bundle, "verify_assets"),
+                    patch.object(sandbox_bundle, "trusted_file",
                                  side_effect=RuntimeError(error) if reason == "ownership" else None) as trust,
                     patch.object(os, "readlink", return_value="private"),
                     patch.object(socket, "if_nameindex", return_value=[(1, "lo")]),
@@ -487,7 +487,7 @@ class FixedServiceStartupTests(unittest.TestCase):
                 patch.object(os, "geteuid", return_value=1001), patch.object(os, "getegid", return_value=1001),
                 patch.object(os, "getgroups", return_value=[1001]),
                 patch.object(launcher, "_verified_unit"), patch.object(launcher, "_assets", return_value=Path("assets")),
-                patch.object(fixed_profile, "verify_assets", side_effect=RuntimeError("invalid assets") if invalid else None),
+                patch.object(sandbox_bundle, "verify_assets", side_effect=RuntimeError("invalid assets") if invalid else None),
                 patch.object(os, "readlink", return_value=network),
                 patch.object(socket, "if_nameindex", return_value=list(enumerate(interfaces))),
                 patch.object(Path, "read_text", return_value="host\n"),
@@ -514,7 +514,7 @@ class FixedServiceStartupTests(unittest.TestCase):
             (os, "umask", Mock()),
             (launcher, "_verified_unit", Mock()),
             (launcher, "_assets", Mock(return_value=Path("assets"))),
-            (fixed_profile, "verify_assets", Mock()),
+            (sandbox_bundle, "verify_assets", Mock()),
             (socket, "if_nameindex", Mock(return_value=[(1, "lo")])),
             (Path, "read_text", Mock(return_value="host\n")),
         ):

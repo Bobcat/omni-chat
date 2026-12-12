@@ -42,7 +42,7 @@ cleanup() {
 trap 'cleanup || exit 1' EXIT
 
 mkdir -p "$stage/src/runner" work/gvisor-probe-logs
-cp runner/{__init__,fixture_ipc,recovery,service}.py "$stage/src/runner/"
+cp runner/{__init__,ipc,recovery,service}.py "$stage/src/runner/"
 cp tests/sandbox/runner_handoff_status.py "$stage/src/"
 /usr/bin/python3 -I -B -m zipapp "$stage/src" --main runner_handoff_status:main --output "$stage/status.pyz"
 log=$(mktemp work/gvisor-probe-logs/dc2-runner-handoff.XXXXXX.log)

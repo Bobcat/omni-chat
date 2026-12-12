@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from . import fixed_profile, fixture_ipc, gvisor_lifecycle, mp3_profile, nested_runtime, recovery
+from . import gvisor_lifecycle, ipc, mp3_profile, nested_runtime, recovery, sandbox_bundle
 from .service import _verified_unit, status_listener
 
 
@@ -25,7 +25,7 @@ UNIT = Path(f"/sys/fs/cgroup{UNIT_PATH}")
 _LIMITS = {"memory.max": "167772160", "memory.swap.max": "0", "pids.max": "56", "cpu.max": "25000 100000"}
 _PYTHON = ("/usr/bin/python3", "-I", "-B")
 _MAX_RECEIPTS = 4096
-_MAX_OUTPUT = fixture_ipc.MAX_PYTHON_OUTPUT_BYTES
+_MAX_OUTPUT = ipc.MAX_PYTHON_OUTPUT_BYTES
 _RUN_TIME = 13.0
 _RECEIPT_MODE = 0o710
 _ADMISSION_LOCK = threading.Lock()
@@ -73,7 +73,7 @@ def _read_phase(work: Path) -> str:
 
 
 def _child(mode: str, run_id: str, profile: str = "fixed") -> None:
-    _require(fixture_ipc.valid_run_id(run_id), "Invalid launcher run ID")
+    _require(ipc.valid_run_id(run_id), "Invalid launcher run ID")
     assets = _assets()
     runner = _account()
     work = STATE / "runs" / run_id
@@ -141,7 +141,7 @@ def _watch(connection: socket.socket, process: subprocess.Popen, *, mp3: bool = 
         # A media parser or Python program may include request data in stderr.
         if pilot_outcome is not None:
             work = pilot_outcome.parent
-            run_id = work.name if fixture_ipc.valid_run_id(work.name) else "unknown"
+            run_id = work.name if ipc.valid_run_id(work.name) else "unknown"
             message += (f" run_id={run_id} phase={_read_phase(work)}"
                         f" reason={reason} launcher_exit={process.returncode}")
         tail = "" if mp3 or pilot else diagnostics.decode("utf-8", errors="replace")
@@ -206,16 +206,16 @@ def _watch(connection: socket.socket, process: subprocess.Popen, *, mp3: bool = 
     return failed(f"{label} guest exceeded its deadline", "deadline")
 
 
-def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.FixtureRequest, app_uid: int) -> bool | dict:
+def _run_job(connection: socket.socket, assets: Path, request: ipc.JobRequest, app_uid: int) -> bool | dict:
     run_id = request.run_id
     work = STATE / "runs" / run_id
     work.mkdir(mode=0o700)
-    mp3 = isinstance(request, fixture_ipc.Mp3Request)
-    pilot = isinstance(request, fixture_ipc.PythonRequest)
-    csv = isinstance(request, fixture_ipc.CsvRequest)
+    mp3 = isinstance(request, ipc.Mp3Request)
+    pilot = isinstance(request, ipc.PythonRequest)
+    csv = isinstance(request, ipc.CsvRequest)
     if mp3:
         try:
-            fixture_ipc.spool_file(connection, request, work / "input.mp3")
+            ipc.spool_file(connection, request, work / "input.mp3")
         except (OSError, ValueError):
             return False
     elif pilot:
@@ -224,7 +224,7 @@ def _run_job(connection: socket.socket, assets: Path, request: fixture_ipc.Fixtu
         script.chmod(0o444)
         if csv:
             try:
-                fixture_ipc.spool_file(connection, request, work / "input.csv")
+                ipc.spool_file(connection, request, work / "input.csv")
             except (OSError, ValueError):
                 return {"status": "not_admitted", "reason": "expired"}
     group = UNIT / f"run-{run_id}"
@@ -279,10 +279,10 @@ def _reply(connection: socket.socket, payload: dict) -> None:
 def _serve(connection: socket.socket, assets: Path, app_uid: int, *, mp3: bool = False, pilot: bool = False) -> None:
     label = "MP3" if mp3 else "Python" if pilot else "Fixed"
     try:
-        read_request = (fixture_ipc.read_mp3_request if mp3 else
-                        fixture_ipc.read_python_request if pilot else fixture_ipc.read_fixture_request)
+        read_request = (ipc.read_mp3_request if mp3 else
+                        ipc.read_python_request if pilot else ipc.read_fixture_request)
         request = read_request(connection, app_uid=app_uid)
-    except fixture_ipc.ExpiredFixtureRequest as expired:
+    except ipc.ExpiredJobRequest as expired:
         print(f"{label} request not admitted: deadline expired", file=sys.stderr, flush=True)
         _reply(connection, {"run_id": expired.run_id, "status": "not_admitted", "reason": "expired"})
         return
@@ -339,7 +339,7 @@ def _listen_mp3(listener: socket.socket, assets: Path, app_uid: int) -> None:
 
 def _verify_mp3_asset(assets: Path) -> None:
     executable = assets / "ffprobe"
-    fixed_profile.trusted_file(executable)
+    sandbox_bundle.trusted_file(executable)
     with executable.open("rb") as binary:
         _require(hashlib.file_digest(binary, "sha256").hexdigest() == mp3_profile.FFPROBE_SHA256,
                  "Pinned ffprobe asset does not match")
@@ -364,7 +364,7 @@ def main() -> None:
              "Launcher requires its delegated systemd service and separate accounts")
     _verified_unit(UNIT_PATH)
     assets = _assets()
-    fixed_profile.verify_assets(assets)
+    sandbox_bundle.verify_assets(assets)
     mp3 = os.environ.get("OMNICHAT_MP3_INSPECTION") == "1"
     pilot = os.environ.get("OMNICHAT_RUN_PYTHON") == "1"
     if mp3:

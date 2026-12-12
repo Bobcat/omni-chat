@@ -10,7 +10,7 @@ import stat
 import subprocess
 import sys
 
-from . import fixture_ipc, recovery
+from . import ipc, recovery
 
 
 _USER = "omnichat-runner"
@@ -78,12 +78,12 @@ def status_listener(runtime: Path, app_uid: int, *, name: str = "control.sock"):
 def handle_status(connection: socket.socket, settled_dir: Path, app_uid: int,
                   *, owner_uid: int | None = None) -> None:
     try:
-        run_id = fixture_ipc.read_status_request(connection, app_uid=app_uid)
+        run_id = ipc.read_status_request(connection, app_uid=app_uid)
     except (PermissionError, ValueError, TimeoutError, ConnectionError, RecursionError):
         return
     settled = recovery.is_settled(settled_dir, run_id, owner_uid=owner_uid)
     try:
-        fixture_ipc.send_status(connection, run_id, settled=settled)
+        ipc.send_status(connection, run_id, settled=settled)
     except (ConnectionError, TimeoutError):
         pass
 

@@ -81,8 +81,8 @@ printf 'Log: %s/%s\n' "$PWD" "$log"
     sha256sum tests/sandbox/python_pilot_smoke.py
   fi
 } >>"$log"
-cp runner/{__init__,csv_profile,fixed_profile,fixture_ipc,gvisor_lifecycle,launcher,mp3_profile,nested_runtime,recovery,service,status}.py "$stage/src/runner/"
-cp runner/{__init__,fixture_ipc,recovery,service,status}.py "$stage/status-src/runner/"
+cp runner/{__init__,csv_profile,sandbox_bundle,ipc,gvisor_lifecycle,launcher,mp3_profile,nested_runtime,recovery,service,status}.py "$stage/src/runner/"
+cp runner/{__init__,ipc,recovery,service,status}.py "$stage/status-src/runner/"
 /usr/bin/python3 -m zipapp "$stage/src" --main runner.launcher:main --output "$stage/assets/launcher.pyz"
 /usr/bin/python3 -m zipapp "$stage/status-src" --main runner.status:main --output "$stage/assets/status.pyz"
 cp tests/sandbox/runtime_identity.py "$stage/src/"
@@ -95,7 +95,7 @@ from pathlib import Path
 import shutil
 import sys
 
-from runner.fixed_profile import IMAGE_HASHES, RUNTIME_HASHES
+from runner.sandbox_bundle import IMAGE_HASHES, RUNTIME_HASHES
 from runner.mp3_profile import FFPROBE_SHA256
 
 runtime, target = map(Path, sys.argv[1:3])

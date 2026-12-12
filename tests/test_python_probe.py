@@ -21,7 +21,7 @@ from app.main import GUEST_COOKIE, app, is_direct_local_request
 from app.tools.contract import MalformedToolArguments, ToolError
 from app.tools.run_python import RunPython
 from app.upstreams.runner.client import PythonRunnerClient, RunnerError, _MAX_PYTHON_REPLY
-from runner import fixture_ipc, launcher, recovery
+from runner import ipc, launcher, recovery
 from tests.sandbox.python_fixture_client import PythonFixtureClient
 
 
@@ -486,7 +486,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 clock = SimpleNamespace(monotonic=time.monotonic,
                                         monotonic_ns=lambda: time.monotonic_ns() + (4_000_000_000 if expired else 0))
                 with (
-                    patch.object(fixture_ipc, "time", clock),
+                    patch.object(ipc, "time", clock),
                     patch.object(launcher, "STATE", state),
                     patch.object(launcher, "_MAX_RECEIPTS", 1),
                     patch.object(launcher, "_run_job", side_effect=AssertionError("refused job started")) as job,

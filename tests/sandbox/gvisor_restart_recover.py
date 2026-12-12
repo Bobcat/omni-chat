@@ -6,7 +6,7 @@ import pwd
 import re
 import sys
 
-from runner import fixture_ipc, recovery
+from runner import ipc, recovery
 
 
 UNIT_GROUP = "/system.slice/omnichat-gvisor-probe.service"
@@ -22,7 +22,7 @@ def sentry_disappeared(pid: str, started: str) -> bool:
 
 def main():
     state = Path(os.environ.get("STATE_DIRECTORY", ""))
-    if (not sys.flags.isolated or len(sys.argv) != 2 or not fixture_ipc.valid_run_id(sys.argv[1])
+    if (not sys.flags.isolated or len(sys.argv) != 2 or not ipc.valid_run_id(sys.argv[1])
             or state.parent != Path("/var/lib")
             or not re.fullmatch(r"omnichat-gvisor-restart-[A-Za-z0-9]{6}", state.name)
             or os.geteuid() != pwd.getpwnam("omnichat-runner").pw_uid or os.geteuid() == 0

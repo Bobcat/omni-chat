@@ -42,7 +42,7 @@ temporary user unit. This does not install a service or use sudo.
   stage=$(mktemp -d /tmp/omnichat-recovery-smoke.XXXXXX)
   trap 'rm -rf -- "$stage"' EXIT
   mkdir -p "$stage/src/runner"
-  cp runner/{__init__,fixture_ipc,recovery}.py "$stage/src/runner/"
+  cp runner/{__init__,ipc,recovery}.py "$stage/src/runner/"
   cp tests/sandbox/runner_recovery_check.py "$stage/src/"
   /usr/bin/python3 -m zipapp "$stage/src" --main runner_recovery_check:main --output "$stage/check.pyz"
   systemd-run --user --unit=omnichat-runner-recovery-check --wait --pipe --collect \
@@ -276,7 +276,7 @@ this pair. It belongs to the standalone recovery proof.
 The unit in `runner/omnichat-runner.service` is not installed. It expects a
 root-owned Python zipapp at `/usr/local/libexec/omnichat-runner.pyz` and the
 app's numeric UID in `/etc/omnichat-runner.conf` under
-`OMNICHAT_RUNNER_APP_UID`. Package `__init__.py`, `fixture_ipc.py`,
+`OMNICHAT_RUNNER_APP_UID`. Package `__init__.py`, `ipc.py`,
 `recovery.py` and `service.py` from `runner/` with the entry point
 `runner.service:main`.
 

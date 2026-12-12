@@ -291,7 +291,7 @@ def check_context(inside):
                       "Start as omnichat-runner, not root")
         probe.require(set(os.getgroups()) <= {runner.pw_gid}, "Unexpected runner group")
         probe.verify_operator_files()
-    for file in (SCRIPT, LAB / "fixture_ipc.py", MANIFEST):
+    for file in (SCRIPT, LAB / "ipc.py", MANIFEST):
         probe.require(file.is_file() and not file.is_symlink()
                       and file.stat().st_uid == LAB.stat().st_uid != os.geteuid()
                       and not os.access(file, os.W_OK),
@@ -351,7 +351,7 @@ def send_reply(connection, reply):
 
 
 def serve_connection(connection, runner, app_uid, name="alpha", hold=False, *, ready_reply=True):
-    request = fixture_ipc.read_fixture_request(connection, app_uid=app_uid)
+    request = ipc.read_fixture_request(connection, app_uid=app_uid)
     with tempfile.TemporaryDirectory(prefix="omnichat-gvisor-fixtures-", dir="/tmp") as workdir:
         workdir = Path(workdir)
 
@@ -548,9 +548,9 @@ def fixture_client():
 def expect_reply(connection, expected):
     deadline = time.monotonic() + 30
     try:
-        size, = struct.unpack("!I", fixture_ipc._read_exact(connection, 4, deadline))
+        size, = struct.unpack("!I", ipc._read_exact(connection, 4, deadline))
         probe.require(0 < size <= 1024, "Invalid runner reply size")
-        reply = json.loads(fixture_ipc._read_exact(connection, size, deadline))
+        reply = json.loads(ipc._read_exact(connection, size, deadline))
     except (ValueError, TimeoutError, ConnectionResetError):
         raise SystemExit("No complete reply from the Python fixture. See the runner log.") from None
     probe.require(reply == expected, "Unexpected runner reply")
@@ -590,8 +590,8 @@ def main():
         raise SystemExit("Start the socket probe with python3 -I")
     args = sys.argv[1:]
     runner_mode = args not in (["--stage-image"], ["--client"], ["--client", "--disconnect"])
-    global fixture_ipc, gvisor_lifecycle, probe
-    fixture_ipc = load_lab_module("fixture_ipc", runner_mode=runner_mode)
+    global ipc, gvisor_lifecycle, probe
+    ipc = load_lab_module("ipc", runner_mode=runner_mode)
     gvisor_lifecycle = load_lab_module("gvisor_lifecycle", runner_mode=runner_mode)
     probe = load_lab_module("probe", runner_mode=runner_mode)
 

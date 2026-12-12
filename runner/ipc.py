@@ -1,4 +1,4 @@
-"""Bounded local wire format for the runner and the fixed lab fixture."""
+"""Local socket protocol for runner job and status requests."""
 
 from dataclasses import dataclass
 import json
@@ -24,18 +24,18 @@ _RUN_ID = re.compile(r"[0-9a-f]{32}")
 
 
 @dataclass(frozen=True)
-class FixtureRequest:
+class JobRequest:
     run_id: str
     admit_before_ns: int
 
 
 @dataclass(frozen=True)
-class Mp3Request(FixtureRequest):
+class Mp3Request(JobRequest):
     size: int
 
 
 @dataclass(frozen=True)
-class PythonRequest(FixtureRequest):
+class PythonRequest(JobRequest):
     code: bytes
 
 
@@ -44,7 +44,7 @@ class CsvRequest(PythonRequest):
     size: int
 
 
-class ExpiredFixtureRequest(ValueError):
+class ExpiredJobRequest(ValueError):
     def __init__(self, run_id: str):
         super().__init__("fixture admission deadline expired")
         self.run_id = run_id
@@ -108,18 +108,18 @@ def _admission(request: dict, max_ns: int) -> tuple[str, int]:
     if type(admit_before) is not int or not 0 < admit_before <= now + max_ns:
         raise ValueError("invalid fixture admission deadline")
     if admit_before <= now:
-        raise ExpiredFixtureRequest(run_id)
+        raise ExpiredJobRequest(run_id)
     return run_id, admit_before
 
 
-def read_fixture_request(connection: socket.socket, *, app_uid: int) -> FixtureRequest:
+def read_fixture_request(connection: socket.socket, *, app_uid: int) -> JobRequest:
     """Check OS credentials and read exactly one length-prefixed request."""
     request = _read_request(connection, app_uid)
     if not isinstance(request, dict) or request.keys() != _REQUEST_FIELDS:
         raise ValueError("invalid fixture request fields")
     if request["op"] != "run" or request["profile"] != "python-fixture":
         raise ValueError("unsupported fixture request")
-    return FixtureRequest(*_admission(request, _MAX_ADMISSION_NS))
+    return JobRequest(*_admission(request, _MAX_ADMISSION_NS))
 
 
 def read_mp3_request(connection: socket.socket, *, app_uid: int) -> Mp3Request:

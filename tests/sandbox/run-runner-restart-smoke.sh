@@ -49,7 +49,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$stage/src/runner" work/gvisor-probe-logs
-cp runner/{__init__,fixture_ipc,recovery,service}.py "$stage/src/runner/"
+cp runner/{__init__,ipc,recovery,service}.py "$stage/src/runner/"
 cp tests/sandbox/runner_restart_smoke.py "$stage/src/"
 /usr/bin/python3 -m zipapp "$stage/src" --main runner_restart_smoke:main --output "$stage/restart.pyz"
 log=$(mktemp work/gvisor-probe-logs/dc2-runner-restart.XXXXXX.log)

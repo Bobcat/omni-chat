@@ -1,4 +1,4 @@
-"""Pinned, offline arithmetic fixture. No request data enters the guest."""
+"""Verify pinned runtime assets and prepare OCI bundles for sandbox jobs."""
 
 import hashlib
 import json

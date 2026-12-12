@@ -42,7 +42,7 @@ cleanup() {
 trap 'cleanup || exit 1' EXIT
 mkdir -m 0700 -- "$lab/wire"
 cp -a -- "$runtime" "$lab/runtime"
-install -m 0644 -- tests/sandbox/{probe,python_socket_probe}.py runner/{fixture_ipc,gvisor_lifecycle}.py "$lab/"
+install -m 0644 -- tests/sandbox/{probe,python_socket_probe}.py runner/{ipc,gvisor_lifecycle}.py "$lab/"
 readlink /proc/self/ns/net > "$lab/host-net.txt"
 /usr/bin/python3 -I -B "$lab/python_socket_probe.py" --stage-image
 if [[ ${1:-} == --restart ]]; then
@@ -51,7 +51,7 @@ if [[ ${1:-} == --restart ]]; then
   test ! -e "/var/lib/$state_name"
   test ! -L "/var/lib/$state_name"
   mkdir -p "$lab/restart-src/runner"
-  cp runner/{__init__,fixture_ipc,recovery}.py "$lab/restart-src/runner/"
+  cp runner/{__init__,ipc,recovery}.py "$lab/restart-src/runner/"
   cp tests/sandbox/gvisor_restart_recover.py "$lab/restart-src/"
   /usr/bin/python3 -I -B -m zipapp "$lab/restart-src" --main gvisor_restart_recover:main \
     --output "$lab/restart-recovery.pyz"
@@ -71,10 +71,10 @@ mkdir -p work/gvisor-probe-logs
 log=$(mktemp work/gvisor-probe-logs/dc2-python-socket.XXXXXX.log)
 {
   printf 'Commit %s\n' "$(git rev-parse HEAD)"
-  source_status=$(git status --porcelain=v1 -- runner/{fixture_ipc,gvisor_lifecycle,recovery}.py \
+  source_status=$(git status --porcelain=v1 -- runner/{ipc,gvisor_lifecycle,recovery}.py \
     tests/sandbox/{probe,python_socket_probe,gvisor_restart_recover}.py tests/sandbox/run-python-socket-probe.sh)
   printf 'Probe source status\n%s\n' "${source_status:-(clean)}"
-  sha256sum "$lab"/{probe.py,python_socket_probe.py,fixture_ipc.py,gvisor_lifecycle.py,python-sha256.json}
+  sha256sum "$lab"/{probe.py,python_socket_probe.py,ipc.py,gvisor_lifecycle.py,python-sha256.json}
   if [[ -n $state_name ]]; then
     sha256sum "$lab"/restart-recovery.pyz "$lab"/restart-src/{gvisor_restart_recover.py,runner/*.py}
   fi
