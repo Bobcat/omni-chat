@@ -60,6 +60,50 @@ class AttachmentTests(unittest.TestCase):
         self.assertIsNotNone(file_id)
         return file_id
 
+    def test_startup_creates_private_database_directory(self):
+        self.database = self.root / "new" / "data" / "chats.sqlite3"
+        previous_umask = os.umask(0o022)
+        try:
+            with self.browser():
+                self.assertTrue(self.database.is_file())
+                self.assertEqual(stat.S_IMODE(self.database.parent.stat().st_mode), 0o700)
+        finally:
+            os.umask(previous_umask)
+
+    def test_startup_takes_store_lock_before_sweeping_orphans(self):
+        storage = AttachmentStorage(self.database)
+        with storage.locked():
+            orphan = storage.root / str(uuid4())
+            staged = storage.root / f".stage-{uuid4()}"
+            orphan.write_bytes(b"uncommitted")
+            staged.write_bytes(b"unfinished")
+            with self.assertRaisesRegex(RuntimeError, "already owns this store"), self.browser():
+                self.fail("Startup should refuse a locked store.")
+            self.assertTrue(orphan.exists())
+            self.assertTrue(staged.exists())
+
+        with self.browser():
+            self.assertFalse(orphan.exists())
+            self.assertFalse(staged.exists())
+
+    def test_store_rejects_nonprivate_root_and_nonregular_lock(self):
+        storage = AttachmentStorage(self.database)
+        storage.root.mkdir(mode=0o700)
+        storage.root.chmod(0o750)
+        with self.assertRaisesRegex(RuntimeError, "private directory"), storage.locked():
+            self.fail("Storage should refuse a group-readable root.")
+        storage.root.chmod(0o700)
+        different_uid = storage.root.stat().st_uid + 1
+        with (
+            patch("app.attachments.storage.os.geteuid", return_value=different_uid),
+            self.assertRaisesRegex(RuntimeError, "owned by OmniChat"),
+            storage.locked(),
+        ):
+            self.fail("Storage should refuse a root owned by another user.")
+        os.mkfifo(storage.root / ".lock", 0o600)
+        with self.assertRaisesRegex(RuntimeError, "regular file"), storage.locked():
+            self.fail("Storage should refuse a FIFO as its lock file.")
+
     def test_same_name_files_survive_restart_and_access_stays_within_chat(self):
         with self.browser() as client, closing(self.client()) as other:
             owner, chat_id, url = self.new_chat(client)
@@ -124,14 +168,36 @@ class AttachmentTests(unittest.TestCase):
                     {"type": "http", "asgi": {"spec_version": "2.4"}}, unexpected_receive, interrupted_send,
                 ))
             self.assertTrue(reader.closed)
+
+            async def disconnect_during_body(response):
+                sending_body = asyncio.Event()
+
+                async def blocked_send(message):
+                    if message["type"] == "http.response.body":
+                        sending_body.set()
+                        await asyncio.Future()
+
+                async def disconnect():
+                    await sending_body.wait()
+                    return {"type": "http.disconnect"}
+
+                await asyncio.wait_for(response(
+                    {"type": "http", "asgi": {"spec_version": "2.3"}}, disconnect, blocked_send,
+                ), timeout=2)
+
+            record, reader = app.state.attachments.open(owner, chat_id, file_id)
+            asyncio.run(disconnect_during_body(AttachmentDownload(record, reader)))
+            self.assertTrue(reader.closed)
             self.assertEqual(client.delete(url).status_code, 204)
 
     def test_truncated_or_nonregular_file_is_not_served(self):
         with self.browser() as client:
             owner, chat_id, url = self.new_chat(client)
             file_id = self.publish(owner, chat_id, b"valid")
-            path = app.state.attachments.storage.root / str(file_id)
+            storage = app.state.attachments.storage
+            path = storage.root / str(file_id)
             download = f"{url}/files/{file_id}/download"
+            descriptors = len(os.listdir("/proc/self/fd"))
             path.write_bytes(b"no")
             self.assertEqual(client.get(download).status_code, 404)
             path.unlink()
@@ -140,6 +206,62 @@ class AttachmentTests(unittest.TestCase):
             path.symlink_to(other)
             self.assertEqual(client.get(download).status_code, 404)
             self.assertEqual(other.read_bytes(), b"valid")
+
+            empty_id = self.publish(owner, chat_id, b"")
+            empty_path = storage.root / str(empty_id)
+            empty_download = f"{url}/files/{empty_id}/download"
+            empty_path.unlink()
+            empty_path.mkdir()
+            self.assertEqual(client.get(empty_download).status_code, 404)
+            empty_path.rmdir()
+            os.mkfifo(empty_path, 0o600)
+            open_file = os.open
+
+            def open_nonblocking(target, flags, *args, **kwargs):
+                if target == empty_path:
+                    self.assertTrue(flags & os.O_NONBLOCK)
+                return open_file(target, flags, *args, **kwargs)
+
+            with patch("app.attachments.storage.os.open", side_effect=open_nonblocking):
+                self.assertEqual(client.get(empty_download).status_code, 404)
+            self.assertEqual(len(os.listdir("/proc/self/fd")), descriptors)
+
+    def test_publication_refuses_another_guest_and_removes_unmatched_blob(self):
+        with self.browser() as client, closing(self.client()) as other:
+            owner, _, _ = self.new_chat(client)
+            foreign_owner, foreign_chat_id, _ = self.new_chat(other)
+            attachments = app.state.attachments
+            file_id = uuid4()
+            with patch("app.attachments.service.uuid4", return_value=file_id):
+                self.assertIsNone(attachments.publish_upload(
+                    owner, foreign_chat_id, name="name.csv", format="csv", data=b"private",
+                ))
+            self.assertEqual(attachments.list_files(foreign_owner, foreign_chat_id), [])
+            self.assertFalse((attachments.storage.root / str(file_id)).exists())
+
+    def test_chat_deletion_reclaims_other_files_after_one_removal_fails(self):
+        with self.browser() as client:
+            owner, chat_id, url = self.new_chat(client)
+            first = self.publish(owner, chat_id)
+            second = self.publish(owner, chat_id)
+            storage = app.state.attachments.storage
+            remove = storage.remove
+            failed = []
+
+            def fail_first(file_id):
+                if not failed:
+                    failed.append(file_id)
+                    raise PermissionError("test unlink failure")
+                remove(file_id)
+
+            with (
+                patch.object(storage, "remove", side_effect=fail_first) as reclaim,
+                self.assertLogs("app.attachments.service", level="ERROR"),
+            ):
+                self.assertEqual(client.delete(url).status_code, 204)
+            self.assertEqual(reclaim.call_count, 2)
+            self.assertEqual(app.state.chat_store.file_ids(), set())
+            self.assertEqual([file_id for file_id in (first, second) if (storage.root / str(file_id)).exists()], failed)
 
     def test_database_enforces_same_chat_and_output_provenance(self):
         store = ChatStore(self.database)
