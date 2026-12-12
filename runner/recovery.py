@@ -19,9 +19,9 @@ _RECEIPT_AGE_NS = 24 * 60 * 60 * 1_000_000_000
 _RECEIPT = struct.Struct("!16sQ")
 
 
-def require_private_directory(path: Path, *, mode: int = 0o700) -> None:
+def require_private_directory(path: Path) -> None:
     info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != mode:
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise RuntimeError(f"Runner directory is not private: {path.name}")
 
 
@@ -213,7 +213,7 @@ def settle_run(state: Path, unit: Path, run_id: str, *, mp3: bool = False) -> No
             time.monotonic() + _RECOVERY_SECONDS, mp3=mp3)
 
 
-def recover(state: Path, unit: Path, *, receipt_mode: int = 0o700) -> Path:
+def recover(state: Path, unit: Path) -> Path:
     """Return the status directory only after all known runs have stopped.
 
     The caller holds the state lock and has verified its delegated unit.
@@ -222,11 +222,9 @@ def recover(state: Path, unit: Path, *, receipt_mode: int = 0o700) -> Path:
     deadline = time.monotonic() + _RECOVERY_SECONDS
     runs_dir, pending_dir, settled_dir = state / "runs", state / "pending", state / "settled"
     mp3_dir = state / "pending-mp3"
-    for directory in (runs_dir, pending_dir, mp3_dir):
+    for directory in (runs_dir, pending_dir, mp3_dir, settled_dir):
         directory.mkdir(mode=0o700, exist_ok=True)
         require_private_directory(directory)
-    settled_dir.mkdir(mode=receipt_mode, exist_ok=True)
-    require_private_directory(settled_dir, mode=receipt_mode)
     _sync_directory(state)
 
     groups, runs = _run_groups(unit), _staged_runs(runs_dir)

@@ -28,7 +28,6 @@ _PYTHON = ("/usr/bin/python3", "-I", "-B")
 _MAX_RECEIPTS = 4096
 _MAX_OUTPUT = ipc.MAX_PYTHON_OUTPUT_BYTES
 _RUN_TIME = 13.0
-_RECEIPT_MODE = 0o710
 _ADMISSION_LOCK = threading.Lock()
 _SETUP_PHASE_FILE = "setup-phase"
 
@@ -374,7 +373,7 @@ def main() -> None:
              and {name for _, name in socket.if_nameindex()} == {"lo"}, "Launcher requires a private network namespace")
     os.umask(0o077)
     with recovery.locked_state(STATE):
-        settled = recovery.recover(STATE, UNIT, receipt_mode=_RECEIPT_MODE)
+        settled = recovery.recover(STATE, UNIT)
         recovery.prune_settled(settled)
         (UNIT / "cgroup.subtree_control").write_text("+cpu +memory +pids\n")
         _require({"cpu", "memory", "pids"} <= set((UNIT / "cgroup.subtree_control").read_text().split()),

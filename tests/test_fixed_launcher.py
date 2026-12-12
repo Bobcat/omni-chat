@@ -25,9 +25,7 @@ class FixedLauncherTests(unittest.TestCase):
         self.state.mkdir(mode=0o700)
         self.unit.mkdir()
         self.receipts = self.state / "settled"
-        self.receipts.mkdir(mode=0o700)
-        self.receipts.chmod(0o710)
-        recovery.recover(self.state, self.unit, receipt_mode=0o710)
+        recovery.recover(self.state, self.unit)
         self.enterContext(patch.object(launcher, "STATE", self.state))
         self.enterContext(patch.object(launcher, "UNIT", self.unit))
         self.enterContext(patch.object(ipc, "read_fixture_request",
@@ -74,7 +72,7 @@ class FixedLauncherTests(unittest.TestCase):
 
     def test_pre_admission_refusals_do_not_reserve_or_start(self):
         recovery.reserve(self.state, "b" * 32)
-        recovery.recover(self.state, self.unit, receipt_mode=0o710)
+        recovery.recover(self.state, self.unit)
         for reason, error, message in (
             ("expired", ipc.ExpiredJobRequest(RUN_ID), "deadline expired"),
             ("receipt_limit", None, "receipt limit reached"),
@@ -110,7 +108,7 @@ class FixedLauncherTests(unittest.TestCase):
         recovery.reserve(self.state, previous)
         with patch.object(recovery, "_boot_id", return_value=boot):
             with patch.object(recovery.time, "monotonic_ns", return_value=1):
-                recovery.recover(self.state, self.unit, receipt_mode=0o710)
+                recovery.recover(self.state, self.unit)
             with (
                 patch.object(recovery.time, "monotonic_ns", return_value=recovery._RECEIPT_AGE_NS + 1),
                 patch.object(ipc, "read_python_request",

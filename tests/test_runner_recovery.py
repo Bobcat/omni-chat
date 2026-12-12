@@ -43,6 +43,16 @@ class RunnerRecoveryTests(unittest.TestCase):
         (path / "cgroup.events").write_text(f"populated {int(not empty)}\nfrozen 0\n")
         return path
 
+    def test_creates_private_receipt_directory_under_the_service_umask(self):
+        self.assertFalse((self.state / "settled").exists())
+        previous = os.umask(0o077)
+        try:
+            with recovery.locked_state(self.state):
+                settled = recovery.recover(self.state, self.unit)
+        finally:
+            os.umask(previous)
+        self.assertEqual(stat.S_IMODE(settled.stat().st_mode), 0o700)
+
     def test_records_settled_only_after_removing_the_job_cgroup(self):
         work, group = self.stage(_RUN), self.group(_RUN)
         second = self.stage(_OTHER)

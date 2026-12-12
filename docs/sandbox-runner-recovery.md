@@ -258,8 +258,19 @@ The launcher unit in `runner/systemd/` expects root-owned `launcher.pyz`,
 `/usr/local/lib/omnichat-fixed-runner/`. The smoke wrapper shows how to
 stage those exact bytes. Set `OMNICHAT_RUNNER_APP_UID` and
 `OMNICHAT_FIXED_PROFILE_DIR` in `/etc/omnichat-fixed-runner.conf`. The
-launcher prepares its settled directory at startup. The older
+launcher creates its settled directory with mode `0700` at startup. The older
 `omnichat-runner.service` belongs to the standalone recovery proof.
+
+### Upgrade from the separate status service
+
+Stop OmniChat, the launcher and `omnichat-probe-status.service` before
+replacing the launcher archive. Check that `/var/lib/omnichat-launcher/settled`
+is a directory owned by `omnichat-runner`. Remove its old access ACL with
+`setfacl -b` and set mode `0700`. Keep the receipt files for replay protection.
+
+Remove the retired systemd unit and `status.pyz` from the installation.
+Reload systemd, then start the new launcher and OmniChat. The new launcher
+uses the `omnichat-runner` account alone.
 
 ## Earlier status-only recovery proof
 
