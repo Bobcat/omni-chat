@@ -25,11 +25,14 @@ disabled. Never run it directly on the OmniChat host as a fallback.
 - `app/attachments/` owns file inspection, storage and publication. Keep
   runner and file errors in their own layers. Translate these errors into
   the existing tool results and HTTP responses at their call sites.
+- File tools use the attachment service. The service uses the conversation
+  model and store for file records and turn links.
 - `run_python` accepts code. CSV inspection and creation use their existing
   handlers. File access for Python jobs requires a separate design.
 
 The static import checks in `tests/test_architecture.py` enforce these
-dependency directions.
+dependency directions. Declare the dependencies of a new backend package
+when adding it.
 
 ## Feature branches and pull requests
 
