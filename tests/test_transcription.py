@@ -10,6 +10,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+from app import prompts
 from app.conversation.controller import Conversation
 from app.conversation.model import ChatTurn
 from app.conversation.store import ChatStore
@@ -253,6 +254,17 @@ class TranscriptionWorkflowTests(unittest.TestCase):
         job = self.store.next_transcript_to_summarize()
         self.pool.replies.append("A concise summary.")
         self.store.finish_transcription_summary(job_id, asyncio.run(self.service._summarize(job)))
+        messages, options = self.pool.requests[-1]
+        self.assertEqual(messages, [{"role": "user", "content": (
+            f"User request: {job['user_text']}\n\n"
+            "Summarize this material in no more than 120 words.\n\n"
+            "The first line.\nA second line.\n42\n"
+        )}])
+        self.assertEqual(options["instructions"], (
+            prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
+            + prompts.DEFAULT_TRANSCRIPT_SUMMARY
+            + prompts.DEFAULT_CLOCK_INSTRUCTIONS
+        ))
         self.assertEqual(self.client.get(path).json()["summary"], "A concise summary.")
         restored = self.client.get(self.base).json()
         self.assertEqual(restored["jobs"][0]["turn_id"], restored["turns"][0]["id"])

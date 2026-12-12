@@ -7,6 +7,7 @@ import re
 from time import time
 
 from app import prompts
+from app.conversation.instructions import reply_instructions
 from app.conversation.store import ChatStore
 from app.upstreams.asr_worker import ASRWorker
 from app.upstreams.llm_pool import LLMPool, PoolError
@@ -175,13 +176,13 @@ class Transcriptions:
 
     async def _summarize(self, job: dict) -> str:
         async def summarize(text: str) -> str:
-            messages = [{"role": "user", "content": (
-                f"User request: {job['user_text'][:1000]}\n\n"
-                f"Summarize this material in no more than 120 words.\n\n{text}"
+            messages = [{"role": "user", "content": prompts.DEFAULT_TRANSCRIPT_SUMMARY_REQUEST.format(
+                user_text=job["user_text"][:1000], transcript=text,
             )}]
             parts = []
             async with asyncio.timeout(90), aclosing(self.pool.stream_reply(
-                messages, model=job["model"], tool_instructions=prompts.DEFAULT_TRANSCRIPT_SUMMARY,
+                messages, model=job["model"],
+                instructions=reply_instructions(additional=prompts.DEFAULT_TRANSCRIPT_SUMMARY),
             )) as events:
                 async for part in events:
                     if not isinstance(part, str):

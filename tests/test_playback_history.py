@@ -3,15 +3,15 @@ import unittest
 
 from app.conversation.controller import Conversation
 from app.conversation.live_voice import VoiceSession
-from app.prompts import INTERRUPTED_MARKER
+from app.prompts import DEFAULT_INTERRUPTION_INSTRUCTIONS, INTERRUPTED_MARKER
 
 
 class TestPool:
     def __init__(self):
         self.calls = []
 
-    async def stream_reply(self, messages, *, spoken, interrupted, model=None, tools=None, tool_instructions='', with_context_usage=False):
-        self.calls.append((messages, spoken, interrupted))
+    async def stream_reply(self, messages, *, instructions, **kwargs):
+        self.calls.append((messages, instructions))
         yield "Eerst dit. Daarna dat."
 
 
@@ -60,8 +60,8 @@ class PlaybackHistoryTests(unittest.IsolatedAsyncioTestCase):
             pass
         async for _ in self.chat.reply(self.pool, "Ga verder."):
             pass
-        messages, _, interrupted = self.pool.calls[-1]
-        self.assertTrue(interrupted)
+        messages, instructions = self.pool.calls[-1]
+        self.assertIn(DEFAULT_INTERRUPTION_INSTRUCTIONS, instructions)
         self.assertEqual(messages[1]["content"], "Eerst dit.\n\n" + INTERRUPTED_MARKER)
 
     async def test_completed_playback_commits_both_segments(self):
@@ -73,7 +73,7 @@ class PlaybackHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.socket.events[-1]["interrupted"])
         async for _ in self.chat.reply(self.pool, "Dank je."):
             pass
-        self.assertFalse(self.pool.calls[-1][-1])
+        self.assertNotIn(DEFAULT_INTERRUPTION_INSTRUCTIONS, self.pool.calls[-1][-1])
         self.assertEqual(self.pool.calls[-1][0][1]["content"], "Eerst dit. Daarna dat.")
 
     async def test_typed_cancellation_commits_its_playback_snapshot(self):

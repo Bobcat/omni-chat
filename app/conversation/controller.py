@@ -8,6 +8,7 @@ from time import monotonic
 from typing import Any
 
 from app import prompts
+from app.conversation.instructions import reply_instructions
 from app.conversation.model import ChatTurn
 from app.tools.contract import Deferred, MalformedToolArguments, ReplyTool, ToolError
 from app.tools.web_search import SearchTurn, WebSearch
@@ -172,7 +173,7 @@ class Conversation:
                     if not tools_closed and handler.available
                 }
                 tools = [handler.definition for handler in available.values()]
-                instructions = "".join(
+                tool_instructions = "".join(
                     handler.instructions(handler.definition["function"]["name"] in available)
                     for handler in handlers
                 )
@@ -181,10 +182,10 @@ class Conversation:
                 upstream = pool.stream_reply(
                     messages,
                     model=self.model or None,
-                    spoken=spoken,
-                    interrupted=bool(self._interrupted),
                     tools=tools,
-                    tool_instructions=instructions,
+                    instructions=reply_instructions(
+                        spoken=spoken, interrupted=bool(self._interrupted), additional=tool_instructions,
+                    ),
                     **(controls or {}),
                     **stream_options,
                 )
