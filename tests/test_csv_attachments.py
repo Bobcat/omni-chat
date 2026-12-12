@@ -20,13 +20,14 @@ from starlette.websockets import WebSocketDisconnect
 from app.attachments.inspection import MAX_CSV_BYTES
 from app.attachments.service import Attachments
 from app.attachments.storage import AttachmentStorage
-from app.conversation.controller import ChatTurn
+from app.conversation.model import ChatTurn
 from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, MessageRequest, app, expire_csv_periodically, send_message, upload_csv
 from app.tools.contract import MalformedToolArguments, ToolError
 from app.tools.create_csv import CreateCSV
 from app.tools.inspect_csv import InspectCSV
 from app.upstreams.llm_pool import LLMPool
+from app.upstreams.runner.client import RunnerError
 from runner import csv_profile, fixture_ipc
 
 
@@ -262,11 +263,14 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual(self.client.post(f"{url}?name=x.csv", content=iter([b"x" * MAX_CSV_BYTES, b"y"])).status_code, 413)
         self.runner.inspect_csv.assert_not_awaited()
         invalid = AsyncMock(return_value="invalid\n")
-        unavailable = AsyncMock(side_effect=ToolError("Runner unavailable"))
+        unavailable = AsyncMock(side_effect=RunnerError("Runner unavailable"))
         for inspect, status in ((invalid, 422), (unavailable, 503), (AsyncMock(return_value="2 129\n"), 503),
                                 (AsyncMock(return_value="2 records\n"), 503)):
             with patch.object(self.runner, "inspect_csv", inspect):
-                self.assertEqual(self.client.post(f"{url}?name=x.csv", content=INPUT).status_code, status)
+                response = self.client.post(f"{url}?name=x.csv", content=INPUT)
+                self.assertEqual(response.status_code, status)
+                if status == 503:
+                    self.assertEqual(response.json()["detail"], "The CSV could not be inspected or saved.")
         self.assertEqual(self.store.file_ids(), set())
         self.assertEqual(list(self.attachments.storage.root.glob(".stage-*")), [])
 
@@ -287,6 +291,15 @@ class CSVAttachmentTests(unittest.TestCase):
             self.assertEqual(self.client.post(f"{third}/files?name=x.csv", content=INPUT).status_code, 429)
         self.assertEqual(len(self.store.file_ids()), 2)
         self.assertEqual(self.runner.inspect_csv.await_count, 2)
+
+    def test_upload_returns_service_unavailable_while_csv_writer_is_reserved(self):
+        chat = self.chat()
+        owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
+        with self.attachments.reserve_csv(owner, chat.rsplit("/", 1)[-1]):
+            response = self.client.post(f"{chat}/files?name=fixture.csv", content=INPUT)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["detail"], "Another CSV is being saved. Try again shortly.")
+        self.runner.inspect_csv.assert_not_awaited()
 
     def test_disconnect_cancels_inspection_and_releases_upload_slot(self):
         chat = self.chat()
@@ -440,8 +453,7 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertIsNone(self.attachments.csv_write_chat)
 
     def test_cancelled_reply_never_publishes_generated_csv(self):
-        with patch.dict(app.state._state, {"web_search": None}):
-            chat = self.chat(private=False)
+        chat = self.chat(private=False)
         self.offer_csv()
 
         async def stop_after_generation():
@@ -462,7 +474,8 @@ class CSVAttachmentTests(unittest.TestCase):
                         return
             self.fail("The final reply did not start before cancellation")
 
-        with patch.object(self.runner, "inspect_csv", side_effect=self.verify_output):
+        with (patch.dict(app.state._state, {"web_search": None}),
+              patch.object(self.runner, "inspect_csv", side_effect=self.verify_output)):
             asyncio.run(stop_after_generation())
         saved = self.client.get(chat).json()
         self.assertEqual(saved["turns"], [])
@@ -485,6 +498,19 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertIsNone(self.attachments.csv_write_chat)
         self.attachments.sweep()
         self.assertEqual([path.name for path in self.attachments.storage.root.iterdir()], [".lock"])
+
+    def test_runner_error_is_a_tool_failure_without_a_csv_output(self):
+        chat = self.chat()
+        self.offer_csv()
+        error = "The Python runner timed out."
+        with patch.object(self.runner, "run", AsyncMock(side_effect=RunnerError(error))):
+            response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
+        events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertIn({"type": "tool_call", "id": "csv-output", "name": "create_csv",
+                       "status": "failed", "error": error}, events)
+        self.assertEqual(events[-1], {"type": "done"})
+        self.assertEqual(self.store.file_ids(), set())
+        self.assertIsNone(self.attachments.csv_write_chat)
 
     def test_create_csv_shares_storage_quota_with_uploads(self):
         chat = self.chat()

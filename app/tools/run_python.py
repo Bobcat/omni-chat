@@ -3,7 +3,7 @@ import json
 
 from app import prompts
 from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ToolError
-from app.upstreams.runner.client import MAX_CODE_BYTES, PythonRunnerClient, valid_code
+from app.upstreams.runner.client import MAX_CODE_BYTES, PythonRunnerClient, RunnerError, valid_code
 
 
 class RunPython:
@@ -55,6 +55,8 @@ class RunPython:
                     return await self.runner.run(deadline, code=code)
             except TimeoutError:
                 raise ToolError("Python did not complete before the reply deadline.") from None
+            except RunnerError as exc:
+                raise ToolError(str(exc)) from exc
 
         return PreparedCall(run, retain_in_model_history=True)
 

@@ -24,6 +24,7 @@ from unittest.mock import patch
 import httpx
 
 from app.conversation.controller import Conversation
+from app.conversation.tool_selection import select_reply_tools
 from app.tools.web_search import WebSearch
 from app.upstreams.llm_pool import LLMPool
 
@@ -69,9 +70,9 @@ async def evaluate(pool, case, controls=None):
     async with httpx.AsyncClient(
         base_url="https://search.example", transport=httpx.MockTransport(search)
     ) as search_client:
-        conversation = Conversation(
-            messages=list(case.get("history", [])),
-            web_search=WebSearch(search_client, market="the Netherlands"),
+        conversation = Conversation(messages=list(case.get("history", [])))
+        handlers = select_reply_tools(
+            WebSearch(search_client, market="the Netherlands"), follow_up=bool(conversation.messages),
         )
         with (
             patch("app.conversation.controller.datetime") as clock,
@@ -79,7 +80,9 @@ async def evaluate(pool, case, controls=None):
         ):
             clock.now.return_value.astimezone.return_value = CLOCK
             search_date.today.return_value = CLOCK.date()
-            events = [event async for event in conversation.reply(pool, case["prompt"], controls=controls)]
+            events = [event async for event in conversation.reply(
+                pool, case["prompt"], controls=controls, handlers=handlers,
+            )]
 
     answer = "".join(event["text"] for event in events if event["type"] == "delta")
     tool_errors = [f"no matching search for {name}" for name in sorted(routes.keys() - matched)]

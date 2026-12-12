@@ -16,6 +16,8 @@ from realtime_asr_engine.vad_silero import SileroVadGate
 from app.config import PCM_BYTES_PER_MS, SAMPLE_RATE_HZ, VoiceSettings
 from app.conversation.controller import Conversation
 from app.conversation.realtime_turn_engine import RealtimeTurnEngine
+from app.conversation.tool_selection import select_reply_tools
+from app.tools.web_search import WebSearch
 from app.upstreams.asr_pool import ASRPool, ASRPoolError
 from app.upstreams.llm_pool import LLMPool
 from app.upstreams.tts_pool import TTSPool
@@ -53,6 +55,7 @@ class VoiceSession:
         *,
         language: str | None = None,
         controls: dict[str, str] | None = None,
+        web_search: WebSearch | None = None,
     ):
         self.socket = socket
         self.conversation = conversation
@@ -61,6 +64,7 @@ class VoiceSession:
         self.settings = settings
         self.language = language
         self.controls = controls
+        self.web_search = web_search
         self.tts = tts
         self.send_lock = asyncio.Lock()
         self.consumer = f"omnichat_{uuid4().hex}"
@@ -318,7 +322,9 @@ class VoiceSession:
         try:
             replies = self.conversation.reply(
                 self.llm, text, spoken=True, response_id=response_id if speech is not None else None,
-                controls=self.controls,
+                controls=self.controls, handlers=select_reply_tools(
+                    self.web_search, spoken=True, follow_up=bool(self.conversation.messages),
+                ),
             )
             async with aclosing(replies) as events:
                 async for event in events:

@@ -7,6 +7,7 @@ from unittest.mock import patch
 import httpx
 
 from app.conversation.controller import Conversation
+from app.conversation.tool_selection import select_reply_tools
 from app.tools.web_search import WebSearch, WebSearchError
 from app.upstreams.llm_pool import LLMPool
 
@@ -23,6 +24,11 @@ def search_call(call_id, query):
             "name": "web_search", "arguments": json.dumps({"query": query, "language": "nl"}),
         },
     }
+
+
+async def search_reply(conversation, pool, text, search, *, spoken=False):
+    handlers = select_reply_tools(search, spoken=spoken, follow_up=bool(conversation.messages))
+    return [event async for event in conversation.reply(pool, text, spoken=spoken, handlers=handlers)]
 
 
 class WebSearchTests(unittest.IsolatedAsyncioTestCase):
@@ -80,16 +86,11 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             httpx.AsyncClient(base_url="https://api.deepseek.com", transport=httpx.MockTransport(deepseek)) as search_client,
             httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client,
         ):
-            conversation = Conversation(
-                messages=list(history), web_search=WebSearch(search_client, market="the Netherlands")
-            )
+            conversation = Conversation(messages=list(history))
+            search = WebSearch(search_client, market="the Netherlands")
             with patch("app.conversation.controller.datetime") as clock:
                 clock.now.return_value = fixed_clock
-                events = [
-                    event async for event in conversation.reply(
-                        LLMPool(llm_client, "gemma"), "Zoek dit op.", spoken=spoken
-                    )
-                ]
+                events = await search_reply(conversation, LLMPool(llm_client, "gemma"), "Zoek dit op.", search, spoken=spoken)
             clock.now.assert_called_once_with()
 
         self.assertEqual(searches, [{
@@ -180,9 +181,9 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                 base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool),
             ) as llm_client,
         ):
-            conversation = Conversation(web_search=WebSearch(search_client))
+            conversation = Conversation()
             pool = LLMPool(llm_client, "gemma")
-            events = [event async for event in conversation.reply(pool, "Zoek dit op.")]
+            events = await search_reply(conversation, pool, "Zoek dit op.", WebSearch(search_client))
 
         self.assertEqual(len(requests), 1)
         self.assertEqual(events, [
@@ -220,9 +221,9 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                         base_url="http://llm-pool", transport=httpx.MockTransport(lambda _: next(replies)),
                     ) as llm_client,
                 ):
-                    conversation = Conversation(web_search=WebSearch(search_client))
+                    conversation = Conversation()
                     pool = LLMPool(llm_client, "gemma")
-                    events = [event async for event in conversation.reply(pool, "Zoek dit op.")]
+                    events = await search_reply(conversation, pool, "Zoek dit op.", WebSearch(search_client))
 
                 self.assertEqual(events[1], {
                     "type": "tool_call", "id": "call_no_results", "name": "web_search",
@@ -261,9 +262,9 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                 base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool),
             ) as llm_client,
         ):
-            conversation = Conversation(web_search=WebSearch(search_client))
+            conversation = Conversation()
             pool = LLMPool(llm_client, "gemma")
-            events = [event async for event in conversation.reply(pool, "Zoek dit op.")]
+            events = await search_reply(conversation, pool, "Zoek dit op.", WebSearch(search_client))
 
         self.assertEqual(len(requests), 2)
         self.assertEqual(events[0]["status"], "failed")
@@ -309,9 +310,9 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             httpx.AsyncClient(base_url="http://search", transport=httpx.MockTransport(deepseek)) as search_client,
             httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client,
         ):
-            conversation = Conversation(web_search=WebSearch(search_client))
+            conversation = Conversation()
             pool = LLMPool(llm_client, "gemma")
-            events = [event async for event in conversation.reply(pool, "Zoek beide op.")]
+            events = await search_reply(conversation, pool, "Zoek beide op.", WebSearch(search_client))
 
         self.assertEqual(completed, ["wedstrijd", "weer", "stadion"])
         self.assertEqual(events[-1], {"type": "done"})
@@ -363,9 +364,9 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client,
         ):
             pool = LLMPool(llm_client, "gemma")
-            conversation = Conversation(web_search=WebSearch(search_client))
-            with patch.multiple("app.conversation.controller", MAX_TOOL_CALLS=2, SEARCH_TIMEOUT_S=0.02):
-                events = [event async for event in conversation.reply(pool, "Zoek dit op.")]
+            conversation = Conversation()
+            with patch.multiple("app.conversation.tool_selection", SEARCH_MAX_CALLS=2, SEARCH_TIMEOUT_S=0.02):
+                events = await search_reply(conversation, pool, "Zoek dit op.", WebSearch(search_client))
 
         self.assertCountEqual(searches, ["slow", "fast"])
         self.assertEqual(events[-1], {"type": "done"})
@@ -413,8 +414,8 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                     httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client,
                 ):
                     pool = LLMPool(llm_client, "qwen")
-                    chat = Conversation(web_search=WebSearch(search_client))
-                    events = [event async for event in chat.reply(pool, "Vergelijk de winkels.")]
+                    chat = Conversation()
+                    events = await search_reply(chat, pool, "Vergelijk de winkels.", WebSearch(search_client))
 
                 self.assertEqual(len(searches), 4)
                 self.assertEqual(len(requests), 2)
@@ -439,9 +440,9 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             httpx.AsyncClient(base_url="http://search", transport=httpx.MockTransport(deepseek)) as search_client,
             httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client,
         ):
-            conversation = Conversation(web_search=WebSearch(search_client))
+            conversation = Conversation()
             pool = LLMPool(llm_client, "gemma")
-            events = [event async for event in conversation.reply(pool, "Zoek beide op.")]
+            events = await search_reply(conversation, pool, "Zoek beide op.", WebSearch(search_client))
 
         self.assertEqual(events, [{"type": "error", "message": "llm-pool repeated a tool call ID."}])
         self.assertEqual(conversation.messages, [])
@@ -460,9 +461,9 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                     )
 
                 async with httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client:
-                    conversation = Conversation(web_search=search)
+                    conversation = Conversation()
                     with patch.multiple("app.conversation.controller", REPLY_TIMEOUT_S=0.02, FINAL_REPLY_RESERVE_S=0.01):
-                        events = [event async for event in conversation.reply(LLMPool(llm_client, "gemma"), "Hoi.")]
+                        events = await search_reply(conversation, LLMPool(llm_client, "gemma"), "Hoi.", search)
 
                 self.assertEqual(len(requests), 1)
                 self.assertEqual("tools" in requests[0], search is not None)
@@ -496,11 +497,11 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             httpx.AsyncClient(base_url="http://search", transport=httpx.MockTransport(deepseek)) as search_client,
             httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client,
         ):
-            conversation = Conversation(web_search=WebSearch(search_client))
+            conversation = Conversation()
             pool = LLMPool(llm_client, "gemma")
             with patch.multiple("app.conversation.controller", REPLY_TIMEOUT_S=1.0, FINAL_REPLY_RESERVE_S=0.9):
                 async with asyncio.timeout(2):
-                    events = [event async for event in conversation.reply(pool, "Zoek dit op.")]
+                    events = await search_reply(conversation, pool, "Zoek dit op.", WebSearch(search_client))
 
         self.assertTrue(cancelled.is_set())
         self.assertEqual(events[-1], {"type": "done"})

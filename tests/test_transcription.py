@@ -10,8 +10,11 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
-from app.conversation.controller import ChatTurn, Conversation
+from app import prompts
+from app.conversation.controller import Conversation
+from app.conversation.model import ChatTurn
 from app.conversation.store import ChatStore
+from app.conversation.tool_selection import select_reply_tools
 from app.conversation.transcription import Transcriptions, transcript_text
 from app.main import app
 from app.tools.contract import Deferred
@@ -74,12 +77,13 @@ class DeferredToolTests(unittest.IsolatedAsyncioTestCase):
                 f"event: {event}\ndata: {json.dumps(data)}\n\n" for event, data in events
             ))
 
-        conversation = Conversation(web_search=StubSearch())
+        conversation = Conversation()
         audio = TranscribeAudio("attachment", lambda: Deferred("job", "pending"))
+        handlers = select_reply_tools(StubSearch(), other_tools=[audio])
         async with httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as client:
             pool = LLMPool(client, "test-model")
             events = [event async for event in conversation.reply(
-                pool, "Look up both and transcribe", extra_tools=[audio], finish_deferred=lambda turn: turn,
+                pool, "Look up both and transcribe", handlers=handlers, finish_deferred=lambda turn: turn,
             )]
 
         self.assertEqual(len(requests), 2)
@@ -113,10 +117,11 @@ class DeferredToolTests(unittest.IsolatedAsyncioTestCase):
                     yield "An answer with the available evidence."
 
         pool = LatePool()
-        conversation = Conversation(web_search=StubSearch())
+        conversation = Conversation()
         audio = TranscribeAudio("attachment", lambda: Deferred("job", "pending"))
+        handlers = select_reply_tools(StubSearch(), other_tools=[audio])
         with patch.multiple("app.conversation.controller", REPLY_TIMEOUT_S=.5, FINAL_REPLY_RESERVE_S=.45):
-            events = [event async for event in conversation.reply(pool, "Look it up", extra_tools=[audio])]
+            events = [event async for event in conversation.reply(pool, "Look it up", handlers=handlers)]
         self.assertEqual(len(pool.requests), 3)
         self.assertEqual(pool.requests[-1][1]["tools"], [])
         self.assertEqual(events[-1], {"type": "done"})
@@ -130,7 +135,7 @@ class DeferredToolTests(unittest.IsolatedAsyncioTestCase):
 
         pool = StubPool([[call("transcribe_audio", "audio", attachment_id="attachment")]])
         conversation = Conversation()
-        events = conversation.reply(pool, "Transcribe it", extra_tools=[
+        events = conversation.reply(pool, "Transcribe it", handlers=[
             TranscribeAudio("attachment", lambda: Deferred("job", "pending")),
         ], finish_deferred=finish)
         async for event in events:
@@ -252,6 +257,17 @@ class TranscriptionWorkflowTests(unittest.TestCase):
         job = self.store.next_transcript_to_summarize()
         self.pool.replies.append("A concise summary.")
         self.store.finish_transcription_summary(job_id, asyncio.run(self.service._summarize(job)))
+        messages, options = self.pool.requests[-1]
+        self.assertEqual(messages, [{"role": "user", "content": (
+            f"User request: {job['user_text']}\n\n"
+            "Summarize this material in no more than 120 words.\n\n"
+            "The first line.\nA second line.\n42\n"
+        )}])
+        self.assertEqual(options["instructions"], (
+            prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
+            + prompts.DEFAULT_TRANSCRIPT_SUMMARY
+            + prompts.DEFAULT_CLOCK_INSTRUCTIONS
+        ))
         self.assertEqual(self.client.get(path).json()["summary"], "A concise summary.")
         restored = self.client.get(self.base).json()
         self.assertEqual(restored["jobs"][0]["turn_id"], restored["turns"][0]["id"])

@@ -14,6 +14,7 @@ import httpx
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from app import prompts
 from app.config import load_public_origin
 from app.conversation.controller import Conversation
 from app.conversation.store import ChatStore
@@ -518,6 +519,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ordered["messages"][-2]["content"].startswith(clock))
         self.assertEqual(ordered["messages"][-1], user)
         self.assertNotIn(clock, ordered["instructions"])
+        self.assertEqual(ordered["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.DEFAULT_CLOCK_INSTRUCTIONS)
         self.assertEqual(leading["messages"], [*history, user])
         self.assertTrue(leading["instructions"].startswith(ordered["instructions"] + "\n\n" + clock))
 
@@ -584,10 +586,13 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer)) as client:
             pool = LLMPool(client, gemma)
             for model, kwargs, expected_decoding in variants:
-                async for _ in pool.stream_reply([{"role": "user", "content": "Hi"}], model=model, **kwargs):
+                async for _ in pool.stream_reply(
+                    [{"role": "user", "content": "Hi"}], instructions="Fixture instructions.", model=model, **kwargs,
+                ):
                     pass
                 with self.subTest(model=model, controls=kwargs):
                     payload = calls[-1]
+                    self.assertEqual(payload["instructions"], "Fixture instructions.")
                     self.assertEqual(payload["decoding"], expected_decoding)
                     self.assertEqual({key: payload[key] for key in ("thinking", "reasoning_effort") if key in payload}, kwargs)
 
@@ -600,7 +605,9 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
             pool = LLMPool(client, "test-model")
             with self.assertRaisesRegex(PoolError, "used its output limit before answering"):
-                await anext(pool.stream_reply([{"role": "user", "content": "Hi"}], thinking="enabled"))
+                await anext(pool.stream_reply(
+                    [{"role": "user", "content": "Hi"}], instructions="", thinking="enabled",
+                ))
 
     async def test_selected_model_is_sent_and_never_retried_on_default(self):
         calls = []
@@ -612,7 +619,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer)) as client:
             pool = LLMPool(client, "default")
             with self.assertRaisesRegex(PoolError, "Model selected is unavailable"):
-                await anext(pool.stream_reply([{"role": "user", "content": "Hi"}], model="selected"))
+                await anext(pool.stream_reply([{"role": "user", "content": "Hi"}], instructions="", model="selected"))
         self.assertEqual([call["model"] for call in calls], ["selected"])
         self.assertIs(calls[0]["allow_remote"], False)
 
@@ -633,6 +640,9 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events, [{"type": "delta", "text": "Hi."}, {"type": "done"}])
         [payload] = requests
         self.assertNotIn("stream_batch_ms", payload)
+        self.assertEqual(payload["instructions"], (
+            prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.DEFAULT_VOICE_INSTRUCTIONS + prompts.DEFAULT_CLOCK_INSTRUCTIONS
+        ))
 
     async def test_context_usage_requires_a_positive_integer_limit(self):
         for limit in ({}, {"engine_context_window": 0}, {"engine_context_window": "4096"}):
@@ -645,7 +655,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
                 transport = httpx.MockTransport(lambda request: httpx.Response(200, text=body))
                 async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
                     reply = LLMPool(client, "test-model").stream_reply(
-                        [{"role": "user", "content": "Hello"}], with_context_usage=True,
+                        [{"role": "user", "content": "Hello"}], instructions="", with_context_usage=True,
                     )
                     self.assertEqual([event async for event in reply], [])
 
@@ -656,7 +666,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
             pool = LLMPool(client, "test-model")
             with self.assertRaisesRegex(PoolError, "Model test-model is unavailable"):
-                await anext(pool.stream_reply([{"role": "user", "content": "Hi"}], trace=trace))
+                await anext(pool.stream_reply([{"role": "user", "content": "Hi"}], instructions="", trace=trace))
         [exchange] = trace
         self.assertEqual(json.loads(exchange["request"])["model"], "test-model")
         self.assertEqual(exchange["http_status"], 409)

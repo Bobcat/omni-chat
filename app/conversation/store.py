@@ -8,7 +8,7 @@ import sqlite3
 from time import time
 from uuid import uuid4
 
-from app.conversation.controller import ChatTurn
+from app.conversation.model import ChatTurn
 
 
 GUEST_AGE_S = 365 * 24 * 60 * 60

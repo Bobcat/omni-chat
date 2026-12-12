@@ -160,11 +160,12 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
                         stopped_speech.set()
 
         socket = TestSocket()
-        chat = Conversation(web_search=WebSearch(None))
+        chat = Conversation()
+        web_search = WebSearch(None)
         session = VoiceSession(socket, chat, None, Pool(), SimpleNamespace(
             turn_silence_ms=560, interrupt_ms=560,
-        ), Speech())
-        with patch.object(chat.web_search, "search", side_effect=search):
+        ), Speech(), web_search=web_search)
+        with patch.object(web_search, "search", side_effect=search):
             session.response_id = "first"
             session.reply = asyncio.create_task(session._reply("Zoek dit op.", "first"))
             try:

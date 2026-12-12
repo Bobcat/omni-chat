@@ -11,7 +11,6 @@ import stat
 import time
 from typing import BinaryIO, Self
 
-from app.tools.contract import ToolError
 from . import ipc
 
 
@@ -39,6 +38,10 @@ _FAILURES = {
 }
 
 
+class RunnerError(RuntimeError):
+    pass
+
+
 def valid_code(code: str) -> bool:
     try:
         return bool(code.strip()) and "\0" not in code and len(code.encode("utf-8")) <= MAX_CODE_BYTES
@@ -58,7 +61,7 @@ def _valid_stdout(stdout) -> bool:
 def _python_reply(run_id: str, result: object, *, name: str = "Python") -> str:
     for reason, message in _FAILURES.items():
         if result == {"run_id": run_id, "status": "failed", "reason": reason}:
-            raise ToolError(message.format(name=name))
+            raise RunnerError(message.format(name=name))
     if (not isinstance(result, dict) or result.keys() != {"run_id", "status", "stdout"}
             or result["run_id"] != run_id or result["status"] != "ok"
             or not _valid_stdout(result["stdout"])):
@@ -102,14 +105,14 @@ class PythonRunnerClient:
             async with asyncio.timeout(0.5), ipc.connect(self.status_path, self.status_uid) as peer:
                 await ipc.send(peer, {"op": "status", "run_id": run_id})
                 result = await ipc.receive(peer)
-        except (ToolError, TimeoutError, OSError, ValueError, RecursionError):
+        except (RunnerError, TimeoutError, OSError, ValueError, RecursionError):
             return
         if self.pending == run_id and result == {"run_id": run_id, "status": "settled"}:
             self.pending = None
 
     async def run(self, deadline: float, *, code: str) -> str:
         if not isinstance(code, str) or not valid_code(code):
-            raise ToolError("Invalid Python code for this runner profile.")
+            raise RunnerError("Invalid Python code for this runner profile.")
         return await self._exchange(deadline, {"profile": "python-text", "code": code},
                                     max_reply_bytes=_MAX_PYTHON_REPLY, parse_reply=_python_reply)
 
@@ -124,7 +127,7 @@ class PythonRunnerClient:
         loop = asyncio.get_running_loop()
         limit = min(deadline, loop.time() + _PYTHON_TIMEOUT_S)
         if not self.available or limit <= loop.time():
-            raise ToolError(f"The {name} runner is not available.")
+            raise RunnerError(f"The {name} runner is not available.")
         # Claim before the first await. All chats share one launcher slot.
         run_id = secrets.token_hex(16)
         self.pending = run_id
@@ -157,20 +160,20 @@ class PythonRunnerClient:
                 for reason, message in _REFUSALS.items():
                     if result == {"run_id": run_id, "status": "not_admitted", "reason": reason}:
                         definitive = True
-                        raise ToolError(message.format(name=name))
+                        raise RunnerError(message.format(name=name))
                 try:
                     stdout = parse_reply(run_id, result)
-                except ToolError:
+                except RunnerError:
                     definitive = True
                     raise
                 definitive = True
                 return stdout
         except TimeoutError:
-            raise ToolError(f"The {name} runner timed out.") from None
+            raise RunnerError(f"The {name} runner timed out.") from None
         except ipc.RunnerIdentityError:
-            raise ToolError(f"The {name} runner identity could not be verified.") from None
+            raise RunnerError(f"The {name} runner identity could not be verified.") from None
         except (OSError, ValueError, RecursionError):
-            raise ToolError(f"The {name} runner did not return a valid result.") from None
+            raise RunnerError(f"The {name} runner did not return a valid result.") from None
         finally:
             if definitive or not dispatched:
                 self.pending = None

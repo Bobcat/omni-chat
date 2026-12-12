@@ -4,8 +4,6 @@ from typing import Any
 
 import httpx
 
-from app import prompts
-
 
 class PoolError(RuntimeError):
     pass
@@ -104,11 +102,9 @@ class LLMPool:
         self,
         messages: list[dict[str, Any]],
         *,
+        instructions: str,
         model: str | None = None,
-        spoken: bool = False,
-        interrupted: bool = False,
         tools: list[dict[str, Any]] | None = None,
-        tool_instructions: str = "",
         thinking: str | None = None,
         reasoning_effort: str | None = None,
         trace: list[dict[str, Any]] | None = None,
@@ -124,13 +120,7 @@ class LLMPool:
         payload = {
             "model": model,
             "messages": messages,
-            "instructions": (
-                prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
-                + (prompts.DEFAULT_VOICE_INSTRUCTIONS if spoken else "")
-                + (prompts.DEFAULT_INTERRUPTION_INSTRUCTIONS if interrupted else "")
-                + tool_instructions
-                + prompts.DEFAULT_CLOCK_INSTRUCTIONS
-            ),
+            "instructions": instructions,
             # vLLM counts reasoning against the same limit as the answer.
             "decoding": {"max_tokens": 4096 if thinking_requested else 1024},
             "stream": True,

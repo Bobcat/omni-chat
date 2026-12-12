@@ -8,15 +8,14 @@ from time import monotonic
 from typing import Any
 
 from app import prompts
+from app.conversation.instructions import reply_instructions
+from app.conversation.model import ChatTurn
 from app.tools.contract import Deferred, MalformedToolArguments, ReplyTool, ToolError
-from app.tools.web_search import SearchTurn, WebSearch
 from app.upstreams.llm_pool import LLMPool, PoolError
 
 
-MAX_TOOL_CALLS = 4
 REPLY_TIMEOUT_S = 60
 FINAL_REPLY_RESERVE_S = 20
-SEARCH_TIMEOUT_S = 8
 
 
 @dataclass
@@ -31,21 +30,9 @@ class SpokenReply:
     text_chunks: list[str] = field(default_factory=list)
 
 
-@dataclass(frozen=True)
-class ChatTurn:
-    user: str
-    assistant: str
-    model: str
-    tool_activity: list[dict[str, Any]]
-    interrupted: bool = False
-    id: int | None = None
-    file_ids: tuple[str, ...] = ()
-
-
 @dataclass
 class Conversation:
     messages: list[dict[str, Any]] = field(default_factory=list)
-    web_search: WebSearch | None = field(default=None, kw_only=True)
     model: str = field(default="", kw_only=True)
     save_turn: Callable[[ChatTurn], None] | None = field(default=None, kw_only=True)
     playback: SpokenReply | None = field(default=None, init=False)
@@ -114,7 +101,7 @@ class Conversation:
         *,
         spoken: bool = False,
         response_id: str | None = None,
-        extra_tools: Iterable[ReplyTool] = (),
+        handlers: Iterable[ReplyTool] = (),
         turn_notes: str = "",
         finish_deferred: Callable[[ChatTurn], ChatTurn | None] | None = None,
         controls: dict[str, str] | None = None,
@@ -163,12 +150,7 @@ class Conversation:
 
         if response_id is not None:
             self.playback = SpokenReply(response_id, user, tool_activity, text_chunks=chunks)
-        handlers = list(extra_tools)
-        if self.web_search is not None:
-            handlers.insert(0, SearchTurn(
-                self.web_search, spoken=spoken, follow_up=bool(self.messages),
-                budget=MAX_TOOL_CALLS, timeout=SEARCH_TIMEOUT_S,
-            ))
+        handlers = tuple(handlers)
         try:
             loop = asyncio.get_running_loop()
             deadline = tool_deadline = None
@@ -182,7 +164,7 @@ class Conversation:
                     if not tools_closed and handler.available
                 }
                 tools = [handler.definition for handler in available.values()]
-                instructions = "".join(
+                tool_instructions = "".join(
                     handler.instructions(handler.definition["function"]["name"] in available)
                     for handler in handlers
                 )
@@ -191,10 +173,10 @@ class Conversation:
                 upstream = pool.stream_reply(
                     messages,
                     model=self.model or None,
-                    spoken=spoken,
-                    interrupted=bool(self._interrupted),
                     tools=tools,
-                    tool_instructions=instructions,
+                    instructions=reply_instructions(
+                        spoken=spoken, interrupted=bool(self._interrupted), additional=tool_instructions,
+                    ),
                     **(controls or {}),
                     **stream_options,
                 )

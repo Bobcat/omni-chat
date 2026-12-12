@@ -5,10 +5,10 @@ import sqlite3
 from typing import BinaryIO
 from uuid import UUID, uuid4
 
+from app.attachments import AttachmentError
 from app.attachments.storage import AttachmentStorage
-from app.conversation.controller import ChatTurn
+from app.conversation.model import ChatTurn
 from app.conversation.store import ChatStore
-from app.tools.contract import ToolError
 
 
 logger = logging.getLogger(__name__)
@@ -16,11 +16,11 @@ MAX_FILES_PER_OWNER = 10
 MAX_FILES_TOTAL = 128
 
 
-class CSVWriteBusy(ToolError):
+class CSVWriteBusy(AttachmentError):
     pass
 
 
-class CSVStorageFull(ToolError):
+class CSVStorageFull(AttachmentError):
     pass
 
 
@@ -38,7 +38,7 @@ class Attachments:
             count, total = self.store.csv_counts(owner)
         except sqlite3.Error as exc:
             logger.warning("Could not check CSV capacity (%s)", type(exc).__name__)
-            raise ToolError("CSV storage is unavailable.") from exc
+            raise AttachmentError("CSV storage is unavailable.") from exc
         if count >= MAX_FILES_PER_OWNER or total >= MAX_FILES_TOTAL:
             raise CSVStorageFull("CSV storage is full. Delete a chat with CSVs or try again later.")
         self.csv_write_chat = chat_id

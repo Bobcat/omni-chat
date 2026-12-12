@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from app.tools.contract import ToolError
+from app.upstreams.runner.client import RunnerError
 from tests.sandbox.python_fixture_client import PythonFixtureClient
 
 
@@ -88,7 +88,7 @@ async def main(signal_dir: Path, identity_helper: Path, identity_only: bool) -> 
     (signal_dir / "crash-ready").touch(exist_ok=False)
     try:
         await task
-    except ToolError:
+    except RunnerError:
         pass
     else:
         raise RuntimeError("The controlled crash did not interrupt the guest")
