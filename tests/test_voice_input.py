@@ -81,6 +81,19 @@ class VoiceInputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.requests[0]["options"]["language"], "nl")
         self.assertTrue(self.requests[0]["options"]["vad_filter"])
 
+    async def test_voice_language_update_applies_to_the_next_turn(self):
+        self.session._begin_turn(b"")
+        previous = self.session.runner
+        await self.session._control({"type": "set_language", "language": "en"})
+        self.assertEqual(previous.language, "nl")
+        self.session._begin_turn(b"")
+        self.assertEqual(self.session.runner.language, "en")
+        await self.session._control({"type": "set_language", "language": "auto"})
+        self.session._begin_turn(b"")
+        self.assertIsNone(self.session.runner.language)
+        with self.assertRaisesRegex(ValueError, "Invalid voice language"):
+            await self.session._control({"type": "set_language", "language": "english"})
+
     async def receive_failed_preview(self):
         for _ in range(3):
             await self.receive_audio(speech=False)

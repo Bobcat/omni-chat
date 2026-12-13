@@ -29,8 +29,9 @@ from app.attachments.service import Attachments, CSVStorageFull, CSVWriteBusy
 from app.attachments.storage import AttachmentStorage
 from app.config import VoiceSettings, load_deepseek_key, load_public_origin, load_settings
 from app.conversation.controller import Conversation
-from app.conversation.live_voice import VoiceSession
+from app.conversation.live_voice import VOICE_LANGUAGE_PATTERN, VoiceSession
 from app.conversation.model import ChatTurn
+from app.conversation.model_switch import ModelSwitch, ModelSwitchError, loadable_models
 from app.conversation.store import GUEST_AGE_S, ChatStore
 from app.conversation.tool_selection import select_reply_tools, select_text_tools
 from app.conversation.transcription import Transcriptions
@@ -138,6 +139,8 @@ async def lifespan(app: FastAPI):
         app.state.llm_pool = LLMPool(
             client, model, leading_system_only_models=settings["llm_pool"]["leading_system_only_models"],
         )
+        locked_model = settings["llm_pool"]["locked_model"]
+        app.state.model_switch = ModelSwitch(app.state.llm_pool, locked_model) if locked_model else None
         app.state.asr_pool = ASRPool(asr_client, float(asr_settings["timeout_s"]))
         app.state.voice_settings = VoiceSettings(settings["live"])
         app.state.tts_pool = None
@@ -293,12 +296,43 @@ async def require_loaded_model(pool: LLMPool, model: str) -> None:
 @app.get("/api/models")
 async def list_models(request: Request, response: Response) -> dict:
     pool = request.app.state.llm_pool
-    models = await loaded_chat_models(pool)
+    try:
+        catalog = await pool.chat_models()
+        models = LLMPool.loaded_controls(catalog)
+    except (PoolError, KeyError, TypeError) as exc:
+        raise HTTPException(503, "The model list is unavailable.") from exc
     response.headers["Cache-Control"] = "no-store"
-    result = {"default_model": pool.model, "models": list(models), "model_controls": models}
+    unloaded = [name for name, entry in catalog.items() if not entry["is_loaded"]]
+    result = {"default_model": pool.model, "models": list(models), "model_controls": models,
+              "unloaded_models": unloaded}
+    switch = getattr(request.app.state, "model_switch", None)
+    if switch is not None and is_direct_local_request(request):
+        result.update(locked_model=switch.locked_model, loadable_models=loadable_models(catalog, switch.locked_model))
+    display = {}
+    for name in (*models, *unloaded):
+        labels = catalog[name].get("display")
+        if isinstance(labels, dict):
+            display[name] = {key: labels[key] for key in ("display_name", "short_description")
+                             if isinstance(labels.get(key), str) and labels[key]}
+    result["model_display"] = display
     if csv_input_enabled(request):
         result["csv_attachments"] = True
     return result
+
+
+@app.post("/api/models/load", status_code=204)
+async def load_model(choice: ModelChoice, request: Request) -> Response:
+    require_same_origin(request)
+    switch = getattr(request.app.state, "model_switch", None)
+    if switch is None or not is_direct_local_request(request):
+        raise HTTPException(403, "Model loading is available only in the configured local OmniChat.")
+    try:
+        await switch.load(choice.model)
+    except ModelSwitchError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except PoolError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
 def csv_enabled(request: Request) -> bool:
@@ -736,7 +770,7 @@ async def send_message(
 async def voice_session(
     socket: WebSocket,
     conversation_id: UUID,
-    language: str | None = Query(default=None, pattern=r"^(?:auto|[a-z]{2,3})$"),
+    language: str | None = Query(default=None, pattern=VOICE_LANGUAGE_PATTERN),
     thinking: Literal["enabled", "disabled"] | None = None,
     reasoning_effort: str | None = Query(default=None, min_length=1, max_length=32),
 ) -> None:

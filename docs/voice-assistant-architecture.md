@@ -351,6 +351,13 @@ Update the checkout on dc1 with `git pull --ff-only` and then restart Uvicorn.
 `OMNICHAT_MODEL` selects the model and defaults to
 `gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve`.
 
+Set `llm_pool.locked_model` in `config/local.json` to the pool ID of a
+loaded model to enable switching at `http://127.0.0.1:8016`. The locked
+model stays loaded during OmniChat switches. Each switch can unload one
+idle model. When several are idle, OmniChat uses the largest measured
+VRAM use reported by llm-pool. The public origin lists available and unloaded
+models. Only loaded models can be selected there.
+
 The clock normally goes in a system message just before the current user
 message. For models listed in `llm_pool.leading_system_only_models`, the
 pool client folds it into the leading instructions. Qwen 3.8 needs this

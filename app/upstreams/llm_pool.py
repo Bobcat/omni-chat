@@ -1,6 +1,7 @@
 from collections.abc import AsyncGenerator, Iterable
 import json
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -79,24 +80,48 @@ class LLMPool:
         self.model = model
         self.leading_system_only_models = frozenset(leading_system_only_models)
 
-    async def loaded_chat_models(self) -> dict[str, dict[str, list[str]]]:
+    async def chat_models(self) -> dict[str, dict]:
         try:
             response = await self.client.get("/v1/admin/models", timeout=5.0)
             response.raise_for_status()
             return {
-                entry["name"]: {
-                    "thinking_modes": entry["capabilities"]["thinking_modes"],
-                    "reasoning_efforts": entry["capabilities"]["reasoning_efforts"],
-                }
+                entry["name"]: entry
                 for entry in response.json()["models"]
-                if entry["is_loaded"] is True
-                and entry["resolved_backend"] not in {"anthropic_remote", "openai_remote"}
+                if not entry["resolved_backend"].endswith("_remote")
                 and "text" in entry["capabilities"]["modalities"]
                 and entry["capabilities"]["multi_turn"] is True
                 and entry["capabilities"]["tool_calling"] is True
             }
-        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise PoolError("The model list is unavailable.") from exc
+
+    @staticmethod
+    def loaded_controls(models: dict[str, dict]) -> dict[str, dict[str, list[str]]]:
+        return {
+            name: {
+                "thinking_modes": entry["capabilities"]["thinking_modes"],
+                "reasoning_efforts": entry["capabilities"]["reasoning_efforts"],
+            }
+            for name, entry in models.items() if entry["is_loaded"] is True
+        }
+
+    async def loaded_chat_models(self) -> dict[str, dict[str, list[str]]]:
+        try:
+            return self.loaded_controls(await self.chat_models())
+        except (KeyError, TypeError) as exc:
             raise PoolError("The loaded model list is unavailable.") from exc
+
+    async def set_model_loaded(self, model: str, *, loaded: bool, overrides: dict | None = None) -> str:
+        operation = "load" if loaded else "unload"
+        try:
+            response = await self.client.post(
+                f"/v1/admin/models/{quote(model, safe='')}/{operation}",
+                json=overrides, timeout=httpx.Timeout(300.0, connect=5.0),
+            )
+            response.raise_for_status()
+            return response.json()["runtime_state"]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise PoolError(f"The pool could not {operation} the model.") from exc
 
     async def stream_reply(
         self,
