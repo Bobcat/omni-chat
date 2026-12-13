@@ -22,13 +22,19 @@ const searchActivity = [
     sources: [{title: 'Records source', url: 'https://sources.example.invalid/records'}]},
 ];
 const csvOutput = {id: 'csv-test', name: 'test.csv', format: 'csv', kind: 'output', origin_turn_id: 1};
+let currentModel = 'test-gemma';
+let coldLoaded = false;
 const fetchFromApp = window.fetch;
 window.fetch = (input, options) => {
   const path = new URL(input, location.href).pathname;
   if (path === '/api/models') {
     return Promise.resolve(Response.json({
       default_model: 'test-gemma',
-      models: ['test-gemma', 'test-qwen', 'test-plain'],
+      models: ['test-gemma', 'test-qwen', 'test-plain', ...(coldLoaded ? ['test-cold'] : [])],
+      locked_model: 'test-gemma',
+      unloaded_models: coldLoaded ? ['test-view-only'] : ['test-cold', 'test-view-only'],
+      loadable_models: coldLoaded ? [] : ['test-cold'],
+      model_display: {'test-qwen': {display_name: 'Test Qwen', short_description: 'Reasoning and tool use'}},
       model_controls: {
         'test-gemma': {thinking_modes: ['default', 'enabled', 'disabled'], reasoning_efforts: []},
         'test-qwen': {thinking_modes: ['default'], reasoning_efforts: ['none', 'low', 'high', 'xhigh']},
@@ -36,7 +42,18 @@ window.fetch = (input, options) => {
       },
     }));
   }
+  if (path === '/api/models/load') {
+    window.lastLoad = JSON.parse(options.body).model;
+    return new Promise((resolve) => {
+      window.completeLoad = (ok) => {
+        coldLoaded = ok;
+        resolve(ok ? new Response(null, {status: 204})
+          : Response.json({detail: 'All switchable models are busy.'}, {status: 409}));
+      };
+    });
+  }
   if (path === '/api/conversations') {
+    if (options.method === 'POST') currentModel = JSON.parse(options.body ?? '{}').model ?? 'test-gemma';
     return Promise.resolve(Response.json(options.method === 'POST'
       ? {id: 'composer-test'} : [{id: 'saved-copy', title: 'Saved copy'}, {id: 'saved-local', title: 'Saved local'}]));
   }
@@ -65,7 +82,7 @@ window.fetch = (input, options) => {
     }});
     return Promise.resolve(new Response(stream));
   }
-  if (path === '/api/conversations/composer-test/messages') {
+  if (path === '/api/conversations/composer-test/messages' || path === '/api/conversations/saved-copy/messages') {
     window.lastMessage = JSON.parse(options.body);
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
@@ -81,7 +98,7 @@ window.fetch = (input, options) => {
       push({type: 'delta', text: 'Partial reply'});
       window.completeReply = () => {
         push({type: 'delta', text: ' **Done**.'});
-        push({type: 'context_usage', used: 8192, limit: 32768, model: document.querySelector('#chat-model').value});
+        push({type: 'context_usage', used: 8192, limit: 32768, model: currentModel});
         push({type: 'done'});
         controller.close();
       };
@@ -93,6 +110,7 @@ window.fetch = (input, options) => {
     return Promise.resolve(new Response(stream));
   }
   if (path === '/api/conversations/composer-test/model') {
+    currentModel = JSON.parse(options.body).model;
     return Promise.resolve(new Response(null, {status: 204}));
   }
   return fetchFromApp(input, options);
@@ -118,6 +136,7 @@ def check_composer(browser, url, mobile):
     )
     errors = []
     sockets = []
+    language_updates = []
 
     def connect_voice(socket):
         sockets.append(socket)
@@ -128,6 +147,8 @@ def check_composer(browser, url, mobile):
             event = json.loads(payload)
             if event["type"] == "cancel_reply":
                 socket.send(json.dumps({"type": "interrupted", "response_id": event["response_id"]}))
+            if event["type"] == "set_language":
+                language_updates.append(event["language"])
 
         socket.on_message(receive)
         socket.send(json.dumps({"type": "voice_ready"}))
@@ -136,60 +157,129 @@ def check_composer(browser, url, mobile):
     page.route_web_socket("**/voice?*", connect_voice)
     page.add_init_script(f"window.localMarkdown = {json.dumps(LOCAL_MARKDOWN)};\n{MOCK_MESSAGES}")
     page.goto(url, wait_until="domcontentloaded")
-    expect(page.locator(".composer-actions button")).to_have_count(1)
+    expect(page.locator(".composer-actions .composer-button")).to_have_count(1)
     action = page.locator("#composer-action")
     draft = page.locator("#message")
     model = page.locator("#chat-model")
-    reasoning = page.locator("#chat-reasoning")
+    language = page.locator("#voice-language")
+    menu = page.get_by_role("dialog", name="Select a model")
+    effort = page.locator(".model-menu-options section").filter(has=page.get_by_role("heading", name="Reasoning effort"))
     context = page.locator("#context-meter")
     expect(context).to_be_hidden()
     expect(action).to_have_accessible_name("Turn on voice mode")
-    expect(reasoning.locator("option")).to_have_text(["Default", "On", "Off"])
-    model.select_option("test-qwen")
-    expect(reasoning.locator("option")).to_have_text(["Default", "Off", "Low", "High", "Extra high"])
+    expect(language).to_have_js_property("hidden", mobile)
+    for pill in (model,) if mobile else (model, language):
+        assert abs(pill.bounding_box()["height"] - action.bounding_box()["height"]) < 1
+    model.click()
+    expect(menu).to_be_visible()
+    expect(menu.get_by_role("button", name="test-gemma (locked)")).to_have_attribute("aria-pressed", "true")
+    expect(menu.get_by_role("button", name="On", exact=True)).to_be_visible()
+    expect(menu.get_by_role("button", name="test-view-only", exact=True)).to_be_disabled()
+    expect(menu.locator(".model-menu-description")).to_have_text("Reasoning and tool use")
+    sheet, composer = menu.bounding_box(), page.locator("#message-form").bounding_box()
+    if mobile:
+        close = menu.get_by_role("button", name="Close model selector")
+        expect(close).to_be_focused()
+        expect(menu).to_have_css("transform", "none")
+        sheet = menu.bounding_box()
+        assert abs(sheet["width"] - 360) < 1 and abs(sheet["y"] + sheet["height"] - 850) < 1
+        close.click()
+        expect(menu).to_be_hidden()
+        expect(model).to_be_focused()
+    else:
+        assert abs(sheet["width"] - composer["width"]) <= 2 and sheet["y"] + sheet["height"] < composer["y"]
+        page.keyboard.press("Escape")
+        expect(menu).to_be_hidden()
+        expect(model).to_be_focused()
+    model.click()
+    menu.get_by_role("button", name="Test Qwen").click()
+    expect(model).to_have_text("Test Qwen · Default")
+    expect(menu).to_be_visible()
+    expect(menu.get_by_role("button", name="Test Qwen")).to_have_attribute("aria-pressed", "true")
+    expect(effort.locator("button > span:first-child")).to_have_text(["Default", "Off", "Low", "High", "Extra high"])
     assert page.locator(".composer-controls").evaluate("(row) => row.scrollWidth <= row.clientWidth")
-    reasoning.select_option("high")
+    high = effort.get_by_role("button", name="High", exact=True)
+    high.focus()
+    page.keyboard.press("Enter")
+    expect(model).to_have_text("Test Qwen · High")
+    expect(high).to_have_attribute("aria-pressed", "true")
+    expect(high).to_be_focused()
+    expect(menu).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(menu).to_be_hidden()
 
     draft.fill("Typed prompt")
     expect(action).to_have_accessible_name("Send message")
+    expect(language).to_be_hidden()
+    expect(action).to_have_css("border-radius", "50%")
+    expect(action).to_have_css("background-color", "rgb(182, 228, 190)")
+    expect(action.locator(".send-icon")).to_have_css("stroke-width", "2.8px")
     action.click()
     expect(page.get_by_text("Partial reply")).to_be_visible()
     assert page.evaluate("window.lastMessage.reasoning_effort") == "high"
-    expect(reasoning).to_be_disabled()
+    expect(model).to_be_disabled()
     expect(draft).to_have_value("")
     expect(action).to_have_accessible_name("Stop reply")
+    expect(language).to_be_hidden()
     assert action.locator(".stop-icon").is_visible()
     action.click()
     page.wait_for_function("window.replyAborted === true")
     expect(draft).to_have_value("Typed prompt")
     expect(action).to_have_accessible_name("Send message")
-    action.click()
+    if mobile:
+        action.tap()
+    else:
+        action.click()
     expect(page.get_by_text("Partial reply")).to_be_visible()
     expect(page.locator(".message.assistant > .message-copy")).to_have_count(0)
     page.evaluate("window.completeReply()")
     expect(action).to_have_accessible_name("Turn on voice mode")
+    expect(language).to_have_js_property("hidden", mobile)
+    if mobile:
+        expect(action).to_have_css("background-color", "rgba(0, 0, 0, 0)")
     expect(context).to_be_visible()
     context.locator("summary").click()
     expect(context.locator("span")).to_contain_text("25%")
     assert page.locator(".composer-controls").evaluate("(row) => row.scrollWidth <= row.clientWidth")
-    context.locator("summary").click()
+    context.locator("span").click()
+    expect(context).to_have_js_property("open", True)
+    page.mouse.click(page.viewport_size["width"] - 12, 12)
+    expect(context).to_have_js_property("open", False)
 
     user = page.locator(".message.user")
     assistant = page.locator(".message.assistant")
     user_copy = user.locator(".message-copy")
     assistant_copy = assistant.locator(".message-copy")
-    expect(user_copy).to_have_css("opacity", "0")
-    expect(assistant_copy).to_have_css("opacity", "0")
-    if not mobile:
+    expect(user_copy).to_have_css("opacity", "1" if mobile else "0")
+    expect(assistant_copy).to_have_css("opacity", "1")
+    if mobile:
+        for button, value in ((user_copy, "Typed prompt"), (assistant_copy, "Partial reply **Done**.")):
+            target = button.bounding_box()
+            assert target["width"] >= 32 and target["height"] >= 32
+            page.touchscreen.tap(target["x"] + target["width"] / 2, target["y"] + target["height"] - 4)
+            expect(button).to_have_accessible_name("Copied")
+            assert page.evaluate("navigator.clipboard.readText()") == value
+    else:
         for message, button, other, value, right_aligned in (
             (user, user_copy, assistant_copy, "Typed prompt", True),
             (assistant, assistant_copy, user_copy, "Partial reply **Done**.", False),
         ):
             message.hover()
             expect(button).to_have_css("opacity", "1")
-            expect(other).to_have_css("opacity", "0")
+            expect(other).to_have_css("opacity", "1" if right_aligned else "0")
             box, icon = message.bounding_box(), button.bounding_box()
+            under_message = icon["y"] + icon["height"] - 2
+            far_side = box["x"] + box["width"] * (0.15 if right_aligned else 0.85)
+            page.mouse.move(far_side, under_message, steps=6)
+            expect(button).to_have_css("opacity", "1")
+            page.mouse.move(far_side, under_message + 4)
+            expect(button).to_have_css("opacity", "0" if right_aligned else "1")
+            message.hover()
+            page.mouse.move(far_side, under_message)
+            page.mouse.move(icon["x"] + icon["width"] / 2, under_message, steps=6)
+            expect(button).to_have_css("opacity", "1")
             assert abs(icon["y"] - (box["y"] + box["height"])) < 1
+            assert icon["height"] < 30
             x_offset = box["x"] - icon["x"]
             if right_aligned:
                 x_offset += box["width"] - icon["width"]
@@ -198,23 +288,74 @@ def check_composer(browser, url, mobile):
             expect(button).to_have_accessible_name("Copied")
             assert page.evaluate("navigator.clipboard.readText()") == value
 
-    action.click()
+        draft.fill("Follow-up prompt")
+        action.click()
+        expect(assistant).to_have_count(2)
+        expect(assistant.last.locator(".message-text")).to_have_text("Partial reply")
+        expect(assistant.last.locator(".message-copy")).to_have_count(0)
+        expect(assistant_copy.first).to_have_css("opacity", "1")
+        page.evaluate("window.completeReply()")
+        expect(assistant_copy).to_have_count(2)
+        expect(assistant_copy.first).to_have_css("opacity", "0")
+        expect(assistant_copy.last).to_have_css("opacity", "1")
+        assistant.first.hover()
+        expect(assistant_copy.first).to_have_css("opacity", "1")
+        expect(assistant_copy.last).to_have_css("opacity", "1")
+        page.mouse.move(0, 0)
+        expect(assistant_copy.first).to_have_css("opacity", "0")
+
+    if mobile:
+        action.click()
+        expect(page.get_by_text("Listening…")).to_be_visible()
+    language.click()
+    language_menu = page.get_by_role("dialog", name="Spoken language")
+    expect(language_menu).to_be_visible()
+    search = language_menu.get_by_role("searchbox", name="Search languages")
+    expect(language_menu.get_by_role("button", name="English")).to_have_attribute("aria-pressed", "true")
+    search.fill("unknown language")
+    expect(language_menu.get_by_text("No languages found")).to_be_visible()
+    search.fill("Dutch")
+    expect(language_menu.get_by_role("button", name="Dutch")).to_be_visible()
+    search.press("Enter")
+    expect(language_menu).to_be_hidden()
+    expect(language).to_have_accessible_name("Spoken language: Dutch")
+    expect(language).to_have_text("NL")
+    assert page.evaluate("localStorage.getItem('omni-chat.voice-language')") == "nl"
+    language.click()
+    expect(language_menu.get_by_role("heading", name="Recent")).to_be_visible()
+    expect(language_menu.get_by_role("button", name="Dutch").first).to_have_attribute("aria-pressed", "true")
+    if mobile:
+        language_menu.get_by_role("button", name="Close language selector").click()
+    else:
+        page.mouse.click(page.viewport_size["width"] - 12, 12)
+    expect(language_menu).to_be_hidden()
+
+    if not mobile:
+        action.click()
     expect(page.get_by_text("Listening…")).to_be_visible()
-    expect(action).to_have_accessible_name("Turn off voice mode")
-    expect(action.locator(".voice-wave")).to_be_visible()
-    expect(action.locator(".stop-icon")).to_be_hidden()
+    expect(action).to_have_accessible_name("Stop listening")
+    expect(action.locator(".voice-wave")).to_be_hidden()
+    expect(action.locator(".stop-icon")).to_have_css("background-color", "rgb(160, 49, 49)")
+    expect(language).to_be_enabled()
+    language.click()
+    search.fill("French")
+    search.press("Enter")
+    expect(language).to_have_text("FR")
     draft.fill("Type while listening")
     expect(action).to_have_accessible_name("Send message")
+    expect(language).to_be_hidden()
     draft.clear()
-    expect(action).to_have_accessible_name("Turn off voice mode")
+    expect(action).to_have_accessible_name("Stop listening")
 
     socket = sockets[0]
+    assert f"language={'en' if mobile else 'nl'}" in socket.url
+    assert language_updates == (["nl", "fr"] if mobile else ["fr"])
     assert "reasoning_effort=high" in socket.url
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-1", "text": "Spoken prompt", "audio": False}))
     expect(action).to_have_accessible_name("Stop reply")
     expect(context).to_be_hidden()
     action.click()
-    expect(action).to_have_accessible_name("Turn off voice mode")
+    expect(action).to_have_accessible_name("Stop listening")
     expect(page.get_by_text("Listening…")).to_be_visible()
 
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-2", "text": "Spoken again", "audio": True}))
@@ -222,15 +363,46 @@ def check_composer(browser, url, mobile):
     socket.send(json.dumps({"type": "done"}))
     expect(action).to_have_accessible_name("Stop reply")
     socket.send(json.dumps({"type": "audio_end", "response_id": "voice-2"}))
-    expect(action).to_have_accessible_name("Turn off voice mode")
+    expect(action).to_have_accessible_name("Stop listening")
     socket.send(json.dumps({"type": "playback_committed", "response_id": "voice-2", "interrupted": False, "text": ""}))
     action.click()
     expect(action).to_have_accessible_name("Turn on voice mode")
-    model.select_option("test-gemma")
-    expect(reasoning.locator("option")).to_have_text(["Default", "On", "Off"])
-    expect(reasoning).to_have_value("")
-    model.select_option("test-plain")
-    expect(reasoning).to_be_hidden()
+    expect(language).to_have_js_property("hidden", mobile)
+    model.click()
+    menu.get_by_role("button", name="test-gemma (locked)").click()
+    expect(model).to_have_text("test-gemma · Default")
+    expect(menu.get_by_role("button", name="Default")).to_have_attribute("aria-pressed", "true")
+    menu.get_by_role("button", name="test-plain").click()
+    expect(model).to_have_text("test-plain")
+    expect(menu.get_by_role("heading", name="Thinking")).to_have_count(0)
+    page.mouse.click(page.viewport_size["width"] - 12, 12)
+    expect(menu).to_be_hidden()
+    draft.fill("Keep my draft")
+    model.click()
+    page.mouse.click(page.viewport_size["width"] - 12, 12)
+    expect(menu).to_be_hidden()
+    expect(draft).to_have_value("Keep my draft")
+    model.click()
+    for ok in (False, True):
+        expect(menu.get_by_role("heading", name="Not loaded")).to_be_visible()
+        menu.get_by_role("button", name="test-cold").click()
+        expect(menu.get_by_role("status")).to_have_text("Loading test-cold…")
+        expect(menu.get_by_role("button", name="test-cold")).to_have_attribute("aria-disabled", "true")
+        expect(action).to_be_disabled()
+        assert page.evaluate("window.lastLoad") == "test-cold"
+        page.evaluate("ok => window.completeLoad(ok)", ok)
+        expect(model).to_have_text("test-cold" if ok else "test-plain")
+        expect(action).to_be_enabled()
+        expect(menu).to_be_visible()
+        expect(draft).to_have_value("Keep my draft")
+        if not ok:
+            expect(menu.get_by_role("status")).to_have_text("All switchable models are busy.")
+    if mobile:
+        menu.get_by_role("button", name="Close model selector").click()
+    else:
+        page.mouse.click(page.viewport_size["width"] - 12, 12)
+    expect(menu).to_be_hidden()
+    draft.clear()
     if not mobile:
         page.get_by_role("button", name="Saved copy", exact=True).click()
         expect(page.get_by_text("Saved prompt", exact=True)).to_be_visible()
@@ -261,6 +433,35 @@ def check_composer(browser, url, mobile):
     page.close()
 
 
+def check_model_load_navigation(browser, url):
+    page = browser.new_page(viewport={"width": 1440, "height": 850})
+    page.add_init_script(f"window.localMarkdown = {json.dumps(LOCAL_MARKDOWN)};\n{MOCK_MESSAGES}")
+    page.goto(url, wait_until="domcontentloaded")
+    model = page.locator("#chat-model")
+    action = page.locator("#composer-action")
+    menu = page.get_by_role("dialog", name="Select a model")
+    model.click()
+    menu.get_by_role("button", name="test-cold").click()
+    expect(menu.get_by_role("status")).to_have_text("Loading test-cold…")
+    expect(action).to_be_disabled()
+
+    page.get_by_role("button", name="Saved copy", exact=True).click()
+    expect(page.get_by_text("Saved prompt", exact=True)).to_be_visible()
+    expect(page.locator("#model-status")).to_be_empty()
+    page.locator("#message").fill("Continue while the model loads")
+    expect(action).to_be_enabled()
+    action.click()
+    expect(page.get_by_text("Partial reply", exact=True)).to_be_visible()
+    page.evaluate("window.completeReply()")
+    expect(action).to_have_accessible_name("Turn on voice mode")
+
+    page.evaluate("window.completeLoad(true)")
+    model.click()
+    expect(menu.get_by_role("button", name="test-cold")).to_have_attribute("aria-pressed", "false")
+    expect(model).to_have_text("test-gemma · Default")
+    page.close()
+
+
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8016/")
@@ -274,4 +475,6 @@ if __name__ == "__main__":
         for mobile in (False, True):
             check_composer(chromium, args.url, mobile)
             print(f"{'Mobile' if mobile else 'Desktop'}: composer controls and message copy")
+        check_model_load_navigation(chromium, args.url)
+        print("Desktop: another chat can send while a model is loading")
         chromium.close()

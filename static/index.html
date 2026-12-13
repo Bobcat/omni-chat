@@ -70,69 +70,50 @@
                 </summary>
                 <span></span>
               </details>
-              <div class="model-picker">
-                <label for="chat-model" class="visually-hidden">Model</label>
-                <select id="chat-model" disabled><option>Model</option></select>
-              </div>
-              <div class="model-picker reasoning-picker" hidden>
-                <label for="chat-reasoning" class="visually-hidden">Thinking and reasoning effort</label>
-                <select id="chat-reasoning" title="Thinking and reasoning effort"></select>
-              </div>
+              <button id="chat-model" class="composer-pill" type="button" aria-haspopup="dialog" aria-controls="model-menu" aria-expanded="false" disabled>
+                <span class="model-label">Model</span>
+              </button>
               <div class="composer-actions">
-                <label class="voice-language-picker">
-                  <span class="visually-hidden">Spoken language</span>
-                  <select id="voice-language">
-                      <option value="auto">Auto detect</option>
-                      <option value="af">Afrikaans</option>
-                      <option value="ar">Arabic</option>
-                      <option value="bn">Bengali</option>
-                      <option value="bg">Bulgarian</option>
-                      <option value="zh">Chinese</option>
-                      <option value="hr">Croatian</option>
-                      <option value="cs">Czech</option>
-                      <option value="da">Danish</option>
-                      <option value="nl">Dutch</option>
-                      <option value="en">English</option>
-                      <option value="fi">Finnish</option>
-                      <option value="fr">French</option>
-                      <option value="de">German</option>
-                      <option value="el">Greek</option>
-                      <option value="he">Hebrew</option>
-                      <option value="hi">Hindi</option>
-                      <option value="hu">Hungarian</option>
-                      <option value="id">Indonesian</option>
-                      <option value="it">Italian</option>
-                      <option value="ja">Japanese</option>
-                      <option value="ko">Korean</option>
-                      <option value="ms">Malay</option>
-                      <option value="no">Norwegian</option>
-                      <option value="fa">Persian</option>
-                      <option value="pl">Polish</option>
-                      <option value="pt">Portuguese</option>
-                      <option value="ro">Romanian</option>
-                      <option value="ru">Russian</option>
-                      <option value="sk">Slovak</option>
-                      <option value="es">Spanish</option>
-                      <option value="sw">Swahili</option>
-                      <option value="sv">Swedish</option>
-                      <option value="tl">Tagalog</option>
-                      <option value="ta">Tamil</option>
-                      <option value="th">Thai</option>
-                      <option value="tr">Turkish</option>
-                      <option value="uk">Ukrainian</option>
-                      <option value="ur">Urdu</option>
-                      <option value="vi">Vietnamese</option>
-                  </select>
-                  <span class="voice-language-code" aria-hidden="true">Auto</span>
-                  <span class="language-chevron" aria-hidden="true"></span>
-                </label>
-                <button id="composer-action" class="composer-button" type="button" data-action="voice" aria-pressed="false" aria-label="Turn on voice mode" title="Turn on voice mode">
+                <button id="voice-language" class="composer-pill voice-language-picker" type="button" aria-label="Spoken language"
+                  aria-haspopup="dialog" aria-controls="language-menu" aria-expanded="false">
+                  <span class="voice-language-label" aria-hidden="true">Auto</span>
+                </button>
+                <button id="composer-action" class="composer-button" type="button" data-action="voice" aria-label="Turn on voice mode" title="Turn on voice mode">
                   <span class="voice-wave" aria-hidden="true"><span></span></span>
-                  <span class="send-icon" aria-hidden="true">↑</span>
+                  <svg class="send-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 19V5m-6 6 6-6 6 6" />
+                  </svg>
                   <span class="stop-icon" aria-hidden="true"></span>
                 </button>
               </div>
             </div>
+            <dialog id="model-menu" aria-labelledby="model-menu-title">
+              <header class="picker-header">
+                <button class="picker-close" type="button" aria-label="Close model selector">
+                  <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </button>
+                <h2 id="model-menu-title">Select a model</h2>
+              </header>
+              <p class="chat-status model-menu-status" role="status"></p>
+              <div class="model-menu-options"></div>
+            </dialog>
+            <dialog id="language-menu" aria-labelledby="language-menu-title">
+              <header class="picker-header">
+                <button class="picker-close" type="button" aria-label="Close language selector">
+                  <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </button>
+                <h2 id="language-menu-title">Spoken language</h2>
+              </header>
+              <div class="language-search">
+                <input type="search" aria-label="Search languages" placeholder="Search languages…"
+                  autocomplete="off" autocapitalize="none" spellcheck="false">
+              </div>
+              <div class="language-options"></div>
+            </dialog>
           </form>
         </div>
       </div>

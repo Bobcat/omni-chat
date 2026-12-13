@@ -25,6 +25,7 @@ from app.upstreams.tts_pool import TTSPool
 
 _vad_lock = Lock()
 logger = logging.getLogger(__name__)
+VOICE_LANGUAGE_PATTERN = r"^(?:auto|[a-z]{2,3})$"
 SENTENCE_BREAK = re.compile(r"[.!?](?=\s)|\n\n")
 SPEECH_EMPHASIS = re.compile(
     r"(?m)^[ \t]*\*{3,}[ \t]*$|(?<![\w*\\])(\*{1,3})(?![\s*])([^*\n]+?)(?<!\s)\1(?![\w*])"
@@ -199,6 +200,13 @@ class VoiceSession:
         if not isinstance(event, dict):
             raise ValueError("Voice control messages must be objects.")
         kind = event.get("type")
+        if kind == "set_language":
+            language = event.get("language")
+            if not isinstance(language, str) or not re.fullmatch(VOICE_LANGUAGE_PATTERN, language):
+                raise ValueError("Invalid voice language.")
+            # Each turn keeps the language it received when its ASR runner started.
+            self.language = None if language == "auto" else language
+            return
         if kind not in {"playback_progress", "playback_stopped", "playback_ended", "cancel_reply"}:
             raise ValueError("Unknown voice control message.")
         response_id = event.get("response_id")

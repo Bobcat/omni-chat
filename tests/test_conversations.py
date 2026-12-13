@@ -43,6 +43,9 @@ class TestPool:
     async def loaded_chat_models(self):
         return self.models
 
+    async def chat_models(self):
+        return {name: {"is_loaded": True, "capabilities": controls} for name, controls in self.models.items()}
+
     async def stream_reply(self, messages, **kwargs):
         self.calls.append(messages)
         self.requested_models.append(kwargs["model"])
@@ -372,6 +375,8 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/models").json(), {
             "default_model": "test-gemma", "models": ["test-gemma", "test-qwen"],
             "model_controls": self.pool.models,
+            "unloaded_models": [],
+            "model_display": {},
         })
         created = self.client.post("/api/conversations", json={"model": "test-qwen"})
         self.assertEqual(created.status_code, 201)

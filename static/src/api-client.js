@@ -19,6 +19,10 @@ export async function listModels() {
   return response.json();
 }
 
+export async function loadModel(model) {
+  await request("/api/models/load", { method: "POST", body: { model } });
+}
+
 export async function createConversation(model) {
   const response = await request("/api/conversations", {
     method: "POST", body: model ? { model } : undefined,

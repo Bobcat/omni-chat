@@ -284,7 +284,7 @@ class CSVAttachmentTests(unittest.TestCase):
         file_id = self.upload(private)
         operations = {"files?name=fixture.csv": {"content": INPUT},
                       "messages": {"json": {"text": "Count records.", "file_ids": [file_id]}}}
-        with patch("app.main.loaded_chat_models", return_value={}):
+        with patch.object(LLMPool, "chat_models", return_value={}):
             self.assertIs(self.client.get("/api/models").json()["csv_attachments"], True)
             for flag in ("csv_enabled", "python_csv"):
                 with self.subTest(disabled=flag), patch.dict(app.state._state, {flag: False}):

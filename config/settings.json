@@ -1,5 +1,6 @@
 {
   "llm_pool": {
+    "locked_model": "",
     "leading_system_only_models": ["qwen3.8-27b-nvfp4-vllm-serve"]
   },
   "asr_pool": {

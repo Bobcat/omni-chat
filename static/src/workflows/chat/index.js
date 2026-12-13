@@ -1,42 +1,15 @@
 import {
-  createConversation, fileDownload, getConversation as readConversation, listModels, openVoiceSocket,
+  createConversation, fileDownload, getConversation as readConversation, listModels, loadModel, openVoiceSocket,
   selectConversationModel, streamMessage, uploadAudio, uploadCSV,
 } from "../../api-client.js";
 import { openAudioCapture } from "./audio-capture.js";
 import { AudioPlayback } from "./audio-playback.js";
+import { languagePicker } from "./language-picker.js";
 import { renderAssistantMarkdown } from "./markdown.js";
+import { modelLabel, modelPicker } from "./model-picker.js";
 import { appendPoolTrace } from "./pool-trace.js";
 import { appendReplySources, interruptToolCalls, updateToolCall } from "./tool-activity.js";
 import { transcriptionCards } from "./transcription.js";
-
-const VOICE_LANGUAGE_KEY = "omni-chat.voice-language";
-const MODEL_LABELS = new Map([
-  ["gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve", "Gemma 4 26B"],
-  ["qwen3.8-27b-nvfp4-vllm-serve", "Qwen 3.8 27B"],
-  ["qwen4-35b-a3b-nvfp4", "Qwen 4 35B"],
-]);
-const REASONING_LABELS = new Map([
-  ["none", "Off"], ["disabled", "Off"], ["enabled", "On"], ["minimal", "Minimal"],
-  ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra high"], ["max", "Max"],
-]);
-
-function initialVoiceLanguage(select) {
-  const supported = new Set(Array.from(select.options, (option) => option.value));
-  try {
-    const saved = localStorage.getItem(VOICE_LANGUAGE_KEY);
-    if (supported.has(saved)) return saved;
-  } catch {
-    // Browser preferences still work with storage disabled.
-  }
-
-  const preferred = navigator.languages?.length ? navigator.languages : [navigator.language];
-  for (const locale of preferred) {
-    const code = locale?.toLowerCase().split("-")[0];
-    const language = code === "nb" ? "no" : code;
-    if (supported.has(language)) return language;
-  }
-  return "auto";
-}
 
 function appendMessageCopy(message, value) {
   if (!value.trim()) return;
@@ -106,22 +79,18 @@ export function mountChat(root, onHistoryChange) {
   const tasks = transcriptionCards(updateReply);
   const status = root.querySelector("#chat-status");
   const desktop = matchMedia("(pointer: fine)");
+  const mobile = matchMedia("(max-width: 600px), (pointer: coarse)");
   const preview = root.querySelector("#voice-preview");
-  const voiceLanguage = root.querySelector("#voice-language");
-  const voiceLanguageCode = root.querySelector(".voice-language-code");
-  const modelSelect = root.querySelector("#chat-model");
-  const reasoningSelect = root.querySelector("#chat-reasoning");
+  const voiceLanguage = languagePicker(form, (language) => {
+    if (voice?.ready && !voice.closing && voice.socket.readyState === WebSocket.OPEN) {
+      voice.socket.send(JSON.stringify({ type: "set_language", language }));
+    }
+  });
+  const picker = modelPicker(form, changeModel);
   const contextMeter = root.querySelector("#context-meter");
   const modelStatus = root.querySelector("#model-status");
-  voiceLanguage.value = initialVoiceLanguage(voiceLanguage);
-  updateVoiceLanguageTitle();
-  voiceLanguage.addEventListener("change", () => {
-    updateVoiceLanguageTitle();
-    try {
-      localStorage.setItem(VOICE_LANGUAGE_KEY, voiceLanguage.value);
-    } catch {
-      // Keep the choice for this page when storage is unavailable.
-    }
+  document.addEventListener("click", (event) => {
+    if (contextMeter.open && !contextMeter.contains(event.target)) contextMeter.open = false;
   });
   let conversation;
   let conversationId = null;
@@ -131,9 +100,17 @@ export function mountChat(root, onHistoryChange) {
   let defaultModel = null;
   let selectedModel = null;
   let availableModels = [];
+  let unloadedModels = [];
+  let loadableModels = [];
+  let lockedModel = null;
   let modelControls = {};
-  let readingModels = false;
-  let modelChange = null;
+  let modelDisplay = {};
+  let readingModels;
+  let modelChangeVersion = null;
+  let loadingModel = null;
+  let modelChangeError = "";
+  let modelListError = "";
+  let chatVersion = 0;
   let attachment = null;
   let contextUsage = null;
   let privateChat = false;
@@ -198,20 +175,21 @@ export function mountChat(root, onHistoryChange) {
 
   function updateAction() {
     const activeReply = activeVoiceReply();
-    const mode = sending || activeReply ? "stop" : (privateChat || attachment || input.value.trim()) ? "send" : "voice";
+    const mode = sending || activeReply ? "stop"
+      : (privateChat || attachment || input.value.trim()) ? "send"
+      : voice ? "stop-listening" : "voice";
     const label = mode === "stop" ? "Stop reply" : mode === "send" ? "Send message"
-      : voice ? "Turn off voice mode" : "Turn on voice mode";
+      : mode === "stop-listening" ? "Stop listening" : "Turn on voice mode";
     action.dataset.action = mode;
-    action.disabled = Boolean(modelChange || voice?.closing || sending?.signal.aborted || activeReply?.finishing
+    action.disabled = Boolean(modelChangeVersion === chatVersion || voice?.closing || sending?.signal.aborted || activeReply?.finishing
       || (mode === "send" && !input.value.trim()));
     action.setAttribute("aria-label", label);
     action.title = label;
-    if (mode === "voice") action.setAttribute("aria-pressed", String(Boolean(voice)));
-    else action.removeAttribute("aria-pressed");
-    voiceLanguage.disabled = Boolean(voice);
-    voiceLanguage.closest(".voice-language-picker").hidden = privateChat;
-    modelSelect.disabled = Boolean(sending || voice || modelChange || !availableModels.length);
-    reasoningSelect.disabled = modelSelect.disabled;
+    voiceLanguage.setAvailability({
+      hidden: privateChat || mode === "send" || Boolean(sending) || (mobile.matches && !voice?.ready),
+      disabled: Boolean(voice && (!voice.ready || voice.closing)),
+    });
+    picker.setDisabled(Boolean(sending || voice || (!availableModels.length && !unloadedModels.length)));
     const types = [csvEnabled ? ".csv,text/csv" : "", audioEnabled && !privateChat ? ".mp3,audio/mpeg" : ""];
     fileInput.accept = types.filter(Boolean).join(",");
     attachFile.hidden = !fileInput.accept;
@@ -219,87 +197,76 @@ export function mountChat(root, onHistoryChange) {
   }
 
   function renderModels() {
-    const current = selectedModel ?? defaultModel;
-    const options = availableModels.map((name) => new Option(MODEL_LABELS.get(name) ?? name, name));
-    if (current && !availableModels.includes(current)) {
-      const option = new Option(`${MODEL_LABELS.get(current) ?? current} (unavailable)`, current);
-      option.disabled = true;
-      options.unshift(option);
-    } else if (!options.length) {
-      options.push(new Option("No models available", ""));
-    }
-    modelSelect.replaceChildren(...options);
-    if (current) modelSelect.value = current;
-    renderReasoning(current);
+    const loading = loadingModel ? `Loading ${modelLabel(loadingModel, modelDisplay)}…` : "";
+    const notice = modelChangeError || modelListError;
+    picker.render({ current: selectedModel ?? defaultModel, loaded: availableModels,
+      controls: modelControls, display: modelDisplay, unloaded: unloadedModels, loadable: loadableModels, locked: lockedModel,
+      busy: modelChangeVersion !== null, notice: loading || notice, error: Boolean(modelChangeError) });
+    modelStatus.textContent = (modelChangeVersion === chatVersion ? loading : "") || notice;
+    modelStatus.classList.toggle("error", Boolean(modelChangeError));
     renderContextUsage();
     updateAction();
   }
 
-  function renderReasoning(model) {
-    const controls = modelControls[model];
-    const efforts = controls?.reasoning_efforts ?? [];
-    const values = efforts.length ? efforts : (controls?.thinking_modes ?? []).filter((mode) => mode !== "default");
-    const previous = reasoningSelect.dataset.model === model ? reasoningSelect.value : "";
-    reasoningSelect.dataset.model = model ?? "";
-    reasoningSelect.dataset.field = efforts.length ? "reasoning_effort" : "thinking";
-    reasoningSelect.replaceChildren(
-      new Option("Default", ""),
-      ...values.map((value) => new Option(REASONING_LABELS.get(value) ?? value, value)),
-    );
-    reasoningSelect.value = values.includes(previous) ? previous : "";
-    reasoningSelect.parentElement.hidden = !values.length;
-  }
+  const replyControls = picker.replyControls;
 
-  function replyControls() {
-    return reasoningSelect.value ? { [reasoningSelect.dataset.field]: reasoningSelect.value } : {};
-  }
-
-  async function refreshModels() {
-    if (readingModels) return;
-    readingModels = true;
-    try {
-      const models = await listModels();
+  function refreshModels() {
+    if (readingModels) return readingModels;
+    readingModels = listModels().then((models) => {
       defaultModel = models.default_model;
       availableModels = models.models;
       modelControls = models.model_controls;
+      modelDisplay = models.model_display;
+      unloadedModels = models.unloaded_models ?? [];
+      loadableModels = models.loadable_models ?? [];
+      lockedModel = models.locked_model ?? null;
       csvEnabled = models.csv_attachments === true;
-      modelStatus.textContent = "";
-    } catch {
+      modelListError = "";
+    }).catch(() => {
       availableModels = [];
       modelControls = {};
+      modelDisplay = {};
+      unloadedModels = [];
+      loadableModels = [];
+      lockedModel = null;
       csvEnabled = false;
-      modelStatus.textContent = "Model list unavailable. Reload to try again.";
+      modelListError = "Model list unavailable. Reload to try again.";
+    }).finally(() => {
+      readingModels = null;
+      renderModels();
+    });
+    return readingModels;
+  }
+
+  async function changeModel(next, needsLoad) {
+    if (modelChangeVersion !== null || (!needsLoad && next === (selectedModel ?? defaultModel))) return;
+    modelChangeError = "";
+    if (conversationId === null && !needsLoad) {
+      selectedModel = next;
+      renderModels();
+      return;
+    }
+    const version = chatVersion;
+    const id = conversationId;
+    modelChangeVersion = version;
+    loadingModel = needsLoad ? next : null;
+    setStatus("");
+    renderModels();
+    try {
+      if (needsLoad) await loadModel(next);
+      if (version !== chatVersion) return;
+      if (id !== null) await selectConversationModel(id, next);
+      if (version === chatVersion) selectedModel = next;
+    } catch (error) {
+      if (version === chatVersion) modelChangeError = error.message;
     } finally {
-      readingModels = false;
+      await readingModels;
+      await refreshModels();
+      loadingModel = null;
+      modelChangeVersion = null;
       renderModels();
     }
   }
-
-  modelSelect.addEventListener("change", async () => {
-    const next = modelSelect.value;
-    if (conversationId === null) {
-      selectedModel = next;
-      renderReasoning(next);
-      return;
-    }
-    const change = selectConversationModel(conversationId, next);
-    modelChange = change;
-    updateAction();
-    try {
-      await change;
-      if (modelChange === change) selectedModel = next;
-    } catch (error) {
-      if (modelChange === change) {
-        setStatus(error.message, true);
-        void refreshModels();
-      }
-    } finally {
-      if (modelChange === change) {
-        modelChange = null;
-        renderModels();
-      }
-    }
-  });
   window.addEventListener("focus", refreshModels);
   void refreshModels();
 
@@ -317,11 +284,6 @@ export function mountChat(root, onHistoryChange) {
     });
     conversation = pending;
     return conversation;
-  }
-
-  function updateVoiceLanguageTitle() {
-    voiceLanguage.title = `Spoken language: ${voiceLanguage.selectedOptions[0].textContent}`;
-    voiceLanguageCode.textContent = voiceLanguage.value === "auto" ? "Auto" : voiceLanguage.value.toUpperCase();
   }
 
   function markReply(reply, outcome) {
@@ -388,6 +350,7 @@ export function mountChat(root, onHistoryChange) {
       case "voice_ready":
         session.ready = true;
         setStatus("Listening…");
+        updateAction();
         break;
       case "transcript":
         preview.textContent = event.text;
@@ -613,6 +576,7 @@ export function mountChat(root, onHistoryChange) {
   }
 
   input.addEventListener("input", updateAction);
+  mobile.addEventListener("change", updateAction);
   input.addEventListener("keydown", (event) => {
     if (desktop.matches && event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
@@ -626,7 +590,7 @@ export function mountChat(root, onHistoryChange) {
     const text = draft.trim();
     const selection = attachment;
     const csv = selection?.kind === "csv";
-    if (!text || sending || modelChange || activeVoiceReply() || voice?.closing || (selection && voice)) {
+    if (!text || sending || modelChangeVersion === chatVersion || activeVoiceReply() || voice?.closing || (selection && voice)) {
       return;
     }
     if (csv && !csvEnabled) {
@@ -771,6 +735,8 @@ export function mountChat(root, onHistoryChange) {
   });
 
   function replaceConversation(id, turns, model, jobs = [], privateMode = false, files = []) {
+    chatVersion += 1;
+    picker.close(false);
     sending?.abort();
     sending = null;
     conversation = id === null ? null : Promise.resolve(id);
@@ -780,8 +746,8 @@ export function mountChat(root, onHistoryChange) {
     const sentFiles = new Set(turns.flatMap((turn) => turn.file_ids ?? []));
     const pendingFile = csvFiles.findLast(({ id, kind }) => kind === "upload" && !sentFiles.has(id));
     selectedModel = model;
+    modelChangeError = "";
     contextUsage = null;
-    modelChange = null;
     input.value = "";
     selectAttachment(pendingFile ? { ...pendingFile, kind: "csv" } : null);
     tasks.clear();
