@@ -11,6 +11,17 @@ from app.main import app
 
 
 class StaticAssetsTests(TestCase):
+    def test_chat_shell_enforces_same_origin_resources(self):
+        with closing(TestClient(app)) as client:
+            page = client.get("/")
+        policy = dict(directive.split(maxsplit=1) for directive in page.headers["Content-Security-Policy"].split("; "))
+        self.assertEqual(policy["default-src"], "'none'")
+        for directive in ("script-src", "style-src", "img-src", "font-src", "connect-src"):
+            self.assertEqual(policy[directive], "'self'")
+        for directive in ("base-uri", "form-action", "frame-ancestors"):
+            self.assertEqual(policy[directive], "'none'")
+        self.assertEqual(policy["style-src-attr"], "'unsafe-inline'")
+
     def test_shell_assets_and_relative_imports_share_one_version(self):
         with closing(TestClient(app)) as client:
             page = client.get("/")

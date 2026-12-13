@@ -9,10 +9,63 @@ import json
 from playwright.sync_api import expect, sync_playwright
 
 
+RECORD_CSP_VIOLATIONS = """
+window.cspViolations = [];
+document.addEventListener('securitypolicyviolation', ({ effectiveDirective }) => {
+  window.cspViolations.push(effectiveDirective);
+});
+"""
+
+
 LOCAL_MARKDOWN = (
     "**Records** [1]\n\n- 23 rows\n- 17 columns\n\n"
     "[Details](https://example.invalid) ![Preview](https://example.invalid/chart.png)"
 )
+MATH_DELTA = r"""1. **Euler's product formula**
+   $$ \prod_{p \text{ prime}} \frac{1}{1 - p^{-s}} = \sum_{n=1}^{\infty} \frac{1}{n^s} = \zeta(s) $"""
+MATH_REPLY = MATH_DELTA + r"""$
+2. **Wilson's theorem**
+   $$ (p-1)! \equiv -1 \pmod{p} $$
+3. **Fermat's little theorem**
+   $$ a^{p-1} \equiv 1 \pmod{p} $$
+4. **Goldbach's conjecture**
+   $$ 2n = p_1 + p_2 \quad \text{for all } n > 1 $$
+5. **Prime number theorem**
+   $$ \pi(x) \sim \frac{x}{\ln x} $$
+
+Dezelfde vraag aan Gemma.
+
+1. **Fundamentele stelling van de rekenkunde**
+   $n = p_1^{a_1} p_2^{a_2} \cdots p_k^{a_k}$
+2. **De priemgetalstelling**
+   $\pi(x) \sim \frac{x}{\ln(x)}$
+3. **Euler productformule**
+   $\sum_{n=1}^{\infty} \frac{1}{n^s} = \prod_{p \in \mathbb{P}} \frac{1}{1 - p^{-s}}$
+4. **Riemann zeta-functie**
+   $\zeta(s) = \sum_{n=1}^{\infty} n^{-s}$
+5. **Wilson's stelling**
+   $(p-1)! \equiv -1 \pmod{p}$
+
+Inline \(x_1 + x_2\).
+
+\[
+\begin{aligned}
+x &= \sqrt{d_k} \\
+y &= \frac{1}{x}
+\end{aligned}
+\]
+
+Het kost $10 of $20. De tekst \$5 is letterlijk.
+`$x^2$` blijft code.
+
+```tex
+$$x^2$$
+```
+
+Ongeldig $\notAFormula{x}$.
+
+$$ x_1 + x_2 + x_3 + x_4 + x_5 + x_6 + x_7 + x_8 + x_9 + x_{10} + x_{11} + x_{12} $$
+"""
 
 
 MOCK_MESSAGES = """
@@ -54,8 +107,10 @@ window.fetch = (input, options) => {
   }
   if (path === '/api/conversations') {
     if (options.method === 'POST') currentModel = JSON.parse(options.body ?? '{}').model ?? 'test-gemma';
+    const saved = [{id: 'saved-copy', title: 'Saved copy'}, {id: 'saved-local', title: 'Saved local'}];
+    if (window.mathSent) saved.unshift({id: 'composer-test', title: 'Show formulas'});
     return Promise.resolve(Response.json(options.method === 'POST'
-      ? {id: 'composer-test'} : [{id: 'saved-copy', title: 'Saved copy'}, {id: 'saved-local', title: 'Saved local'}]));
+      ? {id: 'composer-test'} : saved));
   }
   if (path === '/api/conversations/saved-copy') {
     return Promise.resolve(Response.json({
@@ -68,6 +123,12 @@ window.fetch = (input, options) => {
       id: 'saved-local', model: 'test-gemma', private: true,
       turns: [{id: 1, user: 'Saved search and export', assistant: window.localMarkdown, tool_activity: searchActivity}],
       files: [csvOutput],
+    }));
+  }
+  if (path === '/api/conversations/composer-test' && window.mathReply) {
+    return Promise.resolve(Response.json({
+      id: 'composer-test', model: 'test-gemma',
+      turns: [{id: 1, user: 'Show formulas', assistant: window.mathReply, tool_activity: []}],
     }));
   }
   if (path === '/api/conversations/saved-local/messages') {
@@ -86,6 +147,16 @@ window.fetch = (input, options) => {
     window.lastMessage = JSON.parse(options.body);
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
+      if (window.lastMessage.text === 'Show formulas') {
+        push({type: 'delta', text: window.mathDelta});
+        window.completeReply = () => {
+          window.mathSent = true;
+          push({type: 'delta', text: window.mathReply.slice(window.mathDelta.length)});
+          push({type: 'done'});
+          controller.close();
+        };
+        return;
+      }
       if (window.lastMessage.text === 'Search and export') {
         searchActivity.forEach(push);
         push({type: 'local_reply', saved: false});
@@ -155,7 +226,9 @@ def check_composer(browser, url, mobile):
 
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.route_web_socket("**/voice?*", connect_voice)
-    page.add_init_script(f"window.localMarkdown = {json.dumps(LOCAL_MARKDOWN)};\n{MOCK_MESSAGES}")
+    page.add_init_script(
+        f"{RECORD_CSP_VIOLATIONS}\nwindow.localMarkdown = {json.dumps(LOCAL_MARKDOWN)};\n{MOCK_MESSAGES}"
+    )
     page.goto(url, wait_until="domcontentloaded")
     expect(page.locator(".composer-actions .composer-button")).to_have_count(1)
     action = page.locator("#composer-action")
@@ -430,6 +503,7 @@ def check_composer(browser, url, mobile):
         page.evaluate("window.completeLocalReply()")
         expect(action).to_have_accessible_name("Send message")
     assert not errors, errors
+    assert page.evaluate("window.cspViolations") == []
     page.close()
 
 
@@ -462,6 +536,96 @@ def check_model_load_navigation(browser, url):
     page.close()
 
 
+def check_math(browser, url, mobile):
+    page = browser.new_page(
+        viewport={"width": 360 if mobile else 1440, "height": 850},
+        is_mobile=mobile, has_touch=mobile,
+        permissions=["clipboard-read", "clipboard-write"],
+    )
+    errors = []
+    external_requests = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("https://math.example.invalid/**", lambda route: (external_requests.append(route.request.url), route.abort()))
+    page.add_init_script(
+        f"{RECORD_CSP_VIOLATIONS}\nwindow.mathDelta = {json.dumps(MATH_DELTA)}; "
+        f"window.mathReply = {json.dumps(MATH_REPLY)};\n{MOCK_MESSAGES}"
+    )
+    page.goto(url, wait_until="domcontentloaded")
+    page.locator("#message").fill("Show formulas")
+    page.locator("#composer-action").click()
+    answer = page.locator(".message.assistant .message-markdown")
+    expect(answer).to_contain_text("Euler's product formula")
+    expect(answer.locator(".katex")).to_have_count(0)
+    page.evaluate("window.completeReply()")
+    expect(answer.locator(".katex")).to_have_count(13)
+    expect(answer.locator("ol > li .katex")).to_have_count(10)
+    expect(answer.locator("math annotation").first).to_contain_text(r"\prod_{p \text{ prime}}")
+    expect(answer.locator("code")).to_have_text(["$x^2$", "$$x^2$$\n"])
+    expect(answer).to_contain_text("Het kost $10 of $20. De tekst $5 is letterlijk.")
+    expect(answer).to_contain_text(r"$\notAFormula{x}$")
+    assert page.evaluate("async () => (await document.fonts.load('16px KaTeX_Main')).length") > 0
+    assert answer.evaluate("(el) => el.scrollWidth === el.clientWidth")
+    if mobile:
+        assert answer.locator(".katex-display").last.evaluate("(el) => el.scrollWidth > el.clientWidth")
+
+    copy = page.locator(".message.assistant .message-copy")
+    copy.click()
+    expect(copy).to_have_accessible_name("Copied")
+    assert page.evaluate("navigator.clipboard.readText()") == MATH_REPLY
+
+    if mobile:
+        page.locator("#sidebar-toggle").click()
+    page.locator("#new-chat").click()
+    if mobile:
+        page.locator("#sidebar-toggle").click()
+    page.get_by_role("button", name="Show formulas", exact=True).click()
+    expect(answer.locator(".katex")).to_have_count(13)
+
+    page.evaluate(r"""async () => {
+        const path = new URL(document.querySelector('script[type="module"]').src);
+        const { renderAssistantMarkdown } = await import(new URL('workflows/chat/markdown.js', path));
+        const text = String.raw`$x^2$ $\href{https://math.example.invalid/link}{Link}$
+            $\includegraphics{https://math.example.invalid/img}$ [link](https://math.example.invalid/markdown)`;
+        const fragment = renderAssistantMarkdown(text, { allowLinks: false });
+        if (!fragment.querySelector('math') || fragment.querySelector('a, img, image, [href], [src]')) {
+            throw new Error('Private formula rendering exposed a link or image');
+        }
+        document.querySelector('.message-markdown').append(fragment);
+    }""")
+    assert not errors, errors
+    assert not external_requests, external_requests
+    assert page.evaluate("window.cspViolations") == []
+    page.close()
+
+
+def check_content_policy(browser, url):
+    page = browser.new_page()
+    page.add_init_script(RECORD_CSP_VIOLATIONS)
+    forwarded = []
+
+    def record_request(route):
+        forwarded.append(route.request.url)
+        route.abort()
+
+    page.route("https://csp-check.example.invalid/**", record_request)
+    page.goto(url, wait_until="domcontentloaded")
+    page.evaluate("""() => {
+        const origin = 'https://csp-check.example.invalid';
+        for (const tag of ['img', 'script', 'iframe']) {
+            const element = document.createElement(tag);
+            element.src = origin + '/' + tag;
+            document.body.append(element);
+        }
+        fetch(origin + '/connection').catch(() => {});
+    }""")
+    page.wait_for_function("""() =>
+        ['img-src', 'script-src-elem', 'frame-src', 'connect-src']
+            .every((directive) => window.cspViolations.includes(directive))
+    """)
+    assert not forwarded, forwarded
+    page.close()
+
+
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8016/")
@@ -475,6 +639,10 @@ if __name__ == "__main__":
         for mobile in (False, True):
             check_composer(chromium, args.url, mobile)
             print(f"{'Mobile' if mobile else 'Desktop'}: composer controls and message copy")
+            check_math(chromium, args.url, mobile)
+            print(f"{'Mobile' if mobile else 'Desktop'}: streamed and saved LaTeX")
         check_model_load_navigation(chromium, args.url)
         print("Desktop: another chat can send while a model is loading")
+        check_content_policy(chromium, args.url)
+        print("Browser blocked external images, scripts, frames and fetch")
         chromium.close()

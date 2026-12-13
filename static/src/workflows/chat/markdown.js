@@ -1,11 +1,14 @@
+import { addMathRules, renderMath } from "./math.js";
+
 const CHAT_MARKDOWN_TAGS = [
   "a", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4", "h5",
-  "h6", "hr", "li", "ol", "p", "pre", "s", "strong", "table", "tbody", "td",
+  "h6", "hr", "li", "ol", "p", "pre", "s", "span", "strong", "table", "tbody", "td",
   "th", "thead", "tr", "ul",
 ];
 const CHAT_MARKDOWN_ATTRIBUTES = ["href", "rel", "start", "target", "title"];
 
 const markdown = window.markdownit({ breaks: true, html: false, linkify: true });
+addMathRules(markdown);
 
 markdown.renderer.rules.link_open = (tokens, index, options, environment, renderer) => {
   tokens[index].attrSet("target", "_blank");
@@ -26,12 +29,15 @@ markdown.renderer.rules.image = (tokens, index, options, environment, renderer) 
 };
 
 export function renderAssistantMarkdown(text, { allowLinks = true } = {}) {
-  return window.DOMPurify.sanitize(markdown.render(text), {
+  const environment = { formulas: [] };
+  const fragment = window.DOMPurify.sanitize(markdown.render(text, environment), {
     ALLOWED_TAGS: CHAT_MARKDOWN_TAGS,
-    ALLOWED_ATTR: allowLinks ? CHAT_MARKDOWN_ATTRIBUTES : ["start"],
+    ALLOWED_ATTR: [...(allowLinks ? CHAT_MARKDOWN_ATTRIBUTES : ["start"]), "data-chat-math"],
     FORBID_TAGS: allowLinks ? [] : ["a"],
     ALLOW_ARIA_ATTR: false,
     ALLOW_DATA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,
   });
+  renderMath(fragment, environment.formulas);
+  return fragment;
 }
