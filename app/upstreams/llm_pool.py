@@ -10,6 +10,10 @@ class PoolError(RuntimeError):
     pass
 
 
+class ModelLoadRejected(PoolError):
+    """The pool refused a load or the request could not be sent."""
+
+
 class _ToolTextFilter:
     """Keep raw Qwen tool frames out of streamed text after a tool round."""
 
@@ -113,15 +117,20 @@ class LLMPool:
 
     async def set_model_loaded(self, model: str, *, loaded: bool, overrides: dict | None = None) -> str:
         operation = "load" if loaded else "unload"
+        message = f"The pool could not {operation} the model."
         try:
             response = await self.client.post(
                 f"/v1/admin/models/{quote(model, safe='')}/{operation}",
                 json=overrides, timeout=httpx.Timeout(300.0, connect=5.0),
             )
+            if loaded and response.status_code in {400, 404, 409, 422}:
+                raise ModelLoadRejected(message)
             response.raise_for_status()
             return response.json()["runtime_state"]
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-            raise PoolError(f"The pool could not {operation} the model.") from exc
+            if loaded and isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+                raise ModelLoadRejected(message) from exc
+            raise PoolError(message) from exc
 
     async def stream_reply(
         self,

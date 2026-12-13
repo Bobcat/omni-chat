@@ -1,11 +1,12 @@
 import asyncio
 import logging
 
-from app.upstreams.llm_pool import LLMPool, PoolError
+from app.upstreams.llm_pool import LLMPool, ModelLoadRejected, PoolError
 
 
 logger = logging.getLogger(__name__)
 LOADABLE_STATES = {"unloaded", "failed"}
+TRANSITIONING_STATES = {"loading", "unloading"}
 
 
 class ModelSwitchError(RuntimeError):
@@ -37,7 +38,7 @@ class ModelSwitch:
             return
         if name not in loadable_models(models, self.locked_model):
             raise ModelSwitchError("That model cannot be loaded from OmniChat right now.")
-        if any(model.get("runtime_state") in {"loading", "unloading"} for model in models.values()):
+        if any(model.get("runtime_state") in TRANSITIONING_STATES for model in models.values()):
             raise ModelSwitchError("The pool is already loading or unloading a model. Try again shortly.")
 
         victim = self._victim(models)
@@ -46,21 +47,24 @@ class ModelSwitch:
             if state != "unloaded":
                 raise ModelSwitchError("The previous model is still unloading. Try again shortly.")
 
+        rejected = False
         try:
             if await self.pool.set_model_loaded(name, loaded=True) == "loaded":
                 return
-        except PoolError:
-            # A request timeout alone cannot tell whether the pool is still loading.
+        except PoolError as exc:
+            rejected = isinstance(exc, ModelLoadRejected)
             logger.warning("Model load did not return success for %s", name)
 
         models = await self.pool.chat_models()
         state = models.get(name, {}).get("runtime_state")
         if state == "loaded":
             return
-        if state == "failed" and victim is not None:
-            await self._restore(victim, models)
-            raise ModelSwitchError("The requested model failed to load. The previous model was restored.")
-        if state in LOADABLE_STATES:
+        # A timed-out request may still start. Restore once the pool confirms
+        # failure or the request was refused before any load and the target is idle.
+        if state == "failed" or (rejected and state in {None, "unloaded"}):
+            if victim is not None:
+                await self._restore(victim, models)
+                raise ModelSwitchError("The requested model failed to load. The previous model was restored.")
             raise ModelSwitchError("The requested model could not be loaded.")
         raise ModelSwitchError("The pool has not confirmed the model load. Check the model list shortly.")
 
@@ -85,7 +89,8 @@ class ModelSwitch:
         name = victim["name"]
         if models.get(name, {}).get("is_loaded") is True:
             return
-        if models.get(name, {}).get("runtime_state") in LOADABLE_STATES:
+        pool_transitioning = any(model.get("runtime_state") in TRANSITIONING_STATES for model in models.values())
+        if models.get(name, {}).get("runtime_state") in LOADABLE_STATES and not pool_transitioning:
             overrides = {**victim["load_override"], "replicas": victim["loaded_replicas"]}
             try:
                 if await self.pool.set_model_loaded(name, loaded=True, overrides=overrides) == "loaded":

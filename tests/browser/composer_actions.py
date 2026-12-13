@@ -82,7 +82,7 @@ window.fetch = (input, options) => {
     }});
     return Promise.resolve(new Response(stream));
   }
-  if (path === '/api/conversations/composer-test/messages') {
+  if (path === '/api/conversations/composer-test/messages' || path === '/api/conversations/saved-copy/messages') {
     window.lastMessage = JSON.parse(options.body);
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
@@ -433,6 +433,35 @@ def check_composer(browser, url, mobile):
     page.close()
 
 
+def check_model_load_navigation(browser, url):
+    page = browser.new_page(viewport={"width": 1440, "height": 850})
+    page.add_init_script(f"window.localMarkdown = {json.dumps(LOCAL_MARKDOWN)};\n{MOCK_MESSAGES}")
+    page.goto(url, wait_until="domcontentloaded")
+    model = page.locator("#chat-model")
+    action = page.locator("#composer-action")
+    menu = page.get_by_role("dialog", name="Select a model")
+    model.click()
+    menu.get_by_role("button", name="test-cold").click()
+    expect(menu.get_by_role("status")).to_have_text("Loading test-cold…")
+    expect(action).to_be_disabled()
+
+    page.get_by_role("button", name="Saved copy", exact=True).click()
+    expect(page.get_by_text("Saved prompt", exact=True)).to_be_visible()
+    expect(page.locator("#model-status")).to_be_empty()
+    page.locator("#message").fill("Continue while the model loads")
+    expect(action).to_be_enabled()
+    action.click()
+    expect(page.get_by_text("Partial reply", exact=True)).to_be_visible()
+    page.evaluate("window.completeReply()")
+    expect(action).to_have_accessible_name("Turn on voice mode")
+
+    page.evaluate("window.completeLoad(true)")
+    model.click()
+    expect(menu.get_by_role("button", name="test-cold")).to_have_attribute("aria-pressed", "false")
+    expect(model).to_have_text("test-gemma · Default")
+    page.close()
+
+
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8016/")
@@ -446,4 +475,6 @@ if __name__ == "__main__":
         for mobile in (False, True):
             check_composer(chromium, args.url, mobile)
             print(f"{'Mobile' if mobile else 'Desktop'}: composer controls and message copy")
+        check_model_load_navigation(chromium, args.url)
+        print("Desktop: another chat can send while a model is loading")
         chromium.close()

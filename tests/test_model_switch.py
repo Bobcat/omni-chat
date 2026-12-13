@@ -36,6 +36,7 @@ class ModelSwitchTests(unittest.IsolatedAsyncioTestCase):
         )}
         self.actions = []
         self.fail_load = False
+        self.reject_load = None
         self.pause_load = False
         self.load_started = asyncio.Event()
         self.finish_load = asyncio.Event()
@@ -53,6 +54,8 @@ class ModelSwitchTests(unittest.IsolatedAsyncioTestCase):
         if name == "cold" and self.pause_load:
             self.load_started.set()
             await self.finish_load.wait()
+        if name == "cold" and self.reject_load is not None:
+            return self.reject_load(request)
         if name == "cold" and self.fail_load:
             model.update(runtime_state="failed", is_loaded=False)
             return httpx.Response(500, json={"detail": {"code": "model_load_failed"}})
@@ -99,6 +102,40 @@ class ModelSwitchTests(unittest.IsolatedAsyncioTestCase):
             ("large", "unload", None), ("cold", "load", None),
             ("large", "load", {"replicas": 2, "target_inflight": 3}),
         ])
+
+    async def test_restores_previous_model_after_refusal_leaves_target_unloaded(self):
+        self.reject_load = lambda _: httpx.Response(409)
+        with self.assertRaisesRegex(ModelSwitchError, "previous model was restored"):
+            await self.switch.load("cold")
+        self.assertTrue(self.models["large"]["is_loaded"])
+
+    async def test_restores_previous_model_after_target_is_removed(self):
+        def refuse(_):
+            del self.models["cold"]
+            return httpx.Response(404)
+
+        self.reject_load = refuse
+        with self.assertRaisesRegex(ModelSwitchError, "previous model was restored"):
+            await self.switch.load("cold")
+        self.assertTrue(self.models["large"]["is_loaded"])
+
+    async def test_restores_previous_model_after_connection_fails(self):
+        def refuse(request):
+            raise httpx.ConnectError("Connection refused", request=request)
+
+        self.reject_load = refuse
+        with self.assertRaisesRegex(ModelSwitchError, "previous model was restored"):
+            await self.switch.load("cold")
+        self.assertTrue(self.models["large"]["is_loaded"])
+
+    async def test_does_not_restore_after_an_unconfirmed_load_timeout(self):
+        def wait(request):
+            raise httpx.ReadTimeout("No response", request=request)
+
+        self.reject_load = wait
+        with self.assertRaisesRegex(ModelSwitchError, "has not confirmed"):
+            await self.switch.load("cold")
+        self.assertEqual(self.actions, [("large", "unload", None), ("cold", "load", None)])
 
     async def test_public_list_shows_unloaded_models_and_only_direct_local_can_load(self):
         self.models["locked"]["display"] = {"display_name": "Always loaded", "extra": "Internal"}

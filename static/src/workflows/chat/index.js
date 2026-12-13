@@ -106,7 +106,7 @@ export function mountChat(root, onHistoryChange) {
   let modelControls = {};
   let modelDisplay = {};
   let readingModels;
-  let modelChange = false;
+  let modelChangeVersion = null;
   let loadingModel = null;
   let modelChangeError = "";
   let modelListError = "";
@@ -181,7 +181,7 @@ export function mountChat(root, onHistoryChange) {
     const label = mode === "stop" ? "Stop reply" : mode === "send" ? "Send message"
       : mode === "stop-listening" ? "Stop listening" : "Turn on voice mode";
     action.dataset.action = mode;
-    action.disabled = Boolean(modelChange || voice?.closing || sending?.signal.aborted || activeReply?.finishing
+    action.disabled = Boolean(modelChangeVersion === chatVersion || voice?.closing || sending?.signal.aborted || activeReply?.finishing
       || (mode === "send" && !input.value.trim()));
     action.setAttribute("aria-label", label);
     action.title = label;
@@ -198,11 +198,11 @@ export function mountChat(root, onHistoryChange) {
 
   function renderModels() {
     const loading = loadingModel ? `Loading ${modelLabel(loadingModel, modelDisplay)}…` : "";
-    const notice = modelChangeError || loading || modelListError;
+    const notice = modelChangeError || modelListError;
     picker.render({ current: selectedModel ?? defaultModel, loaded: availableModels,
       controls: modelControls, display: modelDisplay, unloaded: unloadedModels, loadable: loadableModels, locked: lockedModel,
-      busy: modelChange, notice, error: Boolean(modelChangeError) });
-    modelStatus.textContent = notice;
+      busy: modelChangeVersion !== null, notice: loading || notice, error: Boolean(modelChangeError) });
+    modelStatus.textContent = (modelChangeVersion === chatVersion ? loading : "") || notice;
     modelStatus.classList.toggle("error", Boolean(modelChangeError));
     renderContextUsage();
     updateAction();
@@ -239,7 +239,7 @@ export function mountChat(root, onHistoryChange) {
   }
 
   async function changeModel(next, needsLoad) {
-    if (modelChange || (!needsLoad && next === (selectedModel ?? defaultModel))) return;
+    if (modelChangeVersion !== null || (!needsLoad && next === (selectedModel ?? defaultModel))) return;
     modelChangeError = "";
     if (conversationId === null && !needsLoad) {
       selectedModel = next;
@@ -248,7 +248,7 @@ export function mountChat(root, onHistoryChange) {
     }
     const version = chatVersion;
     const id = conversationId;
-    modelChange = true;
+    modelChangeVersion = version;
     loadingModel = needsLoad ? next : null;
     setStatus("");
     renderModels();
@@ -263,7 +263,7 @@ export function mountChat(root, onHistoryChange) {
       await readingModels;
       await refreshModels();
       loadingModel = null;
-      modelChange = false;
+      modelChangeVersion = null;
       renderModels();
     }
   }
@@ -590,7 +590,7 @@ export function mountChat(root, onHistoryChange) {
     const text = draft.trim();
     const selection = attachment;
     const csv = selection?.kind === "csv";
-    if (!text || sending || modelChange || activeVoiceReply() || voice?.closing || (selection && voice)) {
+    if (!text || sending || modelChangeVersion === chatVersion || activeVoiceReply() || voice?.closing || (selection && voice)) {
       return;
     }
     if (csv && !csvEnabled) {
