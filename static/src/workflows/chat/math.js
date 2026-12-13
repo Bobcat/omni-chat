@@ -1,5 +1,5 @@
 const DISPLAY_DELIMITERS = { "$$": "$$", "\\[": "\\]" };
-const INLINE_DELIMITERS = { ...DISPLAY_DELIMITERS, "$": "$", "\\(": "\\)" };
+const INLINE_DELIMITERS = { "$$": "$$", "$": "$", "\\(": "\\)" };
 const MAX_FORMULA_LENGTH = 4096;
 
 function closingDelimiter(source, start, end, close) {
@@ -21,18 +21,20 @@ function mathInline(state, silent) {
   if (open === "$" && src[pos - 1] === "$") return false;
   const close = INLINE_DELIMITERS[open];
   const start = pos + open.length;
-  const newline = src.indexOf("\n", start);
-  const limit = Math.min(posMax, start + MAX_FORMULA_LENGTH, newline < 0 ? posMax : newline);
-  const end = closingDelimiter(src, start, limit, close);
+  const limit = Math.min(posMax, start + MAX_FORMULA_LENGTH);
+  const newline = src.slice(start, limit).indexOf("\n");
+  const end = closingDelimiter(src, start, newline < 0 ? limit : start + newline, close);
   if (end <= start || end + close.length > posMax) return false;
-  // Adjacent whitespace and a digit after a closing dollar are common in prices.
-  if (open === "$" && (/\s/.test(src[start]) || /\s/.test(src[end - 1]) || /\d/.test(src[end + 1] ?? ""))) {
+  // Keep prices and shell variables in prose.
+  if (open === "$" && (
+    /\s/.test(src[start]) || /\s/.test(src[end - 1]) || /[A-Za-z0-9_]/.test(src[end + 1] ?? "")
+  )) {
     return false;
   }
   if (!silent) {
     const token = state.push("chat_math", "", 0);
     token.content = src.slice(start, end);
-    token.meta = { displayMode: Object.hasOwn(DISPLAY_DELIMITERS, open), source: src.slice(pos, end + close.length) };
+    token.meta = { displayMode: open === "$$", source: src.slice(pos, end + close.length) };
   }
   state.pos = end + close.length;
   return true;

@@ -56,6 +56,7 @@ y &= \frac{1}{x}
 \]
 
 Het kost $10 of $20. De tekst \$5 is letterlijk.
+Zie bron \[1\] en arr\[0\]. Het commando is echo $HOME/$USER.
 `$x^2$` blijft code.
 
 ```tex
@@ -562,6 +563,7 @@ def check_math(browser, url, mobile):
     expect(answer.locator("math annotation").first).to_contain_text(r"\prod_{p \text{ prime}}")
     expect(answer.locator("code")).to_have_text(["$x^2$", "$$x^2$$\n"])
     expect(answer).to_contain_text("Het kost $10 of $20. De tekst $5 is letterlijk.")
+    expect(answer).to_contain_text("Zie bron [1] en arr[0]. Het commando is echo $HOME/$USER.")
     expect(answer).to_contain_text(r"$\notAFormula{x}$")
     assert page.evaluate("async () => (await document.fonts.load('16px KaTeX_Main')).length") > 0
     assert answer.evaluate("(el) => el.scrollWidth === el.clientWidth")
