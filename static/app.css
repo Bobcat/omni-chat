@@ -373,6 +373,17 @@ body {
   text-underline-offset: 0.14em;
 }
 
+.message-markdown .katex-display {
+  margin-block: 0.45em;
+  overflow: auto hidden;
+  padding-block: 0.15em;
+}
+
+.message-markdown .katex-display > .katex {
+  width: max-content;
+  min-width: 100%;
+}
+
 .message-markdown code {
   padding: 0.15em 0.3em;
   border-radius: 0.25rem;

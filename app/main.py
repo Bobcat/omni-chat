@@ -44,6 +44,12 @@ from app.upstreams.runner.client import MAX_AUDIO_BYTES, Mp3InspectionClient, Py
 from app.upstreams.tts_pool import TTSPool
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
+CHAT_CONTENT_SECURITY_POLICY = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; "
+    # KaTeX uses style attributes for glyph positioning and spacing.
+    "style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; "
+    "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
 CONVERSATION_IDLE_S = 24 * 60 * 60
 MAX_MESSAGE_CHARS = 16_000
 GUEST_COOKIE = "__Host-omnichat-guest"
@@ -206,7 +212,10 @@ def home() -> HTMLResponse:
         html = html.replace('data-audio-upload="0"', 'data-audio-upload="1"')
     return HTMLResponse(
         html.replace("/static/", f"/assets/{revision.hexdigest()}/"),
-        headers={"Cache-Control": "no-store"},
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": CHAT_CONTENT_SECURITY_POLICY,
+        },
     )
 
 
