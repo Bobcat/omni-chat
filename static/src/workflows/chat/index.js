@@ -788,5 +788,6 @@ export function mountChat(root, onHistoryChange) {
   return {
     newConversation: () => replaceConversation(null, [], null),
     restoreConversation: (chat) => replaceConversation(chat.id, chat.turns, chat.model, chat.jobs, chat.private, chat.files),
+    stopListening: () => { if (voice) stopVoice(); },
   };
 }

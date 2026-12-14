@@ -1,6 +1,10 @@
 const LANGUAGE_KEY = "omni-chat.voice-language";
 const RECENT_KEY = "omni-chat.recent-voice-languages";
 const RECENT_LIMIT = 4;
+const POPOVER_WIDTH = 440;
+const POPOVER_MAX_HEIGHT = 640;
+const POPOVER_MARGIN = 16;
+const ANCHOR_GAP = 6;
 const LANGUAGES = new Map([
   ["auto", "Auto detect"], ["af", "Afrikaans"], ["ar", "Arabic"], ["bn", "Bengali"],
   ["bg", "Bulgarian"], ["zh", "Chinese"], ["hr", "Croatian"], ["cs", "Czech"],
@@ -37,7 +41,7 @@ export function languagePicker(form, onSelect) {
   const closeButton = dialog.querySelector(".picker-close");
   const search = dialog.querySelector("input");
   const list = dialog.querySelector(".language-options");
-  const touch = matchMedia("(pointer: coarse)");
+  const mobile = matchMedia("(max-width: 600px), (pointer: coarse)");
   const viewport = window.visualViewport;
   let language = initialLanguage();
   let recent = [];
@@ -130,10 +134,32 @@ export function languagePicker(form, onSelect) {
   }
 
   function fitViewport() {
-    if (!dialog.open || !viewport) return;
-    const bottom = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
-    dialog.style.setProperty("--language-sheet-bottom", `${bottom}px`);
-    dialog.style.setProperty("--language-sheet-height", `${viewport.height}px`);
+    if (!dialog.open) return;
+    const height = viewport?.height ?? window.innerHeight;
+    const top = viewport?.offsetTop ?? 0;
+    if (mobile.matches) {
+      const bottom = Math.max(0, window.innerHeight - height - top);
+      dialog.style.setProperty("--language-sheet-bottom", `${bottom}px`);
+      dialog.style.setProperty("--language-sheet-height", `${height}px`);
+      return;
+    }
+
+    const left = viewport?.offsetLeft ?? 0;
+    const width = viewport?.width ?? window.innerWidth;
+    const anchor = trigger.getBoundingClientRect();
+    const panelWidth = Math.min(POPOVER_WIDTH, width - POPOVER_MARGIN * 2);
+    const panelLeft = Math.min(Math.max(anchor.left, left + POPOVER_MARGIN),
+      left + width - panelWidth - POPOVER_MARGIN);
+    const maxHeight = Math.min(POPOVER_MAX_HEIGHT, height * 0.78);
+    const above = anchor.top - top - ANCHOR_GAP - POPOVER_MARGIN;
+    const below = top + height - anchor.bottom - ANCHOR_GAP - POPOVER_MARGIN;
+    const opensAbove = below < maxHeight && above > below;
+    dialog.style.setProperty("--language-popover-left", `${panelLeft}px`);
+    dialog.style.setProperty("--language-popover-width", `${panelWidth}px`);
+    dialog.style.setProperty("--language-popover-height", `${Math.min(maxHeight, opensAbove ? above : below)}px`);
+    dialog.style.setProperty("--language-popover-top", opensAbove ? "auto" : `${anchor.bottom + ANCHOR_GAP}px`);
+    dialog.style.setProperty("--language-popover-bottom",
+      opensAbove ? `${window.innerHeight - anchor.top + ANCHOR_GAP}px` : "auto");
   }
 
   trigger.addEventListener("click", () => {
@@ -142,7 +168,7 @@ export function languagePicker(form, onSelect) {
     dialog.showModal();
     fitViewport();
     trigger.setAttribute("aria-expanded", "true");
-    (touch.matches ? closeButton : search).focus({ preventScroll: true });
+    (mobile.matches ? closeButton : search).focus({ preventScroll: true });
   });
   closeButton.addEventListener("click", () => close());
   dialog.addEventListener("cancel", (event) => {
@@ -164,6 +190,7 @@ export function languagePicker(form, onSelect) {
   });
   viewport?.addEventListener("resize", fitViewport);
   viewport?.addEventListener("scroll", fitViewport);
+  window.addEventListener("resize", fitViewport);
   updateLabel();
 
   return {
@@ -172,6 +199,7 @@ export function languagePicker(form, onSelect) {
       trigger.hidden = hidden;
       trigger.disabled = disabled;
       if (hidden || disabled) close(false);
+      else fitViewport();
     },
   };
 }

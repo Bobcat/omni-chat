@@ -385,6 +385,29 @@ def check_composer(browser, url, mobile):
     language_menu = page.get_by_role("dialog", name="Spoken language")
     expect(language_menu).to_be_visible()
     search = language_menu.get_by_role("searchbox", name="Search languages")
+    close_language = language_menu.get_by_role("button", name="Close language selector")
+    title_box = language_menu.get_by_role("heading", name="Spoken language").bounding_box()
+    if mobile:
+        expect(close_language).to_be_focused()
+        expect(language_menu.locator(".language-close-sheet")).to_be_visible()
+        assert close_language.bounding_box()["x"] < title_box["x"]
+    else:
+        expect(search).to_be_focused()
+        expect(language_menu.locator(".language-close-popover")).to_be_visible()
+        menu_box = language_menu.bounding_box()
+        trigger_box = language.bounding_box()
+        search_box = search.bounding_box()
+        viewport = page.viewport_size
+        assert abs(menu_box["y"] + menu_box["height"] - (trigger_box["y"] - 6)) <= 1
+        assert abs(menu_box["x"] - min(trigger_box["x"], viewport["width"] - 440 - 16)) <= 1
+        assert menu_box["y"] >= 16 and menu_box["width"] == 440
+        assert close_language.bounding_box()["x"] > title_box["x"]
+        assert search_box["y"] > title_box["y"] + title_box["height"]
+        assert search_box["y"] + search_box["height"] < menu_box["y"] + menu_box["height"]
+        expect(language_menu.locator(".language-search")).to_have_css(
+            "background-color", language_menu.evaluate("(el) => getComputedStyle(el).backgroundColor"),
+        )
+        expect(language_menu).to_have_css("background-color", "rgb(255, 253, 250)")
     expect(language_menu.get_by_role("button", name="English")).to_have_attribute("aria-pressed", "true")
     search.fill("unknown language")
     expect(language_menu.get_by_text("No languages found")).to_be_visible()
@@ -398,11 +421,18 @@ def check_composer(browser, url, mobile):
     language.click()
     expect(language_menu.get_by_role("heading", name="Recent")).to_be_visible()
     expect(language_menu.get_by_role("button", name="Dutch").first).to_have_attribute("aria-pressed", "true")
-    if mobile:
-        language_menu.get_by_role("button", name="Close language selector").click()
-    else:
-        page.mouse.click(page.viewport_size["width"] - 12, 12)
+    close_language.click()
     expect(language_menu).to_be_hidden()
+    expect(language).to_be_focused()
+    if not mobile:
+        language.click()
+        page.keyboard.press("Escape")
+        expect(language_menu).to_be_hidden()
+        expect(language).to_be_focused()
+        language.click()
+        page.mouse.click(page.viewport_size["width"] - 12, 12)
+        expect(language_menu).to_be_hidden()
+        expect(language).to_be_focused()
 
     if not mobile:
         action.click()

@@ -1,6 +1,6 @@
 import { deleteConversation, getConversation, listConversations } from "../../api-client.js";
 
-export function mountChatHistory(root, { openChat, newChat }) {
+export function mountChatHistory(root, { selectChat, openChat, newChat }) {
   const list = root.querySelector("ul");
   const status = root.querySelector("p");
   let chats = [];
@@ -15,6 +15,7 @@ export function mountChatHistory(root, { openChat, newChat }) {
 
   async function open(id) {
     cancelOpen();
+    selectChat();
     if (activeId === id) return;
     const request = new AbortController();
     opening = request;

@@ -5,6 +5,7 @@ import {
 } from "../foundation/spa-foundation/index.js";
 import { mountChat } from "./workflows/chat/index.js";
 import { mountChatHistory } from "./workflows/chat/history.js";
+import { mountSettings } from "./workflows/settings/index.js";
 
 const viewport = window.visualViewport;
 if (viewport) {
@@ -24,11 +25,18 @@ if (viewport) {
 }
 
 const chat = document.querySelector("#chat");
-const { newConversation, restoreConversation } = mountChat(chat, (id) => history.refresh(id));
+const { newConversation, restoreConversation, stopListening } = mountChat(chat, (id) => history.refresh(id));
 const sidebar = document.querySelector("#sidebar");
 const sidebarToggle = document.querySelector("#sidebar-toggle");
 const sidebarContent = document.querySelector("#sidebar-content");
 const mobile = matchMedia("(max-width: 600px)");
+const settingsButton = document.querySelector("#open-settings");
+const settings = mountSettings(mobile, (open, inSheet) => {
+  if (open) stopListening();
+  chat.hidden = open && !inSheet;
+  if (open) settingsButton.setAttribute("aria-current", "page");
+  else settingsButton.removeAttribute("aria-current");
+});
 const shellState = new ShellState();
 const persistence = createShellPersistence({
   storageKey: "omni-chat.shell",
@@ -37,6 +45,7 @@ const persistence = createShellPersistence({
   getRoundedSidebar: () => false,
 });
 const history = mountChatHistory(document.querySelector("#chat-history"), {
+  selectChat: settings.close,
   openChat: (saved) => {
     if (mobile.matches) shellState.setSidebarOpen(false, "openConversation");
     restoreConversation(saved);
@@ -66,6 +75,10 @@ shellState.subscribe(({ next, reason }) => {
 });
 bindMobileSidebarDismiss(shellState, sidebar);
 sidebarToggle.addEventListener("click", () => shellState.toggleSidebar());
+settingsButton.addEventListener("click", () => {
+  if (mobile.matches) shellState.setSidebarOpen(false, "openSettings");
+  settings.open();
+});
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && mobile.matches && shellState.getSnapshot().sidebarOpen) {
     shellState.setSidebarOpen(false, "escape");
@@ -73,6 +86,7 @@ document.addEventListener("keydown", (event) => {
 });
 document.querySelector("#new-chat").addEventListener("click", () => {
   history.cancelOpen();
+  settings.close();
   if (mobile.matches) shellState.setSidebarOpen(false, "newConversation");
   newConversation();
 });

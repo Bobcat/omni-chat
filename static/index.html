@@ -4,11 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>OmniChat</title>
+  <script src="/static/src/workflows/settings/appearance.js"></script>
   <link rel="stylesheet" href="/static/foundation/spa-foundation/css/base.css">
   <link rel="stylesheet" href="/static/foundation/spa-foundation/css/shell.css">
   <link rel="stylesheet" href="/static/foundation/spa-foundation/css/preset-modern.css">
   <link rel="stylesheet" href="/static/vendor/katex-0.19.1/katex.min.css">
   <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/src/workflows/settings/settings.css">
   <script defer src="/static/vendor/markdown-it-14.3.3.min.js"></script>
   <script defer src="/static/vendor/dompurify-3.5.1.min.js"></script>
   <script defer src="/static/vendor/katex-0.19.1/katex.min.js"></script>
@@ -39,6 +41,17 @@
           <ul class="nav-links"></ul>
           <p role="status"></p>
         </section>
+        <ul class="nav-links settings-nav">
+          <li>
+            <button id="open-settings" type="button" aria-label="Settings" title="Settings">
+              <svg class="settings-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M10 3h4l.6 2.5 2 .9 2.3-1.3 2 3.5-1.8 1.8v2.3l1.8 1.8-2 3.5-2.3-1.3-2 .9L14 20h-4l-.6-2.4-2-.9L5 18l-2-3.5 1.8-1.8v-2.3L3 8.6l2-3.5 2.4 1.3 2-.9L10 3Z"/>
+                <circle cx="12" cy="11.5" r="3"/>
+              </svg>
+              <span class="link-text">Settings</span>
+            </button>
+          </li>
+        </ul>
       </nav>
     </aside>
     <div class="sidebar-scrim" aria-hidden="true"></div>
@@ -103,23 +116,69 @@
             </dialog>
             <dialog id="language-menu" aria-labelledby="language-menu-title">
               <header class="picker-header">
+                <h2 id="language-menu-title">Spoken language</h2>
                 <button class="picker-close" type="button" aria-label="Close language selector">
                   <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-                    <path d="m6 9 6 6 6-6" />
+                    <path class="language-close-sheet" d="m6 9 6 6 6-6" />
+                    <path class="language-close-popover" d="m8 8 8 8m0-8-8 8" />
                   </svg>
                 </button>
-                <h2 id="language-menu-title">Spoken language</h2>
               </header>
-              <div class="language-search">
-                <input type="search" aria-label="Search languages" placeholder="Search languages…"
+              <label class="language-search">
+                <svg class="language-search-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="10.5" cy="10.5" r="6" />
+                  <path d="m15 15 4 4" />
+                </svg>
+                <input type="search" aria-label="Search languages" placeholder="Search languages"
                   autocomplete="off" autocapitalize="none" spellcheck="false">
-              </div>
+              </label>
               <div class="language-options"></div>
             </dialog>
           </form>
         </div>
       </div>
     </main>
+    <main id="settings-page" class="main-content" aria-label="Settings" hidden>
+      <section id="appearance-options" aria-labelledby="appearance-title">
+        <h1 id="appearance-title" tabindex="-1">Appearance</h1>
+        <div class="appearance-row">
+          <span id="appearance-theme">Theme</span>
+          <div class="appearance-segments" role="radiogroup" aria-labelledby="appearance-theme">
+            <label><input class="visually-hidden" type="radio" name="theme" value="system"><span>System</span></label>
+            <label><input class="visually-hidden" type="radio" name="theme" value="light" checked><span>Light</span></label>
+            <label><input class="visually-hidden" type="radio" name="theme" value="dark"><span>Dark</span></label>
+          </div>
+        </div>
+        <div class="appearance-row">
+          <span id="appearance-palette">Palette</span>
+          <div class="appearance-segments" role="radiogroup" aria-labelledby="appearance-palette">
+            <label><input class="visually-hidden" type="radio" name="palette" value="warm" checked><span>Warm</span></label>
+            <label><input class="visually-hidden" type="radio" name="palette" value="cool"><span>Cool</span></label>
+          </div>
+        </div>
+      </section>
+    </main>
+    <dialog id="settings-sheet" aria-labelledby="settings-sheet-title">
+      <header class="settings-sheet-header">
+        <button id="settings-back" type="button" aria-label="Close settings">
+          <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+            <path class="settings-close-icon" d="m6 9 6 6 6-6"/>
+            <path class="settings-back-icon" d="M19 12H5m7-7-7 7 7 7"/>
+          </svg>
+        </button>
+        <h2 id="settings-sheet-title">Settings</h2>
+      </header>
+      <div class="settings-sheet-body">
+        <button id="open-appearance" type="button" aria-labelledby="open-appearance-title"
+          aria-describedby="open-appearance-description appearance-summary">
+          <span>
+            <strong id="open-appearance-title">Appearance</strong>
+            <small id="open-appearance-description">Theme and palette</small>
+          </span>
+          <span id="appearance-summary"></span>
+        </button>
+      </div>
+    </dialog>
   </div>
 </body>
 </html>
