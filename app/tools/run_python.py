@@ -25,28 +25,24 @@ class RunPython(ReplyTool):
 
     def __init__(
         self, runner: PythonRunnerClient, *, open_csv: Callable[[], tuple[dict, BinaryIO] | None] | None = None,
-        serial: asyncio.Lock | None = None,
+        require_csv: bool = False, serial: asyncio.Lock | None = None,
     ):
         self.runner = runner
         self.open_csv = open_csv
+        self.require_csv = require_csv
         self.attempts = 0
         self._serial = serial if serial is not None else asyncio.Lock()
-        if open_csv is not None:
-            self.definition = {
-                **self.definition,
-                "function": {
-                    **self.definition["function"],
-                    "description": prompts.DEFAULT_RUN_PYTHON_CSV_DESCRIPTION,
-                },
-            }
 
     @property
     def available(self) -> bool:
-        return self.attempts < 2 and self.runner.available
+        return (self.attempts < 2 and self.runner.available
+                and (not self.require_csv or self.open_csv is not None))
 
     def prepare(self, arguments: str) -> PreparedCall:
         error = "Provide one Python code string of up to 4096 UTF-8 bytes."
         if not self.available:
+            if self.require_csv and self.open_csv is None:
+                raise ToolError("Python in this chat requires a selected CSV.")
             raise ToolError("Python is not available for another call in this reply.")
         self.attempts += 1
         if len(arguments) > 6 * MAX_CODE_BYTES + 1024:

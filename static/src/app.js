@@ -75,6 +75,34 @@ shellState.subscribe(({ next, reason }) => {
 });
 bindMobileSidebarDismiss(shellState, sidebar);
 sidebarToggle.addEventListener("click", () => shellState.toggleSidebar());
+if (document.body.dataset.publicChat === "1") {
+  const notice = document.querySelector("#privacy-notice");
+  const dismiss = document.querySelector("#privacy-dismiss");
+  const storageKey = "omni-chat.hide-privacy-notice";
+  let dismissed = false;
+  try {
+    dismissed = localStorage.getItem(storageKey) === "1";
+  } catch {
+    // The notice is still usable in browsers that block storage.
+  }
+  document.querySelector("#privacy-nav").hidden = false;
+  document.querySelector("#open-privacy").addEventListener("click", () => {
+    if (mobile.matches) shellState.setSidebarOpen(false, "openPrivacy");
+    dismiss.checked = dismissed;
+    notice.showModal();
+  });
+  document.querySelector("#privacy-continue").addEventListener("click", () => {
+    dismissed = dismiss.checked;
+    try {
+      if (dismissed) localStorage.setItem(storageKey, "1");
+      else localStorage.removeItem(storageKey);
+    } catch {
+      // The preference applies for this page even when it cannot be saved.
+    }
+    notice.close();
+  });
+  if (!dismissed) notice.showModal();
+}
 settingsButton.addEventListener("click", () => {
   if (mobile.matches) shellState.setSidebarOpen(false, "openSettings");
   settings.open();

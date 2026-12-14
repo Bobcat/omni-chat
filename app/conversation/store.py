@@ -30,7 +30,8 @@ class ChatStore:
                     owner_id TEXT NOT NULL REFERENCES guests(id),
                     title TEXT,
                     updated_at TEXT NOT NULL,
-                    private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1))
+                    private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1)),
+                    allow_web_search INTEGER NOT NULL DEFAULT 0 CHECK (allow_web_search IN (0, 1))
                 );
                 CREATE INDEX IF NOT EXISTS chats_owner_updated
                     ON chats(owner_id, updated_at DESC);
@@ -94,6 +95,13 @@ class ChatStore:
                 db.execute("ALTER TABLE chats ADD COLUMN model TEXT")
             if "private" not in columns:
                 db.execute("ALTER TABLE chats ADD COLUMN private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1))")
+            if "allow_web_search" not in columns:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("""
+                    ALTER TABLE chats ADD COLUMN allow_web_search INTEGER NOT NULL DEFAULT 0
+                    CHECK (allow_web_search IN (0, 1))
+                """)
+                db.execute("UPDATE chats SET allow_web_search = 1 WHERE private = 0")
 
     @contextmanager
     def _connect(self):
@@ -124,8 +132,9 @@ class ChatStore:
                     (owner_id, sha256(token.encode()).hexdigest(), int(time()) + GUEST_AGE_S),
                 )
             db.execute(
-                "INSERT INTO chats (id, owner_id, updated_at, model, private) VALUES (?, ?, ?, ?, ?)",
-                (chat_id, owner_id, datetime.now(timezone.utc).isoformat(), model, private),
+                """INSERT INTO chats (id, owner_id, updated_at, model, private, allow_web_search)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (chat_id, owner_id, datetime.now(timezone.utc).isoformat(), model, private, not private),
             )
         return owner_id, token
 
@@ -140,7 +149,7 @@ class ChatStore:
     def get_chat(self, owner_id: str, chat_id: str) -> dict | None:
         with self._connect() as db:
             row = db.execute(
-                "SELECT id, title, updated_at, model, private FROM chats WHERE owner_id = ? AND id = ?",
+                "SELECT id, title, updated_at, model, private, allow_web_search FROM chats WHERE owner_id = ? AND id = ?",
                 (owner_id, chat_id),
             ).fetchone()
         return dict(row) if row is not None else None

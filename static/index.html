@@ -16,7 +16,7 @@
   <script defer src="/static/vendor/katex-0.19.1/katex.min.js"></script>
   <script type="module" src="/static/src/app.js"></script>
 </head>
-<body>
+<body data-public-chat="0">
   <div class="app-container">
     <aside id="sidebar" class="sidebar" aria-label="Main navigation">
       <div class="sidebar-header">
@@ -49,6 +49,16 @@
                 <circle cx="12" cy="11.5" r="3"/>
               </svg>
               <span class="link-text">Settings</span>
+            </button>
+          </li>
+          <li id="privacy-nav" hidden>
+            <button id="open-privacy" type="button" aria-label="Privacy &amp; data" aria-haspopup="dialog"
+              aria-controls="privacy-notice" title="Privacy &amp; data">
+              <svg class="settings-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"/>
+                <path d="M12 11v5m0-8h.01"/>
+              </svg>
+              <span class="link-text">Privacy &amp; data</span>
             </button>
           </li>
         </ul>
@@ -180,5 +190,22 @@
       </div>
     </dialog>
   </div>
+  <dialog id="privacy-notice" aria-labelledby="privacy-title">
+    <h2 id="privacy-title" tabindex="-1" autofocus>Privacy &amp; data</h2>
+    <h3>Web search</h3>
+    <p>When OmniChat searches, it sends the search query to the DeepSeek Search API.
+      The query may include details from your conversation.</p>
+    <h3>File uploads</h3>
+    <p>Files can be attached in local OmniChat. Public uploads are disabled while we work on safely
+      processing and storing files from visitors.</p>
+    <h3>Chat history</h3>
+    <p>OmniChat stores your messages, replies and tool activity on the server. A browser cookie links you
+      to your chats. Use the × next to a chat to delete it from OmniChat. Clearing browser data only
+      removes your access from that browser.</p>
+    <div class="privacy-actions">
+      <label><input id="privacy-dismiss" type="checkbox"> Do not show again</label>
+      <button id="privacy-continue" type="button">Continue to chat</button>
+    </div>
+  </dialog>
 </body>
 </html>

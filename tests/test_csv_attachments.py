@@ -26,6 +26,7 @@ from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, MessageRequest, app, expire_csv_periodically, send_message, upload_csv
 from app.tools.contract import ToolError
 from app.tools.create_csv import CreateCSV
+from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.llm_pool import LLMPool
 from app.upstreams.runner.client import RunnerError
 from runner import ipc
@@ -99,7 +100,7 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertNotIn("pool_trace", response.text)
         [payload] = self.requests
         self.assertIs(payload["allow_remote"], False)
-        self.assertEqual([tool["function"]["name"] for tool in payload["tools"]], ["create_csv"])
+        self.assertEqual([tool["function"]["name"] for tool in payload["tools"]], ["run_python", "create_csv"])
         self.runner.run.assert_not_awaited()
         [turn] = self.client.get(chat).json()["turns"]
         self.assertEqual(turn["assistant"], "Yes.")
@@ -134,10 +135,10 @@ class CSVAttachmentTests(unittest.TestCase):
             self.assertEqual([json.loads(exchange["request"]) for exchange in trace["exchanges"]], [first, final])
             self.assertEqual([exchange["response_lines"] for exchange in trace["exchanges"]], expected_responses)
             self.assertEqual(response.headers["Cache-Control"], "no-store, no-transform")
-            expected_tools = ["run_python"] if selected else ["run_python", "create_csv"]
-            self.assertEqual([tool["function"]["name"] for tool in first["tools"]], expected_tools)
-            tool = first["tools"][0]
-            self.assertIn("/input.csv", tool["function"]["description"])
+            self.assertEqual([tool["function"]["name"] for tool in first["tools"]], ["run_python", "create_csv"])
+            self.assertEqual(first["tools"], final["tools"])
+            self.assertIn(prompts.DEFAULT_CSV_AVAILABLE, first["messages"][-2]["content"])
+            self.assertEqual(first["messages"][-1], {"role": "user", "content": "Read a cell."})
             self.assertEqual(json.loads(final["messages"][-1]["content"]), {"stdout": "PRIVATE_CELL\n"})
             self.assertNotIn("PRIVATE_CELL", json.dumps(first))
             self.assertNotIn(file_id, json.dumps(first))
@@ -150,6 +151,76 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertNotIn("pool_trace", json.dumps(saved))
         self.assertEqual([turn["file_ids"] for turn in saved["turns"]], [[file_id], [file_id]])
         self.assertEqual([file["id"] for file in saved["files"]], [file_id])
+
+    def test_normal_chat_keeps_same_tools_after_upload_and_can_search_from_csv(self):
+        search = SimpleNamespace(
+            market="", prepare=WebSearch.prepare,
+            search=AsyncMock(return_value=[SearchResult("Public report", "https://example.test/report", "Evidence")]),
+        )
+        self.runner.run.return_value = "Public report\n"
+        chat = self.chat(private=False)
+        python_call = {
+            "id": "read", "type": "function",
+            "function": {"name": "run_python", "arguments": json.dumps({"code": "print('Public report')"})},
+        }
+        search_call = {
+            "id": "search", "type": "function",
+            "function": {"name": "web_search", "arguments": '{"query":"Public report","language":"en"}'},
+        }
+        answer = ('event: response.output_text.delta\ndata: {"delta": "Here is the report [1]."}\n'
+                  'event: response.completed\ndata: {}\n')
+        with patch.dict(app.state._state, {"web_search": search}):
+            self.replies.append(answer)
+            self.assertIn('"type": "done"', self.client.post(f"{chat}/messages", json={"text": "Hi."}).text)
+            file_id = self.upload(chat)
+            for call in (python_call, search_call):
+                self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': [call]})}\n")
+            self.replies.append(answer)
+            response = self.client.post(f"{chat}/messages", json={"text": "Find the report.", "file_ids": [file_id]})
+        self.assertIn('"type": "done"', response.text)
+        definitions = self.requests[0]["tools"]
+        self.assertEqual([tool["function"]["name"] for tool in definitions], ["web_search", "run_python", "create_csv"])
+        self.assertTrue(all(request["tools"] == definitions for request in self.requests))
+        search.search.assert_awaited_once()
+        self.assertEqual(search.search.await_args.args[0].query, "Public report lang:en")
+        self.assertTrue(self.client.get(chat).json()["private"])
+        self.assertEqual(self.client.get(f"{chat}/files/{file_id}/download").content, INPUT)
+        with closing(TestClient(app, base_url=PUBLIC, headers={"Cookie": self.client.headers["Cookie"]})) as public:
+            self.assertEqual(public.get(chat).status_code, 404)
+
+    def test_legacy_private_chat_keeps_web_search_disabled_on_migration(self):
+        path = self.store.path.with_name("legacy.sqlite3")
+        old_store = ChatStore(path)
+        owner, _ = old_store.create_chat(None, "normal", "local")
+        old_store.create_chat(owner, "private", "local", private=True)
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("ALTER TABLE chats DROP COLUMN allow_web_search")
+        migrated = ChatStore(path)
+        self.assertTrue(migrated.get_chat(owner, "normal")["allow_web_search"])
+        self.assertFalse(migrated.get_chat(owner, "private")["allow_web_search"])
+
+    def test_spent_python_budget_keeps_results_for_the_final_reply(self):
+        chat = self.chat(private=False)
+        self.runner.run.return_value = "42\n"
+        for number in range(3):
+            call = {
+                "id": f"python-{number}", "type": "function",
+                "function": {"name": "run_python", "arguments": '{"code":"print(42)"}'},
+            }
+            self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': [call]})}\n")
+        self.replies.append('event: response.output_text.delta\ndata: {"delta": "42"}\n'
+                            'event: response.completed\ndata: {}\n')
+        response = self.client.post(f"{chat}/messages", json={"text": "Calculate this with Python."})
+        events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertEqual(events[-1], {"type": "done"})
+        self.assertEqual(self.runner.run.await_count, 2)
+        self.assertTrue(all(request["tools"] == self.requests[0]["tools"] for request in self.requests[:3]))
+        final = self.requests[3]
+        self.assertNotIn("tools", final)
+        results = [json.loads(message["content"]) for message in final["messages"] if message["role"] == "tool"]
+        self.assertEqual(results[:2], [{"stdout": "42\n"}] * 2)
+        self.assertIn("Python is not available", results[2]["error"])
+        self.assertEqual(self.client.get(chat).json()["turns"][0]["assistant"], "42")
 
     def test_follow_up_can_export_and_link_only_a_csv_that_python_read(self):
         chat = self.chat()
@@ -207,7 +278,8 @@ class CSVAttachmentTests(unittest.TestCase):
         response = self.client.post(f"{chat}/messages", json={"text": "Read a cell."})
         self.assertIn('"text": "Which CSV?"', response.text)
         [payload] = self.requests
-        self.assertEqual([tool["function"]["name"] for tool in payload["tools"]], ["create_csv"])
+        self.assertEqual([tool["function"]["name"] for tool in payload["tools"]], ["run_python", "create_csv"])
+        self.assertIn(prompts.DEFAULT_CSV_SELECTION_REQUIRED, payload["messages"][-2]["content"])
         self.runner.run.assert_not_awaited()
 
     def test_create_csv_requires_local_access_and_csv_switch(self):
@@ -525,9 +597,12 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual(self.client.get(self.chat() + download).status_code, 404)
         with closing(TestClient(app, base_url=PUBLIC, headers={"Cookie": self.client.headers["Cookie"]})) as exposed:
             self.assertEqual(exposed.get(chat + download).status_code, 404)
-        for request in self.requests:
+        for index, request in enumerate(self.requests):
             self.assertIs(request["allow_remote"], False)
-            self.assertEqual(request["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
+            expected = prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
+            if index:
+                expected += prompts.DEFAULT_TOOLS_CLOSED
+            self.assertEqual(request["instructions"], expected)
             self.assertNotIn(file["id"], json.dumps(request))
         self.assertIsNone(self.attachments.csv_write_chat)
 
@@ -645,14 +720,16 @@ class CSVAttachmentTests(unittest.TestCase):
                 self.assertEqual(self.store.file_ids(), set())
                 self.assertIsNone(self.attachments.csv_write_chat)
 
-    def test_create_csv_is_unavailable_without_a_ready_runner(self):
+    def test_create_csv_keeps_its_definition_when_the_runner_is_unavailable(self):
         chat = self.chat()
-        self.replies.append('event: response.output_text.delta\ndata: {"delta": "Can’t create CSV."}\n'
-                            'event: response.completed\ndata: {}\n')
+        self.offer_csv()
         with patch.object(self.runner, "available", False):
             response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
         self.assertIn('"type": "done"', response.text)
-        self.assertNotIn("tools", self.requests[0])
+        first, final = self.requests
+        self.assertEqual([tool["function"]["name"] for tool in first["tools"]], ["run_python", "create_csv"])
+        self.assertNotIn("tools", final)
+        self.assertIn("CSV creation is not available", final["messages"][-1]["content"])
         self.runner.run.assert_not_awaited()
 
     def test_create_csv_retries_invalid_arguments_once_and_runs_once(self):

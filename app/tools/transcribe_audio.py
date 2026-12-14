@@ -19,18 +19,21 @@ class TranscribeAudio:
             },
         },
     }
-    available = True
-
-    def __init__(self, attachment_id: str, accept: Callable[[], Deferred]):
+    def __init__(self, attachment_id: str | None, accept: Callable[[], Deferred]):
         self.attachment_id = attachment_id
         self.accept = accept
+        self.available = attachment_id is not None
 
     def instructions(self, offered: bool) -> str:
-        if not self.available:
+        if self.attachment_id is not None and not self.available:
             return prompts.DEFAULT_TRANSCRIPTION_QUEUED_INSTRUCTIONS
         return prompts.DEFAULT_TRANSCRIBE_AUDIO_INSTRUCTIONS if offered else ""
 
     def prepare(self, arguments: str) -> PreparedCall:
+        if self.attachment_id is None:
+            raise ToolError("Attach an audio file to this message to transcribe it.")
+        if not self.available:
+            raise ToolError("The transcription job for this message is already queued.")
         try:
             args = json.loads(arguments)
         except ValueError as exc:
