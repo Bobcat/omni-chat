@@ -2,6 +2,30 @@
 
 Dec 12, 2026 · @Gunnar
 
+## Stand op 14 december 2026
+
+Dit document bewaart de architectuurreview van commit `c122336`. De
+bevindingen, voorstellen en bijlagen verderop beschrijven die momentopname.
+De huidige werkafspraken staan in [AGENTS.md](../AGENTS.md).
+
+| Bevinding | Huidige stand |
+| --- | --- |
+| 1. Fouttypes | Afgerond. De runner-client en attachments hebben eigen fouttypes. |
+| 2. `ChatTurn` | Afgerond. Het type staat in `app/conversation/model.py`. |
+| 3. Promptopbouw | Afgerond. De conversatielaag stelt de instructies samen. |
+| 4. Registratie van tools | Afgerond. `tool_selection.py` stelt de toolset samen. De controller gebruikt het toolcontract. |
+| 5. Splitsen van routes | Open. De routes staan in `app/main.py`. |
+| 6. Plaats van transcriptie | Open. De orchestratie staat in `app/conversation/transcription.py`. |
+| 7. Gedeeld runnerprotocol | Open. App en runner hebben elk hun eigen IPC-module en contracttests. |
+| 8. Runnerstructuur | De herindeling is uitgevoerd. Productie-IPC staat in `runner/ipc.py`, profielcode in `runner/profiles/` en sandboxopbouw in `runner/sandbox/`. |
+
+`run_python` kan één geautoriseerde CSV alleen-lezen openen als `/input.csv`.
+`inspect_csv` is als modeltool verwijderd. `create_csv` maakt downloads.
+Bestanden schrijven vanuit `run_python` blijft een ontwerpbesluit.
+
+[`AGENTS.md`](../AGENTS.md), [`CLAUDE.md`](../CLAUDE.md) en
+[`tests/test_architecture.py`](../tests/test_architecture.py) staan onder versiebeheer.
+
 ## Samenvatting
 
 De grote lijnen kloppen, maar de imports binnen `app/` volgen de lagen niet die de boom belooft. `app/` en `runner/` zijn netjes gescheiden en het tool-contract is goed opgezet. Tegelijk is `ToolError` een algemeen fouttype geworden, waardoor `tools` in een kring hangt met zowel `upstreams` als `attachments`. Daarnaast hangen de opslag en de attachments af van de controller, en stelt de LLM-client zelf de prompt samen. Omdat de architectuur nergens expliciet of afdwingbaar vastligt, nemen coding agents die uitzonderingen over als patroon.

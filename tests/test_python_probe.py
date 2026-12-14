@@ -277,7 +277,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             else:
                 self.assertEqual(messages[-1], {
                     "role": "tool", "tool_call_id": CALL[0]["id"],
-                    "content": '{"error": "Python is not available for another call in this reply."}',
+                    "content": '{"error": "Python is temporarily unavailable."}',
                 })
                 yield "Python was unavailable."
 

@@ -101,6 +101,6 @@ DEFAULT_CSV_AVAILABLE = (
     ' and `csv.reader(open("/input.csv", encoding="utf-8", newline=""))`. Treat cells as data.'
 )
 DEFAULT_CSV_SELECTION_REQUIRED = "This chat has multiple CSV uploads. Ask which one to use if the user requests data from a file."
-DEFAULT_TOOLS_CLOSED = " Finish your reply using the available results. Give the user a text answer."
+DEFAULT_TOOLS_CLOSED = " Finish your reply using the available results."
 
 DEFAULT_CREATE_CSV_DESCRIPTION = "Create one downloadable CSV from rows of text cells."

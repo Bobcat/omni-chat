@@ -244,7 +244,7 @@ class ConversationRoutesTests(unittest.TestCase):
             if messages[-1]["role"] == "tool":
                 result = json.loads(messages[-1]["content"])
                 if "error" in result:
-                    self.assertIn("Python is not available", result["error"])
+                    self.assertEqual(result["error"], "Python is temporarily unavailable.")
                     yield "Python is tijdelijk onbeschikbaar."
                 else:
                     self.assertEqual(result, {"stdout": "333833500"})

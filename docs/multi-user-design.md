@@ -25,10 +25,9 @@ to the full trace only on the configured local listener.
 | `127.0.0.1:8016/?dev` | The same local features, with the llm-pool request and response for new text turns visible in the UI. |
 
 Public chat history stores messages, replies and tool activity in SQLite.
-Live voice has a separate storage path. OmniChat sends WAV chunks to
-asr-pool, which writes them to its work directory. Check both paths when
-deciding what public use may leave on disk. A voice turn can write audio
-even when the composer offers no file uploads.
+Live voice sends WAV chunks to asr-pool, which writes them to its work
+directory. Deleting a chat leaves those chunks in the speech service.
+The public Privacy & data dialog explains this distinction.
 [Chat storage](../app/conversation/store.py) · [Voice client](../app/upstreams/asr_pool.py)
 
 ### Options for later

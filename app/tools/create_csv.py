@@ -71,7 +71,11 @@ class CreateCSV(ReplyTool):
 
     def prepare(self, arguments: str) -> PreparedCall:
         if not self.available:
-            raise ToolError("CSV creation is not available for another call in this reply.")
+            if self._preparations_left <= 0:
+                raise ToolError("CSV creation is not available for another call in this reply.")
+            if self.voice_connected is not None and self.voice_connected():
+                raise ToolError("Close the voice session before creating a CSV file.")
+            raise ToolError("CSV creation is temporarily unavailable.")
         self._preparations_left -= 1
         name, rows = self._arguments(arguments)
         # ascii() writes only Python literals for the validated lists and strings.

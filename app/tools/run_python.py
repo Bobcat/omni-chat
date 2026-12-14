@@ -43,6 +43,8 @@ class RunPython(ReplyTool):
         if not self.available:
             if self.require_csv and self.open_csv is None:
                 raise ToolError("Python in this chat requires a selected CSV.")
+            if self.attempts < 2:
+                raise ToolError("Python is temporarily unavailable.")
             raise ToolError("Python is not available for another call in this reply.")
         self.attempts += 1
         if len(arguments) > 6 * MAX_CODE_BYTES + 1024:

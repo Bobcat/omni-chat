@@ -729,7 +729,8 @@ class CSVAttachmentTests(unittest.TestCase):
         first, final = self.requests
         self.assertEqual([tool["function"]["name"] for tool in first["tools"]], ["run_python", "create_csv"])
         self.assertNotIn("tools", final)
-        self.assertIn("CSV creation is not available", final["messages"][-1]["content"])
+        self.assertEqual(json.loads(final["messages"][-1]["content"]),
+                         {"error": "CSV creation is temporarily unavailable."})
         self.runner.run.assert_not_awaited()
 
     def test_create_csv_retries_invalid_arguments_once_and_runs_once(self):
