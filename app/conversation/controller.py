@@ -104,7 +104,7 @@ class Conversation:
         handlers: Iterable[ReplyTool] = (),
         turn_notes: str = "",
         finish_deferred: Callable[[ChatTurn], ChatTurn | None] | None = None,
-        controls: dict[str, str] | None = None,
+        controls: dict[str, str | bool] | None = None,
         trace_pool: bool = False,
         file_ids: tuple[str, ...] = (),
         save_turn: Callable[[ChatTurn], None] | None = None,
@@ -181,6 +181,7 @@ class Conversation:
                     instructions += prompts.DEFAULT_TOOLS_CLOSED
                 calls = []
                 round_chunks = []
+                round_reasoning = None
                 upstream = pool.stream_reply(
                     messages,
                     model=self.model or None,
@@ -200,7 +201,10 @@ class Conversation:
                             if chunk is None:
                                 break
                             if isinstance(chunk, dict):
-                                yield chunk
+                                if chunk["type"] == "model_reasoning":
+                                    round_reasoning = chunk["text"]
+                                else:
+                                    yield chunk
                                 continue
                             if not isinstance(chunk, str):
                                 calls = chunk
@@ -289,7 +293,10 @@ class Conversation:
                                 task.cancel()
                         await asyncio.gather(*tasks.values(), return_exceptions=True)
 
-                messages.append({"role": "assistant", "content": round_text, "tool_calls": calls})
+                messages.append({
+                    "role": "assistant", "content": round_text, "tool_calls": calls,
+                    **({"reasoning_content": round_reasoning} if round_reasoning is not None else {}),
+                })
                 messages.extend({
                     "role": "tool", "tool_call_id": call["id"],
                     "content": json.dumps(results[call["id"]], ensure_ascii=False),
@@ -302,7 +309,10 @@ class Conversation:
             if response_id is None and not accepted:
                 model_reply = None
                 if retain_model_reply and len(messages) > reply_start:
-                    model_reply = [*messages[reply_start:], {"role": "assistant", "content": "".join(round_chunks)}]
+                    model_reply = messages[reply_start:]
+                    for message in model_reply:
+                        message.pop("reasoning_content", None)
+                    model_reply.append({"role": "assistant", "content": "".join(round_chunks)})
                 self._commit(text, reply, tool_activity, model_reply=model_reply, file_ids=file_ids, save_turn=save_turn)
             terminal = {"type": "done"}
         except (asyncio.CancelledError, GeneratorExit):

@@ -18,7 +18,7 @@ flowchart TB
     R["Runner<br/>Separate account, fixed profiles"]
     S["One fresh gVisor sandbox per run<br/>No network or access to app storage"]
 
-    A -->|"Private chat context, no web tools"| P
+    A -->|"Chat context and tool definitions"| P
     P -->|"Model reply or tool call"| A
     A -->|"Run ID, code and approved bytes"| R
     R -->|"Status and validated output bytes"| A
@@ -26,7 +26,7 @@ flowchart TB
     S -->|"Collect bounded output after teardown"| R
 ```
 
-The diagram shows a Python call in a private file chat. Only OmniChat talks
+The diagram shows a Python call from a chat with a CSV attachment. Only OmniChat talks
 to the model pool and opens app files. The sandbox sees copies of approved
 inputs, not their storage paths.
 
@@ -112,29 +112,20 @@ job. If cleanup fails, the launcher exits and systemd restarts it.
 Retain settled receipts through the replay window. Admission depends on
 the launcher's current cleanup state and never on the age of a pending job.
 
-## Keep private file data inside OmniChat
+## Access to Python and CSV files
 
-Enable CSV inputs and artifacts only in text chats on the configured local
-listener. Set private mode on the chat row when saving its first CSV and
-never clear it. Check the persisted mode before running a reply or restoring
-history. Private text turns offer file tools as described in the
-[attachment design](attachments-design.md). Once the runner verifies a
-generated CSV, close tool access for the remaining rounds of that reply.
-Every inference request uses the existing `allow_remote: false` flag.
-The self-hosted pool
-checks the resolved backend when admitting the request and rejects its
-remote backends. Point OmniChat at this trusted pool.
-
-Refuse voice connections and other file tools on the server for private
-chats. Any future branch, memory or export workflow must preserve the
-boundary or refuse private chat data.
+Python and CSV file access require the configured direct local listener.
+The guest cookie and chat ID scope access to each file. The
+[attachment design](attachments-design.md) describes how the app selects
+an input and passes it to Python. Once the runner verifies a generated CSV,
+close tool access for the remaining rounds of that reply.
 
 The chat owner can view llm-pool requests and responses with `?dev` on the
 direct local listener. The trace is sent with the reply and omitted from
 saved chat history.
 
-Render model-written links and images as inert text in private chats. Only
-verified artifact records can produce clickable file downloads there.
+Verified file records produce downloads. The normal Markdown renderer
+handles reply links and blocks external images.
 
 ## Existing MP3 path
 
@@ -168,11 +159,10 @@ or moving audio into the [attachment catalog](attachments-design.md).
    after reconciliation. Two Python calls in one batch yield ordered results
    with at most one active sandbox for that owner. Close a text stream and
    verify teardown without stopping another owner's run.
-4. **Enable CSV.** Run the multi-user tests. Inspect actual pool payloads and
-   admissions for private chats, including on restart and during model changes.
-   Reject remote backends, voice and incompatible tools. Test Markdown links,
-   bare URLs and images for inert rendering. Check that invalid CSV or unsafe
-   names cannot surface as files. Only committed records become downloads.
+4. **Enable CSV.** Test local access and file ownership. Check that the selected
+   CSV still works after reopening the chat or changing models. Check that
+   invalid CSV or unsafe names cannot surface as files. Only committed records
+   become downloads.
 
 Separately, run opt-in Gemma and Qwen evals for Python routing and search
 grounding with Python offered. These measure model behavior, not isolation.

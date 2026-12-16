@@ -121,7 +121,7 @@ window.fetch = (input, options) => {
   }
   if (path === '/api/conversations/saved-local') {
     return Promise.resolve(Response.json({
-      id: 'saved-local', model: 'test-gemma', private: true,
+      id: 'saved-local', model: 'test-gemma',
       turns: [{id: 1, user: 'Saved search and export', assistant: window.localMarkdown, tool_activity: searchActivity}],
       files: [csvOutput],
     }));
@@ -135,7 +135,6 @@ window.fetch = (input, options) => {
   if (path === '/api/conversations/saved-local/messages') {
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
-      push({type: 'local_reply', saved: true});
       push({type: 'delta', text: window.localMarkdown});
       window.completeLocalReply = () => {
         push({type: 'done'});
@@ -160,7 +159,6 @@ window.fetch = (input, options) => {
       }
       if (window.lastMessage.text === 'Search and export') {
         searchActivity.forEach(push);
-        push({type: 'local_reply', saved: false});
         push({type: 'delta', text: window.localMarkdown});
         push({type: 'reply_file', file: csvOutput});
         push({type: 'done'});
@@ -197,7 +195,8 @@ def check_export_sources(reply):
         "href", "https://sources.example.invalid/records",
     )
     expect(reply.locator(".message-text")).to_contain_text("[1]")
-    expect(reply.locator(".message-text").locator("a, img")).to_have_count(0)
+    expect(reply.get_by_role("link", name="Details")).to_have_attribute("href", "https://example.invalid")
+    expect(reply.locator(".message-text img")).to_have_count(0)
 
 
 def check_composer(browser, url, mobile):
@@ -529,10 +528,11 @@ def check_composer(browser, url, mobile):
         streaming = assistant.last
         expect(streaming.locator("strong")).to_have_text("Records")
         expect(streaming.locator("li")).to_have_text(["23 rows", "17 columns"])
-        expect(streaming.locator("a, img")).to_have_count(0)
+        expect(streaming.get_by_role("link", name="Details")).to_have_attribute("href", "https://example.invalid")
+        expect(streaming.locator("img")).to_have_count(0)
         expect(streaming.get_by_role("list", name="Sources", exact=True)).to_have_count(0)
         page.evaluate("window.completeLocalReply()")
-        expect(action).to_have_accessible_name("Send message")
+        expect(action).to_have_accessible_name("Turn on voice mode")
     assert not errors, errors
     assert page.evaluate("window.cspViolations") == []
     page.close()
@@ -618,9 +618,9 @@ def check_math(browser, url, mobile):
         const { renderAssistantMarkdown } = await import(new URL('workflows/chat/markdown.js', path));
         const text = String.raw`$x^2$ $\href{https://math.example.invalid/link}{Link}$
             $\includegraphics{https://math.example.invalid/img}$ [link](https://math.example.invalid/markdown)`;
-        const fragment = renderAssistantMarkdown(text, { allowLinks: false });
-        if (!fragment.querySelector('math') || fragment.querySelector('a, img, image, [href], [src]')) {
-            throw new Error('Private formula rendering exposed a link or image');
+        const fragment = renderAssistantMarkdown(text);
+        if (!fragment.querySelector('math') || fragment.querySelector('.katex a, img, image, .katex [href], [src]')) {
+            throw new Error('Formula rendering exposed a link or image');
         }
         document.querySelector('.message-markdown').append(fragment);
     }""")

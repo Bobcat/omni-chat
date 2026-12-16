@@ -1,7 +1,7 @@
 {
   "llm_pool": {
     "locked_model": "",
-    "leading_system_only_models": ["qwen3.8-27b-nvfp4-vllm-serve"],
+    "remote_chat_models": ["deepseek-flash"],
     "thinking_by_default_models": ["qwen4-35b-a3b-nvfp4", "inkling-2-mini-vllm-serve"]
   },
   "asr_pool": {

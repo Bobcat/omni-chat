@@ -71,7 +71,6 @@ class ModelChoice(BaseModel):
 
 class ChatChoice(BaseModel):
     model: str | None = None
-    private: bool = False
 
 
 class ReplyResponse(StreamingResponse):
@@ -144,7 +143,7 @@ async def lifespan(app: FastAPI):
         )
         app.state.llm_pool = LLMPool(
             client, model,
-            leading_system_only_models=settings["llm_pool"]["leading_system_only_models"],
+            remote_chat_models=settings["llm_pool"]["remote_chat_models"],
             thinking_by_default_models=settings["llm_pool"]["thinking_by_default_models"],
         )
         locked_model = settings["llm_pool"]["locked_model"]
@@ -251,9 +250,10 @@ def require_same_origin(request: Request) -> None:
 
 def is_direct_local_request(request: HTTPConnection) -> bool:
     # Only the existing local dc2 instance can offer local diagnostics or Python.
+    scheme = "ws" if request.scope["type"] == "websocket" else "http"
     return (tuple(request.scope.get("server") or ()) == ("127.0.0.1", 8016)
             and request.client is not None and request.client.host == "127.0.0.1"
-            and request.url.scheme == "http" and request.headers.getlist("host") == ["127.0.0.1:8016"]
+            and request.url.scheme == scheme and request.headers.getlist("host") == ["127.0.0.1:8016"]
             and not any(key == "forwarded" or key.startswith("x-forwarded-") for key in request.headers))
 
 
@@ -265,7 +265,7 @@ def owned_chat(connection: HTTPConnection, conversation_id: UUID) -> tuple[str, 
     owner = guest_owner(connection)
     if owner is not None:
         chat = connection.app.state.chat_store.get_chat(owner, str(conversation_id))
-        if chat is not None and (not chat["private"] or is_direct_local_request(connection)):
+        if chat is not None:
             return owner, chat
     return None
 
@@ -295,23 +295,26 @@ def live_chat(state, owner: str, conversation_id: UUID, model: str | None) -> Co
     return conversation
 
 
-async def loaded_chat_models(pool: LLMPool) -> dict[str, dict[str, list[str]]]:
+async def loaded_chat_models(pool: LLMPool, *, include_remote: bool = False) -> dict[str, dict]:
     try:
-        return await pool.loaded_chat_models()
+        return await pool.loaded_chat_models(include_remote=include_remote)
     except PoolError as exc:
         raise HTTPException(503, str(exc)) from exc
 
 
-async def require_loaded_model(pool: LLMPool, model: str) -> None:
-    if model not in await loaded_chat_models(pool):
+async def require_loaded_model(pool: LLMPool, model: str, *, include_remote: bool = False) -> dict:
+    controls = (await loaded_chat_models(pool, include_remote=include_remote)).get(model)
+    if controls is None:
         raise HTTPException(409, "That model is not available for chat. Select a loaded model.")
+    return controls
 
 
 @app.get("/api/models")
 async def list_models(request: Request, response: Response) -> dict:
     pool = request.app.state.llm_pool
+    direct_local = is_direct_local_request(request)
     try:
-        catalog = await pool.chat_models()
+        catalog = await pool.chat_models(include_remote=direct_local)
         models = LLMPool.loaded_controls(catalog)
     except (PoolError, KeyError, TypeError) as exc:
         raise HTTPException(503, "The model list is unavailable.") from exc
@@ -320,7 +323,7 @@ async def list_models(request: Request, response: Response) -> dict:
     result = {"default_model": pool.model, "models": list(models), "model_controls": models,
               "unloaded_models": unloaded}
     switch = getattr(request.app.state, "model_switch", None)
-    if switch is not None and is_direct_local_request(request):
+    if switch is not None and direct_local:
         result.update(locked_model=switch.locked_model, loadable_models=loadable_models(catalog, switch.locked_model))
     display = {}
     for name in (*models, *unloaded):
@@ -358,20 +361,21 @@ def csv_input_enabled(request: Request) -> bool:
 
 
 async def reply_controls(
-    pool: LLMPool, model: str, thinking: str | None, reasoning_effort: str | None,
-) -> dict[str, str]:
-    if thinking is None and reasoning_effort is None:
-        return {}
-    controls = (await loaded_chat_models(pool)).get(model)
-    if controls is None:
-        raise HTTPException(409, "That model is not available for chat. Select a loaded model.")
+    pool: LLMPool, model: str, thinking: str | None, reasoning_effort: str | None, *, include_remote: bool,
+) -> dict[str, str | bool]:
+    controls = await require_loaded_model(pool, model, include_remote=include_remote)
+    options: dict[str, str | bool] = {"ordered_system_messages": controls["ordered_system_messages"]}
+    if controls.get("remote"):
+        options["allow_remote"] = True
     if reasoning_effort is not None:
         if thinking is not None or reasoning_effort not in controls["reasoning_efforts"]:
             raise HTTPException(422, "That reasoning effort is not available for the selected model.")
-        return {"reasoning_effort": reasoning_effort}
-    if thinking is None or thinking not in controls["thinking_modes"]:
-        raise HTTPException(422, "That thinking mode is not available for the selected model.")
-    return {"thinking": thinking}
+        options["reasoning_effort"] = reasoning_effort
+    elif thinking is not None:
+        if thinking not in controls["thinking_modes"]:
+            raise HTTPException(422, "That thinking mode is not available for the selected model.")
+        options["thinking"] = thinking
+    return options
 
 
 @app.get("/api/conversations")
@@ -380,7 +384,7 @@ async def list_conversations(request: Request, response: Response) -> list[dict]
     owner = guest_owner(request)
     if owner is None:
         return []
-    return request.app.state.chat_store.list_chats(owner, include_private=is_direct_local_request(request))
+    return request.app.state.chat_store.list_chats(owner)
 
 
 @app.post("/api/conversations", status_code=201)
@@ -388,18 +392,15 @@ async def create_conversation(request: Request, response: Response, choice: Chat
     require_same_origin(request)
     state = request.app.state
     model = state.llm_pool.model
-    private = choice is not None and choice.private
-    if private and not csv_enabled(request):
-        raise HTTPException(403, "Private file chats are available only on the configured local instance.")
     if choice is not None and choice.model is not None:
-        await require_loaded_model(state.llm_pool, choice.model)
+        await require_loaded_model(state.llm_pool, choice.model, include_remote=is_direct_local_request(request))
         model = choice.model
     cutoff = monotonic() - CONVERSATION_IDLE_S
     for conversation_id, conversation in list(state.conversations.items()):
         if conversation.idle_before(cutoff):
             del state.conversations[conversation_id]
     conversation_id = uuid4()
-    owner, token = state.chat_store.create_chat(guest_owner(request), str(conversation_id), model, private=private)
+    owner, token = state.chat_store.create_chat(guest_owner(request), str(conversation_id), model)
     if token is not None:
         response.set_cookie(
             GUEST_COOKIE, token, max_age=GUEST_AGE_S, httponly=True, secure=True, samesite="lax",
@@ -412,14 +413,16 @@ async def create_conversation(request: Request, response: Response, choice: Chat
 @app.get("/api/conversations/{conversation_id}")
 async def get_conversation(conversation_id: UUID, request: Request, response: Response) -> dict:
     owner, chat = require_chat(request, conversation_id)
+    state = request.app.state
+    chat_id = str(conversation_id)
+    attachments = getattr(state, "attachments", None)
     response.headers["Cache-Control"] = "no-store"
     return {
-        **{key: value for key, value in chat.items() if key != "allow_web_search"},
-        "model": chat["model"] or request.app.state.llm_pool.model,
-        "turns": [asdict(turn) for turn in request.app.state.chat_store.turns(owner, str(conversation_id))],
-        **({"files": request.app.state.attachments.list_files(owner, str(conversation_id))} if chat["private"] else {}),
-        **({"jobs": request.app.state.chat_store.transcription_jobs(str(conversation_id))}
-           if not chat["private"] and request.app.state.transcription is not None else {}),
+        **chat,
+        "model": chat["model"] or state.llm_pool.model,
+        "turns": [asdict(turn) for turn in state.chat_store.turns(owner, chat_id)],
+        **({"files": attachments.list_files(owner, chat_id)} if attachments and is_direct_local_request(request) else {}),
+        **({"jobs": state.chat_store.transcription_jobs(chat_id)} if state.transcription is not None else {}),
     }
 
 
@@ -428,7 +431,7 @@ async def select_model(conversation_id: UUID, choice: ModelChoice, request: Requ
     require_same_origin(request)
     require_chat(request, conversation_id)
     state = request.app.state
-    await require_loaded_model(state.llm_pool, choice.model)
+    await require_loaded_model(state.llm_pool, choice.model, include_remote=is_direct_local_request(request))
     owner, _ = require_chat(request, conversation_id)
     conversation = state.conversations.get(conversation_id)
     if conversation is not None and conversation.active:
@@ -443,6 +446,8 @@ async def select_model(conversation_id: UUID, choice: ModelChoice, request: Requ
 @app.get("/api/conversations/{conversation_id}/files")
 async def list_files(conversation_id: UUID, request: Request, response: Response) -> list[dict]:
     owner, _ = require_chat(request, conversation_id)
+    if not is_direct_local_request(request):
+        raise HTTPException(404, "Files not found.")
     response.headers["Cache-Control"] = "no-store"
     return request.app.state.attachments.list_files(owner, str(conversation_id))
 
@@ -452,7 +457,7 @@ async def upload_csv(
     conversation_id: UUID, request: Request, response: Response, name: str = Query(min_length=1, max_length=255),
 ) -> dict:
     require_same_origin(request)
-    owner, chat = require_chat(request, conversation_id)
+    owner, _ = require_chat(request, conversation_id)
     if not csv_input_enabled(request):
         raise HTTPException(403, "CSV uploads require local Python file access.")
     state = request.app.state
@@ -478,11 +483,9 @@ async def upload_csv(
                     source.seek(0)
                     await while_connected(request, inspect_csv(state.python_runner, source, size))
                 if not state.attachments.publish_staged_upload(
-                    owner, chat_id, file_id, name=name, format="csv", size=size, local_only=True,
+                    owner, chat_id, file_id, name=name, format="csv", size=size,
                 ):
                     raise HTTPException(404, "Chat not found.")
-                if not chat["private"]:
-                    state.conversations.pop(conversation_id, None)
     except CSVWriteBusy as exc:
         raise HTTPException(503, str(exc)) from exc
     except CSVStorageFull as exc:
@@ -501,6 +504,8 @@ async def upload_csv(
 @app.get("/api/conversations/{conversation_id}/files/{file_id}/download")
 async def download_file(conversation_id: UUID, file_id: UUID, request: Request) -> AttachmentDownload:
     owner, _ = require_chat(request, conversation_id)
+    if not is_direct_local_request(request):
+        raise HTTPException(404, "File not found.")
     result = request.app.state.attachments.open(owner, str(conversation_id), file_id)
     if result is None:
         raise HTTPException(404, "File not found.")
@@ -561,9 +566,7 @@ async def upload_audio(
     conversation_id: UUID, request: Request, name: str = Query(min_length=1, max_length=255),
 ) -> Response:
     require_same_origin(request)
-    owner, chat = require_chat(request, conversation_id)
-    if chat["private"]:
-        raise HTTPException(403, "Audio uploads are unavailable in private chats.")
+    owner, _ = require_chat(request, conversation_id)
     transcription = require_transcription(request)
     name = Path(name.replace("\\", "/")).name
     if not name.lower().endswith(".mp3"):
@@ -634,15 +637,11 @@ async def send_message(
     if not text:
         raise HTTPException(422, "Enter a message.")
     state = request.app.state
-    private = bool(chat["private"])
-    allow_web_search = bool(chat["allow_web_search"])
     attachments = getattr(state, "attachments", None)
-    if private and message.attachment_id is not None:
-        raise HTTPException(403, "Audio attachments are unavailable in private chats.")
     file_ids = tuple(str(file_id) for file_id in message.file_ids)
-    python_csv = private and csv_input_enabled(request)
+    python_csv = csv_input_enabled(request)
     if file_ids and not python_csv:
-        raise HTTPException(403, "CSV input requires local Python file access in a private chat.")
+        raise HTTPException(403, "CSV input requires local Python file access.")
     chat_id = str(conversation_id)
     csv_file = message.file_ids[0] if file_ids else None
     notes = []
@@ -700,12 +699,12 @@ async def send_message(
 
     text_tools, creator = select_text_tools(
         getattr(state, "python_runner", None) if direct_local else None, attachments,
-        owner=owner, chat_id=chat_id, require_csv=not allow_web_search, allow_csv_output=csv_enabled(request),
+        owner=owner, chat_id=chat_id, allow_csv_output=csv_enabled(request),
         csv_file=csv_file, audio_id=attachment_id,
         accept_transcription=accept if transcription is not None else None,
         voice_connected=lambda: conversation.voice_connections > 0,
     )
-    if transcription is not None and not private:
+    if transcription is not None:
         for job in transcription.store.transcription_jobs(chat_id)[-3:]:
             note = f"Audio job for attachment {job['attachment_id']}: {job['state']}."
             if job["summary"]:
@@ -714,25 +713,23 @@ async def send_message(
 
     model = conversation.model
     controls = await reply_controls(
-        request.app.state.llm_pool, model, message.thinking, message.reasoning_effort,
+        request.app.state.llm_pool, model, message.thinking, message.reasoning_effort, include_remote=direct_local,
     )
 
     async def lines():
-        current = state.chat_store.get_chat(owner, chat_id)
-        if current is None or bool(current["private"]) != private:
+        if state.chat_store.get_chat(owner, chat_id) is None:
             yield json.dumps({"type": "error", "message": "The chat changed. Reopen it and try again."}) + "\n"
             return
         if attachments is not None and attachments.csv_write_chat == chat_id:
             yield json.dumps({"type": "error", "message": "A file is being saved in this chat. Try again shortly."}) + "\n"
             return
-        if controls and conversation.model != model:
+        if conversation.model != model:
             yield json.dumps({"type": "error", "message": "The selected model changed. Send the message again."}) + "\n"
             return
         if csv_file is not None and state.chat_store.file(owner, chat_id, str(csv_file)) is None:
             yield json.dumps({"type": "error", "message": "The selected CSV is unavailable."}) + "\n"
             return
         committed_file = None
-        local_reply = False
 
         def has_output() -> bool:
             return creator is not None and creator.output is not None
@@ -750,15 +747,13 @@ async def send_message(
                 committed_file = state.attachments.save_csv_output(
                     owner, chat_id, turn, creator.output.name, creator.output.data,
                 )
-                if not private:
-                    state.conversations.pop(conversation_id, None)
             except (OSError, sqlite3.Error) as exc:
                 logger.warning("Could not save an OmniChat CSV result (%s)", type(exc).__name__)
                 raise PoolError("The reply and CSV could not be saved.") from exc
 
         try:
             handlers = select_reply_tools(
-                getattr(state, "web_search", None) if allow_web_search else None,
+                getattr(state, "web_search", None),
                 follow_up=bool(conversation.messages), other_tools=text_tools,
             )
             async with aclosing(conversation.reply(
@@ -769,9 +764,6 @@ async def send_message(
                 close_tools=has_output if creator is not None else None,
             )) as events:
                 async for event in events:
-                    if not local_reply and (private or has_output()):
-                        local_reply = True
-                        yield json.dumps({"type": "local_reply", "saved": private}) + "\n"
                     if event["type"] == "done" and committed_file is not None:
                         yield json.dumps({"type": "reply_file", "file": committed_file}) + "\n"
                     yield json.dumps(event, ensure_ascii=False) + "\n"
@@ -797,7 +789,7 @@ async def voice_session(
     state = socket.app.state
     result = owned_chat(socket, conversation_id) if same_origin(socket) else None
     attachments = getattr(state, "attachments", None)
-    if (result is None or result[1]["private"]
+    if (result is None
             or attachments is not None and attachments.csv_write_chat == str(conversation_id)):
         await socket.close(code=1008)
         return
@@ -808,7 +800,10 @@ async def voice_session(
     try:
         await socket.accept()
         try:
-            controls = await reply_controls(state.llm_pool, conversation.model, thinking, reasoning_effort)
+            controls = await reply_controls(
+                state.llm_pool, conversation.model, thinking, reasoning_effort,
+                include_remote=is_direct_local_request(socket),
+            )
         except HTTPException as exc:
             await socket.send_json({"type": "voice_error", "message": exc.detail})
             await socket.close(code=1008)

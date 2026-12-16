@@ -12,9 +12,8 @@ from the same records.
 The [ownership design](multi-user-design.md) defines who can use a file and
 when it expires. This document defines where file handling lives and how
 uploads and outputs reach the chat. The first format in the file catalog is
-CSV. Saving a CSV input or output makes the chat accessible only on the
-configured local listener. The file record and that restriction are saved
-in the same transaction.
+CSV. The same chat keeps its messages, tools and model selector when a CSV
+is added. The guest cookie controls access to the chat.
 
 ## What the chat remembers
 
@@ -82,9 +81,10 @@ The browser builds download links from file records. Serve files as
 attachments, with content sniffing and caching disabled. Open stored bytes
 without following links. Serve only a regular file whose size matches the
 record. Return not found otherwise. A tool gets the selected file. The CSV
-pilot can use the chat's sole CSV upload for follow-ups. Limit CSV use and access
-to chats with CSV files to the local listener. Inference uses the pool's
-existing `allow_remote: false` admission control.
+pilot can use the chat's sole CSV upload for follow-ups. CSV uploads,
+downloads and tools require the direct local listener. The selected model
+receives the relevant tool results. With DeepSeek selected, those results
+go to the DeepSeek API. Web search receives the search query.
 
 ## Cleanup and expiry
 
@@ -179,10 +179,6 @@ one invalid call before spending its single generation attempt.
    `OMNICHAT_CSV_ATTACHMENTS=1` to enable CSV creation. For uploads, also
    enable `OMNICHAT_PYTHON_CSV=1` with a launcher that accepts `python-csv`.
 
-Earlier builds read private chats as ordinary chats. For a rollback to one
-of those builds, start it against a copy of the pre-pilot backup. Keep the
-current database and `.files` directory for builds that enforce private mode.
-
 ## Python with a CSV attachment
 
 The app offers `run_python` for the explicitly selected file or the
@@ -199,8 +195,8 @@ only `code` and can use `_csv.reader` in the minimal Python image. The
 normal time and stdout limits apply. The model sees stdout in the current
 reply. The chat saves the visible reply and tool status.
 
-This pilot covers reading CSVs and returning text. It uses the direct
-local text route and `allow_remote: false`. Writing files from Python and
+This pilot covers reading CSVs and returning text on the direct local
+text route. Writing files from Python and
 supporting other input formats need their own design. To test CSV input, ask
 a model to read a specific cell and filter several rows. Reopen the chat and
 repeat a question using the original upload.

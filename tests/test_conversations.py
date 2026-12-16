@@ -16,6 +16,8 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app import prompts
+from app.attachments.service import Attachments
+from app.attachments.storage import AttachmentStorage
 from app.config import load_public_origin
 from app.conversation.controller import Conversation
 from app.conversation.store import ChatStore
@@ -41,10 +43,10 @@ class TestPool:
             "test-qwen": {"thinking_modes": ["default"], "reasoning_efforts": ["none", "low", "high", "xhigh"]},
         }
 
-    async def loaded_chat_models(self):
-        return self.models
+    async def loaded_chat_models(self, *, include_remote=False):
+        return {name: {**controls, "ordered_system_messages": True} for name, controls in self.models.items()}
 
-    async def chat_models(self):
+    async def chat_models(self, *, include_remote=False):
         return {name: {"is_loaded": True, "capabilities": controls} for name, controls in self.models.items()}
 
     async def stream_reply(self, messages, **kwargs):
@@ -97,6 +99,121 @@ class ConversationRoutesTests(unittest.TestCase):
         response = (client or self.client).post("/api/conversations")
         self.assertEqual(response.status_code, 201)
         return UUID(response.json()["id"])
+
+    def test_api_model_uses_same_chat_and_local_tools(self):
+        local_origin = "http://127.0.0.1:8016"
+        public_origin = "https://chat.example.com"
+        models = [
+            {"name": name, "is_loaded": True, "resolved_backend": backend, "capabilities": {
+                "modalities": ["text"], "multi_turn": True, "tool_calling": True,
+                "ordered_system_messages": True, "reasoning_efforts": ["none", "high"],
+                "thinking_modes": ["default", "enabled", "disabled"],
+            }}
+            for name, backend in (("chat", "vllm_serve"), ("api-model", "openai_remote"))
+        ]
+        calls = []
+
+        def pool_response(request):
+            if request.url.path == "/v1/admin/models":
+                return httpx.Response(200, json={"models": models})
+            self.assertEqual(request.url.path, "/v1/responses")
+            payload = json.loads(request.content)
+            calls.append(payload)
+            if payload["messages"][-1]["content"] == "First turn.":
+                completion = {"reasoning_text": "Read the file.", "tool_calls": [{
+                    "id": "py_1", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(7)"}'},
+                }]}
+                return httpx.Response(200, text=f"event: response.completed\ndata: {json.dumps(completion)}\n\n")
+            return httpx.Response(200, text=(
+                'event: response.output_text.delta\ndata: {"delta":"Test answer."}\n\n'
+                'event: response.completed\ndata: {}\n\n'
+            ))
+
+        pool_client = httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(pool_response))
+        self.addCleanup(lambda: asyncio.run(pool_client.aclose()))
+        pool = LLMPool(pool_client, "chat", remote_chat_models=["api-model"])
+        local = self.enterContext(closing(TestClient(
+            app, base_url=local_origin, headers={"Origin": local_origin}, client=("127.0.0.1", 52900),
+        )))
+        public = self.enterContext(closing(TestClient(
+            app, base_url=public_origin, headers={"Origin": public_origin}, client=("127.0.0.1", 52900),
+        )))
+        data = b"label,value\nlocal-csv-sentinel,7\n"
+        async def run(deadline, *, code, csv_input):
+            source, size = csv_input
+            self.assertEqual(source.read(), data)
+            self.assertEqual(size, len(data))
+            return "7\n"
+
+        async def run_voice(session):
+            self.assertTrue(session.controls["allow_remote"])
+            await session.socket.send_json({"type": "voice_ready"})
+
+        storage = self.enterContext(AttachmentStorage(self.db).locked())
+        runner = SimpleNamespace(available=True, inspect_csv=AsyncMock(return_value="2 2\n"), run=AsyncMock(side_effect=run))
+        with patch.dict(app.state._state, {
+            "llm_pool": pool, "public_origin": public_origin, "transcription": None, "csv_enabled": True,
+            "python_csv": True, "attachments": Attachments(app.state.chat_store, storage), "python_runner": runner,
+        }):
+            self.assertEqual(local.get("/api/models").json()["models"], ["chat", "api-model"])
+            self.assertEqual(public.get("/api/models").json()["models"], ["chat"])
+            forwarded = {"X-Forwarded-Proto": "https"}
+            self.assertEqual(local.get("/api/models", headers=forwarded).json()["models"], ["chat"])
+
+            choice = {"model": "api-model"}
+            self.assertEqual(public.post("/api/conversations", json=choice).status_code, 409)
+            self.assertEqual(local.post("/api/conversations", json=choice, headers=forwarded).status_code, 409)
+            chat_id = str(self.new_chat(local))
+            path = f"/api/conversations/{chat_id}"
+            cookie = f"{GUEST_COOKIE}={local.cookies[GUEST_COOKIE]}"
+            local.headers["Cookie"] = cookie
+            self.assertEqual(public.get(path).status_code, 404)
+            public.headers["Cookie"] = cookie
+            self.assertIn('"type": "done"', local.post(f"{path}/messages", json={"text": "Local turn."}).text)
+            self.assertEqual(public.put(f"{path}/model", json=choice).status_code, 409)
+            self.assertEqual(local.put(f"{path}/model", json=choice).status_code, 204)
+            self.assertEqual(public.get(path).status_code, 200)
+            self.assertEqual(public.post(f"{path}/messages", json={"text": "Hello."}).status_code, 409)
+            self.assertEqual(local.post(f"{path}/messages", headers=forwarded, json={"text": "Hello."}).status_code, 409)
+            uploaded = local.post(f"{path}/files?name=example.csv", content=data)
+            self.assertEqual(uploaded.status_code, 201, uploaded.text)
+            file_id = uploaded.json()["id"]
+            self.assertEqual(local.post(f"{path}/messages", json={"text": "Use this file", "file_ids": [chat_id]}).status_code, 404)
+            with patch("app.main.VoiceSession.run", new=run_voice):
+                with local.websocket_connect(f"ws://127.0.0.1:8016{path}/voice") as socket:
+                    self.assertEqual(socket.receive_json()["type"], "voice_ready")
+
+            self.assertIn('"type": "done"', local.post(f"{path}/messages", json={
+                "text": "First turn.", "file_ids": [file_id], "reasoning_effort": "high",
+            }).text)
+            self.conversations.clear()
+            saved = local.get(path).json()
+            self.assertEqual(saved["model"], "api-model")
+            self.assertEqual(saved["turns"][1]["assistant"], "Test answer.")
+            self.assertIn('"type": "done"', local.post(f"{path}/messages", json={
+                "text": "Follow-up.", "reasoning_effort": "high",
+            }).text)
+            self.assertEqual(local.put(f"{path}/model", json={"model": "chat"}).status_code, 204)
+            self.assertEqual(local.get(path).json()["model"], "chat")
+
+        ordinary_call, first, after_python, follow_up = calls
+        self.assertFalse(ordinary_call["allow_remote"])
+        for call in (first, follow_up):
+            self.assertTrue(call["allow_remote"])
+            self.assertEqual([tool["function"]["name"] for tool in call["tools"]],
+                             ["web_search", "run_python", "create_csv"])
+            self.assertEqual(call["messages"][-2]["role"], "system")
+        local_history = [
+            {"role": "user", "content": "Local turn."}, {"role": "assistant", "content": "Test answer."},
+        ]
+        self.assertEqual(first["messages"][:-2], local_history)
+        self.assertEqual(after_python["messages"][-2]["reasoning_content"], "Read the file.")
+        self.assertEqual(json.loads(after_python["messages"][-1]["content"]), {"stdout": "7\n"})
+        self.assertNotIn("local-csv-sentinel", json.dumps(calls))
+        self.assertEqual(follow_up["messages"][:-2], local_history + [
+            {"role": "user", "content": "First turn."}, {"role": "assistant", "content": "Test answer."},
+        ])
+        self.assertEqual(follow_up["reasoning_effort"], "high")
 
     def test_public_origin_requires_one_exact_https_origin(self):
         for value in ("http://chat.example.com", "https://chat.example.com/path", "https://*.example.com",
@@ -183,6 +300,14 @@ class ConversationRoutesTests(unittest.TestCase):
         requests, responses = [], []
 
         def infer(request):
+            if request.url.path == "/v1/admin/models":
+                return httpx.Response(200, json={"models": [{
+                    "name": self.pool.model, "is_loaded": True, "resolved_backend": "vllm_serve",
+                    "capabilities": {
+                        "modalities": ["text"], "multi_turn": True, "tool_calling": True,
+                        "ordered_system_messages": True, **self.pool.models[self.pool.model],
+                    },
+                }]})
             requests.append(request.content.decode())
             prompt = json.loads(request.content)
             if prompt["messages"][-1]["role"] == "tool":
@@ -526,10 +651,12 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         history = [{"role": "user", "content": "Earlier"}, {"role": "assistant", "content": "Understood."}]
         user = {"role": "user", "content": "What time is it?"}
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer)) as client:
-            pool = LLMPool(client, "ordered", leading_system_only_models=["leading-only"])
-            for model in ("ordered", "leading-only"):
+            pool = LLMPool(client, "ordered")
+            for model, ordered in (("ordered", True), ("leading-only", False)):
                 conversation = Conversation(model=model, messages=history.copy())
-                events = [event async for event in conversation.reply(pool, user["content"])]
+                events = [event async for event in conversation.reply(
+                    pool, user["content"], controls={"ordered_system_messages": ordered},
+                )]
                 self.assertEqual(events[-1], {"type": "done"})
                 self.assertEqual(conversation.messages[:3], [*history, user])
 
@@ -565,12 +692,16 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_loaded_local_text_tool_chat_profiles_are_advertised(self):
         controls = {"thinking_modes": ["default"], "reasoning_efforts": ["none", "high"]}
-        capabilities = {"modalities": ["text", "image"], "multi_turn": True, "tool_calling": True, **controls}
+        capabilities = {
+            "modalities": ["text", "image"], "multi_turn": True, "tool_calling": True,
+            "ordered_system_messages": True, **controls,
+        }
         base = {"resolved_backend": "vllm_serve", "is_loaded": True, "capabilities": capabilities}
         entries = [
             {**base, "name": "chat"},
             {**base, "name": "unloaded", "is_loaded": False},
-            {**base, "name": "remote", "resolved_backend": "openai_remote"},
+            {**base, "name": "remote", "resolved_backend": "openai_remote",
+             "capabilities": capabilities},
             {**base, "name": "no-text", "capabilities": {**capabilities, "modalities": ["image"]}},
             {**base, "name": "no-history", "capabilities": {**capabilities, "multi_turn": False}},
             {**base, "name": "no-tools", "capabilities": {**capabilities, "tool_calling": False}},
@@ -581,7 +712,12 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"models": entries})
 
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(admin)) as client:
-            self.assertEqual(await LLMPool(client, "chat").loaded_chat_models(), {"chat": controls})
+            pool = LLMPool(client, "chat", remote_chat_models=["remote"])
+            local = {**controls, "ordered_system_messages": True, "remote": False}
+            self.assertEqual(await pool.loaded_chat_models(), {"chat": local})
+            self.assertEqual(await pool.loaded_chat_models(include_remote=True), {
+                "chat": local, "remote": {**local, "remote": True},
+            })
 
     async def test_sampling_matches_model_and_selected_reasoning_mode(self):
         calls = []

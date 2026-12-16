@@ -59,6 +59,45 @@ the deadline. When the search budget runs out, the controller asks for an answer
 from the available evidence. One slow lookup can time out while successful
 lookups remain usable.
 
+## Conversation history and reasoning
+
+Each model request receives the earlier conversation and the current user
+message. Later rounds of that user turn also receive its assistant tool calls
+and matching results. Local vLLM models receive the visible assistant text and
+structured tool messages. For DeepSeek, OmniChat also passes back the original
+`reasoning_content` that accompanied the active turn's earlier tool calls.
+
+OmniChat drops reasoning when the turn ends. The next user turn starts without
+the previous reasoning, whether the chat is still in memory or has been restored
+from SQLite. The llm-pool adapter can fill in an empty reasoning field when
+needed. DeepSeek documents replaying earlier reasoning when a request includes
+tools. In a synthetic exchange through llm-pool, DeepSeek returned the expected
+value on a follow-up with either live tool history or restored text history.
+Both requests used empty reasoning fields for the completed turn.
+[DeepSeek thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/#tool-calls)
+
+### Tool history after reopening a chat
+
+SQLite stores the user and assistant text, model, and tool activity. For
+`run_python`, that activity includes the call ID and a status such as
+`completed`. A live chat can also keep the Python code and output as structured
+tool messages in memory when every tool call in the turn allows it. After a
+restore from SQLite, the controller rebuilds earlier model messages from the
+saved user and assistant text. The chat still shows the recorded tool activity.
+
+Opening another chat in the sidebar switches the view. When the user returns
+and sends a message, the server reuses the conversation in memory if it still
+exists. An OmniChat restart clears that memory. Creating a new chat also
+evicts conversations that have been idle for more than 24 hours.
+
+Suppose the user asks for three sample values and their sum. Python runs
+`print(12, 19, 34, sep=", ")` and returns `12, 19, 34`. The assistant replies
+“The sum is 65.” If the user immediately asks for the middle value, the model
+can read `19` from the retained Python output. In a restored chat, the saved
+reply gives it only the sum, so it cannot recover the original middle value
+from that reply. The code and values are still available as conversation text
+if the assistant included them in its visible reply.
+
 ## Tool activity, sources, and voice
 
 The controller publishes the existing tool activity events against the same

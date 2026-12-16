@@ -113,7 +113,6 @@ export function mountChat(root, onHistoryChange) {
   let chatVersion = 0;
   let attachment = null;
   let contextUsage = null;
-  let privateChat = false;
   let csvEnabled = false;
 
   function renderContextUsage() {
@@ -145,7 +144,7 @@ export function mountChat(root, onHistoryChange) {
     if (!file || sending || voice) return;
     const name = file.name.toLowerCase();
     if (csvEnabled && name.endsWith(".csv")) selectAttachment({ kind: "csv", file });
-    else if (audioEnabled && !privateChat && name.endsWith(".mp3")) selectAttachment({ kind: "audio", file });
+    else if (audioEnabled && name.endsWith(".mp3")) selectAttachment({ kind: "audio", file });
     else {
       setStatus("This file type is unavailable for this chat.", true);
       return;
@@ -176,7 +175,7 @@ export function mountChat(root, onHistoryChange) {
   function updateAction() {
     const activeReply = activeVoiceReply();
     const mode = sending || activeReply ? "stop"
-      : (privateChat || attachment || input.value.trim()) ? "send"
+      : (attachment || input.value.trim()) ? "send"
       : voice ? "stop-listening" : "voice";
     const label = mode === "stop" ? "Stop reply" : mode === "send" ? "Send message"
       : mode === "stop-listening" ? "Stop listening" : "Turn on voice mode";
@@ -186,11 +185,13 @@ export function mountChat(root, onHistoryChange) {
     action.setAttribute("aria-label", label);
     action.title = label;
     voiceLanguage.setAvailability({
-      hidden: privateChat || mode === "send" || Boolean(sending) || (mobile.matches && !voice?.ready),
+      hidden: mode === "send" || Boolean(sending) || (mobile.matches && !voice?.ready),
       disabled: Boolean(voice && (!voice.ready || voice.closing)),
     });
     picker.setDisabled(Boolean(sending || voice || (!availableModels.length && !unloadedModels.length)));
-    const types = [csvEnabled ? ".csv,text/csv" : "", audioEnabled && !privateChat ? ".mp3,audio/mpeg" : ""];
+    const types = [
+      csvEnabled ? ".csv,text/csv" : "", audioEnabled ? ".mp3,audio/mpeg" : "",
+    ];
     fileInput.accept = types.filter(Boolean).join(",");
     attachFile.hidden = !fileInput.accept;
     attachFile.disabled = Boolean(sending || voice);
@@ -200,7 +201,8 @@ export function mountChat(root, onHistoryChange) {
     const loading = loadingModel ? `Loading ${modelLabel(loadingModel, modelDisplay)}…` : "";
     const notice = modelChangeError || modelListError;
     picker.render({ current: selectedModel ?? defaultModel, loaded: availableModels,
-      controls: modelControls, display: modelDisplay, unloaded: unloadedModels, loadable: loadableModels, locked: lockedModel,
+      controls: modelControls, display: modelDisplay, unloaded: unloadedModels,
+      loadable: loadableModels, locked: lockedModel,
       busy: modelChangeVersion !== null, notice: loading || notice, error: Boolean(modelChangeError) });
     modelStatus.textContent = (modelChangeVersion === chatVersion ? loading : "") || notice;
     modelStatus.classList.toggle("error", Boolean(modelChangeError));
@@ -481,7 +483,6 @@ export function mountChat(root, onHistoryChange) {
   }
 
   async function toggleVoice() {
-    if (privateChat) return;
     if (voice) {
       const session = voice;
       if (session.closing) return;
@@ -608,7 +609,6 @@ export function mountChat(root, onHistoryChange) {
     status.textContent = selection ? "Uploading file…" : "Generating a reply…";
     const user = appendMessage(messages, "user", text);
     const reply = appendMessage(messages, "assistant", "");
-    let localReply = privateChat || csv;
     reply.content.classList.add("message-markdown");
     log.scrollTop = log.scrollHeight;
 
@@ -618,7 +618,7 @@ export function mountChat(root, onHistoryChange) {
     let output = null;
     let renderFrame = null;
     const renderAnswer = () => updateReply(() => {
-      reply.content.replaceChildren(renderAssistantMarkdown(answer, { allowLinks: !localReply }));
+      reply.content.replaceChildren(renderAssistantMarkdown(answer));
     });
     const renderReply = () => {
       renderFrame = null;
@@ -636,9 +636,7 @@ export function mountChat(root, onHistoryChange) {
       }
       request.signal.throwIfAborted();
       if (csv) {
-        privateChat = true;
         updateReply(() => appendFileLink(user.message, selection));
-        updateAction();
       }
       setStatus("Generating a reply…");
       const audioId = csv ? null : selection?.id;
@@ -657,11 +655,6 @@ export function mountChat(root, onHistoryChange) {
           renderContextUsage();
         } else if (event.type === "reply_file") {
           output = event.file;
-          privateChat = true;
-        } else if (event.type === "local_reply") {
-          localReply = true;
-          if (event.saved) privateChat = true;
-          renderAnswer();
         } else if (event.type === "delta") {
           answer += event.text;
           renderFrame ??= requestAnimationFrame(renderReply);
@@ -734,14 +727,13 @@ export function mountChat(root, onHistoryChange) {
     }
   });
 
-  function replaceConversation(id, turns, model, jobs = [], privateMode = false, files = []) {
+  function replaceConversation(id, turns, model, jobs = [], files = []) {
     chatVersion += 1;
     picker.close(false);
     sending?.abort();
     sending = null;
     conversation = id === null ? null : Promise.resolve(id);
     conversationId = id;
-    privateChat = Boolean(privateMode);
     const csvFiles = files.filter(({ format }) => format === "csv");
     const sentFiles = new Set(turns.flatMap((turn) => turn.file_ids ?? []));
     const pendingFile = csvFiles.findLast(({ id, kind }) => kind === "upload" && !sentFiles.has(id));
@@ -765,7 +757,7 @@ export function mountChat(root, onHistoryChange) {
       if (!turn.assistant && !turn.tool_activity.length && !turnJobs.length) continue;
       const reply = appendMessage(messages, "assistant", "");
       reply.content.classList.add("message-markdown");
-      reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant, { allowLinks: !privateChat }));
+      reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant));
       for (const event of turn.tool_activity) {
         if (event.name !== "transcribe_audio") updateToolCall(reply, event);
       }
@@ -787,7 +779,9 @@ export function mountChat(root, onHistoryChange) {
 
   return {
     newConversation: () => replaceConversation(null, [], null),
-    restoreConversation: (chat) => replaceConversation(chat.id, chat.turns, chat.model, chat.jobs, chat.private, chat.files),
+    restoreConversation: (chat) => replaceConversation(
+      chat.id, chat.turns, chat.model, chat.jobs, chat.files,
+    ),
     stopListening: () => { if (voice) stopVoice(); },
   };
 }
