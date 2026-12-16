@@ -124,8 +124,9 @@ The chat owner can view llm-pool requests and responses with `?dev` on the
 direct local listener. The trace is sent with the reply and omitted from
 saved chat history.
 
-Verified file records produce downloads. The normal Markdown renderer
-handles reply links and blocks external images.
+Verified file records produce downloads. The Markdown renderer blocks
+external images and displays model-written links as text in chats with CSV
+files.
 
 ## Existing MP3 path
 

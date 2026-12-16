@@ -63,9 +63,11 @@ limits. A flat progress bar by itself is not a failure.
   the worker stopped. Late results do not change a terminal card.
 
 Convert SRT to plain text and save the download before starting the summary.
-Use the model selected when the job was accepted and the original request,
-not the active turn. For long transcripts, use a fixed section budget that
-fits all supported models and combine the section summaries. Store the
+Use the model selected when the job was accepted and the original request.
+If that model was DeepSeek, the summary sends the transcript sections to the
+DeepSeek API, even after a later model switch. For long transcripts, use a
+fixed section budget that fits all supported models and combine the section
+summaries. Store the
 summary on the original card. If the summary fails, keep the download.
 When the original turn is included in a later model request, project the
 attachment ID, latest job status and saved summary into that context. Do not

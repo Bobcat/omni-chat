@@ -84,7 +84,12 @@ record. Return not found otherwise. A tool gets the selected file. The CSV
 pilot can use the chat's sole CSV upload for follow-ups. CSV uploads,
 downloads and tools require the direct local listener. The selected model
 receives the relevant tool results. With DeepSeek selected, those results
-go to the DeepSeek API. Web search receives the search query.
+go to the DeepSeek API. The DeepSeek Search API receives the model-written
+query, which can include text from the chat or a CSV result.
+
+In chats with CSV files, display model-written Markdown links, bare URLs
+and image labels as plain text. File downloads and the source links from
+web search remain clickable.
 
 ## Cleanup and expiry
 

@@ -114,6 +114,7 @@ export function mountChat(root, onHistoryChange) {
   let attachment = null;
   let contextUsage = null;
   let csvEnabled = false;
+  let hasCSVFiles = false;
 
   function renderContextUsage() {
     const shown = contextUsage && contextUsage.model === (selectedModel ?? defaultModel);
@@ -616,9 +617,10 @@ export function mountChat(root, onHistoryChange) {
     let id = null;
     let accepted = false;
     let output = null;
+    let allowReplyLinks = !hasCSVFiles && !csv;
     let renderFrame = null;
     const renderAnswer = () => updateReply(() => {
-      reply.content.replaceChildren(renderAssistantMarkdown(answer));
+      reply.content.replaceChildren(renderAssistantMarkdown(answer, { allowLinks: allowReplyLinks }));
     });
     const renderReply = () => {
       renderFrame = null;
@@ -636,6 +638,7 @@ export function mountChat(root, onHistoryChange) {
       }
       request.signal.throwIfAborted();
       if (csv) {
+        hasCSVFiles = true;
         updateReply(() => appendFileLink(user.message, selection));
       }
       setStatus("Generating a reply…");
@@ -643,6 +646,11 @@ export function mountChat(root, onHistoryChange) {
       const csvId = csv ? selection.id : null;
       for await (const event of streamMessage(id, text, request.signal, audioId, replyControls(), dev, csvId)) {
         request.signal.throwIfAborted();
+        if (allowReplyLinks && (event.type === "reply_file"
+          || (event.type === "tool_call" && event.name === "create_csv" && event.status === "completed"))) {
+          allowReplyLinks = false;
+          renderAnswer();
+        }
         if (event.type === "tool_call" && event.job_id) {
           accepted = true;
           tasks.watch(id, { id: event.job_id, name: selection?.file.name, state: "pending" }, reply);
@@ -655,6 +663,7 @@ export function mountChat(root, onHistoryChange) {
           renderContextUsage();
         } else if (event.type === "reply_file") {
           output = event.file;
+          hasCSVFiles = true;
         } else if (event.type === "delta") {
           answer += event.text;
           renderFrame ??= requestAnimationFrame(renderReply);
@@ -683,7 +692,7 @@ export function mountChat(root, onHistoryChange) {
         }
       }
       if (accepted && sending === request) {
-        reply.content.replaceChildren(renderAssistantMarkdown(answer));
+        renderAnswer();
         appendReplySources(reply);
         appendMessageCopy(reply.message, answer);
         onHistoryChange(id);
@@ -735,6 +744,7 @@ export function mountChat(root, onHistoryChange) {
     conversation = id === null ? null : Promise.resolve(id);
     conversationId = id;
     const csvFiles = files.filter(({ format }) => format === "csv");
+    hasCSVFiles = csvFiles.length > 0;
     const sentFiles = new Set(turns.flatMap((turn) => turn.file_ids ?? []));
     const pendingFile = csvFiles.findLast(({ id, kind }) => kind === "upload" && !sentFiles.has(id));
     selectedModel = model;
@@ -757,7 +767,7 @@ export function mountChat(root, onHistoryChange) {
       if (!turn.assistant && !turn.tool_activity.length && !turnJobs.length) continue;
       const reply = appendMessage(messages, "assistant", "");
       reply.content.classList.add("message-markdown");
-      reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant));
+      reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant, { allowLinks: !hasCSVFiles }));
       for (const event of turn.tool_activity) {
         if (event.name !== "transcribe_audio") updateToolCall(reply, event);
       }
