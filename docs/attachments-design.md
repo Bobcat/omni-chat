@@ -89,7 +89,8 @@ query, which can include text from the chat or a CSV result.
 
 In chats with CSV files, display model-written Markdown links, bare URLs
 and image labels as plain text. File downloads and the source links from
-web search remain clickable.
+web search remain clickable. The server checks for CSV files before each
+reply so an upload in another tab takes effect immediately.
 
 ## Cleanup and expiry
 

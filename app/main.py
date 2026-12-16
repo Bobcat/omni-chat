@@ -729,6 +729,8 @@ async def send_message(
         if csv_file is not None and state.chat_store.file(owner, chat_id, str(csv_file)) is None:
             yield json.dumps({"type": "error", "message": "The selected CSV is unavailable."}) + "\n"
             return
+        if direct_local and any(file["format"] == "csv" for file in state.chat_store.files(owner, chat_id)):
+            yield json.dumps({"type": "csv_files"}) + "\n"
         committed_file = None
 
         def has_output() -> bool:

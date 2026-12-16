@@ -133,9 +133,10 @@ window.fetch = (input, options) => {
       turns: [{id: 1, user: 'Show formulas', assistant: window.mathReply, tool_activity: []}],
     }));
   }
-  if (path === '/api/conversations/saved-local/messages') {
+  if (path === '/api/conversations/saved-copy/messages' && JSON.parse(options.body).text === 'Count the records again') {
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
+      push({type: 'csv_files'});
       push({type: 'delta', text: window.localMarkdown});
       window.completeLocalReply = () => {
         push({type: 'done'});
@@ -529,6 +530,8 @@ def check_composer(browser, url, mobile):
         expect(assistant.locator("strong")).to_have_text("Records")
         expect(assistant.locator(".message-text li")).to_have_text(["23 rows", "17 columns"])
         expect(assistant.locator(".message-text")).to_contain_text("Details Preview")
+        page.get_by_role("button", name="Saved copy", exact=True).click()
+        expect(page.get_by_text("Saved prompt", exact=True)).to_be_visible()
         draft.fill("Count the records again")
         action.click()
         streaming = assistant.last

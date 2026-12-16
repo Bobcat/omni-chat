@@ -112,7 +112,7 @@ export async function* streamMessage(conversationId, text, signal, attachmentId 
         if (event.type === "error") {
           throw new Error(event.message);
         }
-        if (["delta", "tool_call", "context_usage", "reply_file"].includes(event.type)
+        if (["delta", "tool_call", "context_usage", "reply_file", "csv_files"].includes(event.type)
             || (dev && event.type === "pool_trace")) {
           yield event;
         }

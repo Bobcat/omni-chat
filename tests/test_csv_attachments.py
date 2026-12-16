@@ -138,7 +138,9 @@ class CSVAttachmentTests(unittest.TestCase):
             response = self.client.post(f"{chat}/messages?dev", json={"text": "Read a cell.", "file_ids": selected})
             self.assertIn('"text": "I read the requested cell."', response.text)
             first, final = self.requests[-2:]
-            [trace] = [event for event in map(json.loads, response.text.splitlines()) if event["type"] == "pool_trace"]
+            events = list(map(json.loads, response.text.splitlines()))
+            self.assertEqual(events[0], {"type": "csv_files"})
+            [trace] = [event for event in events if event["type"] == "pool_trace"]
             self.assertEqual([json.loads(exchange["request"]) for exchange in trace["exchanges"]], [first, final])
             self.assertEqual([exchange["response_lines"] for exchange in trace["exchanges"]], expected_responses)
             self.assertEqual(response.headers["Cache-Control"], "no-store, no-transform")
@@ -178,7 +180,9 @@ class CSVAttachmentTests(unittest.TestCase):
                   'event: response.completed\ndata: {}\n')
         with patch.dict(app.state._state, {"web_search": search}):
             self.replies.append(answer)
-            self.assertIn('"type": "done"', self.client.post(f"{chat}/messages", json={"text": "Hi."}).text)
+            first_reply = self.client.post(f"{chat}/messages", json={"text": "Hi."})
+            self.assertIn('"type": "done"', first_reply.text)
+            self.assertNotIn('"type": "csv_files"', first_reply.text)
             file_id = self.upload(chat)
             for call in (python_call, search_call):
                 self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': [call]})}\n")
@@ -406,6 +410,7 @@ class CSVAttachmentTests(unittest.TestCase):
                 uploaded = await client.post(f"{chat}/files?name=fixture.csv", content=INPUT)
             self.assertEqual(uploaded.status_code, 201)
             events = [json.loads(line) async for line in response.body_iterator]
+            self.assertEqual(events[0], {"type": "csv_files"})
             self.assertEqual(events[-1], {"type": "done"})
 
         asyncio.run(run())
