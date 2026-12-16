@@ -29,9 +29,7 @@ class ChatStore:
                     id TEXT PRIMARY KEY,
                     owner_id TEXT NOT NULL REFERENCES guests(id),
                     title TEXT,
-                    updated_at TEXT NOT NULL,
-                    private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1)),
-                    allow_web_search INTEGER NOT NULL DEFAULT 0 CHECK (allow_web_search IN (0, 1))
+                    updated_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS chats_owner_updated
                     ON chats(owner_id, updated_at DESC);
@@ -93,15 +91,6 @@ class ChatStore:
             columns = {column["name"] for column in db.execute("PRAGMA table_info(chats)")}
             if "model" not in columns:
                 db.execute("ALTER TABLE chats ADD COLUMN model TEXT")
-            if "private" not in columns:
-                db.execute("ALTER TABLE chats ADD COLUMN private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1))")
-            if "allow_web_search" not in columns:
-                db.execute("BEGIN IMMEDIATE")
-                db.execute("""
-                    ALTER TABLE chats ADD COLUMN allow_web_search INTEGER NOT NULL DEFAULT 0
-                    CHECK (allow_web_search IN (0, 1))
-                """)
-                db.execute("UPDATE chats SET allow_web_search = 1 WHERE private = 0")
 
     @contextmanager
     def _connect(self):
@@ -121,7 +110,7 @@ class ChatStore:
             ).fetchone()
         return row["id"] if row is not None else None
 
-    def create_chat(self, owner_id: str | None, chat_id: str, model: str, *, private: bool = False) -> tuple[str, str | None]:
+    def create_chat(self, owner_id: str | None, chat_id: str, model: str) -> tuple[str, str | None]:
         token = None
         with self._connect() as db:
             if owner_id is None:
@@ -132,24 +121,23 @@ class ChatStore:
                     (owner_id, sha256(token.encode()).hexdigest(), int(time()) + GUEST_AGE_S),
                 )
             db.execute(
-                """INSERT INTO chats (id, owner_id, updated_at, model, private, allow_web_search)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (chat_id, owner_id, datetime.now(timezone.utc).isoformat(), model, private, not private),
+                "INSERT INTO chats (id, owner_id, updated_at, model) VALUES (?, ?, ?, ?)",
+                (chat_id, owner_id, datetime.now(timezone.utc).isoformat(), model),
             )
         return owner_id, token
 
-    def list_chats(self, owner_id: str, *, include_private: bool = False) -> list[dict]:
+    def list_chats(self, owner_id: str) -> list[dict]:
         with self._connect() as db:
             return [dict(row) for row in db.execute(
-                "SELECT id, title, updated_at FROM chats WHERE owner_id = ? AND (private = 0 OR ?) "
+                "SELECT id, title, updated_at FROM chats WHERE owner_id = ? "
                 "ORDER BY updated_at DESC, id",
-                (owner_id, include_private),
+                (owner_id,),
             )]
 
     def get_chat(self, owner_id: str, chat_id: str) -> dict | None:
         with self._connect() as db:
             row = db.execute(
-                "SELECT id, title, updated_at, model, private, allow_web_search FROM chats WHERE owner_id = ? AND id = ?",
+                "SELECT id, title, updated_at, model FROM chats WHERE owner_id = ? AND id = ?",
                 (owner_id, chat_id),
             ).fetchone()
         return dict(row) if row is not None else None
@@ -197,7 +185,6 @@ class ChatStore:
                     INSERT INTO files (id, chat_id, kind, name, format, size_bytes, created_at, origin_turn_id)
                     VALUES (?, ?, 'output', ?, 'csv', ?, ?, ?)
                 """, (file_id, chat_id, name, size, datetime.now(timezone.utc).isoformat(), turn_id))
-                db.execute("UPDATE chats SET private = 1 WHERE id = ?", (chat_id,))
             return turn_id
 
     @staticmethod
@@ -219,7 +206,7 @@ class ChatStore:
 
     def add_file(
         self, owner_id: str, chat_id: str, file_id: str, kind: str, name: str, format: str,
-        size_bytes: int, *, origin_turn_id: int | None = None, local_only: bool = False,
+        size_bytes: int, *, origin_turn_id: int | None = None,
     ) -> bool:
         created_at = datetime.now(timezone.utc).isoformat()
         with self._connect() as db:
@@ -228,8 +215,7 @@ class ChatStore:
                 SELECT ?, id, ?, ?, ?, ?, ?, ? FROM chats WHERE owner_id = ? AND id = ?
             """, (file_id, kind, name, format, size_bytes, created_at, origin_turn_id, owner_id, chat_id))
             if result.rowcount:
-                db.execute("UPDATE chats SET updated_at = ?, private = MAX(private, ?) WHERE id = ?",
-                           (created_at, local_only, chat_id))
+                db.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (created_at, chat_id))
             return bool(result.rowcount)
 
     def files(self, owner_id: str, chat_id: str) -> list[dict]:

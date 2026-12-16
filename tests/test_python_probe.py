@@ -184,6 +184,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         requested = []
         calls = [python_call("print(111)"), python_call("print(222)", "next")]
         expected = ["111\n", "222\n"]
+        reasoning = "Use Python for both calculations."
 
         async def respond(reader, writer):
             request = await receive(reader)
@@ -196,12 +197,15 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             if not requested:
                 self.assertEqual(kwargs["tools"], [RunPython.definition])
                 yield "I'll calculate both."
+                yield {"type": "model_reasoning", "text": reasoning}
                 yield calls
             else:
                 self.assertEqual(kwargs["tools"], [])
+                self.assertEqual(messages[-3]["reasoning_content"], reasoning)
                 self.assertEqual([json.loads(message["content"]) for message in messages if message["role"] == "tool"],
                                  [{"stdout": stdout} for stdout in expected])
                 yield "The results are 111 and 222."
+                yield {"type": "model_reasoning", "text": "Combine the tool results."}
 
         saved = []
         conversation = Conversation(save_turn=saved.append)
@@ -221,6 +225,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(messages[-1], {"role": "user", "content": "An unrelated question."})
             self.assertEqual(kwargs["tools"], [RunPython.definition])
             yield "A new answer."
+            yield {"type": "model_reasoning", "text": "Answer the new question."}
 
         async with self.listen(respond) as runner:
             events = [event async for event in conversation.reply(
@@ -230,6 +235,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             follow_up_events = [event async for event in conversation.reply(
                 SimpleNamespace(stream_reply=follow_up), "An unrelated question.", handlers=[RunPython(runner)],
             )]
+        self.assertTrue(all("reasoning_content" not in message for message in conversation.messages))
         self.assertEqual(requested, ["print(111)", "print(222)"])
         activity = [event for event in events if event["type"] == "tool_call"]
         self.assertEqual([event["status"] for event in activity], ["started", "started", "completed", "completed"])
@@ -719,9 +725,13 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
         }
 
         async with self.listen(respond) as runner:
+            pool = SimpleNamespace(
+                stream_reply=stream_reply,
+                loaded_chat_models=AsyncMock(return_value={"test-model": {"ordered_system_messages": True}}),
+            )
             with patch.dict(app.state._state, {
                 "chat_store": store, "conversations": {}, "web_search": None, "transcription": None,
-                "python_runner": runner, "llm_pool": SimpleNamespace(stream_reply=stream_reply),
+                "python_runner": runner, "llm_pool": pool,
             }):
                 reply = asyncio.create_task(app(scope, asgi_receive, asgi_send))
                 try:

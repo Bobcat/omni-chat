@@ -183,8 +183,11 @@ class Transcriptions:
             async with asyncio.timeout(90), aclosing(self.pool.stream_reply(
                 messages, model=job["model"],
                 instructions=reply_instructions(additional=prompts.DEFAULT_TRANSCRIPT_SUMMARY),
+                allow_remote=self.pool.is_remote_chat_model(job["model"]),
             )) as events:
                 async for part in events:
+                    if isinstance(part, dict) and part.get("type") == "model_reasoning":
+                        continue
                     if not isinstance(part, str):
                         raise PoolError("Unexpected tool call while summarizing a transcript.")
                     parts.append(part)

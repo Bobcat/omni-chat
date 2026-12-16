@@ -46,6 +46,12 @@ class StubPool:
         self.replies = list(replies)
         self.requests = []
 
+    async def loaded_chat_models(self, *, include_remote=False):
+        return {self.model: {"ordered_system_messages": True}}
+
+    def is_remote_chat_model(self, model):
+        return False
+
     async def stream_reply(self, messages, **kwargs):
         self.requests.append((list(messages), kwargs))
         reply = self.replies.pop(0)

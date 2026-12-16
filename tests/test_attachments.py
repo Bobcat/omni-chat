@@ -105,6 +105,7 @@ class AttachmentTests(unittest.TestCase):
             self.fail("Storage should refuse a FIFO as its lock file.")
 
     def test_same_name_files_survive_restart_and_access_stays_within_chat(self):
+        self.enterContext(patch("app.main.is_direct_local_request", return_value=True))
         with self.browser() as client, closing(self.client()) as other:
             owner, chat_id, url = self.new_chat(client)
             _, _, same_owner_other_chat = self.new_chat(client)

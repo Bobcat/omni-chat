@@ -80,26 +80,35 @@ _QWEN_4 = "qwen4-35b-a3b-nvfp4"
 
 class LLMPool:
     def __init__(
-        self, client: httpx.AsyncClient, model: str, *, leading_system_only_models: Iterable[str] = (),
+        self, client: httpx.AsyncClient, model: str, *, remote_chat_models: Iterable[str] = (),
         thinking_by_default_models: Iterable[str] = (_QWEN_4,),
     ):
         self.client = client
         self.model = model
-        self.leading_system_only_models = frozenset(leading_system_only_models)
+        self.remote_chat_models = frozenset(remote_chat_models)
         self.thinking_by_default_models = frozenset(thinking_by_default_models)
 
-    async def chat_models(self) -> dict[str, dict]:
+    def is_remote_chat_model(self, model: str) -> bool:
+        return model in self.remote_chat_models
+
+    async def chat_models(self, *, include_remote: bool = False) -> dict[str, dict]:
         try:
             response = await self.client.get("/v1/admin/models", timeout=5.0)
             response.raise_for_status()
-            return {
-                entry["name"]: entry
-                for entry in response.json()["models"]
-                if not entry["resolved_backend"].endswith("_remote")
-                and "text" in entry["capabilities"]["modalities"]
-                and entry["capabilities"]["multi_turn"] is True
-                and entry["capabilities"]["tool_calling"] is True
-            }
+            models = {}
+            for entry in response.json()["models"]:
+                name = entry["name"]
+                capabilities = entry["capabilities"]
+                if ("text" not in capabilities["modalities"] or capabilities["multi_turn"] is not True
+                        or capabilities["tool_calling"] is not True):
+                    continue
+                remote = entry["resolved_backend"].endswith("_remote")
+                if remote:
+                    if (not include_remote or not self.is_remote_chat_model(name) or entry["is_loaded"] is not True
+                            or capabilities.get("ordered_system_messages") is not True):
+                        continue
+                models[name] = {**entry, "remote": remote}
+            return models
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
             raise PoolError("The model list is unavailable.") from exc
 
@@ -113,9 +122,17 @@ class LLMPool:
             for name, entry in models.items() if entry["is_loaded"] is True
         }
 
-    async def loaded_chat_models(self) -> dict[str, dict[str, list[str]]]:
+    async def loaded_chat_models(self, *, include_remote: bool = False) -> dict[str, dict]:
         try:
-            return self.loaded_controls(await self.chat_models())
+            models = await self.chat_models(include_remote=include_remote)
+            return {
+                name: {
+                    **controls,
+                    "remote": models[name]["remote"],
+                    "ordered_system_messages": models[name]["capabilities"].get("ordered_system_messages") is True,
+                }
+                for name, controls in self.loaded_controls(models).items()
+            }
         except (KeyError, TypeError) as exc:
             raise PoolError("The loaded model list is unavailable.") from exc
 
@@ -145,10 +162,14 @@ class LLMPool:
         tools: list[dict[str, Any]] | None = None,
         thinking: str | None = None,
         reasoning_effort: str | None = None,
+        ordered_system_messages: bool = True,
+        allow_remote: bool = False,
         trace: list[dict[str, Any]] | None = None,
         with_context_usage: bool = False,
     ) -> AsyncGenerator[str | dict[str, Any] | list[dict[str, Any]], None]:
         model = model or self.model
+        if allow_remote and not self.is_remote_chat_model(model):
+            raise PoolError("This API model is unavailable for chat.")
         thinking_requested = (
             thinking == "enabled"
             or reasoning_effort not in (None, "none")
@@ -161,10 +182,10 @@ class LLMPool:
             # vLLM counts reasoning against the same limit as the answer.
             "decoding": {"max_tokens": 4096 if thinking_requested else 1024},
             "stream": True,
-            "allow_remote": False,
+            "allow_remote": allow_remote,
             "fairness_key": "omni-chat",
         }
-        if model in self.leading_system_only_models:
+        if not ordered_system_messages:
             system_text = [message["content"] for message in messages if message["role"] == "system"]
             if system_text:
                 payload["instructions"] += "\n\n" + "\n\n".join(system_text)
@@ -183,7 +204,8 @@ class LLMPool:
             payload["reasoning_effort"] = reasoning_effort
         if tools:
             payload["tools"] = tools
-            payload["parallel_tool_calls"] = True
+            if not allow_remote:
+                payload["parallel_tool_calls"] = True
         exchange = None
         if trace is not None:
             exchange = {"request": json.dumps(payload, ensure_ascii=False), "http_status": None, "response_lines": []}
@@ -244,6 +266,9 @@ class LLMPool:
                                     "The model used its output limit before answering. "
                                     "Try a lower thinking setting or a shorter request."
                                 )
+                            reasoning = completed.get("reasoning_text")
+                            if allow_remote and isinstance(reasoning, str):
+                                yield {"type": "model_reasoning", "text": reasoning}
                             if calls:
                                 yield calls
                             return

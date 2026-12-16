@@ -15,7 +15,6 @@ from uuid import UUID
 import httpx
 from fastapi import HTTPException, Request, Response
 from fastapi.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
 
 from app import prompts
 from app.attachments.inspection import MAX_CSV_BYTES
@@ -62,13 +61,21 @@ class CSVAttachmentTests(unittest.TestCase):
         self.enterContext(patch.dict(app.state._state, {
             "chat_store": self.store, "attachments": self.attachments, "conversations": {},
             "public_origin": PUBLIC, "python_runner": self.runner, "csv_enabled": True, "python_csv": True,
-            "web_search": object(), "transcription": None, "llm_pool": pool,
+            "web_search": None, "transcription": None, "llm_pool": pool,
         }))
         self.client = self.enterContext(closing(TestClient(
             app, base_url=LOCAL, headers={"Origin": LOCAL}, client=("127.0.0.1", 52000),
         )))
 
     def pool(self, request):
+        if request.url.path == "/v1/admin/models":
+            return httpx.Response(200, json={"models": [{
+                "name": "local", "is_loaded": True, "resolved_backend": "vllm_serve",
+                "capabilities": {
+                    "modalities": ["text"], "multi_turn": True, "tool_calling": True,
+                    "thinking_modes": ["default"], "reasoning_efforts": [], "ordered_system_messages": True,
+                },
+            }]})
         self.requests.append(json.loads(request.content))
         return httpx.Response(200, text=self.replies.pop(0))
 
@@ -77,8 +84,8 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual(size, len(INPUT))
         return "2 2\n"
 
-    def chat(self, *, private=True):
-        response = self.client.post("/api/conversations", json={"private": private})
+    def chat(self):
+        response = self.client.post("/api/conversations")
         self.assertEqual(response.status_code, 201)
         self.client.headers["Cookie"] = f"{GUEST_COOKIE}={self.client.cookies[GUEST_COOKIE]}"
         return "/api/conversations/" + response.json()["id"]
@@ -88,7 +95,7 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["id"]
 
-    def test_private_follow_up_offers_csv_creation_with_input_disabled(self):
+    def test_follow_up_offers_csv_creation_with_input_disabled(self):
         chat = self.chat()
         self.upload(chat)
         app.state.conversations.clear()
@@ -131,7 +138,9 @@ class CSVAttachmentTests(unittest.TestCase):
             response = self.client.post(f"{chat}/messages?dev", json={"text": "Read a cell.", "file_ids": selected})
             self.assertIn('"text": "I read the requested cell."', response.text)
             first, final = self.requests[-2:]
-            [trace] = [event for event in map(json.loads, response.text.splitlines()) if event["type"] == "pool_trace"]
+            events = list(map(json.loads, response.text.splitlines()))
+            self.assertEqual(events[0], {"type": "csv_files"})
+            [trace] = [event for event in events if event["type"] == "pool_trace"]
             self.assertEqual([json.loads(exchange["request"]) for exchange in trace["exchanges"]], [first, final])
             self.assertEqual([exchange["response_lines"] for exchange in trace["exchanges"]], expected_responses)
             self.assertEqual(response.headers["Cache-Control"], "no-store, no-transform")
@@ -158,7 +167,7 @@ class CSVAttachmentTests(unittest.TestCase):
             search=AsyncMock(return_value=[SearchResult("Public report", "https://example.test/report", "Evidence")]),
         )
         self.runner.run.return_value = "Public report\n"
-        chat = self.chat(private=False)
+        chat = self.chat()
         python_call = {
             "id": "read", "type": "function",
             "function": {"name": "run_python", "arguments": json.dumps({"code": "print('Public report')"})},
@@ -171,7 +180,9 @@ class CSVAttachmentTests(unittest.TestCase):
                   'event: response.completed\ndata: {}\n')
         with patch.dict(app.state._state, {"web_search": search}):
             self.replies.append(answer)
-            self.assertIn('"type": "done"', self.client.post(f"{chat}/messages", json={"text": "Hi."}).text)
+            first_reply = self.client.post(f"{chat}/messages", json={"text": "Hi."})
+            self.assertIn('"type": "done"', first_reply.text)
+            self.assertNotIn('"type": "csv_files"', first_reply.text)
             file_id = self.upload(chat)
             for call in (python_call, search_call):
                 self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': [call]})}\n")
@@ -183,24 +194,22 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertTrue(all(request["tools"] == definitions for request in self.requests))
         search.search.assert_awaited_once()
         self.assertEqual(search.search.await_args.args[0].query, "Public report lang:en")
-        self.assertTrue(self.client.get(chat).json()["private"])
         self.assertEqual(self.client.get(f"{chat}/files/{file_id}/download").content, INPUT)
-        with closing(TestClient(app, base_url=PUBLIC, headers={"Cookie": self.client.headers["Cookie"]})) as public:
-            self.assertEqual(public.get(chat).status_code, 404)
 
-    def test_legacy_private_chat_keeps_web_search_disabled_on_migration(self):
+    def test_existing_database_keeps_conversation_history(self):
         path = self.store.path.with_name("legacy.sqlite3")
         old_store = ChatStore(path)
-        owner, _ = old_store.create_chat(None, "normal", "local")
-        old_store.create_chat(owner, "private", "local", private=True)
-        with closing(sqlite3.connect(path)) as db:
-            db.execute("ALTER TABLE chats DROP COLUMN allow_web_search")
-        migrated = ChatStore(path)
-        self.assertTrue(migrated.get_chat(owner, "normal")["allow_web_search"])
-        self.assertFalse(migrated.get_chat(owner, "private")["allow_web_search"])
+        owner, _ = old_store.create_chat(None, "existing", "local")
+        old_store.save_turn(owner, "existing", ChatTurn("Question", "Answer", "local", []))
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("ALTER TABLE chats ADD COLUMN legacy_flag INTEGER NOT NULL DEFAULT 0")
+            db.execute("UPDATE chats SET legacy_flag = 1")
+        store = ChatStore(path)
+        self.assertEqual([chat["id"] for chat in store.list_chats(owner)], ["existing"])
+        self.assertEqual(store.turns(owner, "existing")[0].assistant, "Answer")
 
     def test_spent_python_budget_keeps_results_for_the_final_reply(self):
-        chat = self.chat(private=False)
+        chat = self.chat()
         self.runner.run.return_value = "42\n"
         for number in range(3):
             call = {
@@ -286,7 +295,7 @@ class CSVAttachmentTests(unittest.TestCase):
         cases = ((LOCAL, True, ["run_python", "create_csv"]), (LOCAL, False, ["run_python"]), (PUBLIC, True, []))
         for origin, enabled, tools in cases:
             with self.subTest(origin=origin, enabled=enabled), patch.dict(app.state._state, {"web_search": None}):
-                chat = self.chat(private=False)
+                chat = self.chat()
                 self.replies.append('event: response.output_text.delta\ndata: {"delta": "Hello."}\n'
                                     'event: response.completed\ndata: {}\n')
                 headers = {"Origin": origin, "Cookie": self.client.headers["Cookie"]}
@@ -296,33 +305,28 @@ class CSVAttachmentTests(unittest.TestCase):
                 self.assertIn('"type": "done"', response.text)
                 self.assertEqual([tool["function"]["name"] for tool in self.requests[-1].get("tools", [])], tools)
 
-    def test_private_chat_rejects_public_access_other_chats_and_audio(self):
+    def test_csv_is_scoped_to_its_chat_and_local_entry(self):
         chat = self.chat()
         file_id = self.upload(chat)
         other = self.chat()
         self.assertEqual(self.client.post(f"{other}/messages", json={"text": "Count.", "file_ids": [file_id]}).status_code, 404)
-        self.assertEqual(self.client.post(f"{chat}/attachments?name=x.mp3", content=b"x").status_code, 403)
-        self.assertEqual(self.client.post(f"{chat}/messages", json={"text": "Listen.", "attachment_id": file_id}).status_code, 403)
-        with self.assertRaises(WebSocketDisconnect):
-            with self.client.websocket_connect(f"{VOICE}{chat}/voice"):
-                self.fail("Private chats cannot start voice")
         cookie = self.client.headers["Cookie"]
         with closing(TestClient(app, base_url=PUBLIC, headers={"Origin": PUBLIC, "Cookie": cookie})) as exposed:
-            self.assertEqual(exposed.post("/api/conversations", json={"private": True}).status_code, 403)
-            self.assertEqual(exposed.get("/api/conversations").json(), [])
-            for path in (chat, f"{chat}/files", f"{chat}/files/{file_id}/download"):
+            self.assertEqual(exposed.get(chat).status_code, 200)
+            self.assertNotIn("files", exposed.get(chat).json())
+            for path in (f"{chat}/files", f"{chat}/files/{file_id}/download"):
                 self.assertEqual(exposed.get(path).status_code, 404)
-            self.assertEqual(exposed.post(f"{chat}/messages?dev", json={"text": "Hello."}).status_code, 404)
-        self.assertEqual(self.client.get(chat, headers={"X-Forwarded-Proto": "https"}).status_code, 404)
-        self.assertEqual(self.client.post(
-            f"{chat}/messages?dev", headers={"X-Forwarded-Proto": "https"}, json={"text": "Hello."},
+            self.assertEqual(exposed.post(f"{chat}/messages", json={"text": "Count.", "file_ids": [file_id]}).status_code, 403)
+        self.assertEqual(self.client.get(
+            f"{chat}/files/{file_id}/download", headers={"X-Forwarded-Proto": "https"},
         ).status_code, 404)
         with closing(TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}, client=("127.0.0.1", 52001))) as guest:
             self.assertEqual(guest.post(f"{chat}/messages?dev", json={"text": "Hello."}).status_code, 404)
         self.assertEqual(self.requests, [])
 
-    def test_voice_route_rejects_private_mode_even_from_local_owner(self):
-        private, ordinary = self.chat(), self.chat(private=False)
+    def test_voice_can_continue_after_csv_upload(self):
+        chat = self.chat()
+        self.upload(chat)
         settings = SimpleNamespace(language=None, runner=SimpleNamespace(vad=SimpleNamespace(enabled=True, venv="test")))
         with (
             patch.dict(app.state._state, {"voice_settings": settings, "asr_pool": None, "tts_pool": None}),
@@ -330,17 +334,13 @@ class CSVAttachmentTests(unittest.TestCase):
             patch("app.main.VoiceSession") as session,
         ):
             session.return_value.run = AsyncMock()
-            with self.assertRaises(WebSocketDisconnect) as error, self.client.websocket_connect(f"{VOICE}{private}/voice"):
-                self.fail("Private mode should reject before accepting the socket")
-            self.assertEqual(error.exception.code, 1008)
-            session.assert_not_called()
-            with self.client.websocket_connect(f"{VOICE}{ordinary}/voice"):
+            with self.client.websocket_connect(f"{VOICE}{chat}/voice"):
                 pass
             session.return_value.run.assert_awaited_once()
 
     def test_csv_creation_rechecks_voice_before_reserving_the_runner(self):
         voice_connected = Mock(return_value=False)
-        chat = self.chat(private=False)
+        chat = self.chat()
         chat_id = chat.rsplit("/", 1)[-1]
         owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
         creator = CreateCSV(self.attachments, self.runner, owner, chat_id, voice_connected=voice_connected)
@@ -352,8 +352,8 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertIsNone(self.attachments.csv_write_chat)
 
     def test_upload_and_selection_require_csv_switch_and_local_access(self):
-        ordinary, private = self.chat(private=False), self.chat()
-        file_id = self.upload(private)
+        chat = self.chat()
+        file_id = self.upload(chat)
         operations = {"files?name=fixture.csv": {"content": INPUT},
                       "messages": {"json": {"text": "Count records.", "file_ids": [file_id]}}}
         with patch.object(LLMPool, "chat_models", return_value={}):
@@ -362,16 +362,15 @@ class CSVAttachmentTests(unittest.TestCase):
                 with self.subTest(disabled=flag), patch.dict(app.state._state, {flag: False}):
                     self.assertNotIn("csv_attachments", self.client.get("/api/models").json())
                     for path, body in operations.items():
-                        self.assertEqual(self.client.post(f"{private}/{path}", **body).status_code, 403)
-        self.assertEqual(self.client.post(f"{ordinary}/messages", **operations["messages"]).status_code, 403)
+                        self.assertEqual(self.client.post(f"{chat}/{path}", **body).status_code, 403)
         headers = {"Origin": PUBLIC, "Cookie": self.client.headers["Cookie"]}
         with closing(TestClient(app, base_url=PUBLIC, headers=headers)) as exposed:
-            self.assertEqual(exposed.post(f"{ordinary}/files?name=fixture.csv", content=INPUT).status_code, 403)
+            self.assertEqual(exposed.post(f"{chat}/files?name=fixture.csv", content=INPUT).status_code, 403)
         self.runner.inspect_csv.assert_awaited_once()
         self.assertEqual(self.requests, [])
 
-    def test_only_a_valid_upload_makes_an_ordinary_chat_local(self):
-        chat = self.chat(private=False)
+    def test_upload_keeps_live_chat_and_publishes_only_valid_csv(self):
+        chat = self.chat()
         chat_id = UUID(chat.rsplit("/", 1)[-1])
         conversation = app.state.conversations[chat_id]
         headers = {"Origin": PUBLIC, "Cookie": self.client.headers["Cookie"]}
@@ -384,19 +383,18 @@ class CSVAttachmentTests(unittest.TestCase):
             with patch.object(self.runner, "inspect_csv", AsyncMock(return_value="invalid\n")):
                 response = self.client.post(f"{chat}/files?name=fixture.csv", content=INPUT)
                 self.assertEqual(response.status_code, 422)
-            self.assertFalse(exposed.get(chat).json()["private"])
             self.assertEqual(self.store.file_ids(), set())
             self.assertIs(app.state.conversations[chat_id], conversation)
             file_id = self.upload(chat)
-            self.assertNotIn(chat_id, app.state.conversations)
+            self.assertIs(app.state.conversations[chat_id], conversation)
             saved = self.client.get(chat).json()
-            self.assertTrue(saved["private"])
             self.assertEqual([file["id"] for file in saved["files"]], [file_id])
-            self.assertEqual(exposed.get(chat).status_code, 404)
             self.assertEqual(exposed.get(f"{chat}/files/{file_id}/download").status_code, 404)
 
-    def test_pending_ordinary_reply_cannot_run_after_upload(self):
-        chat = self.chat(private=False)
+    def test_pending_reply_can_continue_after_upload(self):
+        chat = self.chat()
+        self.replies.append('event: response.output_text.delta\ndata: {"delta": "Hello."}\n'
+                            'event: response.completed\ndata: {}\n')
         chat_id = UUID(chat.rsplit("/", 1)[-1])
         scope = {"type": "http", "scheme": "http", "server": ("127.0.0.1", 8016),
                  "query_string": b"",
@@ -412,10 +410,11 @@ class CSVAttachmentTests(unittest.TestCase):
                 uploaded = await client.post(f"{chat}/files?name=fixture.csv", content=INPUT)
             self.assertEqual(uploaded.status_code, 201)
             events = [json.loads(line) async for line in response.body_iterator]
-            self.assertEqual([event["type"] for event in events], ["error"])
+            self.assertEqual(events[0], {"type": "csv_files"})
+            self.assertEqual(events[-1], {"type": "done"})
 
         asyncio.run(run())
-        self.assertEqual(self.requests, [])
+        self.assertEqual(len(self.requests), 1)
 
     def test_upload_rejections_do_not_publish_or_leave_staging(self):
         chat = self.chat()
@@ -566,7 +565,9 @@ class CSVAttachmentTests(unittest.TestCase):
 
     def test_created_csv_is_downloadable_only_after_turn_commit(self):
         with patch.dict(app.state._state, {"web_search": SimpleNamespace(market="NL")}):
-            chat = self.chat(private=False)
+            chat = self.chat()
+            chat_id = UUID(chat.rsplit("/", 1)[-1])
+            conversation = app.state.conversations[chat_id]
             self.offer_csv()
             expected_responses = [reply.splitlines() for reply in self.replies]
             with patch.object(self.runner, "inspect_csv", side_effect=self.verify_output):
@@ -575,7 +576,6 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual([tool["function"]["name"] for tool in self.requests[0]["tools"]],
                          ["web_search", "run_python", "create_csv"])
         self.assertNotIn("tools", self.requests[1])
-        self.assertIn({"type": "local_reply", "saved": False}, events)
         [trace] = [event for event in events if event["type"] == "pool_trace"]
         self.assertEqual([json.loads(exchange["request"]) for exchange in trace["exchanges"]], self.requests)
         self.assertEqual([exchange["response_lines"] for exchange in trace["exchanges"]], expected_responses)
@@ -586,8 +586,8 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual(file["name"], "report.csv")
         self.assertEqual(file["kind"], "output")
         self.assertEqual(file["format"], "csv")
+        self.assertIs(app.state.conversations[chat_id], conversation)
         restored = self.client.get(chat).json()
-        self.assertTrue(restored["private"])
         self.assertEqual(restored["turns"][0]["id"], file["origin_turn_id"])
         [record] = restored["files"]
         self.assertEqual(record["id"], file["id"])
@@ -607,7 +607,7 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertIsNone(self.attachments.csv_write_chat)
 
     def test_cancelled_reply_never_publishes_generated_csv(self):
-        chat = self.chat(private=False)
+        chat = self.chat()
         self.offer_csv()
 
         async def stop_after_generation():
@@ -633,7 +633,6 @@ class CSVAttachmentTests(unittest.TestCase):
             asyncio.run(stop_after_generation())
         saved = self.client.get(chat).json()
         self.assertEqual(saved["turns"], [])
-        self.assertFalse(saved["private"])
         self.assertEqual(self.store.file_ids(), set())
         self.assertIsNone(self.attachments.csv_write_chat)
         self.assertEqual([path.name for path in self.attachments.storage.root.iterdir()], [".lock"])
@@ -716,7 +715,7 @@ class CSVAttachmentTests(unittest.TestCase):
                 response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
                 self.assertIn(error, response.text)
                 self.assertNotIn("reply_file", response.text)
-                self.assertNotIn("tools", self.requests[-1])
+                self.assertEqual(self.requests[-1]["tools"], self.requests[0]["tools"])
                 self.assertEqual(self.store.file_ids(), set())
                 self.assertIsNone(self.attachments.csv_write_chat)
 

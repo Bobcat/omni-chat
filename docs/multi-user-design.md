@@ -112,9 +112,8 @@ output in the tool result so the model does not promise a download.
 
 Expire files when the guest record expires or after 30 days of chat
 inactivity. Use the same metadata-first removal as explicit deletion. Skip
-active replies and file transfers. This does not erase the transcript or
-turn a private chat back into a public-web chat. These bounds and expiry cover
-the new CSV workflow. They do not change existing MP3 attachment retention.
+active replies and file transfers. The chat transcript stays available.
+The CSV and MP3 workflows have their own retention rules.
 
 ## Concurrent use
 

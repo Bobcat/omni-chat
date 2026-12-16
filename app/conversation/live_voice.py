@@ -55,7 +55,7 @@ class VoiceSession:
         tts: TTSPool | None,
         *,
         language: str | None = None,
-        controls: dict[str, str] | None = None,
+        controls: dict[str, str | bool] | None = None,
         web_search: WebSearch | None = None,
     ):
         self.socket = socket

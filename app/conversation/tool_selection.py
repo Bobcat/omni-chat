@@ -32,7 +32,7 @@ def select_reply_tools(
 
 def select_text_tools(
     runner: PythonRunnerClient | None, attachments: Attachments | None, *,
-    owner: str, chat_id: str, require_csv: bool, allow_csv_output: bool, csv_file: UUID | None,
+    owner: str, chat_id: str, allow_csv_output: bool, csv_file: UUID | None,
     audio_id: str | None, accept_transcription: Callable[[], Deferred] | None,
     voice_connected: Callable[[], bool],
 ) -> tuple[list[ReplyTool], CreateCSV | None]:
@@ -45,7 +45,7 @@ def select_text_tools(
         if csv_file is not None:
             assert attachments is not None
             open_csv = partial(attachments.open, owner, chat_id, csv_file)
-        handlers.append(RunPython(runner, open_csv=open_csv, require_csv=require_csv, serial=serial))
+        handlers.append(RunPython(runner, open_csv=open_csv, serial=serial))
         if allow_csv_output:
             assert attachments is not None
             creator = CreateCSV(attachments, runner, owner, chat_id, voice_connected=voice_connected, serial=serial)

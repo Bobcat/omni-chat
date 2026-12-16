@@ -19,7 +19,8 @@ document.addEventListener('securitypolicyviolation', ({ effectiveDirective }) =>
 
 LOCAL_MARKDOWN = (
     "**Records** [1]\n\n- 23 rows\n- 17 columns\n\n"
-    "[Details](https://example.invalid) ![Preview](https://example.invalid/chart.png)"
+    "[Details](https://example.invalid) ![Preview](https://example.invalid/chart.png)\n\n"
+    "https://bare.example.invalid/records"
 )
 MATH_DELTA = r"""1. **Euler's product formula**
    $$ \prod_{p \text{ prime}} \frac{1}{1 - p^{-s}} = \sum_{n=1}^{\infty} \frac{1}{n^s} = \zeta(s) $"""
@@ -121,7 +122,7 @@ window.fetch = (input, options) => {
   }
   if (path === '/api/conversations/saved-local') {
     return Promise.resolve(Response.json({
-      id: 'saved-local', model: 'test-gemma', private: true,
+      id: 'saved-local', model: 'test-gemma',
       turns: [{id: 1, user: 'Saved search and export', assistant: window.localMarkdown, tool_activity: searchActivity}],
       files: [csvOutput],
     }));
@@ -132,10 +133,10 @@ window.fetch = (input, options) => {
       turns: [{id: 1, user: 'Show formulas', assistant: window.mathReply, tool_activity: []}],
     }));
   }
-  if (path === '/api/conversations/saved-local/messages') {
+  if (path === '/api/conversations/saved-copy/messages' && JSON.parse(options.body).text === 'Count the records again') {
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
-      push({type: 'local_reply', saved: true});
+      push({type: 'csv_files'});
       push({type: 'delta', text: window.localMarkdown});
       window.completeLocalReply = () => {
         push({type: 'done'});
@@ -160,11 +161,13 @@ window.fetch = (input, options) => {
       }
       if (window.lastMessage.text === 'Search and export') {
         searchActivity.forEach(push);
-        push({type: 'local_reply', saved: false});
+        push({type: 'tool_call', id: 'csv-call', name: 'create_csv', status: 'completed'});
         push({type: 'delta', text: window.localMarkdown});
-        push({type: 'reply_file', file: csvOutput});
-        push({type: 'done'});
-        controller.close();
+        window.completeCSVExport = () => {
+          push({type: 'reply_file', file: csvOutput});
+          push({type: 'done'});
+          controller.close();
+        };
         return;
       }
       push({type: 'delta', text: 'Partial reply'});
@@ -197,7 +200,7 @@ def check_export_sources(reply):
         "href", "https://sources.example.invalid/records",
     )
     expect(reply.locator(".message-text")).to_contain_text("[1]")
-    expect(reply.locator(".message-text").locator("a, img")).to_have_count(0)
+    expect(reply.locator(".message-text a, .message-text img")).to_have_count(0)
 
 
 def check_composer(browser, url, mobile):
@@ -517,6 +520,9 @@ def check_composer(browser, url, mobile):
         page.locator("#new-chat").click()
         draft.fill("Search and export")
         action.click()
+        expect(assistant.locator(".message-text")).to_contain_text("Details Preview")
+        expect(assistant.locator(".message-text a, .message-text img")).to_have_count(0)
+        page.evaluate("window.completeCSVExport()")
         check_export_sources(assistant)
         page.get_by_role("button", name="Saved local", exact=True).click()
         expect(page.get_by_text("Saved search and export", exact=True)).to_be_visible()
@@ -524,15 +530,17 @@ def check_composer(browser, url, mobile):
         expect(assistant.locator("strong")).to_have_text("Records")
         expect(assistant.locator(".message-text li")).to_have_text(["23 rows", "17 columns"])
         expect(assistant.locator(".message-text")).to_contain_text("Details Preview")
+        page.get_by_role("button", name="Saved copy", exact=True).click()
+        expect(page.get_by_text("Saved prompt", exact=True)).to_be_visible()
         draft.fill("Count the records again")
         action.click()
         streaming = assistant.last
         expect(streaming.locator("strong")).to_have_text("Records")
         expect(streaming.locator("li")).to_have_text(["23 rows", "17 columns"])
-        expect(streaming.locator("a, img")).to_have_count(0)
+        expect(streaming.locator(".message-text a, .message-text img")).to_have_count(0)
         expect(streaming.get_by_role("list", name="Sources", exact=True)).to_have_count(0)
         page.evaluate("window.completeLocalReply()")
-        expect(action).to_have_accessible_name("Send message")
+        expect(action).to_have_accessible_name("Turn on voice mode")
     assert not errors, errors
     assert page.evaluate("window.cspViolations") == []
     page.close()
@@ -618,9 +626,12 @@ def check_math(browser, url, mobile):
         const { renderAssistantMarkdown } = await import(new URL('workflows/chat/markdown.js', path));
         const text = String.raw`$x^2$ $\href{https://math.example.invalid/link}{Link}$
             $\includegraphics{https://math.example.invalid/img}$ [link](https://math.example.invalid/markdown)`;
-        const fragment = renderAssistantMarkdown(text, { allowLinks: false });
-        if (!fragment.querySelector('math') || fragment.querySelector('a, img, image, [href], [src]')) {
-            throw new Error('Private formula rendering exposed a link or image');
+        const fragment = renderAssistantMarkdown(text);
+        if (!fragment.querySelector('math') || fragment.querySelector('.katex a, img, image, .katex [href], [src]')) {
+            throw new Error('Formula rendering exposed a link or image');
+        }
+        if (fragment.querySelector('a')?.getAttribute('href') !== 'https://math.example.invalid/markdown') {
+            throw new Error('Ordinary Markdown link is missing');
         }
         document.querySelector('.message-markdown').append(fragment);
     }""")
