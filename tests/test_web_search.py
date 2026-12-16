@@ -372,7 +372,8 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1], {"type": "done"})
         self.assertNotIn("tools", requests[1])
         self.assertNotIn("parallel_tool_calls", requests[1])
-        self.assertEqual(requests[1]["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
+        self.assertEqual(requests[1]["instructions"],
+                         prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.DEFAULT_TOOLS_CLOSED)
         results = {
             message["tool_call_id"]: json.loads(message["content"])
             for message in requests[1]["messages"] if message["role"] == "tool"

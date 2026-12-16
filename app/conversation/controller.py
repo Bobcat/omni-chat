@@ -122,9 +122,12 @@ class Conversation:
             for index, message in enumerate(self.messages)
         ]
         clock = datetime.now().astimezone().isoformat(timespec="seconds")
+        context = prompts.DEFAULT_TURN_CLOCK_TEMPLATE.format(clock=clock)
+        if turn_notes:
+            context += f"\n{turn_notes}"
         messages.extend([
-            {"role": "system", "content": prompts.DEFAULT_TURN_CLOCK_TEMPLATE.format(clock=clock)},
-            {**user, "content": f"{turn_notes}\n\n{text}" if turn_notes else text},
+            {"role": "system", "content": context},
+            user,
         ])
         reply_start = len(messages)
         retain_model_reply = True
@@ -150,7 +153,8 @@ class Conversation:
 
         if response_id is not None:
             self.playback = SpokenReply(response_id, user, tool_activity, text_chunks=chunks)
-        handlers = tuple(handlers)
+        handlers = {handler.definition["function"]["name"]: handler for handler in handlers}
+        definitions = [handler.definition for handler in handlers.values()]
         try:
             loop = asyncio.get_running_loop()
             deadline = tool_deadline = None
@@ -159,22 +163,22 @@ class Conversation:
             while True:
                 tools_closed |= tool_deadline is not None and loop.time() >= tool_deadline
                 tools_closed |= close_tools is not None and close_tools()
-                available = {
-                    handler.definition["function"]["name"]: handler for handler in handlers
-                    if not tools_closed and handler.available
-                }
-                tools = [handler.definition for handler in available.values()]
+                if seen_ids and not any(handler.available for handler in handlers.values()):
+                    tools_closed = True
+                tools = [] if tools_closed else definitions
                 instructions = prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
                 if spoken or finish_deferred is not None:
                     tool_instructions = "".join(
-                        handler.instructions(handler.definition["function"]["name"] in available)
-                        for handler in handlers
+                        handler.instructions(not tools_closed and handler.available)
+                        for handler in handlers.values()
                     )
                     instructions = reply_instructions(
                         spoken=spoken, interrupted=bool(self._interrupted), additional=tool_instructions,
                     )
                 elif self._interrupted:
                     instructions += prompts.DEFAULT_INTERRUPTION_INSTRUCTIONS
+                if tools_closed:
+                    instructions += prompts.DEFAULT_TOOLS_CLOSED
                 calls = []
                 round_chunks = []
                 upstream = pool.stream_reply(
@@ -213,14 +217,16 @@ class Conversation:
                 if not calls:
                     break
                 batch = []
+                any_available = False
                 for call in calls:
                     call_id, name, arguments = self._tool_call(call)
-                    handler = available.get(name)
+                    handler = handlers.get(name) if tools else None
                     if handler is None:
                         raise PoolError("llm-pool requested an unavailable tool.")
                     if call_id in seen_ids:
                         raise PoolError("llm-pool repeated a tool call ID.")
                     seen_ids.add(call_id)
+                    any_available |= handler.available
                     activity = {"type": "tool_call", "id": call_id, "name": name}
                     try:
                         prepared = handler.prepare(arguments)
@@ -231,6 +237,7 @@ class Conversation:
                         batch.append((activity, handler, None, str(exc)))
                     else:
                         batch.append((activity, handler, prepared, None))
+                tools_closed |= not any_available
                 # Keep tool history for the whole turn only if every call
                 # opted in after validating its arguments.
                 retain_model_reply &= all(

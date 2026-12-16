@@ -143,7 +143,9 @@ async def lifespan(app: FastAPI):
             httpx.AsyncClient(base_url=asr_settings["base_url"], headers=headers, timeout=5.0)
         )
         app.state.llm_pool = LLMPool(
-            client, model, leading_system_only_models=settings["llm_pool"]["leading_system_only_models"],
+            client, model,
+            leading_system_only_models=settings["llm_pool"]["leading_system_only_models"],
+            thinking_by_default_models=settings["llm_pool"]["thinking_by_default_models"],
         )
         locked_model = settings["llm_pool"]["locked_model"]
         app.state.model_switch = ModelSwitch(app.state.llm_pool, locked_model) if locked_model else None
@@ -201,15 +203,18 @@ app.mount("/assets/{revision}", StaticFiles(directory=STATIC_DIR), name="static"
 
 
 @app.get("/", include_in_schema=False)
-def home() -> HTMLResponse:
+def home(request: Request) -> HTMLResponse:
     revision = blake2s(digest_size=8)
     for path in sorted(STATIC_DIR.rglob("*")):
         if path.is_file():
             stat = path.stat()
             revision.update(f"{path.relative_to(STATIC_DIR)}:{stat.st_mtime_ns}:{stat.st_size}\n".encode())
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    if getattr(app.state, "transcription", None) is not None:
+    if getattr(request.app.state, "transcription", None) is not None:
         html = html.replace('data-audio-upload="0"', 'data-audio-upload="1"')
+    public_origin = getattr(request.app.state, "public_origin", None)
+    if public_origin and request.headers.getlist("host") == [public_origin.removeprefix("https://")]:
+        html = html.replace('data-public-chat="0"', 'data-public-chat="1"')
     return HTMLResponse(
         html.replace("/static/", f"/assets/{revision.hexdigest()}/"),
         headers={
@@ -409,7 +414,7 @@ async def get_conversation(conversation_id: UUID, request: Request, response: Re
     owner, chat = require_chat(request, conversation_id)
     response.headers["Cache-Control"] = "no-store"
     return {
-        **chat,
+        **{key: value for key, value in chat.items() if key != "allow_web_search"},
         "model": chat["model"] or request.app.state.llm_pool.model,
         "turns": [asdict(turn) for turn in request.app.state.chat_store.turns(owner, str(conversation_id))],
         **({"files": request.app.state.attachments.list_files(owner, str(conversation_id))} if chat["private"] else {}),
@@ -630,6 +635,7 @@ async def send_message(
         raise HTTPException(422, "Enter a message.")
     state = request.app.state
     private = bool(chat["private"])
+    allow_web_search = bool(chat["allow_web_search"])
     attachments = getattr(state, "attachments", None)
     if private and message.attachment_id is not None:
         raise HTTPException(403, "Audio attachments are unavailable in private chats.")
@@ -639,6 +645,7 @@ async def send_message(
         raise HTTPException(403, "CSV input requires local Python file access in a private chat.")
     chat_id = str(conversation_id)
     csv_file = message.file_ids[0] if file_ids else None
+    notes = []
     if csv_file is not None:
         record = state.chat_store.file(owner, chat_id, str(csv_file))
         if record is None or record["format"] != "csv":
@@ -648,12 +655,15 @@ async def send_message(
                    if file["format"] == "csv" and file["kind"] == "upload"]
         if len(uploads) == 1:
             csv_file = UUID(uploads[0]["id"])
+        elif len(uploads) > 1:
+            notes.append(prompts.DEFAULT_CSV_SELECTION_REQUIRED)
+    if csv_file is not None:
+        notes.append(prompts.DEFAULT_CSV_AVAILABLE)
     conversation = live_chat(state, owner, conversation_id, chat["model"])
     conversation.last_activity = monotonic()
-    transcription = None if private else state.transcription
+    transcription = state.transcription
     attachment_id = str(message.attachment_id) if message.attachment_id is not None else None
     direct_local = is_direct_local_request(request)
-    notes = []
     turn_id = None
 
     def accept() -> Deferred:
@@ -690,11 +700,12 @@ async def send_message(
 
     text_tools, creator = select_text_tools(
         getattr(state, "python_runner", None) if direct_local else None, attachments,
-        owner=owner, chat_id=chat_id, private=private, allow_csv_output=csv_enabled(request) and not file_ids,
+        owner=owner, chat_id=chat_id, require_csv=not allow_web_search, allow_csv_output=csv_enabled(request),
         csv_file=csv_file, audio_id=attachment_id,
-        accept_transcription=accept, voice_connected=lambda: conversation.voice_connections > 0,
+        accept_transcription=accept if transcription is not None else None,
+        voice_connected=lambda: conversation.voice_connections > 0,
     )
-    if transcription is not None:
+    if transcription is not None and not private:
         for job in transcription.store.transcription_jobs(chat_id)[-3:]:
             note = f"Audio job for attachment {job['attachment_id']}: {job['state']}."
             if job["summary"]:
@@ -747,7 +758,7 @@ async def send_message(
 
         try:
             handlers = select_reply_tools(
-                None if private else getattr(state, "web_search", None),
+                getattr(state, "web_search", None) if allow_web_search else None,
                 follow_up=bool(conversation.messages), other_tools=text_tools,
             )
             async with aclosing(conversation.reply(

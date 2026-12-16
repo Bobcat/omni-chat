@@ -32,26 +32,24 @@ def select_reply_tools(
 
 def select_text_tools(
     runner: PythonRunnerClient | None, attachments: Attachments | None, *,
-    owner: str, chat_id: str, private: bool, allow_csv_output: bool, csv_file: UUID | None,
-    audio_id: str | None, accept_transcription: Callable[[], Deferred],
+    owner: str, chat_id: str, require_csv: bool, allow_csv_output: bool, csv_file: UUID | None,
+    audio_id: str | None, accept_transcription: Callable[[], Deferred] | None,
     voice_connected: Callable[[], bool],
 ) -> tuple[list[ReplyTool], CreateCSV | None]:
-    if audio_id is not None:
-        return [TranscribeAudio(audio_id, accept_transcription)], None
-    if runner is None:
-        return [], None
-
     handlers: list[ReplyTool] = []
-    # Python and CSV creation share one launcher slot per reply.
-    serial = asyncio.Lock()
-    if csv_file is not None:
-        assert attachments is not None
-        handlers.append(RunPython(runner, open_csv=partial(attachments.open, owner, chat_id, csv_file), serial=serial))
-    elif not private:
-        handlers.append(RunPython(runner, serial=serial))
     creator = None
-    if allow_csv_output:
-        assert attachments is not None
-        creator = CreateCSV(attachments, runner, owner, chat_id, voice_connected=voice_connected, serial=serial)
-        handlers.append(creator)
+    if runner is not None:
+        # Python and CSV creation share one launcher slot per reply.
+        serial = asyncio.Lock()
+        open_csv = None
+        if csv_file is not None:
+            assert attachments is not None
+            open_csv = partial(attachments.open, owner, chat_id, csv_file)
+        handlers.append(RunPython(runner, open_csv=open_csv, require_csv=require_csv, serial=serial))
+        if allow_csv_output:
+            assert attachments is not None
+            creator = CreateCSV(attachments, runner, owner, chat_id, voice_connected=voice_connected, serial=serial)
+            handlers.append(creator)
+    if accept_transcription is not None:
+        handlers.append(TranscribeAudio(audio_id, accept_transcription))
     return handlers, creator

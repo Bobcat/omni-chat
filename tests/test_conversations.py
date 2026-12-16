@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -242,8 +243,12 @@ class ConversationRoutesTests(unittest.TestCase):
             calls.append([tool["function"]["name"] for tool in tools])
             if messages[-1]["role"] == "tool":
                 result = json.loads(messages[-1]["content"])
-                self.assertEqual(result, {"stdout": "333833500"})
-                yield f"Resultaat {result['stdout']}."
+                if "error" in result:
+                    self.assertEqual(result["error"], "Python is temporarily unavailable.")
+                    yield "Python is tijdelijk onbeschikbaar."
+                else:
+                    self.assertEqual(result, {"stdout": "333833500"})
+                    yield f"Resultaat {result['stdout']}."
             elif "run_python" in calls[-1]:
                 yield [{"type": "function", "id": "python-test",
                         "function": {"name": "run_python", "arguments": '{"code":"print(333833500)"}'}}]
@@ -268,8 +273,11 @@ class ConversationRoutesTests(unittest.TestCase):
             runner = SimpleNamespace(available=False, run=AsyncMock(return_value="333833500"))
             with patch.dict(app.state._state, {"python_runner": runner}):
                 self.assertFalse(any(event["type"] == "tool_call" for event in send(self.client, public_messages)))
-                self.assertFalse(any(event["type"] == "tool_call" for event in send(pilot, pilot_messages)))
-                self.assertNotIn("run_python", calls[-1])
+                unavailable = send(pilot, pilot_messages)
+                self.assertEqual([event["status"] for event in unavailable if event["type"] == "tool_call"],
+                                 ["failed"])
+                self.assertIn("run_python", calls[-2])
+                self.assertEqual(calls[-1], [])
                 runner.run.assert_not_awaited()
                 runner.available = True
                 events = send(pilot, pilot_messages)
@@ -279,6 +287,16 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertIn("run_python", calls[-1])
         runner.run.assert_awaited_once()
         self.assertEqual(runner.run.await_args.kwargs, {"code": "print(333833500)"})
+
+    def test_privacy_notice_is_enabled_only_on_the_configured_public_host(self):
+        public = "https://chat.example.test"
+        with patch.dict(app.state._state, {"public_origin": public}):
+            for origin in (public, "http://127.0.0.1:8016", "https://other.example.test"):
+                with self.subTest(origin=origin), closing(TestClient(app, base_url=origin)) as client:
+                    response = client.get("/")
+                expected = "1" if origin == public else "0"
+                self.assertIn(f'data-public-chat="{expected}"', response.text)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
 
     def test_new_chat_evicts_idle_conversations_and_keeps_open_voice(self):
         idle = self.new_chat()
@@ -574,6 +592,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
 
         gemma = "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
         qwen = "qwen4-35b-a3b-nvfp4"
+        inkling = "inkling-2-mini-vllm-serve"
         variants = (
             (gemma, {}, {"max_tokens": 1024}),
             (gemma, {"thinking": "disabled"}, {"max_tokens": 1024}),
@@ -583,10 +602,12 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
                 "max_tokens": 1024, "temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5,
             }),
             (qwen, {"reasoning_effort": "xhigh"}, {"max_tokens": 4096, "temperature": 1.0, "top_p": 0.95, "top_k": 20}),
+            (inkling, {}, {"max_tokens": 4096}),
+            (inkling, {"reasoning_effort": "minimal"}, {"max_tokens": 4096}),
             ("other", {}, {"max_tokens": 1024}),
         )
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer)) as client:
-            pool = LLMPool(client, gemma)
+            pool = LLMPool(client, gemma, thinking_by_default_models=[qwen, inkling])
             for model, kwargs, expected_decoding in variants:
                 async for _ in pool.stream_reply(
                     [{"role": "user", "content": "Hi"}], instructions="Fixture instructions.", model=model, **kwargs,

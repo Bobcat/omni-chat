@@ -10,6 +10,46 @@ OmniChat owns access, persistence and capacity limits.
 The [attachment design](attachments-design.md) maps these rules onto the
 chat's file catalog, upload handling and turn links.
 
+## Public and local access
+
+The public hostname and the local URL currently reach the same OmniChat
+process. The server checks ownership and decides which features each request
+can use. `?dev` requests diagnostics for a turn. The server grants access
+to the full trace only on the configured local listener.
+
+| Entry point | Current behavior |
+| --- | --- |
+| `chat.omniscripta.com` | Guest chat history, selection of loaded models and live voice when configured. |
+| `chat.omniscripta.com/?dev` | The same public features and storage. Full model traces stay local. |
+| `127.0.0.1:8016` | The public chat features plus `run_python`, CSV input and output, and model loading when configured. |
+| `127.0.0.1:8016/?dev` | The same local features, with the llm-pool request and response for new text turns visible in the UI. |
+
+Public chat history stores messages, replies and tool activity in SQLite.
+Live voice sends WAV chunks to asr-pool, which writes them to its work
+directory. Deleting a chat leaves those chunks in the speech service.
+The public Privacy & data dialog explains this distinction.
+[Chat storage](../app/conversation/store.py) · [Voice client](../app/upstreams/asr_pool.py)
+
+### Options for later
+
+A first change could keep public chat history and keep upload and artifact
+storage local. The decisions below are open.
+
+- Set an automatic retention period for public chat history. Account for
+  backups when deciding how long content actually remains. Any retained
+  conversation can contain unwanted text.
+- Check when asr-pool deletes raw audio after success, cancellation, failure
+  and restart. Keep the transcript with the chat if desired. Reclaim audio
+  as soon as processing no longer needs it.
+- If friends need more tools, use an invite-only entry point. Decide which
+  features and storage paths the invited group can use.
+  [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/)
+- If public access needs stronger isolation, run a separate public instance
+  with only its own storage and credentials. A text demo with temporary
+  history is an option if durable public content is out of scope. In that case,
+  verify the full path, including proxy buffering, logs, swap and upstream
+  services. A runner VM covers tool execution only.
+
 ## What belongs to whom
 
 | Record | Scope |

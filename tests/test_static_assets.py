@@ -11,6 +11,15 @@ from app.main import app
 
 
 class StaticAssetsTests(TestCase):
+    def test_public_notice_explains_separate_voice_storage(self):
+        origin = "https://chat.example.test"
+        with patch.dict(app.state._state, {"public_origin": origin}), closing(TestClient(app, base_url=origin)) as client:
+            page = client.get("/")
+        _, _, notice = page.text.partition('<dialog id="privacy-notice"')
+        self.assertIn("<h3>Live voice</h3>", notice)
+        self.assertIn("speech recognition service", notice)
+        self.assertIn("Deleting a chat leaves any stored voice audio", notice)
+
     def test_chat_shell_enforces_same_origin_resources(self):
         with closing(TestClient(app)) as client:
             page = client.get("/")

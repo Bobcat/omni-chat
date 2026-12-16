@@ -79,10 +79,14 @@ _QWEN_4 = "qwen4-35b-a3b-nvfp4"
 
 
 class LLMPool:
-    def __init__(self, client: httpx.AsyncClient, model: str, *, leading_system_only_models: Iterable[str] = ()):
+    def __init__(
+        self, client: httpx.AsyncClient, model: str, *, leading_system_only_models: Iterable[str] = (),
+        thinking_by_default_models: Iterable[str] = (_QWEN_4,),
+    ):
         self.client = client
         self.model = model
         self.leading_system_only_models = frozenset(leading_system_only_models)
+        self.thinking_by_default_models = frozenset(thinking_by_default_models)
 
     async def chat_models(self) -> dict[str, dict]:
         try:
@@ -145,11 +149,10 @@ class LLMPool:
         with_context_usage: bool = False,
     ) -> AsyncGenerator[str | dict[str, Any] | list[dict[str, Any]], None]:
         model = model or self.model
-        # Qwen 4 also thinks at high effort when the client sends no override.
         thinking_requested = (
             thinking == "enabled"
             or reasoning_effort not in (None, "none")
-            or (model == _QWEN_4 and thinking is None and reasoning_effort is None)
+            or (model in self.thinking_by_default_models and thinking is None and reasoning_effort is None)
         )
         payload = {
             "model": model,
