@@ -17,7 +17,6 @@ from app.tools.run_python import RunPython
 from app.upstreams.llm.client import LLMPool
 
 
-QWEN = "qwen4-35b-a3b-nvfp4"
 SUM = "Gebruik Python om de som van de kwadraten van 1 t/m 1000 te berekenen."
 EARLIER_ANSWER = (
     "De berekening hierboven is al uitgevoerd met Python. Het resultaat:\n\n"
@@ -64,7 +63,7 @@ class FixtureRunner:
     def __init__(self, stdout: str | None):
         self.stdout = stdout
 
-    async def run(self, deadline: float, *, code: str) -> str:
+    async def run(self, deadline: float, *, code: str, name: str = "Python") -> str:
         return (self.stdout or "333833500") + "\n"
 
 
@@ -99,7 +98,7 @@ async def evaluate(pool: LLMPool, case, *, exercise_first_turn: bool = False):
 
 class PythonToolChoiceEvals(unittest.IsolatedAsyncioTestCase):
     async def test_python_tool_choice(self):
-        model = os.environ.get("OMNICHAT_MODEL", QWEN)
+        model = os.environ.get("OMNICHAT_MODEL", "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve")
         url = os.environ.get("OMNICHAT_LLM_POOL_URL", "http://127.0.0.1:8011")
         trials = int(os.environ.get("OMNICHAT_EVAL_TRIALS", "3"))
         self.assertGreater(trials, 0)

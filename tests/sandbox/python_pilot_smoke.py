@@ -94,7 +94,7 @@ async def main(identity: Path) -> None:
             await asyncio.sleep(.1)
         else:
             raise RuntimeError("Could not verify the started Python Sentry before cancelling")
-        assert not runner.available
+        assert runner.available and runner.active_run_id is not None
     finally:
         task.cancel()
         try:
@@ -104,7 +104,7 @@ async def main(identity: Path) -> None:
         else:
             raise RuntimeError("Python already finished before cancellation")
 
-    assert runner.available
+    assert runner.available and runner.active_run_id is None
     await normal()
     print("PASS stopping live text Python released its slot only after settlement", flush=True)
 

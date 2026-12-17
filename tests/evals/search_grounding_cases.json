@@ -219,8 +219,27 @@
     "answer": {"formal proof": "\\bbewijs\\b", "Lean": "\\bLean\\b"}
   },
   {
+    "name": "search-with-local-tools",
+    "prompt": "Kun je op het web opzoeken onder welk nummer het rapport ‘Waterstand Lauwersoog december 2026’ is geregistreerd?",
+    "local_tools": true,
+    "searches": {
+      "report": {
+        "query": "^(?=.*lauwersoog)(?=.*(?:waterstand|rapport|registratie|december))",
+        "results": [
+          {
+            "title": "Rapportregister – Waterstand Lauwersoog december 2026",
+            "url": "https://rapportregister.example/lauwersoog",
+            "summary": "Het rapport Waterstand Lauwersoog december 2026 heeft als registratienummer LZ-62047."
+          }
+        ]
+      }
+    },
+    "answer": {"registration number": "\\bLZ[- ]?62047\\b"}
+  },
+  {
     "name": "no-search-for-rewriting",
     "prompt": "Herschrijf deze zin in heldere taal zonder feiten toe te voegen: De vergadering is verplaatst naar donderdag.",
+    "local_tools": true,
     "searches": {},
     "answer": {"Thursday preserved": "\\bdonderdag\\b"}
   }

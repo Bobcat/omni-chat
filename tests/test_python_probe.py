@@ -19,7 +19,8 @@ from starlette.requests import Request
 from app.conversation.controller import Conversation
 from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, app, is_direct_local_request
-from app.tools.contract import MalformedToolArguments, ToolError
+from app.tools.bash import Bash
+from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ToolError
 from app.tools.run_python import RunPython
 from app.upstreams.runner.client import PythonRunnerClient, RunnerError, _MAX_PYTHON_REPLY
 from runner import ipc, launcher, recovery
@@ -563,29 +564,99 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(runner.available)
                     await asyncio.wait_for(closed.wait(), timeout=1)
 
-    async def test_client_refuses_concurrent_work_until_the_connection_closes(self):
-        received, closed = asyncio.Event(), asyncio.Event()
+    async def test_waiting_request_can_expire_or_be_cancelled_before_connecting(self):
+        received, release = asyncio.Event(), asyncio.Event()
+        requests = []
 
         async def respond(reader, writer):
-            await receive(reader)
+            request = await receive(reader)
+            requests.append(request["code"])
             received.set()
-            self.assertEqual(await reader.read(), b"")
-            closed.set()
+            await release.wait()
+            writer.write(frame({"run_id": request["run_id"], "status": "ok", "stdout": "385"}))
+            await writer.drain()
 
         async with self.listen(respond) as runner:
             loop = asyncio.get_running_loop()
-            task = asyncio.create_task(runner.run(loop.time() + 2, code=CODE))
+            task = asyncio.create_task(runner.run(loop.time() + 3, code=CODE))
             try:
                 await asyncio.wait_for(received.wait(), timeout=1)
-                self.assertIsNotNone(runner.active_run_id)
-                with self.assertRaisesRegex(RunnerError, "not available"):
-                    await runner.run(loop.time() + 2, code=CODE)
-            finally:
-                task.cancel()
+                active_id = runner.active_run_id
+                self.assertIsNotNone(active_id)
+                self.assertTrue(runner.available)
+                waiting = asyncio.create_task(runner.run(loop.time() + 2, code="print(1)"))
+                await asyncio.sleep(0)
+                waiting.cancel()
                 with self.assertRaises(asyncio.CancelledError):
-                    await task
-            await asyncio.wait_for(closed.wait(), timeout=1)
-            self.assertTrue(runner.available)
+                    await waiting
+                with self.assertRaisesRegex(RunnerError, "did not start before its admission deadline"):
+                    await runner.run(loop.time() + .05, code="print(2)")
+                self.assertEqual(runner.active_run_id, active_id)
+                self.assertEqual(requests, [CODE])
+            finally:
+                release.set()
+                self.assertEqual(await task, "385")
+            self.assertIsNone(runner.active_run_id)
+            self.assertEqual(await runner.run(loop.time() + 2, code="print(3)"), "385")
+        self.assertEqual(requests, [CODE, "print(3)"])
+
+    async def test_two_chats_keep_bash_and_python_available_while_they_share_a_runner(self):
+        first_running, release_first = asyncio.Event(), asyncio.Event()
+        requests = []
+
+        async def respond(reader, writer):
+            request = await receive(reader)
+            requests.append(request["code"])
+            if len(requests) == 1:
+                first_running.set()
+                await release_first.wait()
+            writer.write(frame({"run_id": request["run_id"], "status": "ok", "stdout": "385"}))
+            await writer.drain()
+
+        async def first_reply(messages, **_):
+            yield CALL if messages[-1]["role"] == "user" else "Calculation complete."
+
+        async def search(_deadline):
+            return {"result": "Fixture search result"}
+
+        search_tool = SimpleNamespace(available=True, definition={"function": {"name": "search"}},
+                                      prepare=lambda _: PreparedCall(search), finish=Completed)
+        search_call = {"type": "function", "id": "search", "function": {"name": "search", "arguments": "{}"}}
+        shell_call = {"type": "function", "id": "shell",
+                      "function": {"name": "bash", "arguments": json.dumps({"command": "printf 385"})}}
+        shell_requested = asyncio.Event()
+
+        async def second_reply(messages, **kwargs):
+            if messages[-1]["role"] == "user":
+                yield [search_call]
+            elif messages[-1]["tool_call_id"] == "search":
+                self.assertEqual([tool["function"]["name"] for tool in kwargs["tools"]],
+                                 ["search", "run_python", "bash"])
+                shell_requested.set()
+                yield [shell_call]
+            else:
+                self.assertEqual(json.loads(messages[-1]["content"]), {"stdout": "385"})
+                yield "Both calls complete."
+
+        async def chat(stream_reply, handlers):
+            pool = SimpleNamespace(stream_reply=stream_reply)
+            return [event async for event in Conversation().reply(pool, "Use the tools.", handlers=handlers)]
+
+        async with self.listen(respond) as runner, asyncio.TaskGroup() as chats:
+            first = chats.create_task(chat(first_reply, [RunPython(runner)]))
+            await asyncio.wait_for(first_running.wait(), timeout=1)
+            second = chats.create_task(chat(second_reply, [search_tool, RunPython(runner), Bash(runner)]))
+            try:
+                await asyncio.wait_for(shell_requested.wait(), timeout=1)
+                with self.assertRaises(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(second), timeout=.05)
+                self.assertEqual(len(requests), 1)
+            finally:
+                release_first.set()
+
+        self.assertEqual(first.result()[-1], {"type": "done"})
+        self.assertEqual(second.result()[-1], {"type": "done"})
+        self.assertIn(repr("printf 385"), requests[1])
 
     @unittest.skipIf(os.geteuid() == 0, "The launcher refuses root as the app")
     async def test_launcher_serializes_python_and_csv_through_cleanup_after_timeout(self):

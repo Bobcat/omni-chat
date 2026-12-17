@@ -22,6 +22,9 @@ The launcher checks run IDs, admission deadlines, peer credentials and
 cleanup receipts. Disconnect or Stop closes the request socket. Python
 and CSV share one launcher slot. The launcher finishes cleanup before
 accepting the next request, even if the previous client disconnected.
+OmniChat waits for that slot within the caller's deadline. A busy runner
+keeps Bash and Python in the tool list. Cancelling a waiting call removes
+it before it can connect to the launcher.
 A turn gets at most eight Bash and Python attempts combined, within the
 40-second tool window. The model then has time for its final reply.
 
@@ -30,11 +33,10 @@ On the local listener, `OMNICHAT_RUN_BASH=1` in the app environment adds
 same launcher slot, runtime limits and read-only input. Each call starts
 in a fresh sandbox. Bash and its utilities come from the pinned image.
 
-For an active chat, complete Python call and result messages stay in model
-history for the next turn. They are history, not jobs to run again. Code
-and raw results are not added to the saved chat or the tool activity.
-After a server restart, restored chats still have only the saved text and
-activity. Durable tool history and compaction are separate work.
+For a completed text turn, Bash and Python calls and results stay in model
+history while the chat is in memory if every call passed preparation and used
+Bash or Python without a CSV. SQLite saves the visible text and tool activity.
+See [Tool history after reopening a chat](multi-tool-turns-design.md#tool-history-after-reopening-a-chat).
 
 ## Verify before enabling
 

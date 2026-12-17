@@ -8,8 +8,9 @@ three times each.
 OMNICHAT_EVAL_TRIALS sets the trial count. OMNICHAT_LLM_POOL_URL and
 OMNICHAT_MODEL select the running model. Use OMNICHAT_EVAL_THINKING or
 OMNICHAT_EVAL_REASONING_EFFORT to set an advertised thinking control.
-Search hits are synthetic. This measures tool use and selected answer facts,
-not the quality of live search or every claim in the answer.
+Search hits are synthetic. Cases with `local_tools` also offer the local
+file and execution tools. The eval scores using those tools as an error
+and runs no generated code.
 """
 
 from datetime import date, datetime
@@ -19,14 +20,17 @@ from pathlib import Path
 import re
 from time import perf_counter
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 
+from app.attachments import AttachmentError
+from app.attachments.service import Attachments
 from app.conversation.controller import Conversation
-from app.conversation.tool_selection import select_reply_tools
+from app.conversation.tool_selection import select_reply_tools, select_text_tools
 from app.tools.web_search import WebSearch
 from app.upstreams.llm.client import LLMPool
+from app.upstreams.runner.client import PythonRunnerClient, RunnerError
 
 
 CLOCK = datetime.fromisoformat("2026-12-02T18:25:00+01:00")
@@ -71,8 +75,20 @@ async def evaluate(pool, case, controls=None):
         base_url="https://search.example", transport=httpx.MockTransport(search)
     ) as search_client:
         conversation = Conversation(messages=list(case.get("history", [])))
+        text_tools = []
+        if case.get("local_tools"):
+            message = "Unexpected local tool call in the search eval."
+            runner = Mock(spec=PythonRunnerClient, available=True)
+            runner.run.side_effect = RunnerError(message)
+            attachments = Mock(spec=Attachments)
+            attachments.reserve_csv.side_effect = AttachmentError(message)
+            text_tools, _ = select_text_tools(
+                runner, attachments, owner="eval", chat_id="eval", allow_csv_output=True,
+                csv_file=None, audio_id=None, accept_transcription=None, voice_connected=lambda: False, allow_bash=True,
+            )
         handlers = select_reply_tools(
             WebSearch(search_client, market="the Netherlands"), follow_up=bool(conversation.messages),
+            other_tools=text_tools,
         )
         with (
             patch("app.conversation.controller.datetime") as clock,
@@ -87,6 +103,8 @@ async def evaluate(pool, case, controls=None):
     answer = "".join(event["text"] for event in events if event["type"] == "delta")
     tool_errors = [f"no matching search for {name}" for name in sorted(routes.keys() - matched)]
     tool_errors.extend(event["error"] for event in events if event.get("status") == "failed")
+    unexpected = {event["name"] for event in events if event["type"] == "tool_call"} - {"web_search"}
+    tool_errors.extend(f"called {name} when no local tool was needed" for name in sorted(unexpected))
     if not routes and searches:
         tool_errors.append("searched when no external evidence was needed")
 
@@ -97,7 +115,8 @@ async def evaluate(pool, case, controls=None):
     answer_errors.extend(
         f"stated {label}" for label, pattern in case.get("reject", {}).items() if matches(pattern, answer)
     )
-    urls = [source["url"] for event in events if event.get("status") == "completed" for source in event["sources"]]
+    urls = [source["url"] for event in events if event.get("status") == "completed"
+            for source in event.get("sources", ())]
     citations = {
         int(number)
         for group in re.findall(r"\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]", answer)

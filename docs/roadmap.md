@@ -87,6 +87,10 @@ outside chat context](https://platform.claude.com/cookbook/tool-use-context-engi
   using the stored source and the turn it belongs to. Pass only useful
   evidence to the model. A separate read-a-page tool can test the difference
   between finding a page and actually reading it.
+- **Make large tool output readable in later calls.** Try files scoped to one
+  reply first. State that lifetime in the tool result and discard the files
+  when the reply ends. A file intended for later turns can be a chat artifact
+  with its own retention policy.
 - **Search and branch saved chats.** Start with text search. Later, branch
   from an earlier message to try a different approach without overwriting
   the original thread.
@@ -112,6 +116,10 @@ prompts, model profiles, and tool behavior. A saved-chat test can check restart
 and continuation without a model. A compaction or memory eval should test what
 the model can still use, not require the same wording.
 
-The search evals already separate tool use and answer checks. Improve the
-checks for contradictory answers and mismatched citations as follow-up work.
-Keep live search checks separate from the fixed-clock replay cases.
+The search eval separates tool use and answer checks. Its local tool cases
+check that the model searches for current facts and uses no tool for a rewrite.
+The Python choice eval uses fixed results to check when the model calls Python.
+The Python CSV eval checks whether the model can inspect and then calculate
+in separate gVisor sandboxes. It replays the calculation with a changed invoice
+to verify that the total follows the input. It also checks the final answer.
+These evals use synthetic data.

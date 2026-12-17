@@ -50,12 +50,13 @@ failure or invalid schema field becomes a tool result, so the model can use the
 other results. A malformed batch, such as truncated JSON or duplicate call IDs,
 ends the turn before the batch enters model history.
 
-The first model round uses the normal llm-pool stream timeout. The first valid
-tool batch starts a 60-second budget for the remaining model and search work.
-Each turn allows four tool calls, and each search has an eight-second limit.
-Search work stops 40 seconds into the budget to leave time for the final response.
+The first model round uses the normal llm-pool stream timeout. The first tool
+batch starts a 60-second budget. Each turn allows up to four web searches,
+with an eight-second limit per search. Bash and Python share a separate budget
+of eight attempts. The tool window ends after 40 seconds to leave time for the
+final response.
 A model round that has already started streaming text can keep streaming until
-the deadline. When the search budget runs out, the controller asks for an answer
+the deadline. When the tool window closes, the controller asks for an answer
 from the available evidence. One slow lookup can time out while successful
 lookups remain usable.
 
@@ -79,10 +80,11 @@ provider check could reject follow-ups with thinking enabled and tools present.
 
 ### Tool history after reopening a chat
 
-SQLite stores the user and assistant text, model, and tool activity. For
-`run_python`, that activity includes the call ID and a status such as
-`completed`. The live chat keeps structured tool messages only for turns whose
-tool calls all ran Python without a CSV. A search, CSV read, CSV export or
+SQLite stores the user and assistant text, model, and tool activity. Bash and
+Python activity includes the call ID and a status such as `completed`. For a
+completed text turn, the live chat keeps structured calls and results when every
+call passed preparation and used `bash` or `run_python` without an attached CSV.
+This can include an execution error. A search, CSV read, CSV export or
 transcription in the same turn leaves only the visible conversation text for
 later model requests. After a restore from SQLite, the controller rebuilds
 earlier model messages from the saved user and assistant text. The chat still

@@ -92,6 +92,7 @@ class PythonRunnerClient:
     def __init__(self, path: Path, runner_uid: int):
         self.path = path
         self.runner_uid = runner_uid
+        self._slot = asyncio.Lock()
         self.active_run_id: str | None = None
 
     @classmethod
@@ -109,7 +110,7 @@ class PythonRunnerClient:
 
     @property
     def available(self) -> bool:
-        return self.active_run_id is None and ipc.socket_exists(self.path, self.runner_uid)
+        return ipc.socket_exists(self.path, self.runner_uid)
 
     async def run(self, deadline: float, *, code: str, csv_input: tuple[BinaryIO, int] | None = None,
                   name: str = "Python") -> str | PythonPreview:
@@ -136,14 +137,24 @@ class PythonRunnerClient:
                         parse_reply: Callable[[str, object], str | PythonPreview], source: BinaryIO | None = None,
                         name: str = "Python") -> str | PythonPreview:
         loop = asyncio.get_running_loop()
-        limit = min(deadline, loop.time() + _PYTHON_TIMEOUT_S)
-        if not self.available or limit <= loop.time():
-            raise RunnerError(f"The {name} runner is not available.")
-        # Claim the client connection before the first await. The launcher
-        # accepts the next job only after it has cleaned up the previous one.
-        run_id = secrets.token_hex(16)
-        self.active_run_id = run_id
+        admission_error = _REFUSALS["expired"].format(name=name)
         try:
+            async with asyncio.timeout_at(deadline):
+                await self._slot.acquire()
+        except TimeoutError:
+            raise RunnerError(admission_error) from None
+
+        try:
+            now = loop.time()
+            if now >= deadline:
+                raise RunnerError(admission_error)
+            # Recheck the socket after waiting. The launcher owns cleanup
+            # even if the previous client timed out or disconnected.
+            if not self.available:
+                raise RunnerError(f"The {name} runner is not available.")
+            limit = min(deadline, now + _PYTHON_TIMEOUT_S)
+            run_id = secrets.token_hex(16)
+            self.active_run_id = run_id
             async with asyncio.timeout_at(limit), ipc.connect(self.path, self.runner_uid) as peer:
                 remaining = limit - loop.time()
                 if remaining <= 0:
@@ -178,6 +189,7 @@ class PythonRunnerClient:
             raise RunnerError(f"The {name} runner did not return a valid result.") from None
         finally:
             self.active_run_id = None
+            self._slot.release()
 
 
 class Mp3InspectionClient:
