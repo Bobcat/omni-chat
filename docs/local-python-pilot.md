@@ -39,9 +39,12 @@ activity. Durable tool history and compaction are separate work.
 ## Verify before enabling
 
 Build the Python libraries as a regular user on the Ubuntu x86-64 runner
-host. The build downloads pinned wheels and copies library files without
-importing them. The launcher checks the archive's SHA-256 before opening
-the Python socket.
+host. The script copies the pinned wheels and system libraries without
+importing them. The build and pilot smoke tests report packages whose
+versions differ from `runner/python-system-packages.lock`. After an Ubuntu
+package update, refresh the lock and review the new archive and image hashes
+before deploying. The launcher verifies the assets before opening the
+Python socket.
 
 ```bash
 mkdir -p work/python-image/wheels

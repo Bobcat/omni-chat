@@ -35,12 +35,14 @@ from pathlib import Path
 import hashlib
 import shutil
 import sys
+from runner.build_python_image import verify_system_packages
 from runner.profiles.mp3 import FFPROBE_SHA256
 from runner.sandbox.bundle import BASH_IMAGE_HASHES, IMAGE_HASHES, PYTHON_LIBS_NAME, PYTHON_LIBS_SHA256, RUNTIME_HASHES
 
 assets = Path(sys.argv[1])
 mp3, pilot = sys.argv[3:5]
 if pilot:
+    verify_system_packages()
     archive_path = assets / PYTHON_LIBS_NAME
     shutil.copyfile(pilot, archive_path)
     with archive_path.open("rb") as archive:

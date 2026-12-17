@@ -64,13 +64,13 @@ class RunPython(ReplyTool):
             raise MalformedToolArguments(self._argument_error)
         code = self._runner_code(code)
         if not valid_code(code):
-            raise MalformedToolArguments(self._argument_error)
+            raise ToolError("The wrapped runner script is too long. Shorten the tool input and try again.")
 
         async def run(deadline: float) -> str | PythonPreview:
             try:
                 async with asyncio.timeout_at(deadline), self._serial:
                     if self.open_csv is None:
-                        return await self.runner.run(deadline, code=code)
+                        return await self.runner.run(deadline, code=code, name=self._name)
                     opened = self.open_csv()
                     if opened is None:
                         raise ToolError("The selected CSV is unavailable.")
@@ -78,7 +78,8 @@ class RunPython(ReplyTool):
                     with source:
                         if record["format"] != "csv":
                             raise ToolError("The selected file is not a CSV.")
-                        return await self.runner.run(deadline, code=code, csv_input=(source, record["size_bytes"]))
+                        return await self.runner.run(deadline, code=code, name=self._name,
+                                                     csv_input=(source, record["size_bytes"]))
             except TimeoutError:
                 raise ToolError(f"{self._name} did not complete before the reply deadline.") from None
             except RunnerError as exc:

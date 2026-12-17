@@ -88,11 +88,15 @@ from pathlib import Path
 import shutil
 import sys
 
+from runner.build_python_image import verify_system_packages
 from runner.profiles.mp3 import FFPROBE_SHA256
 from runner.sandbox.bundle import BASH_IMAGE_HASHES, IMAGE_HASHES, RUNTIME_HASHES
 
 runtime, target = map(Path, sys.argv[1:3])
-image = IMAGE_HASHES | BASH_IMAGE_HASHES if (target / 'python-libs.tar').exists() else IMAGE_HASHES
+image = IMAGE_HASHES
+if (target / "python-libs.tar").exists():
+    verify_system_packages()
+    image = IMAGE_HASHES | BASH_IMAGE_HASHES
 for source, name, pins, mode in ((runtime, "runtime", RUNTIME_HASHES, 0o555),
                                  (Path("/"), "image", image, 0o444)):
     for relative, expected in pins.items():

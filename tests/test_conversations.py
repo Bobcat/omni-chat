@@ -139,7 +139,7 @@ class ConversationRoutesTests(unittest.TestCase):
             app, base_url=public_origin, headers={"Origin": public_origin}, client=("127.0.0.1", 52900),
         )))
         data = b"label,value\nlocal-csv-sentinel,7\n"
-        async def run(deadline, *, code, csv_input):
+        async def run(deadline, *, code, csv_input, name):
             source, size = csv_input
             self.assertEqual(source.read(), data)
             self.assertEqual(size, len(data))
@@ -411,7 +411,7 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertIn({"type": "delta", "text": "Resultaat 333833500."}, events)
         self.assertIn("run_python", calls[-1])
         runner.run.assert_awaited_once()
-        self.assertEqual(runner.run.await_args.kwargs, {"code": "print(333833500)"})
+        self.assertEqual(runner.run.await_args.kwargs, {"code": "print(333833500)", "name": "Python"})
 
     def test_privacy_notice_is_enabled_only_on_the_configured_public_host(self):
         public = "https://chat.example.test"

@@ -302,6 +302,10 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             {"status": "ok", "stdout": stdout}, {"status": "failed", "reason": "runtime_failed"},
             {"status": "failed", "reason": "failed", "diagnostic": "KeyError on line 7: 'bedrag'"},
             {"status": "failed", "reason": "failed", "diagnostic": "é" * 257},
+            {"status": "failed", "reason": "deadline"},
+            {"status": "failed", "reason": "invalid_output"},
+            {"status": "failed", "reason": "failed", "diagnostic": "RuntimeError: wrapper error"},
+            {"status": "not_admitted", "reason": "expired"},
         ))
 
         async def respond(reader, writer):
@@ -319,6 +323,12 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(failure.exception.diagnostic, "KeyError on line 7: 'bedrag'")
             with self.assertRaisesRegex(RunnerError, "did not return a valid result"):
                 await runner.run(deadline, code="print(4)")
+            for message in ("Bash timed out.", "Bash returned invalid text.", "Bash did not complete successfully.",
+                            "Bash did not start before its admission deadline."):
+                with self.assertRaises(RunnerError) as failure:
+                    await runner.run(deadline, code="print(5)", name="Bash")
+                self.assertEqual(str(failure.exception), message)
+                self.assertIsNone(failure.exception.diagnostic)
             self.assertTrue(runner.available)
 
     async def test_csv_and_model_code_are_sent_as_one_python_job(self):

@@ -122,7 +122,7 @@ class CSVAttachmentTests(unittest.TestCase):
         sources = []
         code = "import _csv\nprint(list(_csv.reader(open('/input.csv')))[1][0])"
 
-        async def run(deadline, *, code, csv_input):
+        async def run(deadline, *, code, csv_input, name):
             source, size = csv_input
             self.assertEqual(size, len(INPUT))
             self.assertEqual(source.read(), INPUT)
@@ -185,6 +185,7 @@ class CSVAttachmentTests(unittest.TestCase):
             self.assertEqual(self.runner.run.await_count, 2)
             self.assertIn(repr(command), self.runner.run.await_args_list[0].kwargs["code"])
             self.assertEqual(self.runner.run.await_args_list[1].kwargs["code"], "print(2)")
+            self.assertEqual([call.kwargs["name"] for call in self.runner.run.await_args_list], ["Bash", "Python"])
             self.assertEqual(self.client.get(chat).json()["turns"][0]["file_ids"], [file_id])
 
             cookie = self.client.headers["Cookie"]
@@ -200,6 +201,28 @@ class CSVAttachmentTests(unittest.TestCase):
             self.assertIn('"type": "done"', response.text)
             self.assertTrue(self.requests[-1]["allow_remote"])
             self.assertEqual([tool["function"]["name"] for tool in self.requests[-1]["tools"]], expected_tools)
+
+    def test_bash_can_retry_when_its_wrapped_command_is_too_long(self):
+        chat = self.chat()
+        short = "printf 'hello'"
+        long = short + "\n#" + "x" * (4096 - len(short) - 2)
+        error = "The wrapped runner script is too long. Shorten the tool input and try again."
+        for call_id, command in (("long", long), ("short", short)):
+            call = {"id": call_id, "type": "function", "function": {"name": "bash",
+                    "arguments": json.dumps({"command": command})}}
+            self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': [call]})}\n")
+        self.replies.append(
+            'event: response.output_text.delta\ndata: {"delta": "Result."}\n'
+            'event: response.completed\ndata: {}\n'
+        )
+        with patch.dict(app.state._state, {"bash_enabled": True}):
+            response = self.client.post(f"{chat}/messages", json={"text": "Run a Bash command."})
+        events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertIn({"type": "tool_call", "id": "long", "name": "bash", "status": "failed", "error": error}, events)
+        self.assertEqual(json.loads(self.requests[1]["messages"][-1]["content"]), {"error": error})
+        self.assertEqual(events[-1], {"type": "done"})
+        self.runner.run.assert_awaited_once()
+        self.assertIn(repr(short), self.runner.run.await_args.kwargs["code"])
 
     def test_normal_chat_keeps_same_tools_after_upload_and_can_search_from_csv(self):
         search = SimpleNamespace(
@@ -339,7 +362,7 @@ class CSVAttachmentTests(unittest.TestCase):
                        "arguments": json.dumps({"code": "print(open('/input.csv').read())"})}}
         order = []
 
-        async def run(deadline, *, code, csv_input=None):
+        async def run(deadline, *, code, csv_input=None, name="Python"):
             if csv_input is None:
                 order.append("create")
                 await asyncio.sleep(0)

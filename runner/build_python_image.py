@@ -17,13 +17,25 @@ from runner.sandbox.bundle import BASH_IMAGE_HASHES, IMAGE_HASHES, trusted_file
 _STDLIB = "usr/lib/python3.12"
 _LIB = "lib/x86_64-linux-gnu"
 _DISTRO_PACKAGES = ("python3.12-minimal", "libpython3.12-minimal", "libpython3.12-stdlib")
-_DISTRO_VERSION = "3.12.3-1ubuntu0.18"
 _SKIP = {"__pycache__", "ensurepip", "idlelib", "sitecustomize.py", "test", "tests", "tkinter", "turtledemo", "venv"}
 _LOCK = Path(__file__).with_name("python-packages.lock")
+_SYSTEM_LOCK = Path(__file__).with_name("python-system-packages.lock")
 
 
 def _output(*args: str) -> str:
     return subprocess.check_output(args, text=True, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+
+
+def verify_system_packages() -> None:
+    pinned = dict(line.split() for line in _SYSTEM_LOCK.read_text().splitlines()
+                  if line and not line.startswith("#"))
+    installed = dict(line.split() for line in _output(
+        "dpkg-query", "-W", "-f=${binary:Package} ${Version}\n", *pinned,
+    ).splitlines())
+    mismatches = [f"{name} (expected {version}, found {installed.get(name, 'missing')})"
+                  for name, version in pinned.items() if installed.get(name) != version]
+    if mismatches:
+        raise ValueError("Sandbox image package versions differ: " + ", ".join(mismatches))
 
 
 def _copy(source: Path, target: Path) -> None:
@@ -33,8 +45,7 @@ def _copy(source: Path, target: Path) -> None:
 
 
 def _stage_stdlib(root: Path) -> None:
-    version = _output("dpkg-query", "-W", "-f=${Version}\n", *_DISTRO_PACKAGES).splitlines()
-    if version != [_DISTRO_VERSION] * len(_DISTRO_PACKAGES) or _output("dpkg", "--verify", *_DISTRO_PACKAGES):
+    if _output("dpkg", "--verify", *_DISTRO_PACKAGES):
         raise ValueError("The installed CPython packages do not match the pinned distro build")
     for name in sorted(set(_output("dpkg-query", "-L", *_DISTRO_PACKAGES).splitlines())):
         relative = PurePosixPath(name.removeprefix("/"))
@@ -96,6 +107,7 @@ def _stage_native_dependencies(root: Path) -> None:
 
 
 def build(wheels: Path, output: Path) -> None:
+    verify_system_packages()
     with TemporaryDirectory() as work:
         root = Path(work)
         _stage_stdlib(root)
