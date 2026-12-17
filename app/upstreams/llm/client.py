@@ -5,6 +5,8 @@ from urllib.parse import quote
 
 import httpx
 
+from .tool_text import _ToolTextFilter
+
 
 class PoolError(RuntimeError):
     pass
@@ -12,67 +14,6 @@ class PoolError(RuntimeError):
 
 class ModelLoadRejected(PoolError):
     """The pool refused a load or the request could not be sent."""
-
-
-class _ToolTextFilter:
-    """Keep raw Qwen tool frames out of streamed text after a tool round."""
-
-    _OPEN = "<tool_call>"
-    _FUNCTION = "<function="
-    _CLOSE = "</tool_call>"
-
-    def __init__(self) -> None:
-        self.pending = ""
-        self.in_frame = False
-        self.discarded = False
-
-    @staticmethod
-    def _partial_marker(text: str, marker: str) -> str:
-        for size in range(min(len(text), len(marker) - 1), 0, -1):
-            if text.endswith(marker[:size]):
-                return text[-size:]
-        return ""
-
-    def feed(self, delta: str) -> str:
-        text = self.pending + delta
-        self.pending = ""
-        output = []
-        while text:
-            if self.in_frame:
-                end = text.find(self._CLOSE)
-                if end < 0:
-                    self.pending = self._partial_marker(text, self._CLOSE)
-                    break
-                self.in_frame = False
-                text = text[end + len(self._CLOSE):]
-                continue
-
-            start = text.find(self._OPEN)
-            if start < 0:
-                self.pending = self._partial_marker(text, self._OPEN)
-                output.append(text[:-len(self.pending)] if self.pending else text)
-                break
-
-            output.append(text[:start])
-            text = text[start:]
-            after_open = text[len(self._OPEN):]
-            function = after_open.lstrip()
-            if function.startswith(self._FUNCTION):
-                self.in_frame = self.discarded = True
-                text = function[len(self._FUNCTION):]
-            elif self._FUNCTION.startswith(function):
-                self.pending = text
-                break
-            else:
-                output.append(self._OPEN)
-                text = after_open
-        return "".join(output)
-
-    def finish(self) -> str:
-        if self.in_frame or self.pending.startswith(self._OPEN):
-            self.discarded = True
-            return ""
-        return self.pending
 
 
 _QWEN_4 = "qwen4-35b-a3b-nvfp4"
@@ -212,7 +153,9 @@ class LLMPool:
             trace.append(exchange)
         # A model can emit a tool frame as text even after its tools are withdrawn.
         # Only structured tool_calls are executable, and raw frames are not chat text.
-        text_filter = _ToolTextFilter() if any(item["role"] == "tool" for item in messages) else None
+        text_filter = None
+        if any(item["role"] == "tool" for item in messages):
+            text_filter = _ToolTextFilter(answer_only=not tools and messages[-1]["role"] == "tool")
         has_answer_text = False
         try:
             async with self.client.stream("POST", "/v1/responses", json=payload) as response:

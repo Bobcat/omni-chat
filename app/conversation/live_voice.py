@@ -18,9 +18,9 @@ from app.conversation.controller import Conversation
 from app.conversation.realtime_turn_engine import RealtimeTurnEngine
 from app.conversation.tool_selection import select_reply_tools
 from app.tools.web_search import WebSearch
-from app.upstreams.asr_pool import ASRPool, ASRPoolError
-from app.upstreams.llm_pool import LLMPool
-from app.upstreams.tts_pool import TTSPool
+from app.upstreams.asr.pool import ASRPool, ASRPoolError
+from app.upstreams.llm.client import LLMPool
+from app.upstreams.tts.client import TTSPool
 
 
 _vad_lock = Lock()

@@ -707,8 +707,24 @@ export function mountChat(root, onHistoryChange) {
         }
         return;
       }
-      if (reply.toolActivity || reply.hasPoolTrace) {
-        interruptToolCalls(reply);
+      if (reply.toolActivity) {
+        renderAnswer();
+        updateReply(() => {
+          interruptToolCalls(reply);
+          const notice = document.createElement("p");
+          notice.className = "reply-notice";
+          notice.setAttribute("role", "status");
+          notice.textContent = "OmniChat couldn’t finish this reply. You can try sending the message again.";
+          reply.message.append(notice);
+          if (reply.hasPoolTrace) {
+            const details = document.createElement("p");
+            details.className = "reply-debug-error";
+            details.textContent = error.message;
+            reply.message.append(details);
+          }
+        });
+        setStatus(voice?.ready ? "Listening…" : "");
+      } else if (reply.hasPoolTrace) {
         reply.content.replaceChildren();
         markReply(reply, "Failed");
       } else {
@@ -717,8 +733,7 @@ export function mountChat(root, onHistoryChange) {
       }
       input.value = draft;
       selectAttachment(selection);
-      status.classList.add("error");
-      status.textContent = error.message;
+      if (!reply.toolActivity) setStatus(error.message, true);
       void refreshModels();
     } finally {
       if (renderFrame !== null) cancelAnimationFrame(renderFrame);

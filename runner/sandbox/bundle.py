@@ -3,9 +3,10 @@
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import stat
+import tarfile
 
 
 RUNTIME_HASHES = {
@@ -32,6 +33,24 @@ IMAGE_HASHES = {
     "usr/lib/python3.12/encodings/utf_8.py": "ba0cac060269583523ca9506473a755203037c57d466a11aa89a30a5f6756f3d",
     "usr/lib/python3.12/os.py": "316d1b7307fd851bded3423c9d437e0a383c725d993f0fcff2e8b749fe560b62",
 }
+BASH_IMAGE_HASHES = {
+    "usr/bin/bash": "bc5945feb8bd26203ebfafea5ce1878bb2e32cb8fb50ab7ae395cfb1e1aaaef1",
+    "usr/bin/awk": "9150b42e78b22231bd83131e1db2530a7a7fa0677e189ac7c5cc1520c42c9e88",
+    "usr/bin/cat": "0d5c6788b9e87eb2f6672ae7dd1fb1fc9e4d13b930d988f28e4c040ff5b79c19",
+    "usr/bin/grep": "20a35a4c18f2fe9e6305c1cbf866b9c0fcc3f957132ae66028c99ec353bb0a80",
+    "usr/bin/head": "2f990e7472d0c4dc6826c4afd827c61288d8a7f5e12debe8b116a99eeab7b83e",
+    "usr/bin/sed": "23f70dd6496d75419823039e1cebf95a2fd0508c6dfec72ac2352f7e08391dd5",
+    "usr/bin/tail": "03806be6481b4232405b9a16cb6d2a615977f12b2fd49fc6eabcefc6c6abbbdc",
+    "usr/bin/wc": "9005273a966c875547a4317288bdd92e7b2aa49ad86bc9978121242106405e6b",
+    "lib/x86_64-linux-gnu/libacl.so.1": "1f5247285409ec89990e9fe384d78dfb2ae6ec8e210a2657073babc8d6b7e54f",
+    "lib/x86_64-linux-gnu/libgmp.so.10": "0ccdfb6d6f5c039465f6d002cf7e4c072d48ac6a2cffc8dd6c748dec31592804",
+    "lib/x86_64-linux-gnu/libmpfr.so.6": "2156351fa3dedd04a7381c6ac7a8a26efa2d6fb08b80f8a2d644ccdd653710ae",
+    "lib/x86_64-linux-gnu/libpcre2-8.so.0": "6075a70c30fd7216b9214ae50f2def0ce835092b034088ed9bd64c6a376c740f",
+    "lib/x86_64-linux-gnu/libselinux.so.1": "0ec0843463f90e227b0e138e1f379774f50b5514bd7f5dbd4c8a87aca0aa6670",
+    "lib/x86_64-linux-gnu/libsigsegv.so.2": "deb2b527b15164aba628af4279dadc9a86d8870b7e5adb9cbcd24de44110c3b7",
+}
+PYTHON_LIBS_NAME = "python-libs.tar"
+PYTHON_LIBS_SHA256 = "8869e6d027e6140a771f563cb38b17a8689769d5df6735262a787a28ee3d0417"
 
 
 def trusted_file(path: Path) -> None:
@@ -58,6 +77,35 @@ def verify_assets(assets: Path) -> None:
                     raise RuntimeError(f"Pinned fixture asset does not match: {folder}/{name}")
 
 
+def verify_python_libs(assets: Path) -> None:
+    path = assets / PYTHON_LIBS_NAME
+    trusted_file(path)
+    with path.open("rb") as archive:
+        if hashlib.file_digest(archive, "sha256").hexdigest() != PYTHON_LIBS_SHA256:
+            raise RuntimeError("Pinned Python library archive does not match")
+    for name, digest in BASH_IMAGE_HASHES.items():
+        path = assets / "image" / name
+        trusted_file(path)
+        with path.open("rb") as asset:
+            if hashlib.file_digest(asset, "sha256").hexdigest() != digest:
+                raise RuntimeError(f"Pinned Bash asset does not match: {name}")
+
+
+def _stage_python_libs(archive: Path, root: Path) -> None:
+    with tarfile.open(archive, "r:") as tar:
+        for member in tar:
+            path = PurePosixPath(member.name)
+            if (member.type != tarfile.REGTYPE or path.is_absolute() or ".." in path.parts
+                    or str(path) != member.name or member.name in IMAGE_HASHES or member.name in BASH_IMAGE_HASHES
+                    or not member.name.startswith(("usr/lib/python3.12/", "lib/x86_64-linux-gnu/"))):
+                raise RuntimeError("Unexpected entry in the pinned Python library archive")
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tar.extractfile(member) as source, target.open("xb") as dest:
+                shutil.copyfileobj(source, dest)
+            target.chmod(0o444)
+
+
 def runtime_command(assets: Path, work: Path, *, pilot: bool = False) -> list[str]:
     args = [str(assets / "runtime/runsc"), f"--root={work / 'state'}", "--network=none",
             "--platform=systrap", "--gvisor-marker-file", "--ignore-cgroups"]
@@ -66,14 +114,17 @@ def runtime_command(assets: Path, work: Path, *, pilot: bool = False) -> list[st
     return args
 
 
-def stage_bundle(assets: Path, work: Path, *, guest: str) -> None:
+def stage_bundle(assets: Path, work: Path, *, guest: str, python_libs: bool = False) -> None:
     root = work / "rootfs"
-    for name in IMAGE_HASHES:
+    files = (*IMAGE_HASHES, *BASH_IMAGE_HASHES) if python_libs else IMAGE_HASHES
+    for name in files:
         source = assets / "image" / name
         target = root / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
-        target.chmod(0o555 if name == "usr/bin/python3.12" or name.startswith("lib") else 0o444)
+        target.chmod(0o555 if name.startswith(("usr/bin/", "lib")) else 0o444)
+    if python_libs:
+        _stage_python_libs(assets / PYTHON_LIBS_NAME, root)
     for directory in ("proc", "tmp", "dev"):
         (root / directory).mkdir()
     script = root / "fixture.py"
@@ -82,13 +133,16 @@ def stage_bundle(assets: Path, work: Path, *, guest: str) -> None:
     for path in (root, *root.rglob("*")):
         if path.is_dir():
             path.chmod(0o755)
+    env = ["LC_ALL=C"]
+    if python_libs:
+        env.extend(("OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1"))
     config = {
         "ociVersion": "1.1.0",
         "root": {"path": "rootfs", "readonly": True},
         "process": {
             "terminal": False, "user": {"uid": 65534, "gid": 65534},
             "args": ["/usr/bin/python3.12", "-I", "-B", "-S", "/fixture.py"],
-            "cwd": "/", "env": ["LC_ALL=C"], "noNewPrivileges": True,
+            "cwd": "/", "env": env, "noNewPrivileges": True,
             "capabilities": {key: [] for key in ("bounding", "effective", "inheritable", "permitted", "ambient")},
         },
         "mounts": [

@@ -70,8 +70,8 @@ def imports(code, package, modules):
 class ArchitectureTests(unittest.TestCase):
     def test_examples(self):
         cases = [
-            ("app.upstreams.llm_pool", "from app import prompts", True),
-            ("app.upstreams.asr_pool", "from app.config import SAMPLE_RATE_HZ", False),
+            ("app.upstreams.llm.client", "from app import prompts", True),
+            ("app.upstreams.asr.pool", "from app.config import SAMPLE_RATE_HZ", False),
             ("app.upstreams.runner.client", "from ...tools.contract import ToolError", True),
             ("app.attachments.service", "from app import main", True),
             ("app.attachments.service", "from ..conversation import controller", True),

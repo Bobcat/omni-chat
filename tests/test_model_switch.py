@@ -7,7 +7,7 @@ import httpx
 
 from app.conversation.model_switch import ModelSwitch, ModelSwitchError
 from app.main import app
-from app.upstreams.llm_pool import LLMPool
+from app.upstreams.llm.client import LLMPool
 
 
 LOCAL = "http://127.0.0.1:8016"

@@ -6,7 +6,7 @@ import httpx
 from app.config import CONFIG_DIR, PCM_BYTES_PER_MS, VoiceSettings
 from app.conversation.controller import Conversation
 from app.conversation.live_voice import VoiceSession
-from app.upstreams.asr_pool import ASRPool, ASRPoolError
+from app.upstreams.asr.pool import ASRPool, ASRPoolError
 
 
 class SpeechDetector:

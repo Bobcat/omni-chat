@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
-if [[ $# -ne 1 && ( $# -ne 3 || ${2:-} != --mp3 || -z ${3:-} ) ]]; then
-  printf 'Usage: %s <staged-runtime> [--mp3 <pinned-ffprobe>]\n' "$0" >&2
+if [[ $# -ne 1 && ( $# -ne 3 || ( ${2:-} != --mp3 && ${2:-} != --pilot ) || -z ${3:-} ) ]]; then
+  printf 'Usage: %s <staged-runtime> [--mp3 <pinned-ffprobe> | --pilot <python-libs.tar>]\n' "$0" >&2
   exit 2
 fi
 test "$(id -u)" -ne 0
 runtime=$1
+mp3=
+pilot=
+unit_memory=384M
+unit_cpu=50%
+if [[ ${2:-} == --mp3 ]]; then mp3=$3; fi
+if [[ ${2:-} == --pilot ]]; then
+  pilot=$3
+  unit_memory=3G
+  unit_cpu=225%
+fi
 umask 022
 # The worker mounts over /tmp in its private namespace, not over these assets.
 probe_stage=$(mktemp -d /var/tmp/omnichat-subuid-runtime.XXXXXX)
@@ -20,19 +30,29 @@ cp tests/sandbox/runtime_identity.py "$probe_stage/src/"
 cp tests/sandbox/nested_runtime_identity_check.py "$probe_stage/src/"
 /usr/bin/python3 -m zipapp "$probe_stage/src" --main nested_runtime_identity_check:main --output "$probe_stage/check.pyz"
 chmod 0444 "$probe_stage/check.pyz"
-.venv/bin/python -B - "$probe_stage/assets" "$runtime" "${3:-}" <<'PY'
+.venv/bin/python -B - "$probe_stage/assets" "$runtime" "$mp3" "$pilot" <<'PY'
 from pathlib import Path
 import hashlib
 import shutil
 import sys
+from runner.build_python_image import verify_system_packages
 from runner.profiles.mp3 import FFPROBE_SHA256
-from runner.sandbox.bundle import IMAGE_HASHES, RUNTIME_HASHES
+from runner.sandbox.bundle import BASH_IMAGE_HASHES, IMAGE_HASHES, PYTHON_LIBS_NAME, PYTHON_LIBS_SHA256, RUNTIME_HASHES
 
 assets = Path(sys.argv[1])
+mp3, pilot = sys.argv[3:5]
+if pilot:
+    verify_system_packages()
+    archive_path = assets / PYTHON_LIBS_NAME
+    shutil.copyfile(pilot, archive_path)
+    with archive_path.open("rb") as archive:
+        if hashlib.file_digest(archive, "sha256").hexdigest() != PYTHON_LIBS_SHA256:
+            raise SystemExit("Incorrect pinned Python library archive")
+    archive_path.chmod(0o444)
 for origin, kind, pins, mode in (
     (Path(sys.argv[2]), "runtime", RUNTIME_HASHES, 0o555),
-    (Path("/"), "image", IMAGE_HASHES, 0o444),
-    (Path(sys.argv[3]).parent, ".", {Path(sys.argv[3]).name: FFPROBE_SHA256} if sys.argv[3] else {}, 0o444),
+    (Path("/"), "image", IMAGE_HASHES | BASH_IMAGE_HASHES if pilot else IMAGE_HASHES, 0o444),
+    (Path(mp3).parent, ".", {Path(mp3).name: FFPROBE_SHA256} if mp3 else {}, 0o444),
 ):
     for name, digest in pins.items():
         path = assets / kind / ("ffprobe" if kind == "." else name)
@@ -51,8 +71,9 @@ git status --short --untracked-files=no
 sha256sum tests/sandbox/nested_runtime_identity_check.py tests/sandbox/run-nested-runtime-identity-check.sh \
   tests/sandbox/runtime_identity.py runner/sandbox/{bundle,gvisor_lifecycle,nested_runtime}.py \
   runner/profiles/python.py "$probe_stage/check.pyz"
-if [[ -n ${3:-} ]]; then sha256sum "$probe_stage/assets/ffprobe" runner/profiles/mp3.py; fi
+if [[ -n $mp3 ]]; then sha256sum "$probe_stage/assets/ffprobe" runner/profiles/mp3.py; fi
+if [[ -n $pilot ]]; then sha256sum "$probe_stage/assets/python-libs.tar"; fi
 systemd-run --user --unit=omnichat-subuid-runtime-check --wait --pipe --collect \
-  -p Delegate=yes -p DelegateSubgroup=launcher -p MemoryMax=384M -p MemorySwapMax=0 \
-  -p TasksMax=128 -p CPUQuota=50% -p CPUQuotaPeriodSec=100ms -p RuntimeMaxSec=45s -p UMask=0077 \
+  -p Delegate=yes -p DelegateSubgroup=launcher -p "MemoryMax=$unit_memory" -p MemorySwapMax=0 \
+  -p TasksMax=128 -p "CPUQuota=$unit_cpu" -p CPUQuotaPeriodSec=100ms -p RuntimeMaxSec=45s -p UMask=0077 \
   -p "WorkingDirectory=$probe_stage" /usr/bin/python3 -I -B "$probe_stage/check.pyz" control </dev/null

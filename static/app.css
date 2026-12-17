@@ -454,6 +454,16 @@ body {
   white-space: pre-wrap;
 }
 
+.reply-notice,
+.reply-debug-error {
+  margin: 0.3rem 0 0;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.reply-notice { color: var(--muted); }
+.reply-debug-error { color: var(--error); }
+
 .message-markdown {
   min-width: 0;
   overflow-x: auto;
@@ -616,6 +626,11 @@ body {
 .tool-activity p,
 .tool-activity .message-sources {
   margin: 0.35rem 0 0;
+}
+
+.tool-activity td > p {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .message-sources {

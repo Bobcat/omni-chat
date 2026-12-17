@@ -170,6 +170,14 @@ window.fetch = (input, options) => {
         };
         return;
       }
+      if (window.lastMessage.text === 'Test a failed tool') {
+        push({type: 'delta', text: 'Some of the file could be read.'});
+        push({type: 'tool_call', id: 'python-test', name: 'run_python', status: 'failed'});
+        push({type: 'pool_trace', exchanges: [{request: '{}', http_status: 200, response_lines: []}]});
+        push({type: 'error', message: 'llm-pool requested an unavailable tool.'});
+        controller.close();
+        return;
+      }
       push({type: 'delta', text: 'Partial reply'});
       window.completeReply = () => {
         push({type: 'delta', text: ' **Done**.'});
@@ -575,6 +583,28 @@ def check_model_load_navigation(browser, url):
     page.close()
 
 
+def check_failed_tool_reply(browser, url):
+    for dev in (False, True):
+        page = browser.new_page(viewport={"width": 1440, "height": 850})
+        page.add_init_script(MOCK_MESSAGES)
+        try:
+            page.goto(url + ("?dev" if dev else ""), wait_until="domcontentloaded")
+            page.locator("#message").fill("Test a failed tool")
+            page.locator("#composer-action").click()
+            reply = page.locator(".message.assistant").last
+            expect(reply.locator(".message-text")).to_have_text("Some of the file could be read.")
+            expect(reply.locator(".reply-notice")).to_contain_text("OmniChat couldn’t finish this reply.")
+            expect(page.locator("#chat-status")).to_be_empty()
+            expect(page.locator("#message")).to_have_value("Test a failed tool")
+            diagnostic = reply.locator(".reply-debug-error")
+            if dev:
+                expect(diagnostic).to_have_text("llm-pool requested an unavailable tool.")
+            else:
+                expect(diagnostic).to_have_count(0)
+        finally:
+            page.close()
+
+
 def check_math(browser, url, mobile):
     page = browser.new_page(
         viewport={"width": 360 if mobile else 1440, "height": 850},
@@ -686,6 +716,8 @@ if __name__ == "__main__":
             print(f"{'Mobile' if mobile else 'Desktop'}: streamed and saved LaTeX")
         check_model_load_navigation(chromium, args.url)
         print("Desktop: another chat can send while a model is loading")
+        check_failed_tool_reply(chromium, args.url)
+        print("Browser keeps partial replies and shows technical tool failures only in dev mode")
         check_content_policy(chromium, args.url)
         print("Browser blocked external images, scripts, frames and fetch")
         chromium.close()

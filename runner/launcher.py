@@ -1,5 +1,6 @@
 """One offline gVisor job per fixed profile. This daemon owns recovery."""
 
+import codecs
 from contextlib import ExitStack
 import hashlib
 import json
@@ -16,6 +17,7 @@ import time
 
 from . import ipc, recovery
 from .profiles import mp3 as mp3_profile
+from .profiles import python as python_profile
 from .sandbox import bundle, gvisor_lifecycle, nested_runtime
 
 
@@ -24,9 +26,13 @@ RUNTIME = Path("/run/omnichat-launcher")
 UNIT_PATH = "/system.slice/omnichat-launcher.service"
 UNIT = Path(f"/sys/fs/cgroup{UNIT_PATH}")
 _LIMITS = {"memory.max": "167772160", "memory.swap.max": "0", "pids.max": "56", "cpu.max": "25000 100000"}
+_PYTHON_LIMITS = {**_LIMITS, "memory.max": "2147483648", "cpu.max": "200000 100000"}
+_LAUNCHER_LIMITS = {
+    "memory.max": "3221225472", "memory.swap.max": "0", "pids.max": "128", "cpu.max": "225000 100000",
+}
 _PYTHON = ("/usr/bin/python3", "-I", "-B")
 _MAX_RECEIPTS = 4096
-_MAX_OUTPUT = ipc.MAX_PYTHON_OUTPUT_BYTES
+_MAX_DIAGNOSTICS = 4096
 _RUN_TIME = 13.0
 _ADMISSION_LOCK = threading.Lock()
 _SETUP_PHASE_FILE = "setup-phase"
@@ -79,11 +85,12 @@ def _child(mode: str, run_id: str, profile: str = "fixed") -> None:
     work = STATE / "runs" / run_id
     group = UNIT / f"run-{run_id}"
     pilot = profile in {"python", "csv"}
+    limits = _PYTHON_LIMITS if pilot else _LIMITS
     recovery.require_private_directory(work)
     if pilot:
         _record_phase(work, nested_runtime.SetupPhase.ATTACH_CGROUP if mode == "attach"
                       else nested_runtime.SetupPhase.VERIFY_OUTER_NAMESPACE)
-    gvisor_lifecycle._check_limits(group, _LIMITS)
+    gvisor_lifecycle._check_limits(group, limits)
     if mode == "attach":
         _require(os.geteuid() == runner.pw_uid != 0 and _same_cgroup(UNIT / "launcher"),
                  "Unexpected launcher child account or cgroup")
@@ -109,7 +116,7 @@ def _child(mode: str, run_id: str, profile: str = "fixed") -> None:
     # This /tmp exists only in RootlessKit's mount namespace. Supervisor
     # receipts and the cancellation marker remain in the outer state tree.
     try:
-        nested_runtime.run(assets, group, run_id, _LIMITS, os.environ["OMNICHAT_LAUNCHER_MOUNT_NS"],
+        nested_runtime.run(assets, group, run_id, limits, os.environ["OMNICHAT_LAUNCHER_MOUNT_NS"],
                            (STATE, STATE / "settled", work), check_cancelled,
                            launcher_pid_ns=os.environ["OMNICHAT_LAUNCHER_PID_NS"],
                            mp3=work / "input.mp3" if profile == "mp3" else None,
@@ -135,6 +142,7 @@ def _watch(connection: socket.socket, process: subprocess.Popen, *, mp3: bool = 
     pipes = [connection, process.stdout, process.stderr]
     deadline = time.monotonic() + _RUN_TIME
     ready_logged = False
+    stdout_limit = ipc.MAX_PYTHON_STDOUT_BYTES if pilot else _MAX_DIAGNOSTICS
 
     def failed(message: str, reason: str = "failed") -> bool | dict:
         # A media parser or Python program may include request data in stderr.
@@ -148,6 +156,19 @@ def _watch(connection: socket.socket, process: subprocess.Popen, *, mp3: bool = 
         print(message + (f"\n{tail}" if tail else ""), file=sys.stderr, flush=True)
         return {"status": "failed", "reason": reason} if pilot else False
 
+    def python_output(*, stopped: bool = False) -> dict:
+        try:
+            stdout = codecs.getincrementaldecoder("utf-8")().decode(output[:stdout_limit], final=not stopped)
+        except UnicodeError:
+            return failed("Python guest returned invalid UTF-8", "invalid_output")
+        if not all(ch.isprintable() or ch in "\n\r\t" for ch in stdout):
+            return failed("Python guest returned non-text output", "invalid_output")
+        if len(output) <= ipc.MAX_PYTHON_OUTPUT_BYTES:
+            return {"status": "ok", "stdout": stdout}
+        preview = codecs.getincrementaldecoder("utf-8")().decode(output[:ipc.MAX_PYTHON_OUTPUT_BYTES], final=False)
+        lines, newline, _tail = preview.rpartition("\n")
+        return {"status": "partial", "stdout": lines + newline if newline else preview, "stopped": stopped}
+
     while time.monotonic() < deadline:
         exited = process.poll() is not None
         ready, _, _ = select.select(pipes, [], [], 0 if exited else 0.05)
@@ -160,15 +181,17 @@ def _watch(connection: socket.socket, process: subprocess.Popen, *, mp3: bool = 
                 pipes.remove(process.stderr)
             if not mp3:
                 diagnostics.extend(chunk)
-                if pilot and len(diagnostics) > _MAX_OUTPUT:
+                if pilot and len(diagnostics) > _MAX_DIAGNOSTICS:
                     return failed("Python guest exceeded its stderr limit", "output_limit")
-                del diagnostics[:-_MAX_OUTPUT]
+                del diagnostics[:-_MAX_DIAGNOSTICS]
         if process.stdout in ready:
-            chunk = os.read(process.stdout.fileno(), min(1024, _MAX_OUTPUT + 1 - len(output)))
+            chunk = os.read(process.stdout.fileno(), min(1024, stdout_limit + 1 - len(output)))
             if not chunk:
                 pipes.remove(process.stdout)
             output.extend(chunk)
-            if len(output) > _MAX_OUTPUT:
+            if len(output) > stdout_limit:
+                if pilot:
+                    return python_output(stopped=True)
                 return failed(f"{label} guest exceeded its output limit", "output_limit")
             if not pilot and not ready_logged and output.startswith(b"ready\n"):
                 ready_logged = True
@@ -184,7 +207,15 @@ def _watch(connection: socket.socket, process: subprocess.Popen, *, mp3: bool = 
                     except FileNotFoundError:
                         reason = b""
                     if reason == b"failed":
-                        return failed("Python script exited with an error")
+                        result = failed("Python script exited with an error")
+                        for line in reversed(diagnostics.split(b"\n")):
+                            if line.startswith(python_profile.DIAGNOSTIC_PREFIX):
+                                detail = line[len(python_profile.DIAGNOSTIC_PREFIX):]
+                                text = detail.decode("utf-8", errors="replace")
+                                if len(text.encode("utf-8")) <= ipc.MAX_PYTHON_DIAGNOSTIC_BYTES and text.isprintable():
+                                    result["diagnostic"] = text
+                                break
+                        return result
                     if reason == b"deadline":
                         return failed("Python script exceeded its deadline", "deadline")
                     return failed("Python runtime could not complete its verified setup", "runtime_failed")
@@ -192,13 +223,7 @@ def _watch(connection: socket.socket, process: subprocess.Popen, *, mp3: bool = 
             if mp3:
                 return mp3_profile.outcome(bytes(output)) or failed("MP3 guest returned an invalid result")
             if pilot:
-                try:
-                    stdout = output.decode("utf-8")
-                except UnicodeError:
-                    return failed("Python guest returned invalid UTF-8", "invalid_output")
-                if not all(ch.isprintable() or ch in "\n\r\t" for ch in stdout):
-                    return failed("Python guest returned non-text output", "invalid_output")
-                return {"status": "ok", "stdout": stdout}
+                return python_output()
             if output != b"ready\n385\n":
                 return failed("Fixed guest stdout did not match the fixture")
             return True
@@ -211,6 +236,7 @@ def _run_job(connection: socket.socket, assets: Path, request: ipc.JobRequest, a
     work.mkdir(mode=0o700)
     mp3 = isinstance(request, ipc.Mp3Request)
     pilot = isinstance(request, ipc.PythonRequest)
+    limits = _PYTHON_LIMITS if pilot else _LIMITS
     csv = isinstance(request, ipc.CsvRequest)
     if mp3:
         try:
@@ -228,9 +254,9 @@ def _run_job(connection: socket.socket, assets: Path, request: ipc.JobRequest, a
                 return {"status": "not_admitted", "reason": "expired"}
     group = UNIT / f"run-{run_id}"
     group.mkdir()
-    for controller, value in _LIMITS.items():
+    for controller, value in limits.items():
         (group / controller).write_text(value + "\n")
-    gvisor_lifecycle._check_limits(group, _LIMITS)
+    gvisor_lifecycle._check_limits(group, limits)
     if time.monotonic_ns() >= request.admit_before_ns:
         label = "MP3" if mp3 else "Python" if pilot else "Fixed"
         print(f"{label} guest admission expired", file=sys.stderr, flush=True)
@@ -362,13 +388,15 @@ def main() -> None:
              and set(os.getgroups()) <= {runner.pw_gid} and len({0, runner.pw_uid, app_uid}) == 3
              and os.environ.get("STATE_DIRECTORY") == str(STATE) and os.environ.get("RUNTIME_DIRECTORY") == str(RUNTIME),
              "Launcher requires its delegated systemd service and separate accounts")
-    gvisor_lifecycle.verify_unit(UNIT_PATH)
+    gvisor_lifecycle.verify_unit(UNIT_PATH, limits=_LAUNCHER_LIMITS)
     assets = _assets()
     bundle.verify_assets(assets)
     mp3 = os.environ.get("OMNICHAT_MP3_INSPECTION") == "1"
     pilot = os.environ.get("OMNICHAT_RUN_PYTHON") == "1"
     if mp3:
         _verify_mp3_asset(assets)
+    if pilot:
+        bundle.verify_python_libs(assets)
     _require(os.readlink("/proc/self/ns/net") != (assets / "host-net.txt").read_text().strip()
              and {name for _, name in socket.if_nameindex()} == {"lo"}, "Launcher requires a private network namespace")
     os.umask(0o077)

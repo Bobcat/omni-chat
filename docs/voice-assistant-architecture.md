@@ -68,10 +68,16 @@ The first prototype gives the response model the transcript and conversation his
 │   ├── tools/
 │   │   └── web_search.py              # Search the web through the DeepSeek Search API
 │   └── upstreams/
-│       ├── asr_pool.py                # Submit ASR tasks and receive results
-│       ├── llm_pool.py                # Stream model replies
-│       ├── tts_pool.py                # Synthesize speech and stream PCM over gRPC
-│       └── tts_proto/                 # Generated tts-pool protocol messages
+│       ├── asr/
+│       │   ├── pool.py                # Live speech recognition
+│       │   └── worker.py              # Background transcription jobs
+│       ├── llm/
+│       │   ├── client.py              # Send requests and stream model replies
+│       │   └── tool_text.py           # Recognize tool syntax in streamed text
+│       ├── tts/
+│       │   ├── client.py              # Synthesize speech and stream PCM over gRPC
+│       │   └── proto/                 # Generated tts-pool protocol messages
+│       └── runner/                    # Local sandbox transport
 ├── static/
 │   ├── index.html                     # Shared chat page for desktop and phones
 │   ├── app.css                        # Responsive chat layout and controls
@@ -102,10 +108,10 @@ The first prototype gives the response model the transcript and conversation his
 
 A typed message enters through `app/main.py`. The controller in
 `app/conversation/controller.py` adds the conversation history and requests a reply through
-`app/upstreams/llm_pool.py`.
+`app/upstreams/llm/client.py`.
 
 The WebSocket sends microphone PCM to `app/conversation/live_voice.py`. The voice session
-dispatches ASR tasks through `app/upstreams/asr_pool.py` and passes speech and playback
+dispatches ASR tasks through `app/upstreams/asr/pool.py` and passes speech and playback
 observations to the turn engine. When the user finishes speaking, the session requests a reply
 through the same controller, sends the resulting text to `tts-pool`, and streams PCM to the browser.
 

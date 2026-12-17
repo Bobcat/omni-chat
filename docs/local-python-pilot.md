@@ -2,25 +2,33 @@
 
 The pilot lets a model send one short Python script at a time to the offline
 gVisor runner. It is off by default. It accepts at most 4,096 UTF-8 bytes of
-code and returns at most 4,096 bytes of plain stdout. Both stdout and stderr
-have hard limits. Stderr, partial output and code are not copied into tool
-activity or the journal. The runner reports script errors, setup failures
-and timeouts separately. The script has an 8-second runtime budget.
+code and returns up to 16 KiB of plain stdout. Longer output is clipped and
+marked as incomplete. The runner stops the job above 64 KiB of stdout or
+4 KiB of stderr. For a stdout stop, it also returns the clipped text and marks
+the job as stopped. The journal and tool activity contain status only.
+Script errors, setup failures and timeouts have separate outcomes.
+The script has an 8-second runtime budget. Python exceptions include a
+single diagnostic line of up to 512 UTF-8 bytes in the model's tool result.
 
-The image is the pinned fixture image. Built-ins and the tested `math`
-module are available. It is not a full standard-library image. There are no
-attachments, downloads, `pip`, or external networking. DirectFS is off for
-this profile. Sentry and gofer use different IDs from the existing Python
-range. Before start the supervisor verifies the reported Sentry PID is
-running the pinned executable. The staged script is one read-only, noexec
-file in a fresh sandbox.
-The host neither imports nor interprets it.
+The read-only image includes the CPython 3.12 standard library, NumPy and
+pandas. The runner stages the script and, when selected, one CSV from the
+chat as read-only, noexec files. Each job gets a fresh sandbox with 2 GiB
+of RAM, zero swap and a CPU quota of two cores. The sandbox has no external
+network or package installer. DirectFS is off. Before starting the job,
+the supervisor verifies that the Sentry process is running the pinned
+executable.
 
 The launcher checks run IDs, admission deadlines, peer credentials and
 cleanup receipts. Disconnect or Stop closes the request socket. Python
 and CSV share one launcher slot. The launcher finishes cleanup before
 accepting the next request, even if the previous client disconnected.
-A turn gets at most two attempts and sends them in order.
+A turn gets at most eight Bash and Python attempts combined, within the
+40-second tool window. The model then has time for its final reply.
+
+On the local listener, `OMNICHAT_RUN_BASH=1` in the app environment adds
+`bash` alongside `run_python` for every chat model. Both tools share the
+same launcher slot, runtime limits and read-only input. Each call starts
+in a fresh sandbox. Bash and its utilities come from the pinned image.
 
 For an active chat, complete Python call and result messages stay in model
 history for the next turn. They are history, not jobs to run again. Code
@@ -30,14 +38,31 @@ activity. Durable tool history and compaction are separate work.
 
 ## Verify before enabling
 
-The unprivileged user-unit smoke runs the original fixed Python and MP3
-checks and a fixed script through the text profile. It does not expose a
-tool to the model.
+Build the Python libraries as a regular user on the Ubuntu x86-64 runner
+host. The script copies the pinned wheels and system libraries without
+importing them. The build and pilot smoke tests report packages whose
+versions differ from `runner/python-system-packages.lock`. After an Ubuntu
+package update, refresh the lock and review the new archive and image hashes
+before deploying. The launcher verifies the assets before opening the
+Python socket.
+
+```bash
+mkdir -p work/python-image/wheels
+.venv/bin/python -I -m pip --isolated download \
+  --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps \
+  -r runner/python-packages.lock --dest work/python-image/wheels
+/usr/bin/python3 -B -m runner.build_python_image \
+  work/python-image/wheels work/python-image/python-libs.tar
+```
+
+The unprivileged user-unit smoke checks the original arithmetic fixture and
+runs a fixed script in the new Python image. It checks the identities of
+both guests and keeps the model out of the test.
 
 ```bash
 bash tests/sandbox/run-nested-runtime-identity-check.sh \
   /tmp/omnichat-runner-lab.PeBL6K/runtime \
-  --mp3 work/mp3-sandbox-lab.msf8dQ/ffprobe
+  --pilot work/python-image/python-libs.tar
 ```
 
 The separate-account smoke starts one temporary launcher unit and
@@ -48,12 +73,18 @@ start the chat app.
 
 ```bash
 bash tests/sandbox/run-persistent-probe-smoke.sh \
-  /tmp/omnichat-runner-lab.PeBL6K/runtime --pilot
+  /tmp/omnichat-runner-lab.PeBL6K/runtime --pilot work/python-image/python-libs.tar
 ```
 
 ## Try it in OmniChat after review
 
 Use the reviewed launcher with the [existing account, pin and unit checks](sandbox-runner-recovery.md#local-launcher).
+Install `python-libs.tar` next to `launcher.pyz` with owner `root:root`
+and mode `0444`. Stage the files listed in `BASH_IMAGE_HASHES` under
+`image/` using the same owner and mode. The launcher checks those pins
+before opening the Python socket. Install the matching
+`omnichat-launcher.service` so its
+memory and CPU limits match the launcher's startup checks.
 Set `OMNICHAT_RUN_PYTHON=1` in the launcher environment to expose its Python
 socket instead of the fixed test socket. The socket is local. Never make
 the Python tool available through the public proxy.

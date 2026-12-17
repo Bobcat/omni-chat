@@ -12,7 +12,9 @@ from app.attachments import AttachmentError
 from app.attachments.inspection import InvalidCSV, inspect_csv
 from app.attachments.service import Attachments
 from app.tools.contract import Completed, PreparedCall, ReplyTool, ToolError
-from app.upstreams.runner.client import MAX_CODE_BYTES, PythonRunnerClient, RunnerError, valid_code, valid_runner_text
+from app.upstreams.runner.client import (
+    MAX_CODE_BYTES, PythonPreview, PythonRunnerClient, RunnerError, valid_code, valid_runner_text,
+)
 
 
 MAX_OUTPUT_BYTES = 4096
@@ -92,6 +94,8 @@ class CreateCSV(ReplyTool):
                     with ExitStack() as reservation:
                         reservation.enter_context(self.attachments.reserve_csv(self.owner, self.chat_id))
                         result = await self.runner.run(deadline, code=code)
+                        if isinstance(result, PythonPreview):
+                            raise ToolError("The generated CSV exceeds the output bounds.")
                         data = result.encode("utf-8")
                         if not 0 < len(data) <= MAX_OUTPUT_BYTES:
                             raise ToolError("The generated CSV exceeds the output bounds.")

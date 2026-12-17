@@ -157,8 +157,8 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(arguments=arguments), self.assertRaises(MalformedToolArguments):
                 RunPython(runner).prepare(arguments)
         tool = RunPython(runner)
-        tool.prepare('{"code":"print(1)"}')
-        tool.prepare('{"code":"print(2)"}')
+        for number in range(8):
+            tool.prepare(json.dumps({"code": f"print({number})"}))
         self.assertFalse(tool.available)
         with self.assertRaises(ToolError):
             tool.prepare('{"code":"print(3)"}')
@@ -200,7 +200,7 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
                 yield {"type": "model_reasoning", "text": reasoning}
                 yield calls
             else:
-                self.assertEqual(kwargs["tools"], [])
+                self.assertEqual(kwargs["tools"], [RunPython.definition])
                 self.assertEqual(messages[-3]["reasoning_content"], reasoning)
                 self.assertEqual([json.loads(message["content"]) for message in messages if message["role"] == "tool"],
                                  [{"stdout": stdout} for stdout in expected])
@@ -298,7 +298,15 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pilot_reads_full_output_and_releases_the_slot_after_failure(self):
         stdout = "\t" * 4096
-        replies = iter(({"status": "ok", "stdout": stdout}, {"status": "failed", "reason": "runtime_failed"}))
+        replies = iter((
+            {"status": "ok", "stdout": stdout}, {"status": "failed", "reason": "runtime_failed"},
+            {"status": "failed", "reason": "failed", "diagnostic": "KeyError on line 7: 'bedrag'"},
+            {"status": "failed", "reason": "failed", "diagnostic": "é" * 257},
+            {"status": "failed", "reason": "deadline"},
+            {"status": "failed", "reason": "invalid_output"},
+            {"status": "failed", "reason": "failed", "diagnostic": "RuntimeError: wrapper error"},
+            {"status": "not_admitted", "reason": "expired"},
+        ))
 
         async def respond(reader, writer):
             request = await receive(reader)
@@ -310,6 +318,17 @@ class PythonProbeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await runner.run(deadline, code="print(1)"), stdout)
             with self.assertRaisesRegex(RunnerError, "could not complete its setup"):
                 await runner.run(deadline, code="print(2)")
+            with self.assertRaisesRegex(RunnerError, "did not complete successfully") as failure:
+                await runner.run(deadline, code="print(3)")
+            self.assertEqual(failure.exception.diagnostic, "KeyError on line 7: 'bedrag'")
+            with self.assertRaisesRegex(RunnerError, "did not return a valid result"):
+                await runner.run(deadline, code="print(4)")
+            for message in ("Bash timed out.", "Bash returned invalid text.", "Bash did not complete successfully.",
+                            "Bash did not start before its admission deadline."):
+                with self.assertRaises(RunnerError) as failure:
+                    await runner.run(deadline, code="print(5)", name="Bash")
+                self.assertEqual(str(failure.exception), message)
+                self.assertIsNone(failure.exception.diagnostic)
             self.assertTrue(runner.available)
 
     async def test_csv_and_model_code_are_sent_as_one_python_job(self):

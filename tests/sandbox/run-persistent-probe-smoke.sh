@@ -3,16 +3,17 @@ set -euo pipefail
 umask 022
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
-if [[ $# -ne 1 && ( $# -ne 2 || ( ${2:-} != --identity-only && ${2:-} != --pilot ) ) && ( $# -ne 3 || ${2:-} != --mp3 ) ]]; then
-  printf 'Usage: %s <staged-runtime> [--identity-only | --pilot | --mp3 <pinned-ffprobe>]\n' "$0" >&2
+if [[ $# -ne 1 && ( $# -ne 2 || ${2:-} != --identity-only ) && ( $# -ne 3 || ( ${2:-} != --mp3 && ${2:-} != --pilot ) ) ]]; then
+  printf 'Usage: %s <staged-runtime> [--identity-only | --pilot <python-libs.tar> | --mp3 <pinned-ffprobe>]\n' "$0" >&2
   exit 2
 fi
 runtime=$1
 identity_only=
 pilot=
+mp3=
 if [[ ${2:-} == --identity-only ]]; then identity_only=--identity-only; fi
-if [[ ${2:-} == --pilot ]]; then pilot=1; fi
-mp3=${3:-}
+if [[ ${2:-} == --pilot ]]; then pilot=$3; fi
+if [[ ${2:-} == --mp3 ]]; then mp3=$3; fi
 test "$(id -u)" -ne 0
 test "$(id -Gn omnichat-runner)" = omnichat-runner
 test "$(id -u)" -ne "$(id -u omnichat-runner)"
@@ -80,18 +81,24 @@ cp tests/sandbox/runtime_identity.py "$stage/src/"
 sha256sum "$stage/src/runtime_identity.py" >>"$log"
 /usr/bin/python3 -m zipapp "$stage/src" --main runtime_identity:main --output "$stage/assets/identity.pyz"
 readlink /proc/self/ns/net > "$stage/assets/host-net.txt"
+if [[ -n $pilot ]]; then install -m 0444 -- "$pilot" "$stage/assets/python-libs.tar"; fi
 .venv/bin/python -B - "$runtime" "$stage/assets" "$mp3" <<'PY'
 import hashlib
 from pathlib import Path
 import shutil
 import sys
 
+from runner.build_python_image import verify_system_packages
 from runner.profiles.mp3 import FFPROBE_SHA256
-from runner.sandbox.bundle import IMAGE_HASHES, RUNTIME_HASHES
+from runner.sandbox.bundle import BASH_IMAGE_HASHES, IMAGE_HASHES, RUNTIME_HASHES
 
 runtime, target = map(Path, sys.argv[1:3])
+image = IMAGE_HASHES
+if (target / "python-libs.tar").exists():
+    verify_system_packages()
+    image = IMAGE_HASHES | BASH_IMAGE_HASHES
 for source, name, pins, mode in ((runtime, "runtime", RUNTIME_HASHES, 0o555),
-                                 (Path("/"), "image", IMAGE_HASHES, 0o444)):
+                                 (Path("/"), "image", image, 0o444)):
     for relative, expected in pins.items():
         dest = target / name / relative
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -133,8 +140,8 @@ sudo -n systemd-run --unit="$launcher" --no-block --collect --uid=omnichat-runne
   -p StateDirectory=omnichat-launcher -p StateDirectoryMode=0700 \
   -p RuntimeDirectory=omnichat-launcher -p RuntimeDirectoryMode=0700 -p UMask=0077 \
   -p PrivateNetwork=yes -p PrivateTmp=yes -p ProtectHome=yes -p ProtectSystem=strict \
-  -p Delegate=yes -p DelegateSubgroup=launcher -p MemoryMax=384M -p MemorySwapMax=0 \
-  -p TasksMax=128 -p CPUQuota=50% -p CPUQuotaPeriodSec=100ms \
+  -p Delegate=yes -p DelegateSubgroup=launcher -p MemoryMax=3G -p MemorySwapMax=0 \
+  -p TasksMax=128 -p CPUQuota=225% -p CPUQuotaPeriodSec=100ms \
   -p KillMode=control-group -p TimeoutStopSec=5s -p Restart=on-failure -p RestartSec=2s -p RuntimeMaxSec=100s \
   /usr/bin/python3 -I -B "$assets/launcher.pyz" >>"$log" 2>&1
 

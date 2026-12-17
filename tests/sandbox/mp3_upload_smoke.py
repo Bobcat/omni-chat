@@ -11,7 +11,7 @@ import httpx
 from app.conversation.store import ChatStore
 from app.conversation.transcription import Transcriptions
 from app.main import app
-from app.upstreams.asr_worker import ASRWorker
+from app.upstreams.asr.worker import ASRWorker
 from app.upstreams.runner.client import MAX_AUDIO_BYTES, Mp3InspectionClient
 from tests.sandbox.python_fixture_client import PythonFixtureClient
 

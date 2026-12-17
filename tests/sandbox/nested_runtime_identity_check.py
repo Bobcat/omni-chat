@@ -10,9 +10,9 @@ import sys
 import tempfile
 import time
 
-from runner import recovery
+from runner import launcher, recovery
 from runner.profiles import mp3 as mp3_profile
-from runner.sandbox import gvisor_lifecycle, nested_runtime
+from runner.sandbox import bundle, gvisor_lifecycle, nested_runtime
 import runtime_identity
 
 
@@ -98,17 +98,19 @@ def nested(stage, group, outer_mount, outer_pid, supervisor_id, profile, run_id)
 
     nested_runtime.verify_runtime_members = observe
     gvisor_lifecycle.create_checked = observe_isolation
-    nested_runtime.run(stage / "assets", group, run_id, LIMITS, outer_mount,
+    limits = launcher._PYTHON_LIMITS if code is not None else LIMITS
+    nested_runtime.run(stage / "assets", group, run_id, limits, outer_mount,
                        (stage / "supervisor-only",), lambda: None, launcher_pid_ns=outer_pid, mp3=mp3, code=code)
 
 
 def check_profile(stage, unit, relative, profile, run_id):
     group = unit / f"run-{run_id}"
     group.mkdir(mode=0o700)
+    limits = launcher._PYTHON_LIMITS if profile == "pilot" else LIMITS
     try:
-        for name, value in LIMITS.items():
+        for name, value in limits.items():
             (group / name).write_text(value + "\n")
-        gvisor_lifecycle._check_limits(group, LIMITS)
+        gvisor_lifecycle._check_limits(group, limits)
         def attach():
             (group / "cgroup.procs").write_text("0\n")
 
@@ -143,7 +145,7 @@ def check_profile(stage, unit, relative, profile, run_id):
                         members = gvisor_lifecycle.runtime_members(group)
                         assert members and all(member.gids == ((sentry_gid if member.role == "sentry" else gid),) * 4
                                                for member in members)
-                        gvisor_lifecycle._check_limits(group, LIMITS)
+                        gvisor_lifecycle._check_limits(group, limits)
                         observed = (uid, gid)
                         (stage / f"observed-{profile}").touch(exist_ok=False)
                     else:
@@ -180,7 +182,8 @@ def control(stage):
     assert cgroup.startswith("0::/") and cgroup.endswith("/omnichat-subuid-runtime-check.service/launcher")
     relative = cgroup[4:].removesuffix("/launcher")
     unit = CGROUPS / relative
-    gvisor_lifecycle._check_limits(unit, UNIT_LIMITS)
+    pilot = (stage / "assets" / bundle.PYTHON_LIBS_NAME).is_file()
+    gvisor_lifecycle._check_limits(unit, launcher._LAUNCHER_LIMITS if pilot else UNIT_LIMITS)
     assert (unit / "launcher" / "cgroup.procs").read_text().split() == [str(os.getpid())]
     (unit / "cgroup.subtree_control").write_text("+cpu +memory +pids\n")
     canary = stage / "supervisor-only"
@@ -191,10 +194,11 @@ def control(stage):
     with socket.socket(socket.AF_UNIX) as fixture_socket:
         fixture_socket.bind(str(stage / "host-socket"))
     python_uid, python_gid = check_profile(stage, unit, relative, "python", "a" * 32)
-    sample_code = stage / "pilot.py"
-    sample_code.write_text(PILOT_CODE)
-    sample_code.chmod(0o444)
-    assert check_profile(stage, unit, relative, "pilot", "c" * 32) == (python_uid, python_gid)
+    if pilot:
+        sample_code = stage / "pilot.py"
+        sample_code.write_text(PILOT_CODE)
+        sample_code.chmod(0o444)
+        assert check_profile(stage, unit, relative, "pilot", "c" * 32) == (python_uid, python_gid)
     if (stage / "assets/ffprobe").is_file():
         fixture = stage / "fixture"
         fixture.mkdir(mode=0o700)
