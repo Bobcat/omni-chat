@@ -12,6 +12,10 @@ class PoolError(RuntimeError):
     pass
 
 
+class ContextLimitExceeded(PoolError):
+    code = "context_limit_exceeded"
+
+
 class ModelLoadRejected(PoolError):
     """The pool refused a load or the request could not be sent."""
 
@@ -26,7 +30,7 @@ def _is_context_limit_error(raw: str | bytes, key: str) -> bool:
     except ValueError:
         return False
     error = payload.get(key) if isinstance(payload, dict) else None
-    return isinstance(error, dict) and error.get("code") == "context_limit_exceeded"
+    return isinstance(error, dict) and error.get("code") == ContextLimitExceeded.code
 
 
 class LLMPool:
@@ -177,7 +181,7 @@ class LLMPool:
                     if exchange is not None:
                         exchange["response_lines"].append(response.text)
                     if response.status_code == 400 and _is_context_limit_error(response.content, "detail"):
-                        raise PoolError(_CONTEXT_LIMIT_MESSAGE)
+                        raise ContextLimitExceeded(_CONTEXT_LIMIT_MESSAGE)
                 response.raise_for_status()
                 event = ""
                 # llm-pool emits one JSON data line per SSE event.
@@ -237,7 +241,7 @@ class LLMPool:
                             return
                         elif event == "response.failed":
                             if _is_context_limit_error(line.removeprefix("data:"), "error"):
-                                raise PoolError(_CONTEXT_LIMIT_MESSAGE)
+                                raise ContextLimitExceeded(_CONTEXT_LIMIT_MESSAGE)
                             raise PoolError("llm-pool failed to generate the reply.")
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in {404, 409}:

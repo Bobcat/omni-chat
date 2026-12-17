@@ -840,14 +840,15 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         for status, body in cases:
             with self.subTest(status=status):
                 transport = httpx.MockTransport(lambda request: httpx.Response(status, text=body))
-                trace = []
                 async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
-                    reply = LLMPool(client, "test-model").stream_reply(
-                        [{"role": "user", "content": "Hi"}], instructions="", trace=trace,
+                    reply = Conversation().reply(
+                        LLMPool(client, "test-model"), "Hi", trace_pool=True,
                     )
-                    with self.assertRaisesRegex(PoolError, "This request exceeds the model’s context limit"):
-                        await anext(reply)
-                self.assertIn("provider details", "\n".join(trace[0]["response_lines"]))
+                    trace, terminal = [event async for event in reply]
+                self.assertEqual(terminal["type"], "error")
+                self.assertEqual(terminal["code"], "context_limit_exceeded")
+                self.assertIn("This request exceeds the model’s context limit", terminal["message"])
+                self.assertIn("provider details", "\n".join(trace["exchanges"][0]["response_lines"]))
 
     async def test_trace_includes_reported_metrics_alongside_raw_events(self):
         metrics = {

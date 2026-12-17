@@ -708,15 +708,18 @@ export function mountChat(root, onHistoryChange) {
         return;
       }
       if (reply.toolActivity) {
+        const contextLimitExceeded = error.code === "context_limit_exceeded";
         renderAnswer();
         updateReply(() => {
           interruptToolCalls(reply);
           const notice = document.createElement("p");
           notice.className = "reply-notice";
           notice.setAttribute("role", "status");
-          notice.textContent = "OmniChat couldn’t finish this reply. You can try sending the message again.";
+          notice.textContent = contextLimitExceeded
+            ? error.message
+            : "OmniChat couldn’t finish this reply. You can try sending the message again.";
           reply.message.append(notice);
-          if (reply.hasPoolTrace) {
+          if (reply.hasPoolTrace && !contextLimitExceeded) {
             const details = document.createElement("p");
             details.className = "reply-debug-error";
             details.textContent = error.message;
