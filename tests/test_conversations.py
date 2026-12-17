@@ -831,6 +831,44 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(exchange["http_status"], 409)
         self.assertEqual(exchange["response_lines"], [body])
 
+    async def test_context_limit_error_has_the_same_message_for_http_and_streams(self):
+        error = {"code": "context_limit_exceeded", "message": "provider details"}
+        cases = (
+            (400, json.dumps({"detail": error})),
+            (200, f'event: response.failed\ndata: {json.dumps({"error": error})}\n\n'),
+        )
+        for status, body in cases:
+            with self.subTest(status=status):
+                transport = httpx.MockTransport(lambda request: httpx.Response(status, text=body))
+                async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
+                    reply = Conversation().reply(
+                        LLMPool(client, "test-model"), "Hi", trace_pool=True,
+                    )
+                    trace, terminal = [event async for event in reply]
+                self.assertEqual(terminal["type"], "error")
+                self.assertEqual(terminal["code"], "context_limit_exceeded")
+                self.assertIn("This request exceeds the model’s context limit", terminal["message"])
+                self.assertIn("provider details", "\n".join(trace["exchanges"][0]["response_lines"]))
+
+    async def test_trace_includes_reported_metrics_alongside_raw_events(self):
+        metrics = {
+            "engine_prompt_tokens": 40, "engine_output_tokens": 8, "engine_reasoning_tokens": 3,
+            "engine_cached_prompt_tokens": 0, "engine_context_window": 262144, "pool_total_wall_ms": 1500,
+        }
+        data = f'data: {json.dumps({"metrics": metrics})}'
+        body = f'event: response.metrics\n{data}\n\nevent: response.completed\ndata: {{}}\n\n'
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, text=body))
+        trace = []
+        async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
+            reply = LLMPool(client, "test-model").stream_reply(
+                [{"role": "user", "content": "Hi"}], instructions="", trace=trace, with_context_usage=True,
+            )
+            self.assertEqual([event async for event in reply], [
+                {"type": "context_usage", "used": 48, "limit": 262144, "model": "test-model"},
+            ])
+        self.assertEqual(trace[0]["metrics"], metrics)
+        self.assertIn(data, trace[0]["response_lines"])
+
     async def test_answer_only_tool_frame_stays_in_pool_trace(self):
         parts = [
             "<｜｜DS", "ML｜｜ calls>\n<｜｜DSML｜｜ inv", 'oke name="run_python">',

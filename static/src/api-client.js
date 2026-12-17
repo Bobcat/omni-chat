@@ -110,7 +110,7 @@ export async function* streamMessage(conversationId, text, signal, attachmentId 
           return;
         }
         if (event.type === "error") {
-          throw new Error(event.message);
+          throw Object.assign(new Error(event.message), { code: event.code });
         }
         if (["delta", "tool_call", "context_usage", "reply_file", "csv_files"].includes(event.type)
             || (dev && event.type === "pool_trace")) {

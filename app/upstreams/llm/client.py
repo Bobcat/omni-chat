@@ -12,11 +12,25 @@ class PoolError(RuntimeError):
     pass
 
 
+class ContextLimitExceeded(PoolError):
+    code = "context_limit_exceeded"
+
+
 class ModelLoadRejected(PoolError):
     """The pool refused a load or the request could not be sent."""
 
 
 _QWEN_4 = "qwen4-35b-a3b-nvfp4"
+_CONTEXT_LIMIT_MESSAGE = "This request exceeds the model’s context limit. Try sending less text or starting a new chat."
+
+
+def _is_context_limit_error(raw: str | bytes, key: str) -> bool:
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return False
+    error = payload.get(key) if isinstance(payload, dict) else None
+    return isinstance(error, dict) and error.get("code") == ContextLimitExceeded.code
 
 
 class LLMPool:
@@ -162,9 +176,12 @@ class LLMPool:
                 if exchange is not None:
                     exchange["request"] = response.request.content.decode("utf-8")
                     exchange["http_status"] = response.status_code
-                    if not response.is_success:
-                        await response.aread()
+                if not response.is_success and (response.status_code == 400 or exchange is not None):
+                    await response.aread()
+                    if exchange is not None:
                         exchange["response_lines"].append(response.text)
+                    if response.status_code == 400 and _is_context_limit_error(response.content, "detail"):
+                        raise ContextLimitExceeded(_CONTEXT_LIMIT_MESSAGE)
                 response.raise_for_status()
                 event = ""
                 # llm-pool emits one JSON data line per SSE event.
@@ -183,8 +200,15 @@ class LLMPool:
                             has_answer_text |= bool(delta.strip())
                             if delta:
                                 yield delta
-                        elif event == "response.metrics" and with_context_usage:
-                            metrics = json.loads(line.removeprefix("data:")).get("metrics", {})
+                        elif event == "response.metrics" and (with_context_usage or exchange is not None):
+                            data = json.loads(line.removeprefix("data:"))
+                            metrics = data.get("metrics") if isinstance(data, dict) else None
+                            if not isinstance(metrics, dict):
+                                continue
+                            if exchange is not None:
+                                exchange["metrics"] = metrics
+                            if not with_context_usage:
+                                continue
                             prompt = metrics.get("engine_prompt_tokens")
                             output = metrics.get("engine_output_tokens")
                             limit = metrics.get("engine_context_window")
@@ -216,6 +240,8 @@ class LLMPool:
                                 yield calls
                             return
                         elif event == "response.failed":
+                            if _is_context_limit_error(line.removeprefix("data:"), "error"):
+                                raise ContextLimitExceeded(_CONTEXT_LIMIT_MESSAGE)
                             raise PoolError("llm-pool failed to generate the reply.")
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in {404, 409}:

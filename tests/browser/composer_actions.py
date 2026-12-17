@@ -170,11 +170,16 @@ window.fetch = (input, options) => {
         };
         return;
       }
-      if (window.lastMessage.text === 'Test a failed tool') {
+      if (['Test a failed tool', 'Test context limit'].includes(window.lastMessage.text)) {
         push({type: 'delta', text: 'Some of the file could be read.'});
         push({type: 'tool_call', id: 'python-test', name: 'run_python', status: 'failed'});
         push({type: 'pool_trace', exchanges: [{request: '{}', http_status: 200, response_lines: []}]});
-        push({type: 'error', message: 'llm-pool requested an unavailable tool.'});
+        push(window.lastMessage.text === 'Test context limit'
+          ? {
+            type: 'error', code: 'context_limit_exceeded',
+            message: 'This request exceeds the model’s context limit. Try sending less text or starting a new chat.',
+          }
+          : {type: 'error', message: 'llm-pool requested an unavailable tool.'});
         controller.close();
         return;
       }
@@ -601,6 +606,15 @@ def check_failed_tool_reply(browser, url):
                 expect(diagnostic).to_have_text("llm-pool requested an unavailable tool.")
             else:
                 expect(diagnostic).to_have_count(0)
+
+            page.locator("#message").fill("Test context limit")
+            page.locator("#composer-action").click()
+            expect(reply.locator(".reply-notice")).to_have_text(
+                "This request exceeds the model’s context limit. Try sending less text or starting a new chat."
+            )
+            expect(reply.locator(".reply-debug-error")).to_have_count(0)
+            expect(page.locator("#chat-status")).to_be_empty()
+            expect(page.locator("#message")).to_have_value("Test context limit")
         finally:
             page.close()
 

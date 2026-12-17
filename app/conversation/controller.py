@@ -11,7 +11,7 @@ from app import prompts
 from app.conversation.instructions import reply_instructions
 from app.conversation.model import ChatTurn
 from app.tools.contract import Deferred, MalformedToolArguments, ReplyTool, ToolError
-from app.upstreams.llm.client import LLMPool, PoolError
+from app.upstreams.llm.client import ContextLimitExceeded, LLMPool, PoolError
 
 
 REPLY_TIMEOUT_S = 60
@@ -342,6 +342,8 @@ class Conversation:
                 self.playback = None
             message = "The reply took too long." if isinstance(exc, TimeoutError) else str(exc)
             terminal = {"type": "error", "message": message}
+            if isinstance(exc, ContextLimitExceeded):
+                terminal["code"] = exc.code
         finally:
             self._replying = False
             self.last_activity = monotonic()
