@@ -4,7 +4,7 @@ from pathlib import Path
 
 import grpc
 
-from app.upstreams.tts_proto import tts_pb2
+from .proto import tts_pb2
 
 
 class TTSPool:

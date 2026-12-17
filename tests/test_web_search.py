@@ -10,7 +10,7 @@ from app import prompts
 from app.conversation.controller import Conversation
 from app.conversation.tool_selection import select_reply_tools
 from app.tools.web_search import WebSearch, WebSearchError
-from app.upstreams.llm_pool import LLMPool
+from app.upstreams.llm.client import LLMPool
 
 
 def stream(*events):

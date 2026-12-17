@@ -31,7 +31,7 @@ budget must not count against or withdraw the audio tool.
   it saves the user turn, attachment link and pending job with a stable `job_id`
   and `turn_id`. Repeated calls for the same attachment return the existing job
   and its status. The handler does not copy audio to the worker queue.
-- A server-owned runner drives jobs through `app/upstreams/asr_worker.py`.
+- A server-owned runner drives jobs through `app/upstreams/asr/worker.py`.
   The upstream submits jobs, reads `status.json` and fetches SRT files. The
   worker owns phase, percentage and ETA. The browser polls job status outside
   the reply stream. Upload, status and download all require chat ownership.

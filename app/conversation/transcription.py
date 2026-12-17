@@ -9,8 +9,8 @@ from time import time
 from app import prompts
 from app.conversation.instructions import reply_instructions
 from app.conversation.store import ChatStore
-from app.upstreams.asr_worker import ASRWorker
-from app.upstreams.llm_pool import LLMPool, PoolError
+from app.upstreams.asr.worker import ASRWorker
+from app.upstreams.llm.client import LLMPool, PoolError
 from app.upstreams.runner.client import Mp3InspectionClient
 
 

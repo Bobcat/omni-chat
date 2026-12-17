@@ -25,8 +25,9 @@ class NestedRuntimeTests(unittest.TestCase):
         code = Path("/work/code.py")
         csv_input = Path("/work/input.csv")
 
-        def stage_bundle(_, bundle, *, guest):
+        def stage_bundle(_, bundle, *, guest, python_libs):
             self.assertEqual(guest, python_profile.GUEST)
+            self.assertTrue(python_libs)
             (bundle / "config.json").touch()
 
         with (

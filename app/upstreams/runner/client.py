@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import partial
 import os
 from pathlib import Path
@@ -17,8 +18,9 @@ from . import ipc
 _PYTHON_SOCKET = Path("/run/omnichat-launcher/python.sock")
 _PYTHON_TIMEOUT_S = 14.0
 MAX_CODE_BYTES = 4096
-_MAX_STDOUT_BYTES = 4096
-_MAX_PYTHON_REPLY = 6 * _MAX_STDOUT_BYTES + 1024
+MAX_STDOUT_BYTES = 16 * 1024
+MAX_DIAGNOSTIC_BYTES = 512
+_MAX_PYTHON_REPLY = 6 * MAX_STDOUT_BYTES + 1024
 MAX_AUDIO_BYTES = 128 * 1024 * 1024
 MAX_AUDIO_MS = 2 * 60 * 60 * 1000
 _CSV_LABEL = "CSV inspection"
@@ -38,7 +40,15 @@ _FAILURES = {
 
 
 class RunnerError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, diagnostic: str | None = None):
+        super().__init__(message)
+        self.diagnostic = diagnostic
+
+
+@dataclass(frozen=True)
+class PythonPreview:
+    stdout: str
+    stopped: bool
 
 
 def valid_code(code: str) -> bool:
@@ -54,18 +64,28 @@ def valid_runner_text(value: str) -> bool:
 
 def _valid_stdout(stdout) -> bool:
     return (isinstance(stdout, str) and valid_runner_text(stdout)
-            and len(stdout.encode("utf-8")) <= _MAX_STDOUT_BYTES)
+            and len(stdout.encode("utf-8")) <= MAX_STDOUT_BYTES)
 
 
-def _python_reply(run_id: str, result: object, *, name: str = "Python") -> str:
+def _python_reply(run_id: str, result: object, *, name: str = "Python") -> str | PythonPreview:
     for reason, message in _FAILURES.items():
-        if result == {"run_id": run_id, "status": "failed", "reason": reason}:
+        failure = {"run_id": run_id, "status": "failed", "reason": reason}
+        if result == failure:
             raise RunnerError(message.format(name=name))
-    if (not isinstance(result, dict) or result.keys() != {"run_id", "status", "stdout"}
-            or result["run_id"] != run_id or result["status"] != "ok"
-            or not _valid_stdout(result["stdout"])):
+        if reason == "failed" and isinstance(result, dict) and "diagnostic" in result:
+            detail = result["diagnostic"]
+            if (isinstance(detail, str) and detail.isprintable()
+                    and len(detail.encode("utf-8")) <= MAX_DIAGNOSTIC_BYTES
+                    and result == {**failure, "diagnostic": detail}):
+                raise RunnerError(message.format(name=name), diagnostic=detail if name == "Python" else None)
+    if not isinstance(result, dict) or result.get("run_id") != run_id or not _valid_stdout(result.get("stdout")):
         raise ValueError("Unexpected Python reply")
-    return result["stdout"]
+    if result.keys() == {"run_id", "status", "stdout"} and result["status"] == "ok":
+        return result["stdout"]
+    if (result.keys() == {"run_id", "status", "stdout", "stopped"}
+            and result["status"] == "partial" and type(result["stopped"]) is bool):
+        return PythonPreview(result["stdout"], result["stopped"])
+    raise ValueError("Unexpected Python reply")
 
 
 class PythonRunnerClient:
@@ -91,7 +111,7 @@ class PythonRunnerClient:
     def available(self) -> bool:
         return self.active_run_id is None and ipc.socket_exists(self.path, self.runner_uid)
 
-    async def run(self, deadline: float, *, code: str, csv_input: tuple[BinaryIO, int] | None = None) -> str:
+    async def run(self, deadline: float, *, code: str, csv_input: tuple[BinaryIO, int] | None = None) -> str | PythonPreview:
         if not isinstance(code, str) or not valid_code(code):
             raise RunnerError("Invalid Python code for this runner profile.")
         workload: dict[str, str | int] = {"profile": "python-text", "code": code}
@@ -103,13 +123,16 @@ class PythonRunnerClient:
                                     max_reply_bytes=_MAX_PYTHON_REPLY, parse_reply=_python_reply)
 
     async def inspect_csv(self, deadline: float, source: BinaryIO, size: int) -> str:
-        return await self._exchange(deadline, {"profile": "csv-inspection", "size": size},
-                                    max_reply_bytes=1024, parse_reply=partial(_python_reply, name=_CSV_LABEL),
-                                    source=source, name=_CSV_LABEL)
+        result = await self._exchange(deadline, {"profile": "csv-inspection", "size": size},
+                                      max_reply_bytes=1024, parse_reply=partial(_python_reply, name=_CSV_LABEL),
+                                      source=source, name=_CSV_LABEL)
+        if isinstance(result, PythonPreview):
+            raise RunnerError("CSV inspection did not return a complete result.")
+        return result
 
     async def _exchange(self, deadline: float, workload: dict, *, max_reply_bytes: int,
-                        parse_reply: Callable[[str, object], str], source: BinaryIO | None = None,
-                        name: str = "Python") -> str:
+                        parse_reply: Callable[[str, object], str | PythonPreview], source: BinaryIO | None = None,
+                        name: str = "Python") -> str | PythonPreview:
         loop = asyncio.get_running_loop()
         limit = min(deadline, loop.time() + _PYTHON_TIMEOUT_S)
         if not self.available or limit <= loop.time():

@@ -14,7 +14,7 @@ import httpx
 
 from app.conversation.controller import Conversation
 from app.tools.run_python import RunPython
-from app.upstreams.llm_pool import LLMPool
+from app.upstreams.llm.client import LLMPool
 
 
 QWEN = "qwen4-35b-a3b-nvfp4"

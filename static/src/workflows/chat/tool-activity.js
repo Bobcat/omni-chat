@@ -73,6 +73,9 @@ export function updateToolCall(reply, event) {
   }
 
   let label = statusLabels[event.status];
+  if (event.truncated) {
+    label = event.stopped ? "Output shortened · stopped" : "Output shortened";
+  }
   if (event.sources) {
     call.sources = event.sources;
     const count = event.sources.length;
@@ -81,17 +84,20 @@ export function updateToolCall(reply, event) {
   }
   if (event.error) {
     const message = document.createElement("p");
-    message.textContent = event.error;
+    message.textContent = event.diagnostic ?? event.error;
     (call.details ?? call.input).append(message);
   }
   call.status = event.status;
   call.statusCell.textContent = label;
 
-  const flags = new Set(Array.from(activity.calls.values(), (entry) => entry.status));
-  const flag = ["started", "failed", "interrupted"].find((status) => flags.has(status));
+  const statuses = Array.from(activity.calls.values(), (entry) => entry.status);
   const count = activity.calls.size;
-  const title = `Tool activity · ${count} ${count === 1 ? "call" : "calls"}`;
-  activity.summary.textContent = flag ? `${title} · ${statusLabels[flag]}` : title;
+  const summary = [`Tool activity · ${count} ${count === 1 ? "call" : "calls"}`];
+  const failed = statuses.filter((status) => status === "failed").length;
+  if (statuses.includes("started")) summary.push(statusLabels.started);
+  if (failed) summary.push(`${failed} failed`);
+  if (statuses.includes("interrupted")) summary.push(statusLabels.interrupted);
+  activity.summary.textContent = summary.join(" · ");
 }
 
 export function interruptToolCalls(reply) {

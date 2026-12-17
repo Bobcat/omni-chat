@@ -153,10 +153,11 @@ def _stage(assets: Path, root: Path, launcher_mount: str, mp3: Path | None = Non
                         f"size=48m,mode=0700,uid={owner},gid={owner}".encode()), "mount private job scratch")
     image = scratch / "rootfs"
     image.mkdir(mode=0o755)
+    image_size = b"size=256m,mode=0755" if code is not None else b"size=32m,mode=0755"
     _checked(libc.mount(b"tmpfs", os.fsencode(image), b"tmpfs", ctypes.c_ulong(_MS_NOSUID | _MS_NODEV),
-                        b"size=32m,mode=0755"), "mount fixed image")
+                        image_size), "mount fixed image")
     if code is not None:
-        bundle.stage_bundle(assets, scratch, guest=python_profile.GUEST)
+        bundle.stage_bundle(assets, scratch, guest=python_profile.GUEST, python_libs=True)
         _mount_input(libc, code, image / "code.py")
         if csv_input is not None:
             _mount_input(libc, csv_input, image / "input.csv")
@@ -283,6 +284,10 @@ def _worker(channel: socket.socket, root: Path, group: Path, run_id: str,
         raise RuntimeError("Nested runtime can resolve a supervisor root")
     if pilot and os.statvfs(_SCRATCH / "rootfs/code.py").f_flag & _SEALED_STAT != _SEALED_STAT:
         raise RuntimeError("Python input is not sealed")
+    if pilot:
+        # Size gVisor's thread pools for the job's two-CPU quota. The PID
+        # cgroup counts Sentry and gofer threads as well as workload processes.
+        os.sched_setaffinity(0, set(sorted(os.sched_getaffinity(0))[:2]))
     runtime = bundle.runtime_command(Path("/"), _SCRATCH, pilot=pilot)
     sentry = gvisor_lifecycle.create_checked(runtime, _SCRATCH, group, run_id, _PHASE_SECONDS)
     # The supervisor checks this PID in the actual job cgroup before starting.

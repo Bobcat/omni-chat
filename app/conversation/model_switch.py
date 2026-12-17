@@ -1,7 +1,7 @@
 import asyncio
 import logging
 
-from app.upstreams.llm_pool import LLMPool, ModelLoadRejected, PoolError
+from app.upstreams.llm.client import LLMPool, ModelLoadRejected, PoolError
 
 
 logger = logging.getLogger(__name__)

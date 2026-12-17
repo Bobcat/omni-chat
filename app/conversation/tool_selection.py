@@ -4,9 +4,10 @@ from functools import partial
 from uuid import UUID
 
 from app.attachments.service import Attachments
+from app.tools.bash import Bash
 from app.tools.contract import Deferred, ReplyTool
 from app.tools.create_csv import CreateCSV
-from app.tools.run_python import RunPython
+from app.tools.run_python import ExecutionBudget, RunPython
 from app.tools.transcribe_audio import TranscribeAudio
 from app.tools.web_search import SearchTurn, WebSearch
 from app.upstreams.runner.client import PythonRunnerClient
@@ -34,18 +35,21 @@ def select_text_tools(
     runner: PythonRunnerClient | None, attachments: Attachments | None, *,
     owner: str, chat_id: str, allow_csv_output: bool, csv_file: UUID | None,
     audio_id: str | None, accept_transcription: Callable[[], Deferred] | None,
-    voice_connected: Callable[[], bool],
+    voice_connected: Callable[[], bool], allow_bash: bool = False,
 ) -> tuple[list[ReplyTool], CreateCSV | None]:
     handlers: list[ReplyTool] = []
     creator = None
     if runner is not None:
-        # Python and CSV creation share one launcher slot per reply.
+        # All local execution tools share one launcher slot per reply.
         serial = asyncio.Lock()
+        budget = ExecutionBudget()
         open_csv = None
         if csv_file is not None:
             assert attachments is not None
             open_csv = partial(attachments.open, owner, chat_id, csv_file)
-        handlers.append(RunPython(runner, open_csv=open_csv, serial=serial))
+        handlers.append(RunPython(runner, open_csv=open_csv, serial=serial, budget=budget))
+        if allow_bash:
+            handlers.append(Bash(runner, open_csv=open_csv, serial=serial, budget=budget))
         if allow_csv_output:
             assert attachments is not None
             creator = CreateCSV(attachments, runner, owner, chat_id, voice_connected=voice_connected, serial=serial)

@@ -331,13 +331,29 @@ class FixedLauncherTests(unittest.TestCase):
 
     def test_pilot_never_logs_diagnostics_or_accepts_invalid_output(self):
         private = b"fixture program details"
+        preview = ipc.MAX_PYTHON_OUTPUT_BYTES
+        stdout_limit = ipc.MAX_PYTHON_STDOUT_BYTES
+        prefix = python_profile.DIAGNOSTIC_PREFIX
+        diagnostic = b"KeyError on line 7: 'bedrag'"
         for returncode, output, diagnostics, report, expected in (
             (0, b"333833500\n", private, None, {"status": "ok", "stdout": "333833500\n"}),
             (1, b"partial", private, None, {"status": "failed", "reason": "runtime_failed"}),
             (1, b"partial", private, b"failed", {"status": "failed", "reason": "failed"}),
+            (1, b"partial", private + b"\n" + prefix + diagnostic + b"\n", b"failed",
+             {"status": "failed", "reason": "failed", "diagnostic": diagnostic.decode()}),
+            (1, b"partial", prefix + diagnostic, None, {"status": "failed", "reason": "runtime_failed"}),
+            (1, b"partial", prefix + b"\x1b[0m", b"failed", {"status": "failed", "reason": "failed"}),
+            (1, b"partial", prefix + b"x" * (ipc.MAX_PYTHON_DIAGNOSTIC_BYTES + 1), b"failed",
+             {"status": "failed", "reason": "failed"}),
             (1, b"partial", private, b"deadline", {"status": "failed", "reason": "deadline"}),
             (1, b"partial", private, b"deadline!", {"status": "failed", "reason": "runtime_failed"}),
-            (0, b"x" * 4097, private, None, {"status": "failed", "reason": "output_limit"}),
+            (0, b"x" * preview, private, None, {"status": "ok", "stdout": "x" * preview}),
+            (0, b"first\n" + b"x" * preview, private, None,
+             {"status": "partial", "stdout": "first\n", "stopped": False}),
+            (0, b"x" * (preview - 1) + "è".encode(), private, None,
+             {"status": "partial", "stdout": "x" * (preview - 1), "stopped": False}),
+            (0, b"x" * (stdout_limit - 1) + "è".encode(), private, None,
+             {"status": "partial", "stdout": "x" * preview, "stopped": True}),
             (0, b"123\n", private * 4096, None, {"status": "failed", "reason": "output_limit"}),
             (0, b"\xff", private, None, {"status": "failed", "reason": "invalid_output"}),
             (0, b"\x1b[0m", private, None, {"status": "failed", "reason": "invalid_output"}),
@@ -360,6 +376,7 @@ class FixedLauncherTests(unittest.TestCase):
                     process.poll.return_value = returncode
                     self.assertEqual(launcher._watch(connection, process, pilot_outcome=outcome), expected)
                 self.assertNotIn(private.decode(), log.getvalue())
+                self.assertNotIn(diagnostic.decode(), log.getvalue())
                 self.assertNotIn("partial", log.getvalue())
                 if expected["status"] == "failed":
                     self.assertIn(f"run_id={RUN_ID} phase=verify_gvisor reason={expected['reason']}", log.getvalue())

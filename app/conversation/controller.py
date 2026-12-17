@@ -11,7 +11,7 @@ from app import prompts
 from app.conversation.instructions import reply_instructions
 from app.conversation.model import ChatTurn
 from app.tools.contract import Deferred, MalformedToolArguments, ReplyTool, ToolError
-from app.upstreams.llm_pool import LLMPool, PoolError
+from app.upstreams.llm.client import LLMPool, PoolError
 
 
 REPLY_TIMEOUT_S = 60
@@ -154,7 +154,6 @@ class Conversation:
         if response_id is not None:
             self.playback = SpokenReply(response_id, user, tool_activity, text_chunks=chunks)
         handlers = {handler.definition["function"]["name"]: handler for handler in handlers}
-        definitions = [handler.definition for handler in handlers.values()]
         try:
             loop = asyncio.get_running_loop()
             deadline = tool_deadline = None
@@ -163,14 +162,17 @@ class Conversation:
             while True:
                 tools_closed |= tool_deadline is not None and loop.time() >= tool_deadline
                 tools_closed |= close_tools is not None and close_tools()
-                if seen_ids and not any(handler.available for handler in handlers.values()):
-                    tools_closed = True
-                tools = [] if tools_closed else definitions
+                offered = {} if tools_closed else {
+                    name: handler for name, handler in handlers.items()
+                    if not seen_ids or handler.available
+                }
+                tools_closed |= bool(seen_ids) and not offered
+                tools = [handler.definition for handler in offered.values()]
                 instructions = prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
                 if spoken or finish_deferred is not None:
                     tool_instructions = "".join(
-                        handler.instructions(not tools_closed and handler.available)
-                        for handler in handlers.values()
+                        handler.instructions(name in offered and handler.available)
+                        for name, handler in handlers.items()
                     )
                     instructions = reply_instructions(
                         spoken=spoken, interrupted=bool(self._interrupted), additional=tool_instructions,
@@ -220,18 +222,29 @@ class Conversation:
 
                 if not calls:
                     break
-                batch = []
-                any_available = False
-                for call in calls:
-                    call_id, name, arguments = self._tool_call(call)
-                    handler = handlers.get(name) if tools else None
-                    if handler is None:
+                round_text = "".join(round_chunks)
+                if round_text.strip():
+                    chunks.append("\n\n")
+                    yield {"type": "delta", "text": "\n\n"}
+
+                parsed_calls = [self._tool_call(call) for call in calls]
+                reject_batch = any(name not in offered for _, name, _ in parsed_calls)
+                if reject_batch:
+                    if not seen_ids or tools_closed:
                         raise PoolError("llm-pool requested an unavailable tool.")
+                    # Return a result for the rejected call before asking for the answer.
+                    tools_closed = True
+
+                batch = []
+                for call_id, name, arguments in parsed_calls:
                     if call_id in seen_ids:
                         raise PoolError("llm-pool repeated a tool call ID.")
                     seen_ids.add(call_id)
-                    any_available |= handler.available
                     activity = {"type": "tool_call", "id": call_id, "name": name}
+                    if reject_batch:
+                        batch.append((activity, None, None, "No tools are available for the rest of this reply."))
+                        continue
+                    handler = offered[name]
                     try:
                         prepared = handler.prepare(arguments)
                     except MalformedToolArguments as exc:
@@ -241,7 +254,6 @@ class Conversation:
                         batch.append((activity, handler, None, str(exc)))
                     else:
                         batch.append((activity, handler, prepared, None))
-                tools_closed |= not any_available
                 # Keep tool history for the whole turn only if every call
                 # opted in after validating its arguments.
                 retain_model_reply &= all(
@@ -251,10 +263,6 @@ class Conversation:
                 if tool_deadline is None:
                     deadline = loop.time() + REPLY_TIMEOUT_S
                     tool_deadline = deadline - FINAL_REPLY_RESERVE_S
-                round_text = "".join(round_chunks)
-                if round_text.strip():
-                    chunks.append("\n\n")
-                    yield {"type": "delta", "text": "\n\n"}
 
                 tasks = {}
                 results = {}
@@ -274,11 +282,18 @@ class Conversation:
                         call_id = activity["id"]
                         if call_id not in tasks:
                             continue
+                        assert handler is not None
                         try:
                             result = handler.finish(await tasks[call_id])
                         except ToolError as exc:
-                            results[call_id] = {"error": str(exc)}
-                            yield remember_tool({**activity, "status": "failed", "error": str(exc)})
+                            error = str(exc)
+                            results[call_id] = {"error": error}
+                            if exc.diagnostic is not None:
+                                results[call_id]["diagnostic"] = exc.diagnostic
+                            event = remember_tool({**activity, "status": "failed", "error": error})
+                            if trace_pool and exc.diagnostic is not None:
+                                event = {**event, "diagnostic": exc.diagnostic}
+                            yield event
                         else:
                             if isinstance(result, Deferred):
                                 results[call_id] = {"job_id": result.job_id, "state": result.state}

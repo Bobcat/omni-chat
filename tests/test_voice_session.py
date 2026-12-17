@@ -9,8 +9,8 @@ import grpc
 from app.conversation.controller import Conversation
 from app.conversation.live_voice import VoiceSession
 from app.tools.web_search import WebSearch
-from app.upstreams.llm_pool import PoolError
-from app.upstreams.tts_proto import tts_pb2
+from app.upstreams.llm.client import PoolError
+from app.upstreams.tts.proto import tts_pb2
 
 
 class TestSocket:

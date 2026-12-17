@@ -157,7 +157,7 @@ _UNIT_LIMITS = {
 }
 
 
-def verify_unit(group_path: str) -> Path:
+def verify_unit(group_path: str, *, limits: dict[str, str] = _UNIT_LIMITS) -> Path:
     if Path("/proc/self/cgroup").read_text().strip() != f"0::{group_path}/launcher":
         raise RuntimeError("Start the runner in its delegated systemd unit")
     unit = Path(f"/sys/fs/cgroup{group_path}")
@@ -168,7 +168,7 @@ def verify_unit(group_path: str) -> Path:
             or (launcher / "cgroup.procs").read_text().split() != [str(os.getpid())]
             or any(entry.is_dir() for entry in launcher.iterdir())):
         raise RuntimeError("Unexpected process or cgroup outside managed runs")
-    for controller, expected in _UNIT_LIMITS.items():
+    for controller, expected in limits.items():
         setting = unit / controller
         if setting.read_text().strip() != expected or os.access(setting, os.W_OK):
             raise RuntimeError(f"Runner hard limit is missing or writable: {controller}")

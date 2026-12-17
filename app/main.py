@@ -37,11 +37,11 @@ from app.conversation.tool_selection import select_reply_tools, select_text_tool
 from app.conversation.transcription import Transcriptions
 from app.tools.contract import Deferred, ToolError
 from app.tools.web_search import WebSearch
-from app.upstreams.asr_pool import ASRPool, ASRPoolError
-from app.upstreams.asr_worker import ASRWorker
-from app.upstreams.llm_pool import LLMPool, PoolError
+from app.upstreams.asr.pool import ASRPool, ASRPoolError
+from app.upstreams.asr.worker import ASRWorker
+from app.upstreams.llm.client import LLMPool, PoolError
 from app.upstreams.runner.client import MAX_AUDIO_BYTES, Mp3InspectionClient, PythonRunnerClient, RunnerError
-from app.upstreams.tts_pool import TTSPool
+from app.upstreams.tts.client import TTSPool
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 CHAT_CONTENT_SECURITY_POLICY = (
@@ -156,6 +156,7 @@ async def lifespan(app: FastAPI):
             app.state.tts_pool = TTSPool(channel, tts_settings)
         app.state.web_search = None
         app.state.python_runner = PythonRunnerClient.configured(python_pilot)
+        app.state.bash_enabled = os.environ.get("OMNICHAT_RUN_BASH") == "1"
         app.state.csv_enabled = (os.environ.get("OMNICHAT_CSV_ATTACHMENTS") == "1"
                                  and app.state.python_runner is not None)
         app.state.python_csv = os.environ.get("OMNICHAT_PYTHON_CSV") == "1"
@@ -657,7 +658,7 @@ async def send_message(
         elif len(uploads) > 1:
             notes.append(prompts.DEFAULT_CSV_SELECTION_REQUIRED)
     if csv_file is not None:
-        notes.append(prompts.DEFAULT_CSV_AVAILABLE)
+        notes.append(prompts.DEFAULT_CSV_ATTACHMENT)
     conversation = live_chat(state, owner, conversation_id, chat["model"])
     conversation.last_activity = monotonic()
     transcription = state.transcription
@@ -703,6 +704,7 @@ async def send_message(
         csv_file=csv_file, audio_id=attachment_id,
         accept_transcription=accept if transcription is not None else None,
         voice_connected=lambda: conversation.voice_connections > 0,
+        allow_bash=direct_local and getattr(state, "bash_enabled", False),
     )
     if transcription is not None:
         for job in transcription.store.transcription_jobs(chat_id)[-3:]:
@@ -739,7 +741,8 @@ async def send_message(
         def save_csv_turn(turn: ChatTurn) -> None:
             nonlocal committed_file
             if csv_file is not None and not turn.file_ids and any(
-                event.get("name") == "run_python" and event.get("status") == "completed" for event in turn.tool_activity
+                event.get("name") in {"run_python", "bash"} and event.get("status") == "completed"
+                for event in turn.tool_activity
             ):
                 turn = replace(turn, file_ids=(str(csv_file),))
             if creator.output is None:

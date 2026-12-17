@@ -20,8 +20,8 @@ from app.main import app
 from app.tools.contract import Deferred
 from app.tools.transcribe_audio import TranscribeAudio
 from app.tools.web_search import SearchResult, WebSearch
-from app.upstreams.asr_worker import ASRWorker
-from app.upstreams.llm_pool import LLMPool, PoolError
+from app.upstreams.asr.worker import ASRWorker
+from app.upstreams.llm.client import LLMPool, PoolError
 
 
 SRT = "1\n00:00:00,000 --> 00:00:01,000\nThe first line.\nA second line.\n\n2\n00:00:02,000 --> 00:00:03,000\n42\n"

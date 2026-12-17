@@ -4,7 +4,9 @@ from typing import Any, Protocol
 
 
 class ToolError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, diagnostic: str | None = None):
+        super().__init__(message)
+        self.diagnostic = diagnostic
 
 
 class MalformedToolArguments(ToolError):

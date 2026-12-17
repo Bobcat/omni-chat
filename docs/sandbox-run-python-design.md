@@ -94,11 +94,12 @@ through the public guest site. In text chat, `run_python` accepts only a bounded
 `Completed`. Status and file metadata cannot come from stdout. Do not put
 code, raw output or host paths in operational logs.
 
-Give Python two attempts per reply, independent of search. Count attempts
-before dispatch. Within a batch, the Python handler runs its calls one at a
-time in call order under one owner slot. Separate tool handlers can still run
-in parallel. Return a result for each call ID, including attempts refused for
-budget or time. Keep validated outputs per display name within the reply.
+Give Bash and Python eight attempts per reply combined. The tool window is
+40 seconds. Count attempts before dispatch. Run Bash and Python calls in
+order under one runner slot. Separate tools such as search can run in
+parallel. Return a result for each call ID, including attempts refused for
+budget or time. On a Python exception, include one bounded diagnostic line
+in the model's tool result. Keep validated outputs per display name within the reply.
 A later successful run can replace a matching name. Other names stay.
 A failed run or a successful run without files leaves the staged set intact.
 
@@ -133,7 +134,7 @@ files.
 Where MP3 uploads are enabled, the [upload probe](sandbox-mp3-inspection.md)
 runs `ffprobe` in gVisor with a 128 MiB upload cap and a two-hour duration
 limit. That probe does not isolate the full transcription path.
-[Job submission](../app/upstreams/asr_worker.py) still sends the original MP3
+[Job submission](../app/upstreams/asr/worker.py) still sends the original MP3
 to the worker queue. The Python pilot and instances with a public origin keep
 transcription disabled. Isolate the worker's decoding before widening access
 or moving audio into the [attachment catalog](attachments-design.md).

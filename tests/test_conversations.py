@@ -24,7 +24,7 @@ from app.conversation.store import ChatStore
 from app.main import CONVERSATION_IDLE_S, GUEST_COOKIE, MAX_MESSAGE_CHARS, app
 from app.prompts import INTERRUPTED_MARKER
 from app.tools.web_search import SearchResult, WebSearch
-from app.upstreams.llm_pool import LLMPool, PoolError
+from app.upstreams.llm.client import LLMPool, PoolError
 
 
 ORIGIN = "https://127.0.0.1:8016"
@@ -402,7 +402,7 @@ class ConversationRoutesTests(unittest.TestCase):
                 self.assertEqual([event["status"] for event in unavailable if event["type"] == "tool_call"],
                                  ["failed"])
                 self.assertIn("run_python", calls[-2])
-                self.assertEqual(calls[-1], [])
+                self.assertEqual(calls[-1], ["web_search"])
                 runner.run.assert_not_awaited()
                 runner.available = True
                 events = send(pilot, pilot_messages)
@@ -830,3 +830,29 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(exchange["request"])["model"], "test-model")
         self.assertEqual(exchange["http_status"], 409)
         self.assertEqual(exchange["response_lines"], [body])
+
+    async def test_answer_only_tool_frame_stays_in_pool_trace(self):
+        parts = [
+            "<｜｜DS", "ML｜｜ calls>\n<｜｜DSML｜｜ inv", 'oke name="run_python">',
+            '<｜｜DSML｜｜ parameter name="code" string="true">print(42)</｜｜DSML｜｜ parameter>',
+            "</｜｜DSML｜｜ invoke>\n</｜｜DSML", "｜｜ calls>",
+        ]
+        body = "".join(
+            f'event: response.output_text.delta\ndata: {json.dumps({"delta": part}, ensure_ascii=False)}\n\n'
+            for part in parts
+        ) + 'event: response.completed\ndata: {}\n\n'
+        messages = [
+            {"role": "user", "content": "Count the rows."},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "py-1", "type": "function", "function": {"name": "run_python", "arguments": "{}"}},
+            ]},
+            {"role": "tool", "tool_call_id": "py-1", "content": '{"stdout": "42"}'},
+        ]
+        trace = []
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, text=body))
+        async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
+            pool = LLMPool(client, "test-model")
+            reply = pool.stream_reply(messages, instructions="", trace=trace)
+            with self.assertRaisesRegex(PoolError, "tool instead of answering"):
+                await anext(reply)
+        self.assertEqual(trace[0]["response_lines"], body.rstrip("\n").splitlines())
