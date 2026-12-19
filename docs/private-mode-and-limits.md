@@ -24,12 +24,14 @@ The host can see content during processing. Saved downloads remain on the
 guest's device. The browser may also retain download names, URLs and drafts
 in its own history or session restore data.
 
-**Public access requires a verified route.** The server must reject private
-chats on the public origin until the operator identifies every TLS termination
-point and verifies that proxies and tunnels keep requests and replies out of
-persistent buffers, logs and caches. Any provider that terminates TLS can
-read the full conversation. Name that provider and disclose its access before
-the guest starts a private chat. Files and code remain local only.
+**Public access.** Reject private chats on the public origin until the
+operator identifies every TLS termination point and tests that on-host
+proxies and tunnel clients keep requests and replies out of persistent
+buffers, logs and caches. If a provider terminates TLS off the host, name
+it before the guest starts a private chat. Explain that it can read the
+entire conversation and that OmniChat cannot guarantee its retention policy.
+Reject routes with unknown providers or missing disclosures. Files and code
+remain local only.
 
 **Web search stays available automatically.** The local model can send a short
 query with language and date filters to DeepSeek Search. The query can reveal
@@ -65,6 +67,14 @@ persistent storage and passes the tests below. Enforce this at tool selection
 and dispatch. Reject unsupported uploads before accepting bytes. Never run
 tools outside the sandbox.
 
+Private mode and each private sandbox capability default to off. Operators
+enable them explicitly after verification.
+For every private job, require the authenticated pool to confirm volatile
+storage at admission on the same connection. Send no program or file bytes
+before that confirmation. The [current client](../app/upstreams/sandbox/client.py)
+includes code in the admission request, so private jobs require a protocol
+change. Reject missing or incompatible declarations, including after rollback.
+
 ### Private session lifetime
 
 - Ending the chat, starting another chat or opening a saved chat in the same
@@ -76,14 +86,19 @@ tools outside the sandbox.
 - Expire after **30 minutes of inactivity**. Count accepted user actions such
   as a message or download. Polling, retries and keepalives cannot extend it.
   Check expiry on access and sweep at least once a minute without traffic.
-- At the two-session guest limit, offer to end the guest's least recently
-  used private chat with no work or transfer in progress. Explain the loss
-  of downloads without revealing content. Replace it only after confirmation.
-  Check ownership, last activity and capacity atomically. If the chat changed
-  or both are busy, decline the new start. Never evict another guest's chat.
+- At the two-session limit, offer the guest all their private chats with no
+  work or transfer in progress. Show only start and last activity times.
+  Warn that downloads will be lost. Replace only the chat the guest selects
+  and confirms. Recheck ownership, last activity, pending work, transfers
+  and capacity atomically. If the choice is stale or no chat is eligible,
+  decline the new start. Never evict another guest's chat.
 - On end, revoke access first. Cancel work and transfers, reject late results,
   release buffers and destroy any session key. Retry failed file removal.
   Sweep abandoned encrypted files at startup. Never resume a private session.
+- If a download returns 404, check the session. A 404 for the session
+  itself ends the chat in that tab. Clear its content, credentials and links,
+  explain that it ended and offer only to start a new chat. Never resend
+  into a regular chat.
 
 ### Interrupted replies
 
@@ -107,8 +122,8 @@ Check proxy buffering, temporary files, swap, crash dumps, model caches and
 service logs across the whole path. Keep prompts, replies, filenames, search
 terms, credentials and file bytes out of logs, including errors. Use aggregate
 metrics where possible. Document any remaining access metadata and its lifetime.
-If protections cannot be verified, keep that path disabled. Never spill plaintext
-to disk or switch a private request to regular storage.
+Keep a path disabled if any required protection is unverified or a disclosure
+is missing. Never spill plaintext to disk or switch to regular storage.
 
 ## Current limits
 
@@ -176,28 +191,35 @@ available until the session ends.
 
 ## Delivery and verification
 
-Resolve ASR Pool and ASR Worker retention before implementing private mode.
-Test the pool's input cleanup separately from result delivery. Preserve
-inline SRT for live clients and let the worker download the requested SRT
-after completion. Test reconnects, retries and missed completion events.
-Keep private speech disabled until the entire path passes the checks below.
+Fix ASR Pool and ASR Worker retention for existing users before implementing
+any private chat features. This order addresses audio already left behind by
+regular workflows. Text-only chats have no ASR dependency.
+
+Test input cleanup separately from result delivery. OmniChat live voice uses
+JSON. Preserve inline SRT for other live clients and allow time for ASR Worker
+to download requested SRT files after completion. Test reconnects, retries
+and missed completion events. Keep private speech disabled until the entire
+path passes the checks below.
 
 1. **Text and search.** Verify that private chats and turns never enter the
    [saved chat store](../app/conversation/store.py). Inspect a fake search
    provider's requests. Reject remote chat, debug traces and unverified public
-   routes. Check both directions of an approved proxy with a 16,000-character
-   message and a marked reply. Separate browser-managed traces from app writes.
+   routes. Test on-host proxies with a marked 16,000-character message and
+   reply. Check that the guest sees the name and access of any off-host TLS
+   provider before starting. Separate browser-managed traces from app writes.
 2. **Session loss.** Withhold the first reply chunk and press Stop. Compare
-   the next model history with the visible turns. Lose two close signals on
-   reload, then test cancelling and confirming replacement on the third chat.
-   Use the original test credentials to confirm a 404 for the replaced chat
-   and continued access to the other. Test same-tab navigation, simultaneous
-   starts, busy chats, idle expiry without traffic and restart.
-3. **Sandbox Pool.** Verify that private code-only calls and uploads are
-   rejected before dispatch on an unverified setup. In an isolated candidate
-   setup, trace marked Python, Bash, CSV creation and inspection through
-   execution, cancellation, a forced crash and restart. Fail the check on
-   any persistent plaintext write, even if cleanup later removes the file.
+   the next model history with the visible turns. Lose the newer tab's close
+   signal on reload. Cancel replacement, then select that abandoned session
+   and confirm the older tab still works. Separately, replace an open chat
+   and try a download in its old tab. Verify the 404, ended notice, removal
+   of links and absence of resends. Test two lost close signals, same-tab
+   navigation, simultaneous starts, busy chats, idle expiry without traffic
+   and restart.
+3. **Sandbox Pool.** With private tools enabled, roll back to a pool without
+   the storage declaration. Verify that it receives neither code nor file
+   bytes. On the candidate build, trace marked Python, Bash, CSV creation
+   and inspection through execution, cancellation, a forced crash and
+   restart. Fail on any persistent plaintext write, even if later removed.
 4. **Files.** With capacity available, upload one CSV and generate ten results
    in each mode. Download all ten twice and compare their contents. Force a
    failure on the next write and confirm the ten files still work. Test the
