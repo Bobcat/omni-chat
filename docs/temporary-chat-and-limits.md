@@ -1,20 +1,41 @@
-# Private chat and storage limits in OmniChat
+# Temporary Chat and storage limits in OmniChat
 
 Proposal for review. The [current limits](#current-limits) are the baseline.
 Test the proposed budgets under load before adopting them.
 
 On the direct local listener, a guest who generates ten files can download
-all ten repeatedly. Regular chats keep them until deletion or expiry. Private
-downloads work only while the original tab keeps that private chat open.
-Reloading or closing the tab ends access. Generating another file never
-silently replaces an earlier one.
+all ten repeatedly. Regular chats keep them until deletion or expiry. In
+Temporary Chat, downloads work only while the original tab keeps the chat
+open. Reloading or closing the tab ends access. Generating another file
+never silently replaces an earlier one.
 
-## What private means
+## What Temporary Chat means
 
-A **private session** is one private chat and its in-memory state. The guest
-cookie identifies its owner across tabs. A voice connection does not create
-another private session. Start each private chat empty and fix its mode on
-the server. Existing chats keep their history and retention policy. Private
+Use **Temporary Chat** as the feature name. It describes how long OmniChat
+keeps the conversation. Technical records and external services have their
+own retention policies.
+
+**Proposed wording for guests**
+
+> **Temporary Chat**
+>
+> This chat won't appear in your history. OmniChat automatically deletes
+> your messages, uploads and generated files after the session ends.
+> Search queries may reveal details from this chat to DeepSeek Search.
+>
+> **Learn more**
+
+Explain in **Learn more** that closing or reloading the tab ends access
+immediately. If the server misses the close signal, the session expires
+after 30 minutes of inactivity. Describe the technical records that remain,
+how long they last and which providers can see data. Explain that downloaded
+copies stay on the guest's device and encrypted files may remain on the host
+until cleanup succeeds. OmniChat destroys the decryption key at session end.
+
+Each temporary chat has one **session** that holds its state in memory.
+The guest cookie identifies its owner across tabs. A voice connection uses
+the same session. Start each temporary chat empty and fix its mode on the
+server. Existing chats keep their history and retention policy. Temporary
 chats have no saved title, sidebar entry, search index or recovery record.
 
 OmniChat processes the conversation during the session. It must leave no
@@ -24,11 +45,11 @@ The host can see content during processing. Saved downloads remain on the
 guest's device. The browser may also retain download names, URLs and drafts
 in its own history or session restore data.
 
-**Public access.** Reject private chats on the public origin until the
+**Public access.** Reject temporary chats on the public origin until the
 operator identifies every TLS termination point and tests that on-host
 proxies and tunnel clients keep requests and replies out of persistent
 buffers, logs and caches. If a provider terminates TLS off the host, name
-it before the guest starts a private chat. Explain that it can read the
+it before the guest starts a temporary chat. Explain that it can read the
 entire conversation and that OmniChat cannot guarantee its retention policy.
 Reject routes with unknown providers or missing disclosures. Files and code
 remain local only.
@@ -44,49 +65,51 @@ of persistent local storage.
 
 ## Data handling
 
-| Data | Regular chat | Private chat proposal |
+| Data | Regular chat | Temporary Chat proposal |
 | --- | --- | --- |
 | Messages, replies and tool activity | Saved in SQLite | Session memory only, including partial replies and tool results |
 | Uploads and filenames | File storage and database records | Bounded memory only |
 | Generated files | Stored under a file ID and linked to the turn | Keep small CSVs in memory. Allow encrypted temporary storage for larger outputs under the conditions below |
 | Model and diagnostics | Existing model and local diagnostic controls | Local inference only. Reject remote chat models and suppress developer traces on the server, including on error |
-| Live voice and MP3 | Existing separate speech workflows when enabled | Unavailable until each service can enforce private retention |
+| Live voice and MP3 | Existing separate speech workflows when enabled | Unavailable until each service can enforce the retention rules for Temporary Chat |
 | Browser | Can reopen saved chats while authorized | OmniChat keeps content in tab memory, sends no-store responses and writes no content to URLs, browser storage or offline caches |
 
 Keep the existing origin, owner, chat and file checks on every request.
-Reading or writing private content, including downloads, also requires a
-credential held in the original tab's memory. Keep it out of URLs and logs.
+In Temporary Chat, reading or writing content, including downloads, also
+requires a credential held in the original tab's memory. Keep it out of
+URLs and logs.
 A chat ID alone grants no access. Keep the guest as the sandbox queue key.
 
-**Sandbox Pool is a prerequisite for private code and files.** It currently
+**Code and files in Temporary Chat require Sandbox Pool.** It currently
 writes programs and input under `/var/lib/sandbox-pool/runs`. A program can
 contain pasted text or entire CSV rows, even without an upload. Disable
-`run_python`, Bash, `create_csv`, uploads and inspection in private chats
+`run_python`, Bash, `create_csv`, uploads and inspection in temporary chats
 until the sandbox keeps programs, input, scratch data and results off
 persistent storage and passes the tests below. Enforce this at tool selection
 and dispatch. Reject unsupported uploads before accepting bytes. Never run
 tools outside the sandbox.
 
-Private mode and each private sandbox capability default to off. Operators
-enable them explicitly after verification.
-For every private job, require the authenticated pool to confirm volatile
-storage at admission on the same connection. Send no program or file bytes
-before that confirmation. The [current client](../app/upstreams/sandbox/client.py)
-includes code in the admission request, so private jobs require a protocol
-change. Reject missing or incompatible declarations, including after rollback.
+Temporary Chat and each sandbox capability in this mode default to off.
+Operators enable them explicitly after verification. For every sandbox job
+in Temporary Chat, require the authenticated pool to confirm volatile storage
+at admission on the same connection. Send no program or file bytes before
+that confirmation. The [current client](../app/upstreams/sandbox/client.py)
+includes code in the admission request. Change that protocol before enabling
+sandbox jobs in Temporary Chat. Reject missing or incompatible declarations,
+including after rollback.
 
-### Private session lifetime
+### Session lifetime in Temporary Chat
 
 - Ending the chat, starting another chat or opening a saved chat in the same
-  tab ends the private session. Warn before replacing it and allow the guest
+  tab ends the session. Warn before replacing it and allow the guest
   to cancel. Switching tabs or downloading a file leaves it open.
 - Reload and tab closure end browser access immediately. Request server
   cleanup on departure. If the signal is lost, the idle timeout still applies.
-  A server restart invalidates every private session.
+  A server restart invalidates every Temporary Chat session.
 - Expire after **30 minutes of inactivity**. Count accepted user actions such
   as a message or download. Polling, retries and keepalives cannot extend it.
   Check expiry on access and sweep at least once a minute without traffic.
-- At the two-session limit, offer the guest all their private chats with no
+- At the two-session limit, offer the guest all their temporary chats with no
   work or transfer in progress. Show only start and last activity times.
   Warn that downloads will be lost. Replace only the chat the guest selects
   and confirms. Recheck ownership, last activity, pending work, transfers
@@ -94,7 +117,7 @@ change. Reject missing or incompatible declarations, including after rollback.
   decline the new start. Never evict another guest's chat.
 - On end, revoke access first. Cancel work and transfers, reject late results,
   release buffers and destroy any session key. Retry failed file removal.
-  Sweep abandoned encrypted files at startup. Never resume a private session.
+  Sweep abandoned encrypted files at startup. Never resume a temporary chat.
 - If a download returns 404, check the session. A 404 for the session
   itself ends the chat in that tab. Clear its content, credentials and links,
   explain that it ended and offer only to start a new chat. Never resend
@@ -103,8 +126,8 @@ change. Reject missing or incompatible declarations, including after rollback.
 ### Interrupted replies
 
 Stop or a lost stream cancels the reply and preserves earlier downloads.
-After the turn settles, use its request ID to read the outcome from private
-session memory. Show the accepted turn, including any interrupted answer,
+After the turn settles, use its request ID to read the outcome from the
+session's memory. Show the accepted turn, including any interrupted answer,
 exactly once. Restore the draft only on confirmed absence. If the outcome
 is unknown, mark it unconfirmed and retry the lookup before continuing.
 Never resend automatically or consult saved history. Expiry ends recovery.
@@ -142,7 +165,7 @@ conversation from memory after 24 hours does not delete SQLite history.
 The 365-day guest lifetime limits access. It does not schedule deletion
 of stored chats or audio. The [upload client](../static/src/api-client.js)
 currently puts CSV and MP3 names in the query string, visible to access logs.
-Remove them from URLs for both modes before introducing private uploads.
+Remove them from URLs for both modes before enabling uploads in Temporary Chat.
 
 ## Proposed limits for both modes
 
@@ -151,20 +174,20 @@ with no other files. Separate input and output allowances. Keep the existing
 per-format, message, tool and model context limits. Count reservations
 alongside completed files.
 
-| Resource | Regular | Private |
+| Resource | Regular chat | Temporary Chat |
 | --- | --- | --- |
 | CSV uploads | 10 per guest | Same shared guest allowance |
 | Generated results | 20 per chat, 40 per guest | Same shared allowances |
 | CSV files across all guests | 128 per instance | Same shared pool |
 | CSV retention | Keep the current expiry policy | End of session at the latest |
-| Session capacity | Saved chats keep their existing lifecycle | 2 simultaneous private sessions per guest, 16 per instance |
-| Private conversation content | Existing model context limit applies | 4 MiB of UTF-8 session content per chat, also subject to the model context limit |
+| Session capacity | Saved chats keep their existing lifecycle | 2 simultaneous temporary chats per guest, 16 per instance |
+| Conversation content | Existing model context limit applies | 4 MiB of UTF-8 session content per chat, also subject to the model context limit |
 | MP3 | Keep the per-file limits. Propose 2 stored uploads per guest and 8 per instance | Disabled pending speech-service verification |
 
 All guest and instance file limits span both modes and all tabs. The first
 applicable limit wins. Ten current CSV outputs total at most **40 KiB**.
-If all 128 CSVs are private uploads, their contents can occupy 128 MiB of
-RAM alongside 64 MiB of text across 16 private chats. This 192 MiB ceiling
+If guests upload all 128 CSVs in Temporary Chat, the files can occupy 128 MiB
+of RAM alongside 64 MiB of text across 16 chats. This 192 MiB ceiling
 excludes working copies, model memory, Python objects and sandbox overhead.
 
 For future larger generated files, evaluate **50 MB per file and 250 MB per
@@ -185,23 +208,23 @@ Reject the new operation with the limiting scope and the applicable limit.
 Keep existing files downloadable and let the guest continue unrelated work.
 A saved chat over a new limit remains readable. Switching modes or opening
 another tab cannot reset a guest's budget. A new guest cookie cannot reset
-the instance limits. For private text, count messages, replies and tool data
+the instance limits. In Temporary Chat, count messages, replies and tool data
 as they arrive. Stop the turn at the byte limit and keep prior downloads
 available until the session ends.
 
 ## Delivery and verification
 
 Fix ASR Pool and ASR Worker retention for existing users before implementing
-any private chat features. This order addresses audio already left behind by
-regular workflows. Text-only chats have no ASR dependency.
+Temporary Chat. This order addresses audio already left behind by regular
+workflows. Text-only chats have no ASR dependency.
 
 Test input cleanup separately from result delivery. OmniChat live voice uses
 JSON. Preserve inline SRT for other live clients and allow time for ASR Worker
 to download requested SRT files after completion. Test reconnects, retries
-and missed completion events. Keep private speech disabled until the entire
-path passes the checks below.
+and missed completion events. Keep speech disabled in Temporary Chat until
+the entire path passes the checks below.
 
-1. **Text and search.** Verify that private chats and turns never enter the
+1. **Text and search.** Verify that temporary chats and turns never enter the
    [saved chat store](../app/conversation/store.py). Inspect a fake search
    provider's requests. Reject remote chat, debug traces and unverified public
    routes. Test on-host proxies with a marked 16,000-character message and
@@ -215,9 +238,9 @@ path passes the checks below.
    of links and absence of resends. Test two lost close signals, same-tab
    navigation, simultaneous starts, busy chats, idle expiry without traffic
    and restart.
-3. **Sandbox Pool.** With private tools enabled, roll back to a pool without
-   the storage declaration. Verify that it receives neither code nor file
-   bytes. On the candidate build, trace marked Python, Bash, CSV creation
+3. **Sandbox Pool.** Enable tools in Temporary Chat and roll back to a pool
+   without the storage declaration. Verify that it receives neither code nor
+   file bytes. On the candidate build, trace marked Python, Bash, CSV creation
    and inspection through execution, cancellation, a forced crash and
    restart. Fail on any persistent plaintext write, even if later removed.
 4. **Files.** With capacity available, upload one CSV and generate ten results
@@ -225,7 +248,7 @@ path passes the checks below.
    failure on the next write and confirm the ten files still work. Test the
    20th and 21st results, duplicate names, concurrent final-slot requests,
    wrong owners, mixed modes, expiry during a transfer and interrupted writes.
-   Verify the regular chat still reopens and private links stop working.
+   Verify the regular chat still reopens and temporary chat links stop working.
 5. **Speech.** Trace microphone chunks through [ASR Pool](../app/upstreams/asr/pool.py)
    and uploaded MP3s through the [worker queue](../app/upstreams/asr/worker.py).
    Include transcripts, derived audio and TTS. Test rejection before admission,
