@@ -4,8 +4,9 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 from time import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi.testclient import TestClient
@@ -16,7 +17,7 @@ from app.conversation.model import ChatTurn
 from app.conversation.store import ChatStore
 from app.conversation.tool_selection import select_reply_tools
 from app.conversation.transcription import Transcriptions, transcript_text
-from app.main import app
+from app.main import GUEST_COOKIE, app
 from app.tools.contract import Deferred
 from app.tools.transcribe_audio import TranscribeAudio
 from app.tools.web_search import SearchResult, WebSearch
@@ -168,19 +169,24 @@ class TranscriptionWorkflowTests(unittest.TestCase):
         app.state.llm_pool = self.pool
         app.state.conversations = {}
         app.state.web_search = None
-        origin = "https://127.0.0.1:8016"
-        self.client = TestClient(app, base_url=origin, headers={"Origin": origin})
-        self.other = TestClient(app, base_url=origin, headers={"Origin": origin})
+        origin = "http://127.0.0.1:8016"
+        self.client = TestClient(app, base_url=origin, headers={"Origin": origin}, client=("127.0.0.1", 52000))
+        self.other = TestClient(app, base_url=origin, headers={"Origin": origin}, client=("127.0.0.1", 52000))
         self.addCleanup(self.client.close)
         self.addCleanup(self.other.close)
         self.base = "/api/conversations/" + self.client.post("/api/conversations").json()["id"]
+        self.client.headers["Cookie"] = f"{GUEST_COOKIE}={self.client.cookies[GUEST_COOKIE]}"
         self.other.post("/api/conversations")
+        self.other.headers["Cookie"] = f"{GUEST_COOKIE}={self.other.cookies[GUEST_COOKIE]}"
         self.assertEqual(self.other.post(self.base + "/attachments?name=audio.mp3", content=b"x").status_code, 404)
 
     def attach(self, duration_ms=2400):
-        with patch.object(self.service, "inspect_audio", return_value=duration_ms):
+        sandbox = SimpleNamespace(inspect_mp3=AsyncMock(return_value=duration_ms))
+        with patch.object(self.service, "sandbox_pool", sandbox):
             response = self.client.post(self.base + "/attachments?name=opname.mp3", content=b"fake MP3")
         self.assertEqual(response.status_code, 201)
+        owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
+        self.assertEqual(sandbox.inspect_mp3.await_args.kwargs["fairness_key"], owner)
         return response.json()["id"]
 
     def test_failed_audio_inspection_leaves_no_attachment(self):

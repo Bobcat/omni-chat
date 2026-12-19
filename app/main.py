@@ -40,7 +40,7 @@ from app.tools.web_search import WebSearch
 from app.upstreams.asr.pool import ASRPool, ASRPoolError
 from app.upstreams.asr.worker import ASRWorker
 from app.upstreams.llm.client import LLMPool, PoolError
-from app.upstreams.runner.client import MAX_AUDIO_BYTES, Mp3InspectionClient, PythonRunnerClient, RunnerError
+from app.upstreams.sandbox_pool.client import MAX_AUDIO_BYTES, SandboxError, SandboxPool
 from app.upstreams.tts.client import TTSPool
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
@@ -55,6 +55,7 @@ MAX_MESSAGE_CHARS = 16_000
 GUEST_COOKIE = "__Host-omnichat-guest"
 T = TypeVar("T")
 logger = logging.getLogger(__name__)
+SANDBOX_BUSY_REASONS = {"queue_full", "queue_timeout", "expired", "restart"}
 
 
 class MessageRequest(BaseModel):
@@ -155,10 +156,11 @@ async def lifespan(app: FastAPI):
             channel = await stack.enter_async_context(grpc.aio.insecure_channel(tts_settings["target"]))
             app.state.tts_pool = TTSPool(channel, tts_settings)
         app.state.web_search = None
-        app.state.python_runner = PythonRunnerClient.configured(python_pilot)
+        sandbox_pool = SandboxPool.configured()
+        app.state.sandbox_pool = sandbox_pool if python_pilot == "1" else None
         app.state.bash_enabled = os.environ.get("OMNICHAT_RUN_BASH") == "1"
         app.state.csv_enabled = (os.environ.get("OMNICHAT_CSV_ATTACHMENTS") == "1"
-                                 and app.state.python_runner is not None)
+                                 and app.state.sandbox_pool is not None)
         app.state.python_csv = os.environ.get("OMNICHAT_PYTHON_CSV") == "1"
         if search_key := load_deepseek_key(settings["web_search"]["env_file"]):
             search_client = await stack.enter_async_context(httpx.AsyncClient(
@@ -182,7 +184,7 @@ async def lifespan(app: FastAPI):
                 and (queue := os.environ.get("OMNICHAT_TRANSCRIPTION_QUEUE"))):
             app.state.transcription = Transcriptions(
                 app.state.chat_store, ASRWorker(Path(queue).expanduser()), app.state.llm_pool,
-                mp3_probe=Mp3InspectionClient.configured(),
+                sandbox_pool=sandbox_pool,
                 pool_timeout=float(os.environ.get("OMNICHAT_TRANSCRIPTION_POOL_TIMEOUT_S", "300")),
             )
             task = asyncio.create_task(app.state.transcription.run())
@@ -210,7 +212,7 @@ def home(request: Request) -> HTMLResponse:
             stat = path.stat()
             revision.update(f"{path.relative_to(STATIC_DIR)}:{stat.st_mtime_ns}:{stat.st_size}\n".encode())
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    if getattr(request.app.state, "transcription", None) is not None:
+    if getattr(request.app.state, "transcription", None) is not None and is_direct_local_request(request):
         html = html.replace('data-audio-upload="0"', 'data-audio-upload="1"')
     public_origin = getattr(request.app.state, "public_origin", None)
     if public_origin and request.headers.getlist("host") == [public_origin.removeprefix("https://")]:
@@ -481,8 +483,8 @@ async def upload_csv(
                         if size > MAX_CSV_BYTES:
                             raise HTTPException(413, "CSV files can be up to 1 MiB.")
                         source.write(chunk)
-                    source.seek(0)
-                    await while_connected(request, inspect_csv(state.python_runner, source, size))
+                source.seek(0)
+                await while_connected(request, inspect_csv(state.sandbox_pool, source, size, owner=owner))
                 if not state.attachments.publish_staged_upload(
                     owner, chat_id, file_id, name=name, format="csv", size=size,
                 ):
@@ -495,7 +497,12 @@ async def upload_csv(
         raise HTTPException(422, str(exc)) from exc
     except ClientDisconnect as exc:
         raise HTTPException(499, "Upload disconnected.") from exc
-    except (OSError, sqlite3.Error, TimeoutError, AttachmentError, RunnerError) as exc:
+    except SandboxError as exc:
+        if exc.reason in SANDBOX_BUSY_REASONS:
+            raise HTTPException(503, str(exc)) from exc
+        logger.warning("CSV inspection failed (%s)", exc.reason or "invalid_result")
+        raise HTTPException(503, "The CSV could not be inspected or saved.") from exc
+    except (OSError, sqlite3.Error, TimeoutError, AttachmentError) as exc:
         logger.warning("CSV upload failed before acceptance (%s)", type(exc).__name__)
         raise HTTPException(503, "The CSV could not be inspected or saved.") from exc
     response.headers["Cache-Control"] = "no-store"
@@ -538,7 +545,7 @@ async def delete_conversation(conversation_id: UUID, request: Request) -> Respon
 
 def require_transcription(request: Request) -> Transcriptions:
     transcription = request.app.state.transcription
-    if transcription is None:
+    if transcription is None or not is_direct_local_request(request):
         raise HTTPException(404, "Audio transcription is not configured.")
     return transcription
 
@@ -587,9 +594,12 @@ async def upload_audio(
                     raise HTTPException(413, "MP3 files can be up to 128 MiB.")
                 audio.write(chunk)
         try:
-            duration = await while_connected(request, transcription.inspect_audio(path))
+            duration = await while_connected(request, transcription.inspect_audio(path, owner=owner))
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        except SandboxError as exc:
+            detail = str(exc) if exc.reason in SANDBOX_BUSY_REASONS else "The audio file could not be inspected."
+            raise HTTPException(503, detail) from exc
         except (OSError, TimeoutError) as exc:
             raise HTTPException(503, "The audio file could not be inspected.") from exc
         stored = transcription.store.add_audio(owner, str(conversation_id), attachment_id, name, duration)
@@ -661,9 +671,9 @@ async def send_message(
         notes.append(prompts.DEFAULT_CSV_ATTACHMENT)
     conversation = live_chat(state, owner, conversation_id, chat["model"])
     conversation.last_activity = monotonic()
-    transcription = state.transcription
     attachment_id = str(message.attachment_id) if message.attachment_id is not None else None
     direct_local = is_direct_local_request(request)
+    transcription = state.transcription if direct_local else None
     turn_id = None
 
     def accept() -> Deferred:
@@ -699,7 +709,7 @@ async def send_message(
         notes.append(f"Audio attachment ID for this message: {attachment_id}.")
 
     text_tools, creator = select_text_tools(
-        getattr(state, "python_runner", None) if direct_local else None, attachments,
+        getattr(state, "sandbox_pool", None) if direct_local else None, attachments,
         owner=owner, chat_id=chat_id, allow_csv_output=csv_enabled(request),
         csv_file=csv_file, audio_id=attachment_id,
         accept_transcription=accept if transcription is not None else None,

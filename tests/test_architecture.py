@@ -1,4 +1,4 @@
-"""Check static import boundaries between the app, its layers, and the runner."""
+"""Check static import boundaries between the app and its layers."""
 
 import ast
 from importlib.util import resolve_name
@@ -29,9 +29,7 @@ def known_app_module(name):
 
 
 def forbidden(source, target):
-    if within(source, "runner"):
-        return within(target, "app")
-    if within(target, "runner") or within(target, "app.main"):
+    if any(within(target, package) for package in ("app.main", "runner", "sandbox_pool")):
         return True
     if not within(target, "app"):
         return False
@@ -72,7 +70,7 @@ class ArchitectureTests(unittest.TestCase):
         cases = [
             ("app.upstreams.llm.client", "from app import prompts", True),
             ("app.upstreams.asr.pool", "from app.config import SAMPLE_RATE_HZ", False),
-            ("app.upstreams.runner.client", "from ...tools.contract import ToolError", True),
+            ("app.upstreams.sandbox_pool.client", "from ...tools.contract import ToolError", True),
             ("app.attachments.service", "from app import main", True),
             ("app.attachments.service", "from ..conversation import controller", True),
             ("app.attachments.service", "from ..conversation.model import ChatTurn", False),
@@ -95,12 +93,12 @@ class ArchitectureTests(unittest.TestCase):
             ("app.newpkg.x", "from app.tools import create_csv", True),
             ("app.tools.create_csv", "from app.newpkg import x", True),
             ("app.main", "from runner import launcher", True),
-            ("runner.launcher", "import app.main", True),
+            ("app.upstreams.sandbox_pool.client", "from sandbox_pool import ipc", True),
         ]
         modules = {
             "app.prompts", "app.main", "app.conversation.controller", "app.conversation.live_voice",
             "app.conversation.realtime_turn_engine", "app.conversation.store", "app.conversation.tool_selection",
-            "app.tools.create_csv", "app.tools.web_search", "app.newpkg.x", "runner.launcher",
+            "app.tools.create_csv", "app.tools.web_search", "app.newpkg.x",
         }
         for source, code, rejected in cases:
             with self.subTest(source=source, code=code):
@@ -109,10 +107,9 @@ class ArchitectureTests(unittest.TestCase):
 
     def test_repository_imports(self):
         modules = {}
-        for top in ("app", "runner"):
-            for path in (ROOT / top).rglob("*.py"):
-                name = ".".join(path.relative_to(ROOT).with_suffix("").parts)
-                modules[name.removesuffix(".__init__")] = path
+        for path in (ROOT / "app").rglob("*.py"):
+            name = ".".join(path.relative_to(ROOT).with_suffix("").parts)
+            modules[name.removesuffix(".__init__")] = path
 
         violations = []
         for source, path in sorted(modules.items()):

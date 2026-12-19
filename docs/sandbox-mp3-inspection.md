@@ -1,5 +1,8 @@
 # Offline MP3 inspection
 
+This records the former OmniChat launcher. For the current setup, see
+[Switch OmniChat to Sandbox Pool](sandbox-pool-cutover.md).
+
 The dc2 lab can run a small MP3-only `ffprobe` in the same nested gVisor
 boundary as the [fixed Python probe](sandbox-runner-probe.md). The upload
 route on the integration branch uses that profile. The running service has

@@ -10,7 +10,7 @@ from app.tools.create_csv import CreateCSV
 from app.tools.run_python import ExecutionBudget, RunPython
 from app.tools.transcribe_audio import TranscribeAudio
 from app.tools.web_search import SearchTurn, WebSearch
-from app.upstreams.runner.client import PythonRunnerClient
+from app.upstreams.sandbox_pool.client import SandboxPool
 
 
 SEARCH_MAX_CALLS = 4
@@ -32,7 +32,7 @@ def select_reply_tools(
 
 
 def select_text_tools(
-    runner: PythonRunnerClient | None, attachments: Attachments | None, *,
+    runner: SandboxPool | None, attachments: Attachments | None, *,
     owner: str, chat_id: str, allow_csv_output: bool, csv_file: UUID | None,
     audio_id: str | None, accept_transcription: Callable[[], Deferred] | None,
     voice_connected: Callable[[], bool], allow_bash: bool = False,
@@ -40,16 +40,16 @@ def select_text_tools(
     handlers: list[ReplyTool] = []
     creator = None
     if runner is not None:
-        # All local execution tools share one launcher slot per reply.
+        # Submit this reply's execution calls in order to the shared pool.
         serial = asyncio.Lock()
         budget = ExecutionBudget()
         open_csv = None
         if csv_file is not None:
             assert attachments is not None
             open_csv = partial(attachments.open, owner, chat_id, csv_file)
-        handlers.append(RunPython(runner, open_csv=open_csv, serial=serial, budget=budget))
+        handlers.append(RunPython(runner, owner=owner, open_csv=open_csv, serial=serial, budget=budget))
         if allow_bash:
-            handlers.append(Bash(runner, open_csv=open_csv, serial=serial, budget=budget))
+            handlers.append(Bash(runner, owner=owner, open_csv=open_csv, serial=serial, budget=budget))
         if allow_csv_output:
             assert attachments is not None
             creator = CreateCSV(attachments, runner, owner, chat_id, voice_connected=voice_connected, serial=serial)

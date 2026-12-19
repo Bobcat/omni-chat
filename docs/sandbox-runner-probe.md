@@ -1,5 +1,8 @@
 # Standalone gVisor probe on dc2
 
+This records the former OmniChat launcher. For the current setup, see
+[Switch OmniChat to Sandbox Pool](sandbox-pool-cutover.md).
+
 This probe runs fixed BusyBox fixtures before any change to OmniChat. It
 tests the runtime boundary from the [sandbox design](sandbox-run-python-design.md).
 It is not a runner API and does not accept a script or upload from the app.

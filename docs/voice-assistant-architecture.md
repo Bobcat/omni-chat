@@ -77,7 +77,7 @@ The first prototype gives the response model the transcript and conversation his
 │       ├── tts/
 │       │   ├── client.py              # Synthesize speech and stream PCM over gRPC
 │       │   └── proto/                 # Generated tts-pool protocol messages
-│       └── runner/                    # Local sandbox transport
+│       └── sandbox_pool/              # Local sandbox transport
 ├── static/
 │   ├── index.html                     # Shared chat page for desktop and phones
 │   ├── app.css                        # Responsive chat layout and controls

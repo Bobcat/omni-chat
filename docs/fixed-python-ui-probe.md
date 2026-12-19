@@ -1,5 +1,8 @@
 # Fixed Python probe in OmniChat
 
+This records the former OmniChat launcher. For the current setup, see
+[Switch OmniChat to Sandbox Pool](sandbox-pool-cutover.md).
+
 This records the retired chat probe. The live chat no longer offers
 `python_probe`. The [local Python pilot](local-python-pilot.md) replaces
 it. The fixed launcher profile remains only for the test fixtures.

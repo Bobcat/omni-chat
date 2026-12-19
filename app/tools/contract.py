@@ -1,3 +1,4 @@
+from asyncio import Event
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -30,6 +31,7 @@ class PreparedCall:
     run: Callable[[float], Awaitable[Any]]
     activity: dict[str, Any] = field(default_factory=dict)
     retain_in_model_history: bool = False
+    ready: Event | None = None
 
 
 class ReplyTool(Protocol):

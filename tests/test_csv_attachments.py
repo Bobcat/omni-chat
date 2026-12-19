@@ -1,8 +1,6 @@
-import _csv
 import ast
 import asyncio
-from contextlib import aclosing, closing, redirect_stdout
-from io import StringIO
+from contextlib import aclosing, closing
 import json
 from pathlib import Path
 import sqlite3
@@ -27,9 +25,7 @@ from app.tools.contract import ToolError
 from app.tools.create_csv import CreateCSV
 from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.llm.client import LLMPool
-from app.upstreams.runner.client import PythonPreview, RunnerError
-from runner import ipc
-from runner.profiles import csv as csv_profile
+from app.upstreams.sandbox_pool.client import ProgramResult, SandboxError
 
 
 LOCAL = "http://127.0.0.1:8016"
@@ -55,13 +51,13 @@ class CSVAttachmentTests(unittest.TestCase):
         self.requests = []
         self.replies = []
         self.runner = SimpleNamespace(available=True, inspect_csv=AsyncMock(side_effect=self.inspect),
-                                      run=AsyncMock(return_value=OUTPUT.decode()))
+                                      run=AsyncMock(return_value=ProgramResult(OUTPUT.decode())))
         pool = LLMPool(httpx.AsyncClient(base_url="http://pool.test", transport=httpx.MockTransport(self.pool)),
                        "local", remote_chat_models=["remote"])
         self.addCleanup(asyncio.run, pool.client.aclose())
         self.enterContext(patch.dict(app.state._state, {
             "chat_store": self.store, "attachments": self.attachments, "conversations": {},
-            "public_origin": PUBLIC, "python_runner": self.runner, "csv_enabled": True, "python_csv": True,
+            "public_origin": PUBLIC, "sandbox_pool": self.runner, "csv_enabled": True, "python_csv": True,
             "web_search": None, "transcription": None, "llm_pool": pool,
         }))
         self.client = self.enterContext(closing(TestClient(
@@ -82,10 +78,11 @@ class CSVAttachmentTests(unittest.TestCase):
         self.requests.append(json.loads(request.content))
         return httpx.Response(200, text=self.replies.pop(0))
 
-    async def inspect(self, deadline, source, size):
+    async def inspect(self, deadline, source, size, *, fairness_key):
+        self.assertEqual(fairness_key, self.store.owner(self.client.cookies[GUEST_COOKIE]))
         self.assertEqual(source.read(), INPUT)
         self.assertEqual(size, len(INPUT))
-        return "2 2\n"
+        return {"records": 2, "columns": 2}
 
     def chat(self):
         response = self.client.post("/api/conversations")
@@ -122,12 +119,12 @@ class CSVAttachmentTests(unittest.TestCase):
         sources = []
         code = "import _csv\nprint(list(_csv.reader(open('/input.csv')))[1][0])"
 
-        async def run(deadline, *, code, csv_input, name):
+        async def run(deadline, *, code, csv_input, **options):
             source, size = csv_input
             self.assertEqual(size, len(INPUT))
             self.assertEqual(source.read(), INPUT)
             sources.append(source)
-            return "PRIVATE_CELL\n"
+            return ProgramResult("PRIVATE_CELL\n")
 
         self.runner.run.side_effect = run
         for selected in ([file_id], []):
@@ -183,9 +180,9 @@ class CSVAttachmentTests(unittest.TestCase):
             self.assertEqual([tool["function"]["name"] for tool in self.requests[0]["tools"]], expected_tools)
             self.assertIn('"type": "done"', response.text)
             self.assertEqual(self.runner.run.await_count, 2)
-            self.assertIn(repr(command), self.runner.run.await_args_list[0].kwargs["code"])
+            self.assertEqual(command, self.runner.run.await_args_list[0].kwargs["code"])
             self.assertEqual(self.runner.run.await_args_list[1].kwargs["code"], "print(2)")
-            self.assertEqual([call.kwargs["name"] for call in self.runner.run.await_args_list], ["Bash", "Python"])
+            self.assertEqual([call.kwargs["profile"] for call in self.runner.run.await_args_list], ["bash", "python"])
             self.assertEqual(self.client.get(chat).json()["turns"][0]["file_ids"], [file_id])
 
             cookie = self.client.headers["Cookie"]
@@ -202,34 +199,30 @@ class CSVAttachmentTests(unittest.TestCase):
             self.assertTrue(self.requests[-1]["allow_remote"])
             self.assertEqual([tool["function"]["name"] for tool in self.requests[-1]["tools"]], expected_tools)
 
-    def test_bash_can_retry_when_its_wrapped_command_is_too_long(self):
+    def test_bash_sends_the_full_command_at_the_program_limit(self):
         chat = self.chat()
-        short = "printf 'hello'"
-        long = short + "\n#" + "x" * (4096 - len(short) - 2)
-        error = "The wrapped runner script is too long. Shorten the tool input and try again."
-        for call_id, command in (("long", long), ("short", short)):
-            call = {"id": call_id, "type": "function", "function": {"name": "bash",
-                    "arguments": json.dumps({"command": command})}}
-            self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': [call]})}\n")
-        self.replies.append(
-            'event: response.output_text.delta\ndata: {"delta": "Result."}\n'
-            'event: response.completed\ndata: {}\n'
-        )
+        command = "printf hello\n#" + "x" * (4096 - len("printf hello\n#"))
+        call = {"id": "bash", "type": "function", "function": {"name": "bash",
+                "arguments": json.dumps({"command": command})}}
+        self.replies.extend([
+            f"event: response.completed\ndata: {json.dumps({'tool_calls': [call]})}\n",
+            'event: response.output_text.delta\ndata: {"delta": "Done."}\n'
+            'event: response.completed\ndata: {}\n',
+        ])
+        self.runner.run.return_value = ProgramResult("out", "err", 41)
         with patch.dict(app.state._state, {"bash_enabled": True}):
-            response = self.client.post(f"{chat}/messages", json={"text": "Run a Bash command."})
-        events = [json.loads(line) for line in response.text.splitlines()]
-        self.assertIn({"type": "tool_call", "id": "long", "name": "bash", "status": "failed", "error": error}, events)
-        self.assertEqual(json.loads(self.requests[1]["messages"][-1]["content"]), {"error": error})
-        self.assertEqual(events[-1], {"type": "done"})
-        self.runner.run.assert_awaited_once()
-        self.assertIn(repr(short), self.runner.run.await_args.kwargs["code"])
+            response = self.client.post(f"{chat}/messages", json={"text": "Run Bash."})
+        self.assertIn('"type": "done"', response.text)
+        self.assertEqual(self.runner.run.await_args.kwargs["code"], command)
+        self.assertEqual(json.loads(self.requests[-1]["messages"][-1]["content"]),
+                         {"stdout": "out", "stderr": "err", "exit_code": 41})
 
     def test_normal_chat_keeps_same_tools_after_upload_and_can_search_from_csv(self):
         search = SimpleNamespace(
             market="", prepare=WebSearch.prepare,
             search=AsyncMock(return_value=[SearchResult("Public report", "https://example.test/report", "Evidence")]),
         )
-        self.runner.run.return_value = "Public report\n"
+        self.runner.run.return_value = ProgramResult("Public report\n")
         chat = self.chat()
         python_call = {
             "id": "read", "type": "function",
@@ -274,7 +267,7 @@ class CSVAttachmentTests(unittest.TestCase):
     def test_spent_python_budget_withdraws_only_python_and_keeps_results(self):
         chat = self.chat()
         file_id = self.upload(chat)
-        self.runner.run.side_effect = ["42\n"] * 8 + [OUTPUT.decode()]
+        self.runner.run.side_effect = [ProgramResult("42\n")] * 8 + [ProgramResult(OUTPUT.decode())]
         for number in range(8):
             call = {
                 "id": f"python-{number}", "type": "function",
@@ -305,10 +298,10 @@ class CSVAttachmentTests(unittest.TestCase):
     def test_shared_budget_allows_recovery_after_python_failure(self):
         chat = self.chat()
         file_id = self.upload(chat)
-        first_result = PythonPreview("Archive metadata\n", stopped=False)
+        first_result = ProgramResult("Archive metadata\n", stdout_truncated=True)
         diagnostic = "KeyError on line 7: 'bedrag'"
         error = "Python did not complete successfully."
-        self.runner.run.side_effect = [first_result, RunnerError(error, diagnostic=diagnostic), "42\n"] + ["OK\n"] * 5
+        self.runner.run.side_effect = [first_result, ProgramResult("", f"SANDBOX_PYTHON_ERROR {diagnostic}\n", 1), ProgramResult("42\n")] + [ProgramResult("OK\n")] * 5
         names = ["run_python"] * 3 + ["bash"] * 5 + ["run_python"]
         for number, name in enumerate(names):
             arguments = {"code": f"print({number})"} if name == "run_python" else {"command": f"echo {number}"}
@@ -343,6 +336,7 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual(final_messages[:-2], self.requests[8]["messages"])
         self.assertEqual(json.loads(self.requests[2]["messages"][-3]["content"]), {
             "stdout": "Archive metadata\n", "truncated": True, "stopped": False,
+            "stdout_truncated": True, "stderr_truncated": False,
         })
         self.assertEqual(final_messages[-2]["tool_calls"][0]["id"], "call-8")
         self.assertEqual(final_messages[-1], {
@@ -362,22 +356,22 @@ class CSVAttachmentTests(unittest.TestCase):
                        "arguments": json.dumps({"code": "print(open('/input.csv').read())"})}}
         order = []
 
-        async def run(deadline, *, code, csv_input=None, name="Python"):
+        async def run(deadline, *, code, csv_input=None, **options):
             if csv_input is None:
                 order.append("create")
                 await asyncio.sleep(0)
-                return OUTPUT.decode()
+                return ProgramResult(OUTPUT.decode())
             order.append("read")
             source, _ = csv_input
             self.assertEqual(source.read(), INPUT)
             if read_status == "failed":
-                raise RunnerError("The Python script failed.", diagnostic="KeyError on line 2: 'bedrag'")
-            return "two records\n"
+                return ProgramResult("", "SANDBOX_PYTHON_ERROR KeyError on line 2: 'bedrag'\n", 1)
+            return ProgramResult("two records\n")
 
-        async def inspect(deadline, source, size):
+        async def inspect(deadline, source, size, *, fairness_key):
             order.append("verify")
             await asyncio.sleep(0)
-            return await self.verify_output(deadline, source, size)
+            return await self.verify_output(deadline, source, size, fairness_key=fairness_key)
 
         self.runner.run.side_effect = run
         cases = (
@@ -509,7 +503,7 @@ class CSVAttachmentTests(unittest.TestCase):
             self.assertEqual(response.status_code, 409)
             self.runner.inspect_csv.assert_not_awaited()
             conversation.voice_connections = 0
-            with patch.object(self.runner, "inspect_csv", AsyncMock(return_value="invalid\n")):
+            with patch.object(self.runner, "inspect_csv", AsyncMock(return_value=None)):
                 response = self.client.post(f"{chat}/files?name=fixture.csv", content=INPUT)
                 self.assertEqual(response.status_code, 422)
             self.assertEqual(self.store.file_ids(), set())
@@ -555,10 +549,9 @@ class CSVAttachmentTests(unittest.TestCase):
                                           headers={"Content-Length": str(MAX_CSV_BYTES + 1)}).status_code, 413)
         self.assertEqual(self.client.post(f"{url}?name=x.csv", content=iter([b"x" * MAX_CSV_BYTES, b"y"])).status_code, 413)
         self.runner.inspect_csv.assert_not_awaited()
-        invalid = AsyncMock(return_value="invalid\n")
-        unavailable = AsyncMock(side_effect=RunnerError("Runner unavailable"))
-        for inspect, status in ((invalid, 422), (unavailable, 503), (AsyncMock(return_value="2 129\n"), 503),
-                                (AsyncMock(return_value="2 records\n"), 503)):
+        invalid = AsyncMock(return_value=None)
+        unavailable = AsyncMock(side_effect=SandboxError("Runner unavailable"))
+        for inspect, status in ((invalid, 422), (unavailable, 503)):
             with patch.object(self.runner, "inspect_csv", inspect):
                 response = self.client.post(f"{url}?name=x.csv", content=INPUT)
                 self.assertEqual(response.status_code, status)
@@ -602,7 +595,7 @@ class CSVAttachmentTests(unittest.TestCase):
             started = asyncio.Event()
             closed = asyncio.Event()
 
-            async def inspect(*args):
+            async def inspect(*args, **kwargs):
                 started.set()
                 try:
                     await asyncio.Future()
@@ -686,11 +679,12 @@ class CSVAttachmentTests(unittest.TestCase):
                          'event: response.output_text.delta\ndata: {"delta": "Result."}\n'
                          'event: response.completed\ndata: {}\n']
 
-    async def verify_output(self, deadline, source, size):
+    async def verify_output(self, deadline, source, size, *, fairness_key):
+        self.assertEqual(fairness_key, self.store.owner(self.client.cookies[GUEST_COOKIE]))
         self.assertEqual(deadline, self.runner.run.await_args.args[0])
         self.assertEqual(size, len(OUTPUT))
         self.assertEqual(source.read(), OUTPUT)
-        return "2 2\n"
+        return {"records": 2, "columns": 2}
 
     def test_created_csv_is_downloadable_only_after_turn_commit(self):
         with patch.dict(app.state._state, {"web_search": SimpleNamespace(market="NL")}):
@@ -785,7 +779,7 @@ class CSVAttachmentTests(unittest.TestCase):
         chat = self.chat()
         self.offer_csv()
         error = "The Python runner timed out."
-        with patch.object(self.runner, "run", AsyncMock(side_effect=RunnerError(error))):
+        with patch.object(self.runner, "run", AsyncMock(side_effect=SandboxError(error))):
             response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
         events = [json.loads(line) for line in response.text.splitlines()]
         self.assertIn({"type": "tool_call", "id": "csv-output", "name": "create_csv",
@@ -837,7 +831,7 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual(self.store.file_ids(), {file_id})
 
     def test_unverified_output_is_not_saved(self):
-        for result, error in (("2 3\n", "unexpected dimensions"), ("invalid\n", "could not be verified")):
+        for result, error in (({"records": 2, "columns": 3}, "unexpected dimensions"), (None, "could not be verified")):
             with self.subTest(result=result), patch.object(self.runner, "inspect_csv", AsyncMock(return_value=result)):
                 chat = self.chat()
                 self.offer_csv()
@@ -908,43 +902,3 @@ class CSVAttachmentTests(unittest.TestCase):
         code = self.runner.run.await_args.kwargs["code"]
         output_call = ast.parse(code).body[-1].value
         self.assertEqual(ast.literal_eval(output_call.args[0]), OUTPUT_ROWS)
-
-
-class CSVProfileTests(unittest.TestCase):
-    def test_wire_selects_fixed_code_with_own_size_limit(self):
-        fields = {"op": "run", "profile": "csv-inspection", "size": 3}
-        with patch.object(ipc, "_admission", return_value=("a" * 32, 1)):
-            fields.update(run_id="a" * 32, admit_before_ns=1)
-            with patch.object(ipc, "_read_request", return_value=fields):
-                request = ipc.read_python_request(None, app_uid=1000)
-                self.assertIsInstance(request, ipc.CsvRequest)
-                self.assertEqual((request.code, request.size), (csv_profile.PROGRAM, 3))
-            for override in ({"size": True}, {"size": csv_profile.MAX_BYTES + 1}, {"code": "print(2)"}):
-                with patch.object(ipc, "_read_request", return_value=fields | override):
-                    with self.assertRaises(ValueError):
-                        ipc.read_python_request(None, app_uid=1000)
-
-    def test_python_csv_request_requires_only_code_and_one_bounded_stream(self):
-        fields = {"op": "run", "profile": "python-csv", "size": 3, "code": "print(2)",
-                  "run_id": "a" * 32, "admit_before_ns": 1}
-        with patch.object(ipc, "_admission", return_value=("a" * 32, 1)):
-            with patch.object(ipc, "_read_request", return_value=fields):
-                request = ipc.read_python_request(None, app_uid=1000)
-                self.assertIsInstance(request, ipc.CsvRequest)
-                self.assertEqual((request.code, request.size), (b"print(2)", 3))
-            for override in ({"size": True}, {"size": 0}, {"size": csv_profile.MAX_BYTES + 1},
-                             {"path": "/input.csv"}, {"code": " "}, {"code": "å" * 2049}, {"code": "\x00"}):
-                with self.subTest(override=list(override)), patch.object(ipc, "_read_request", return_value=fields | override):
-                    with self.assertRaises(ValueError):
-                        ipc.read_python_request(None, app_uid=1000)
-
-    def test_fixed_program_counts_quoted_fields_and_rejects_malformed_rows(self):
-        self.addCleanup(_csv.field_size_limit, _csv.field_size_limit())
-        for body, expected in (('a,b\n"quoted, field",2\n', "2 2\n"), ('a,b\n"bad', "invalid\n"),
-                               ('a,"one"two\n', "invalid\n"), ("a,b\none\n", "invalid\n"),
-                               ("x\n" * 10001, "invalid\n"), ("", "invalid\n")):
-            with self.subTest(body=body[:20], length=len(body)), redirect_stdout(StringIO()) as output:
-                fixture = StringIO(body)
-                namespace = {"open": lambda path, **options: fixture}
-                exec(csv_profile.PROGRAM, namespace)
-                self.assertEqual(output.getvalue(), expected)

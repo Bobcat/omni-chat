@@ -10,9 +10,9 @@ disabled. Never run it directly on the OmniChat host as a fallback.
 
 ## Backend architecture
 
-- `app/` runs FastAPI. `runner/` is a separately installed service. The app
-  sends sandbox requests over a Unix socket. Keep both sides independently
-  importable and installable.
+- `app/` runs FastAPI. Sandbox Pool is a separately installed service.
+  OmniChat talks to it through `app/upstreams/sandbox_pool/` over an
+  authenticated Unix socket.
 - `app/main.py` wires routes and services. Keep origin and ownership checks
   at the API boundary. Check ownership before exposing a file to a turn or
   publishing an output to a chat.
