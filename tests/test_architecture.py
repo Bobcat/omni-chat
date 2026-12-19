@@ -29,7 +29,7 @@ def known_app_module(name):
 
 
 def forbidden(source, target):
-    if any(within(target, package) for package in ("app.main", "runner", "sandbox_pool")):
+    if any(within(target, package) for package in ("app.main", "sandbox_pool")):
         return True
     if not within(target, "app"):
         return False
@@ -92,7 +92,6 @@ class ArchitectureTests(unittest.TestCase):
             ("app.prompts", "from app.tools import web_search", True),
             ("app.newpkg.x", "from app.tools import create_csv", True),
             ("app.tools.create_csv", "from app.newpkg import x", True),
-            ("app.main", "from runner import launcher", True),
             ("app.upstreams.sandbox.client", "from sandbox_pool import ipc", True),
         ]
         modules = {

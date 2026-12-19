@@ -4,7 +4,7 @@ Status: proposed
 
 Two guests should be able to create a file with the same name at the same
 time. Each should see only their own result, even after reopening the chat.
-The [sandbox design](sandbox-run-python-design.md) isolates execution.
+The [Sandbox Pool design](https://github.com/Bobcat/sandbox-pool/blob/main/docs/design.md) isolates execution.
 OmniChat owns access, persistence and capacity limits.
 
 The [attachment design](attachments-design.md) maps these rules onto the
@@ -48,7 +48,7 @@ storage local. The decisions below are open.
   with only its own storage and credentials. A text demo with temporary
   history is an option if durable public content is out of scope. In that case,
   verify the full path, including proxy buffering, logs, swap and upstream
-  services. A runner VM covers tool execution only.
+  services. Sandbox Pool isolates tool execution.
 
 ## What belongs to whom
 
@@ -78,7 +78,7 @@ and to files selected as inputs. Never accept a server path from the browser
 or the model.
 
 The user explicitly selects the files for a turn. OmniChat passes only those
-files to the runner. Opening a chat or naming a file in a prompt does not attach
+files to Sandbox Pool. Opening a chat or naming a file in a prompt does not attach
 anything. Start with one CSV attachment or one selected CSV artifact from the
 same chat. No transfer or shared library across chats in v1.
 Recheck the chat and selected input at dispatch. A deleted chat or missing
@@ -118,13 +118,11 @@ The CSV and MP3 workflows have their own retention rules.
 ## Concurrent use
 
 Keep one active reply per chat in the current single-process server. Separate
-chats can still chat while Python is busy. OmniChat allows one active Python
-run per owner. The runner allows two in total. Both reserve capacity before
-launch, including calls from the same model batch. If capacity is full,
-return a busy result without queueing across replies. Within a reply, run a
-batch's Python calls in order. Release slots only after teardown. An overdue
-runner must not keep the chat busy while the runner reconciles its slots.
-A new cookie does not reset instance limits.
+chats can still chat while Python is busy. Sandbox Pool queues jobs from
+separate chats and shares one execution slot. It uses the guest ID as the
+scheduling key. OmniChat runs sandbox calls within a reply in order. The
+pool releases its slot after cleanup. If the queue is full, the tool
+returns a busy result. A new cookie does not reset pool-wide limits.
 
 ## Acceptance tests
 

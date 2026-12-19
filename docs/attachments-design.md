@@ -60,8 +60,8 @@ flowchart LR
 
 OmniChat stages bytes and enforces size and capacity limits while streaming.
 An extension can choose the inspection profile but does not prove the format.
-The [runner](sandbox-run-python-design.md) parses untrusted bytes in its
-isolated profile. OmniChat never parses the file on the host as a fallback.
+[Sandbox Pool](https://github.com/Bobcat/sandbox-pool) parses untrusted bytes in its
+isolated inspection profile. OmniChat never parses the file on the host as a fallback.
 If the profile is unavailable, the upload cannot become an accepted file.
 
 Keep only the upload's base name. Reject empty names, `.`, `..`, control
@@ -95,7 +95,7 @@ reply so an upload in another tab takes effect immediately.
 ## Cleanup and expiry
 
 Create the catalog and private storage even if uploads, Python and
-transcription are disabled. Cleanup never needs the runner or worker.
+transcription are disabled. Cleanup proceeds independently of Sandbox Pool and the ASR worker.
 Collect the file IDs and remove access in one SQLite transaction, then
 reclaim their bytes. Refuse deletion during an active reply or write.
 Future upload and publication writers must release any busy registration
@@ -132,7 +132,7 @@ app/
 
 Keep CSV limits and user-facing rejection messages in
 `attachments/inspection.py`. The upstream client transports bytes under
-the supplied protocol bounds. The runner profile enforces its own hard
+the supplied protocol bounds. The sandbox profile enforces its own hard
 limits and parses the file. Routes call the attachment
 service. The tool loop stays file-agnostic.
 
@@ -150,7 +150,7 @@ service. The tool loop stays file-agnostic.
    counts. The first record may be a header. Each file can be up to 1 MiB.
    The limits are 10 files per guest and 128 per instance. The instance
    accepts one upload at a time.
-   Verify local admission, runner availability, streamed size limits,
+   Verify local admission, Sandbox Pool availability, streamed size limits,
    unsafe names, expiry during a write or download, and reuse after restart.
 3. **One CSV output.** In a local text chat, `create_csv` takes a filename
    and rows of text cells. A fixed Python script writes up to 4 KiB of CSV.
@@ -181,13 +181,13 @@ uploads, back up the SQLite database together with its attachment directory.
 
 The app offers `run_python` for the explicitly selected file or the
 chat's sole CSV upload. The fixed inspector validates uploads and generated
-CSVs inside the runner. With several uploads the app requires an
+CSVs inside Sandbox Pool. With several uploads the app requires an
 explicit selection. The app checks chat ownership again when opening the file.
 On a follow-up that uses the sole upload, `create_csv` is also available.
 Both tools share Sandbox Pool. When the Python call succeeds, the
 saved turn links to the CSV it received.
 
-The runner takes one stream of up to 1 MiB and mounts it read-only at
+Sandbox Pool takes one stream of up to 1 MiB and mounts it read-only at
 `/input.csv` in the existing offline Python sandbox. The model supplies
 only `code` and can use Python's CSV library or pandas. The
 normal time and stdout limits apply. The model sees stdout in the current
@@ -198,5 +198,3 @@ text route. Writing files from Python and
 supporting other input formats need their own design. To test CSV input, ask
 a model to read a specific cell and filter several rows. Reopen the chat and
 repeat a question using the original upload.
-
-See the [Sandbox Pool rollback procedure](sandbox-pool-cutover.md#roll-back).

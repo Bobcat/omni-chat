@@ -46,6 +46,3 @@ The MP3 upload route requires `OMNICHAT_TRANSCRIPTION_QUEUE`. It is
 available on the direct local listener when the Python pilot is off and has
 no configured public origin. Sandbox Pool inspects the MP3. The ASR worker
 still decodes the original upload for transcription.
-
-See the [switch and rollback procedure](sandbox-pool-cutover.md) for an
-installation that currently uses the former OmniChat launcher.
