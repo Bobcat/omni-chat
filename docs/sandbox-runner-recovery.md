@@ -1,5 +1,8 @@
 # Runner startup recovery
 
+This records the former OmniChat launcher. For the current setup, see
+[Switch OmniChat to Sandbox Pool](sandbox-pool-cutover.md).
+
 The local sandbox uses one launcher service. It owns job admission,
 teardown and recovery. Each listener handles one task through cleanup
 before accepting another. Python and CSV share one listener and MP3 has

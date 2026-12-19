@@ -12,8 +12,8 @@ from app.attachments import AttachmentError
 from app.attachments.inspection import InvalidCSV, inspect_csv
 from app.attachments.service import Attachments
 from app.tools.contract import Completed, PreparedCall, ReplyTool, ToolError
-from app.upstreams.runner.client import (
-    MAX_CODE_BYTES, PythonPreview, PythonRunnerClient, RunnerError, valid_code, valid_runner_text,
+from app.upstreams.sandbox_pool.client import (
+    MAX_CODE_BYTES, SandboxError, SandboxPool, valid_code, valid_runner_text,
 )
 
 
@@ -49,7 +49,7 @@ class CreateCSV(ReplyTool):
     }
 
     def __init__(
-        self, attachments: Attachments, runner: PythonRunnerClient, owner: str, chat_id: str,
+        self, attachments: Attachments, runner: SandboxPool, owner: str, chat_id: str,
         *, voice_connected: Callable[[], bool] | None = None, serial: asyncio.Lock | None = None,
     ):
         self.attachments = attachments
@@ -85,6 +85,7 @@ class CreateCSV(ReplyTool):
         if not valid_code(code):
             raise ToolError("The CSV data is too large for this tool.")
         self._preparations_left = 0
+        ready = asyncio.Event()
 
         async def run(deadline: float) -> CSVOutput:
             try:
@@ -93,14 +94,17 @@ class CreateCSV(ReplyTool):
                         raise ToolError("Close the voice session before creating a CSV file.")
                     with ExitStack() as reservation:
                         reservation.enter_context(self.attachments.reserve_csv(self.owner, self.chat_id))
-                        result = await self.runner.run(deadline, code=code)
-                        if isinstance(result, PythonPreview):
+                        result = await self.runner.run(deadline, code=code, fairness_key=self.owner,
+                                                       on_admitted=ready.set)
+                        if result.stdout_truncated or result.stop_reason == "output_limit":
                             raise ToolError("The generated CSV exceeds the output bounds.")
-                        data = result.encode("utf-8")
+                        if result.exit_code != 0:
+                            raise ToolError("The CSV could not be generated.")
+                        data = result.stdout.encode("utf-8")
                         if not 0 < len(data) <= MAX_OUTPUT_BYTES:
                             raise ToolError("The generated CSV exceeds the output bounds.")
                         with BytesIO(data) as source:
-                            counts = await inspect_csv(self.runner, source, len(data), deadline)
+                            counts = await inspect_csv(self.runner, source, len(data), owner=self.owner, deadline=deadline)
                         if counts != {"records": len(rows), "columns": len(rows[0])}:
                             raise ToolError("The generated CSV has unexpected dimensions.")
                         self._reservation = reservation.pop_all()
@@ -109,10 +113,10 @@ class CreateCSV(ReplyTool):
                 raise ToolError("CSV creation did not complete before the reply deadline.") from None
             except InvalidCSV as exc:
                 raise ToolError("The generated CSV could not be verified.") from exc
-            except (AttachmentError, RunnerError) as exc:
+            except (AttachmentError, SandboxError) as exc:
                 raise ToolError(str(exc)) from exc
 
-        return PreparedCall(run)
+        return PreparedCall(run, ready=ready)
 
     def finish(self, result: CSVOutput) -> Completed:
         self.output = result

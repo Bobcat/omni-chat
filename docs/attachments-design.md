@@ -125,17 +125,15 @@ app/
     store.py            Chat, file and turn records in SQLite
     transcription.py    Audio job orchestration and progress
   upstreams/
-    runner/
+    sandbox_pool/
       client.py         Send requests and receive replies
       ipc.py            Authenticate peers and frame messages
-runner/                 Isolated inspection and execution profiles
 ```
 
 Keep CSV limits and user-facing rejection messages in
 `attachments/inspection.py`. The upstream client transports bytes under
 the supplied protocol bounds. The runner profile enforces its own hard
-limits and parses the file. Existing MP3 and Python client policy stays
-where it is until separate work moves it. Routes call the attachment
+limits and parses the file. Routes call the attachment
 service. The tool loop stays file-agnostic.
 
 ## Implementation and tests
@@ -176,14 +174,8 @@ one invalid call before spending its single generation attempt.
 
 ## Local activation
 
-1. Include `runner/profiles/csv.py` in `launcher.pyz` and verify the updated
-   launcher with gVisor. Keep the local listener and runner account
-   restrictions in place.
-2. Before enabling uploads, stop OmniChat and back up the SQLite database
-   together with its `.files` directory. Keep both in the pre-pilot backup.
-3. Start the local instance with `OMNICHAT_RUN_PYTHON=1` and
-   `OMNICHAT_CSV_ATTACHMENTS=1` to enable CSV creation. For uploads, also
-   enable `OMNICHAT_PYTHON_CSV=1` with a launcher that accepts `python-csv`.
+Follow the [Sandbox Pool setup](local-python-pilot.md#enable-locally). Before enabling
+uploads, back up the SQLite database together with its attachment directory.
 
 ## Python with a CSV attachment
 
@@ -192,12 +184,12 @@ chat's sole CSV upload. The fixed inspector validates uploads and generated
 CSVs inside the runner. With several uploads the app requires an
 explicit selection. The app checks chat ownership again when opening the file.
 On a follow-up that uses the sole upload, `create_csv` is also available.
-Both tools take turns on the launcher. When the Python call succeeds, the
+Both tools share Sandbox Pool. When the Python call succeeds, the
 saved turn links to the CSV it received.
 
 The runner takes one stream of up to 1 MiB and mounts it read-only at
 `/input.csv` in the existing offline Python sandbox. The model supplies
-only `code` and can use `_csv.reader` in the minimal Python image. The
+only `code` and can use Python's CSV library or pandas. The
 normal time and stdout limits apply. The model sees stdout in the current
 reply. The chat saves the visible reply and tool status.
 
@@ -207,5 +199,4 @@ supporting other input formats need their own design. To test CSV input, ask
 a model to read a specific cell and filter several rows. Reopen the chat and
 repeat a question using the original upload.
 
-For rollback, unset `OMNICHAT_PYTHON_CSV` and restart the app before
-reinstalling an older launcher.
+See the [Sandbox Pool rollback procedure](sandbox-pool-cutover.md#roll-back).

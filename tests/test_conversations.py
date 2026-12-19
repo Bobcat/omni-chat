@@ -24,6 +24,7 @@ from app.conversation.store import ChatStore
 from app.main import CONVERSATION_IDLE_S, GUEST_COOKIE, MAX_MESSAGE_CHARS, app
 from app.prompts import INTERRUPTED_MARKER
 from app.tools.web_search import SearchResult, WebSearch
+from app.upstreams.sandbox_pool.client import ProgramResult
 from app.upstreams.llm.client import LLMPool, PoolError
 
 
@@ -139,21 +140,21 @@ class ConversationRoutesTests(unittest.TestCase):
             app, base_url=public_origin, headers={"Origin": public_origin}, client=("127.0.0.1", 52900),
         )))
         data = b"label,value\nlocal-csv-sentinel,7\n"
-        async def run(deadline, *, code, csv_input, name):
+        async def run(deadline, *, code, csv_input, **options):
             source, size = csv_input
             self.assertEqual(source.read(), data)
             self.assertEqual(size, len(data))
-            return "7\n"
+            return ProgramResult("7\n")
 
         async def run_voice(session):
             self.assertTrue(session.controls["allow_remote"])
             await session.socket.send_json({"type": "voice_ready"})
 
         storage = self.enterContext(AttachmentStorage(self.db).locked())
-        runner = SimpleNamespace(available=True, inspect_csv=AsyncMock(return_value="2 2\n"), run=AsyncMock(side_effect=run))
+        runner = SimpleNamespace(available=True, inspect_csv=AsyncMock(return_value={"records": 2, "columns": 2}), run=AsyncMock(side_effect=run))
         with patch.dict(app.state._state, {
             "llm_pool": pool, "public_origin": public_origin, "transcription": None, "csv_enabled": True,
-            "python_csv": True, "attachments": Attachments(app.state.chat_store, storage), "python_runner": runner,
+            "python_csv": True, "attachments": Attachments(app.state.chat_store, storage), "sandbox_pool": runner,
         }):
             self.assertEqual(local.get("/api/models").json()["models"], ["chat", "api-model"])
             self.assertEqual(public.get("/api/models").json()["models"], ["chat"])
@@ -245,7 +246,7 @@ class ConversationRoutesTests(unittest.TestCase):
 
         runner = SimpleNamespace(available=True, run=AsyncMock())
         with (
-            patch.dict(app.state._state, {"public_origin": public, "python_runner": runner}),
+            patch.dict(app.state._state, {"public_origin": public, "sandbox_pool": runner}),
             patch.object(self.pool, "stream_reply", reply),
             patch("app.main.VoiceSession.run", new=run_voice),
         ):
@@ -395,8 +396,8 @@ class ConversationRoutesTests(unittest.TestCase):
         with patch.object(self.pool, "stream_reply", reply):
             self.assertFalse(any(event["type"] == "tool_call" for event in send(pilot, pilot_messages)))
             self.assertNotIn("run_python", calls[-1])
-            runner = SimpleNamespace(available=False, run=AsyncMock(return_value="333833500"))
-            with patch.dict(app.state._state, {"python_runner": runner}):
+            runner = SimpleNamespace(available=False, run=AsyncMock(return_value=ProgramResult("333833500")))
+            with patch.dict(app.state._state, {"sandbox_pool": runner}):
                 self.assertFalse(any(event["type"] == "tool_call" for event in send(self.client, public_messages)))
                 unavailable = send(pilot, pilot_messages)
                 self.assertEqual([event["status"] for event in unavailable if event["type"] == "tool_call"],
@@ -407,11 +408,14 @@ class ConversationRoutesTests(unittest.TestCase):
                 runner.available = True
                 events = send(pilot, pilot_messages)
         self.assertEqual([event["status"] for event in events if event["type"] == "tool_call"],
-                         ["started", "completed"])
+                         ["waiting", "completed"])
         self.assertIn({"type": "delta", "text": "Resultaat 333833500."}, events)
         self.assertIn("run_python", calls[-1])
         runner.run.assert_awaited_once()
-        self.assertEqual(runner.run.await_args.kwargs, {"code": "print(333833500)", "name": "Python"})
+        self.assertEqual(runner.run.await_args.kwargs["code"], "print(333833500)")
+        self.assertEqual(runner.run.await_args.kwargs["profile"], "python")
+        self.assertEqual(runner.run.await_args.kwargs["fairness_key"],
+                         app.state.chat_store.owner(pilot.cookies[GUEST_COOKIE]))
 
     def test_privacy_notice_is_enabled_only_on_the_configured_public_host(self):
         public = "https://chat.example.test"

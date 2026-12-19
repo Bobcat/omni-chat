@@ -1,4 +1,5 @@
 const statusLabels = {
+  waiting: "Waiting for sandbox…",
   started: "Running…",
   completed: "Done",
   failed: "Failed",
@@ -95,6 +96,7 @@ export function updateToolCall(reply, event) {
   const summary = [`Tool activity · ${count} ${count === 1 ? "call" : "calls"}`];
   const failed = statuses.filter((status) => status === "failed").length;
   if (statuses.includes("started")) summary.push(statusLabels.started);
+  if (statuses.includes("waiting")) summary.push(statusLabels.waiting);
   if (failed) summary.push(`${failed} failed`);
   if (statuses.includes("interrupted")) summary.push(statusLabels.interrupted);
   activity.summary.textContent = summary.join(" · ");
@@ -103,6 +105,8 @@ export function updateToolCall(reply, event) {
 export function interruptToolCalls(reply) {
   if (!reply.toolActivity) return;
   for (const [id, call] of reply.toolActivity.calls) {
-    if (call.status === "started") updateToolCall(reply, { id, status: "interrupted" });
+    if (call.status === "started" || call.status === "waiting") {
+      updateToolCall(reply, { id, status: "interrupted" });
+    }
   }
 }

@@ -143,7 +143,7 @@ class AttachmentTests(unittest.TestCase):
             attachments = app.state.attachments
             path = attachments.storage.root / str(file_id)
             self.assertIsNone(app.state.transcription)
-            self.assertIsNone(app.state.python_runner)
+            self.assertIsNone(app.state.sandbox_pool)
             _, reader = attachments.open(owner, chat_id, file_id)
             with reader:
                 self.assertEqual(client.delete(url).status_code, 204)

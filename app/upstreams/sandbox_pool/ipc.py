@@ -1,4 +1,4 @@
-"""Authenticated, bounded messages over local runner sockets."""
+"""Authenticated, bounded messages over the local Sandbox Pool socket."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -11,10 +11,13 @@ import struct
 
 _FRAME = struct.Struct("!I")
 _PEER = struct.Struct("=iII")
-_MAX_REPLY_BYTES = 1024
 
 
-class RunnerIdentityError(PermissionError):
+class SandboxIdentityError(PermissionError):
+    pass
+
+
+class IncompleteReply(ValueError):
     pass
 
 
@@ -35,7 +38,7 @@ async def connect(path: Path, uid: int):
         await asyncio.get_running_loop().sock_connect(peer, str(path))
         _, peer_uid, _ = _PEER.unpack(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _PEER.size))
         if peer_uid != uid:
-            raise RunnerIdentityError("Runner identity could not be verified")
+            raise SandboxIdentityError("Sandbox Pool identity could not be verified")
         yield peer
 
 
@@ -45,7 +48,7 @@ async def _read_exact(sock: socket.socket, count: int) -> bytes:
     while len(result) < count:
         part = await loop.sock_recv(sock, count - len(result))
         if not part:
-            raise ValueError("Incomplete runner reply")
+            raise IncompleteReply("Incomplete sandbox reply")
         result.extend(part)
     return bytes(result)
 
@@ -53,17 +56,17 @@ async def _read_exact(sock: socket.socket, count: int) -> bytes:
 def _unique_fields(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
-        raise ValueError("Duplicate runner reply fields")
+        raise ValueError("Duplicate sandbox reply fields")
     return result
 
 
 async def send(peer: socket.socket, request: dict) -> None:
-    body = json.dumps(request).encode()
+    body = json.dumps(request, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     await asyncio.get_running_loop().sock_sendall(peer, _FRAME.pack(len(body)) + body)
 
 
-async def receive(peer: socket.socket, *, max_bytes: int = _MAX_REPLY_BYTES):
+async def receive(peer: socket.socket, *, max_bytes: int):
     size, = _FRAME.unpack(await _read_exact(peer, _FRAME.size))
     if not 0 < size <= max_bytes:
-        raise ValueError("Invalid runner reply size")
+        raise ValueError("Invalid sandbox reply size")
     return json.loads((await _read_exact(peer, size)).decode("utf-8"), object_pairs_hook=_unique_fields)

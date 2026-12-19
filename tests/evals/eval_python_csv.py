@@ -23,7 +23,7 @@ from app import prompts
 from app.conversation.controller import Conversation
 from app.tools.run_python import RunPython
 from app.upstreams.llm.client import LLMPool
-from app.upstreams.runner.client import PythonRunnerClient
+from app.upstreams.sandbox_pool.client import SandboxPool
 
 
 CSV = (
@@ -49,7 +49,7 @@ def open_fixture() -> tuple[dict, BytesIO]:
 
 class PythonCsvEvals(unittest.IsolatedAsyncioTestCase):
     async def test_second_python_round_runs_with_its_own_setup(self):
-        runner = PythonRunnerClient.configured("1")
+        runner = SandboxPool.configured()
         if runner is None or not runner.available:
             self.skipTest("The installed local gVisor Python runner is required")
 
@@ -63,7 +63,7 @@ class PythonCsvEvals(unittest.IsolatedAsyncioTestCase):
             for trial in range(1, trials + 1):
                 with self.subTest(model=model, trial=trial):
                     conversation = Conversation(model=model)
-                    tool = RunPython(runner, open_csv=open_fixture)
+                    tool = RunPython(runner, owner="python-csv-eval", open_csv=open_fixture)
                     events = [event async for event in conversation.reply(
                         pool, QUESTION, handlers=[tool], turn_notes=prompts.DEFAULT_CSV_ATTACHMENT, trace_pool=True,
                     )]
@@ -91,8 +91,9 @@ class PythonCsvEvals(unittest.IsolatedAsyncioTestCase):
                     calculation = next(call for item in messages for call in item.get("tool_calls", ())
                                        if call["id"] == calculation_id)
                     code = json.loads(calculation["function"]["arguments"])["code"]
-                    deadline = asyncio.get_running_loop().time() + 14
+                    deadline = asyncio.get_running_loop().time() + 46
                     with BytesIO(UPDATED_CSV) as source:
-                        replay = await runner.run(deadline, code=code, csv_input=(source, len(UPDATED_CSV)))
-                    self.assertIsInstance(replay, str, "Expected complete output from the replay")
-                    self.assertRegex(replay, UPDATED_TOTAL, "The calculation must use the CSV in its own sandbox")
+                        replay = await runner.run(deadline, code=code, fairness_key="python-csv-eval", csv_input=(source, len(UPDATED_CSV)))
+                    self.assertEqual(replay.exit_code, 0)
+                    self.assertFalse(replay.stdout_truncated)
+                    self.assertRegex(replay.stdout, UPDATED_TOTAL, "The calculation must use the CSV in its own sandbox")

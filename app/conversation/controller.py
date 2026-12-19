@@ -275,14 +275,25 @@ class Conversation:
                         else:
                             tasks[call_id] = asyncio.create_task(prepared.run(tool_deadline))
                             yield remember_tool({
-                                **activity, "status": "started", **prepared.activity,
+                                **activity, "status": "waiting" if prepared.ready is not None else "started",
+                                **prepared.activity,
                             })
 
-                    for activity, handler, _, _ in batch:
+                    for activity, handler, prepared, _ in batch:
                         call_id = activity["id"]
                         if call_id not in tasks:
                             continue
                         assert handler is not None
+                        assert prepared is not None
+                        if prepared.ready is not None:
+                            admitted = asyncio.create_task(prepared.ready.wait())
+                            try:
+                                await asyncio.wait((tasks[call_id], admitted), return_when=asyncio.FIRST_COMPLETED)
+                            finally:
+                                admitted.cancel()
+                                await asyncio.gather(admitted, return_exceptions=True)
+                            if prepared.ready.is_set():
+                                yield remember_tool({**activity, "status": "started"})
                         try:
                             result = handler.finish(await tasks[call_id])
                         except ToolError as exc:

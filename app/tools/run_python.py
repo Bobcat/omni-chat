@@ -6,7 +6,7 @@ from typing import BinaryIO
 
 from app import prompts
 from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ReplyTool, ToolError
-from app.upstreams.runner.client import MAX_CODE_BYTES, PythonPreview, PythonRunnerClient, RunnerError, valid_code
+from app.upstreams.sandbox_pool.client import MAX_CODE_BYTES, ProgramResult, SandboxError, SandboxPool, valid_code
 
 
 @dataclass
@@ -16,6 +16,7 @@ class ExecutionBudget:
 
 class RunPython(ReplyTool):
     _name = "Python"
+    _profile = "python"
     _code_field = "code"
     _argument_error = "Provide one Python code string of up to 4096 UTF-8 bytes."
 
@@ -34,10 +35,11 @@ class RunPython(ReplyTool):
     }
 
     def __init__(
-        self, runner: PythonRunnerClient, *, open_csv: Callable[[], tuple[dict, BinaryIO] | None] | None = None,
+        self, runner: SandboxPool, *, owner: str, open_csv: Callable[[], tuple[dict, BinaryIO] | None] | None = None,
         serial: asyncio.Lock | None = None, budget: ExecutionBudget | None = None,
     ):
         self.runner = runner
+        self.owner = owner
         self.open_csv = open_csv
         self._budget = budget if budget is not None else ExecutionBudget()
         self._serial = serial if serial is not None else asyncio.Lock()
@@ -62,15 +64,15 @@ class RunPython(ReplyTool):
         if (not isinstance(fields, tuple) or len(fields) != 1 or fields[0][0] != self._code_field
                 or not isinstance(code := fields[0][1], str) or not valid_code(code)):
             raise MalformedToolArguments(self._argument_error)
-        code = self._runner_code(code)
-        if not valid_code(code):
-            raise ToolError("The wrapped runner script is too long. Shorten the tool input and try again.")
+        ready = asyncio.Event()
 
-        async def run(deadline: float) -> str | PythonPreview:
+        async def run(deadline: float) -> ProgramResult:
             try:
+                options = {"code": code, "profile": self._profile, "fairness_key": self.owner,
+                           "on_admitted": ready.set}
                 async with asyncio.timeout_at(deadline), self._serial:
                     if self.open_csv is None:
-                        return await self.runner.run(deadline, code=code, name=self._name)
+                        return await self.runner.run(deadline, **options)
                     opened = self.open_csv()
                     if opened is None:
                         raise ToolError("The selected CSV is unavailable.")
@@ -78,22 +80,33 @@ class RunPython(ReplyTool):
                     with source:
                         if record["format"] != "csv":
                             raise ToolError("The selected file is not a CSV.")
-                        return await self.runner.run(deadline, code=code, name=self._name,
-                                                     csv_input=(source, record["size_bytes"]))
+                        return await self.runner.run(deadline, csv_input=(source, record["size_bytes"]), **options)
             except TimeoutError:
                 raise ToolError(f"{self._name} did not complete before the reply deadline.") from None
-            except RunnerError as exc:
-                raise ToolError(str(exc), diagnostic=exc.diagnostic) from exc
+            except SandboxError as exc:
+                raise ToolError(str(exc)) from exc
 
-        return PreparedCall(run, retain_in_model_history=self.open_csv is None)
+        return PreparedCall(run, retain_in_model_history=self.open_csv is None, ready=ready)
 
-    def _runner_code(self, code: str) -> str:
-        return code
+    def finish(self, result: ProgramResult) -> Completed:
+        if result.stop_reason == "deadline":
+            raise ToolError(f"{self._name} timed out.")
+        if result.stop_reason == "cancelled":
+            raise ToolError(f"{self._name} was cancelled.")
+        if self._profile == "python" and result.exit_code not in (0, None):
+            prefix = "SANDBOX_PYTHON_ERROR "
+            diagnostic = next((line[len(prefix):] for line in reversed(result.stderr.splitlines())
+                               if line.startswith(prefix) and 0 < len(line[len(prefix):].encode("utf-8")) <= 512
+                               and line.isprintable()), None)
+            raise ToolError("Python did not complete successfully.", diagnostic=diagnostic)
 
-    def finish(self, result: str | PythonPreview) -> Completed:
-        if isinstance(result, PythonPreview):
-            return Completed(
-                {"stdout": result.stdout, "truncated": True, "stopped": result.stopped},
-                {"truncated": True, "stopped": result.stopped},
-            )
-        return Completed({"stdout": result})
+        payload = {"stdout": result.stdout}
+        activity = {}
+        if self._profile == "bash":
+            payload.update(stderr=result.stderr, exit_code=result.exit_code)
+        elif result.stderr:
+            payload["stderr"] = result.stderr
+        if result.stdout_truncated or result.stderr_truncated or result.stop_reason == "output_limit":
+            activity = {"truncated": True, "stopped": result.stop_reason == "output_limit"}
+            payload.update(activity, stdout_truncated=result.stdout_truncated, stderr_truncated=result.stderr_truncated)
+        return Completed(payload, activity)

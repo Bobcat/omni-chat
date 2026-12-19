@@ -2,8 +2,10 @@ import asyncio
 from contextlib import aclosing
 from datetime import datetime
 import logging
+import os
 from pathlib import Path
 import re
+import stat
 from time import time
 
 from app import prompts
@@ -11,7 +13,7 @@ from app.conversation.instructions import reply_instructions
 from app.conversation.store import ChatStore
 from app.upstreams.asr.worker import ASRWorker
 from app.upstreams.llm.client import LLMPool, PoolError
-from app.upstreams.runner.client import Mp3InspectionClient
+from app.upstreams.sandbox_pool.client import MAX_AUDIO_BYTES, SandboxPool
 
 
 SUMMARY_SECTION_CHARS = 6000
@@ -30,11 +32,11 @@ def transcript_text(srt: str) -> str:
 
 class Transcriptions:
     def __init__(self, store: ChatStore, worker: ASRWorker, pool: LLMPool, *,
-                 mp3_probe: Mp3InspectionClient | None = None, pool_timeout: float = 300):
+                 sandbox_pool: SandboxPool | None = None, pool_timeout: float = 300):
         self.store = store
         self.worker = worker
         self.pool = pool
-        self.mp3_probe = mp3_probe
+        self.sandbox_pool = sandbox_pool
         self.pool_timeout = pool_timeout
         self.audio_root = store.path.parent / "audio-attachments"
         self.audio_root.mkdir(mode=0o700, exist_ok=True)
@@ -44,10 +46,16 @@ class Transcriptions:
     def audio_path(self, attachment_id: str) -> Path:
         return self.audio_root / f"{attachment_id}.mp3"
 
-    async def inspect_audio(self, path: Path) -> int:
-        if self.mp3_probe is None:
+    async def inspect_audio(self, path: Path, *, owner: str) -> int:
+        if self.sandbox_pool is None:
             raise OSError("MP3 inspection is unavailable")
-        return await self.mp3_probe.duration(path)
+        deadline = asyncio.get_running_loop().time() + 50
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as audio:
+            info = os.fstat(audio.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_AUDIO_BYTES:
+                raise OSError("Invalid staged audio")
+            return await self.sandbox_pool.inspect_mp3(deadline, audio, info.st_size, fairness_key=owner)
 
     def queue_timeout(self) -> float:
         active = self.store.active_transcriptions()

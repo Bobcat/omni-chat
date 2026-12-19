@@ -30,7 +30,7 @@ from app.conversation.controller import Conversation
 from app.conversation.tool_selection import select_reply_tools, select_text_tools
 from app.tools.web_search import WebSearch
 from app.upstreams.llm.client import LLMPool
-from app.upstreams.runner.client import PythonRunnerClient, RunnerError
+from app.upstreams.sandbox_pool.client import SandboxError, SandboxPool
 
 
 CLOCK = datetime.fromisoformat("2026-12-02T18:25:00+01:00")
@@ -78,8 +78,8 @@ async def evaluate(pool, case, controls=None):
         text_tools = []
         if case.get("local_tools"):
             message = "Unexpected local tool call in the search eval."
-            runner = Mock(spec=PythonRunnerClient, available=True)
-            runner.run.side_effect = RunnerError(message)
+            runner = Mock(spec=SandboxPool, available=True)
+            runner.run.side_effect = SandboxError(message)
             attachments = Mock(spec=Attachments)
             attachments.reserve_csv.side_effect = AttachmentError(message)
             text_tools, _ = select_text_tools(
