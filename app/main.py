@@ -60,6 +60,7 @@ SANDBOX_BUSY_REASONS = {"queue_full", "queue_timeout", "expired", "restart"}
 
 class MessageRequest(BaseModel):
     text: str
+    request_id: UUID | None = None
     attachment_id: UUID | None = None
     file_ids: list[UUID] = Field(default_factory=list, max_length=1)
     thinking: Literal["enabled", "disabled"] | None = None
@@ -682,6 +683,7 @@ async def send_message(
     conversation = live_chat(state, owner, conversation_id, chat["model"])
     conversation.last_activity = monotonic()
     attachment_id = str(message.attachment_id) if message.attachment_id is not None else None
+    request_id = str(message.request_id) if message.request_id is not None else None
     direct_local = is_direct_local_request(request)
     transcription = state.transcription if direct_local else None
     turn_id = None
@@ -691,7 +693,7 @@ async def send_message(
         try:
             job_id, state, new_turn_id = transcription.store.accept_transcription(
                 owner, chat_id, attachment_id,
-                ChatTurn(text, prompts.DEFAULT_TRANSCRIPTION_ACCEPTED, conversation.model, []),
+                ChatTurn(text, prompts.DEFAULT_TRANSCRIPTION_ACCEPTED, conversation.model, [], request_id=request_id),
                 transcription.queue_timeout(),
             )
         except (ValueError, sqlite3.Error) as exc:
@@ -758,14 +760,15 @@ async def send_message(
         def has_output() -> bool:
             return creator is not None and creator.output is not None
 
-        def save_csv_turn(turn: ChatTurn) -> None:
+        def save_message_turn(turn: ChatTurn) -> None:
             nonlocal committed_file
-            if csv_file is not None and not turn.file_ids and any(
+            turn = replace(turn, request_id=request_id)
+            if creator is not None and csv_file is not None and not turn.file_ids and any(
                 event.get("name") in {"run_python", "bash"} and event.get("status") == "completed"
                 for event in turn.tool_activity
             ):
                 turn = replace(turn, file_ids=(str(csv_file),))
-            if turn.interrupted or creator.output is None:
+            if creator is None or turn.interrupted or creator.output is None:
                 conversation.save_turn(turn)
                 return
             try:
@@ -785,7 +788,7 @@ async def send_message(
                 request.app.state.llm_pool, text, handlers=handlers, turn_notes="\n".join(notes),
                 finish_deferred=finish_deferred if attachment_id is not None else None,
                 controls=controls, trace_pool=direct_local and "dev" in request.query_params,
-                file_ids=file_ids, save_turn=save_csv_turn if creator is not None else None,
+                file_ids=file_ids, save_turn=save_message_turn,
                 close_tools=has_output if creator is not None else None,
             )) as events:
                 async for event in events:

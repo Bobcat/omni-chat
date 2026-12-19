@@ -79,6 +79,7 @@ const searchActivity = [
 const csvOutput = {id: 'csv-test', name: 'test.csv', format: 'csv', kind: 'output', origin_turn_id: 1};
 let currentModel = 'test-gemma';
 let coldLoaded = false;
+const savedTurns = [];
 const fetchFromApp = window.fetch;
 window.fetch = (input, options) => {
   const path = new URL(input, location.href).pathname;
@@ -108,7 +109,14 @@ window.fetch = (input, options) => {
     });
   }
   if (path === '/api/conversations') {
-    if (options.method === 'POST') currentModel = JSON.parse(options.body ?? '{}').model ?? 'test-gemma';
+    if (options.method === 'POST') {
+      currentModel = JSON.parse(options.body ?? '{}').model ?? 'test-gemma';
+      savedTurns.length = 0;
+    }
+    if (new URL(input, location.href).searchParams.has('after_reply')) {
+      if (window.failWait) return Promise.resolve(new Response(null, {status: 409}));
+      window.waitedForReply = true;
+    }
     const saved = [{id: 'saved-copy', title: 'Saved copy'}, {id: 'saved-local', title: 'Saved local'}];
     if (window.mathSent) saved.unshift({id: 'composer-test', title: 'Show formulas'});
     return Promise.resolve(Response.json(options.method === 'POST'
@@ -133,6 +141,10 @@ window.fetch = (input, options) => {
       turns: [{id: 1, user: 'Show formulas', assistant: window.mathReply, tool_activity: []}],
     }));
   }
+  if (path === '/api/conversations/composer-test') {
+    if (!window.waitedForReply) return Promise.reject(new Error('Read before waiting for the reply'));
+    return Promise.resolve(Response.json({id: 'composer-test', model: currentModel, turns: savedTurns}));
+  }
   if (path === '/api/conversations/saved-copy/messages' && JSON.parse(options.body).text === 'Count the records again') {
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
@@ -147,12 +159,19 @@ window.fetch = (input, options) => {
   }
   if (path === '/api/conversations/composer-test/messages' || path === '/api/conversations/saved-copy/messages') {
     window.lastMessage = JSON.parse(options.body);
+    window.waitedForReply = false;
+    const {text: user, request_id} = window.lastMessage;
+    window.saveReply = (assistant, interrupted = true, tool_activity = []) => {
+      savedTurns.push({id: savedTurns.length + 1, request_id, user, assistant, interrupted, tool_activity});
+    };
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
       if (window.lastMessage.text === 'Test reasoning') {
         push({type: 'model_round', round: 1});
         window.pushActivity = push;
+        window.dropReply = () => controller.close();
         window.completeActivity = () => {
+          window.saveReply('Verified result.', false);
           push({type: 'delta', text: 'Verified result.'});
           push({type: 'done'});
           controller.close();
@@ -202,6 +221,7 @@ window.fetch = (input, options) => {
         controller.close();
       };
       options.signal.addEventListener('abort', () => {
+        window.saveReply('Partial reply');
         window.replyAborted = true;
         controller.error(options.signal.reason);
       }, {once: true});
@@ -693,8 +713,10 @@ def check_reply_activity(browser, url, mobile):
         expect(activity.locator(".reasoning-preview")).to_have_text("Keep my partial reasoning.")
         page.evaluate("window.pushActivity({type: 'delta', text: 'First tip.'})")
         expect(page.get_by_text("First tip.", exact=True)).to_be_visible()
+        page.evaluate("window.saveReply('First tip. Second tip.')")
         action.click()
         expect(summary).to_contain_text("Interrupted")
+        expect(page.get_by_text("First tip. Second tip.", exact=True)).to_be_visible()
         expect(draft).to_have_value("")
         expect(activity).to_have_js_property("open", False)
         summary.click()
@@ -708,10 +730,51 @@ def check_reply_activity(browser, url, mobile):
             type: 'tool_call', round: 1, id: 'queued', name: 'bash', status: 'waiting',
         })""")
         expect(summary).to_contain_text("Waiting for sandbox…")
+        page.evaluate("window.saveReply('Checking the file.')")
         action.click()
         expect(summary).to_contain_text("Interrupted")
         summary.click()
         expect(activity.locator("tbody tr")).to_contain_text("Interrupted")
+
+        draft.fill("Test reasoning")
+        action.click()
+        expect(summary).to_contain_text("Working…")
+        page.evaluate("window.saveReply('Saved before the first delta.')")
+        action.click()
+        expect(summary).to_contain_text("Interrupted")
+        expect(page.get_by_text("Saved before the first delta.", exact=True)).to_be_visible()
+        expect(draft).to_have_value("")
+
+        draft.fill("Test reasoning")
+        action.click()
+        expect(summary).to_contain_text("Working…")
+        page.evaluate("""() => {
+            window.saveReply('CSV prepared.', true, [
+                {type: 'tool_call', id: 'export', name: 'create_csv', status: 'completed'},
+            ]);
+            window.dropReply();
+        }""")
+        expect(summary).to_contain_text("Interrupted")
+        expect(page.get_by_text("CSV prepared.", exact=True)).to_be_visible()
+        expect(draft).to_have_value("")
+        summary.click()
+        expect(activity.locator("tbody tr")).to_contain_text("Interrupted")
+        expect(page.locator(".message-file")).to_have_count(0)
+
+        draft.fill("Test reasoning")
+        action.click()
+        expect(summary).to_contain_text("Working…")
+        page.evaluate("window.saveReply('Completed before disconnect.', false); window.dropReply()")
+        expect(page.get_by_text("Completed before disconnect.", exact=True)).to_be_visible()
+        expect(draft).to_have_value("")
+        expect(activity).to_be_hidden()
+
+        draft.fill("Test reasoning")
+        action.click()
+        expect(summary).to_contain_text("Working…")
+        page.evaluate("window.failWait = true; window.dropReply()")
+        expect(summary).to_contain_text("Unconfirmed")
+        expect(draft).to_have_value("")
     finally:
         page.close()
 

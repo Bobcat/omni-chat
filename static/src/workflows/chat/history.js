@@ -83,6 +83,7 @@ export function mountChatHistory(root, { selectChat, openChat, newChat }) {
       chats = entries;
       render();
       status.textContent = entries.length ? "" : "No saved chats yet.";
+      return true;
     } catch (error) {
       if (version === refreshVersion) status.textContent = error.message;
     }

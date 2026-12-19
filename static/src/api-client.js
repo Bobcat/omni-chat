@@ -85,12 +85,12 @@ export function transcriptDownload(conversationId, jobId) {
   return `/api/conversations/${conversationId}/jobs/${jobId}/download`;
 }
 
-export async function* streamMessage(conversationId, text, signal, attachmentId = null, controls = {}, dev = false, fileId = null) {
+export async function* streamMessage(conversationId, text, requestId, signal, attachmentId = null, controls = {}, dev = false, fileId = null) {
   const query = dev ? "?dev" : "";
   const response = await request(`/api/conversations/${conversationId}/messages${query}`, {
     method: "POST", signal,
     body: {
-      text, ...controls, ...(attachmentId ? { attachment_id: attachmentId } : {}),
+      text, request_id: requestId, ...controls, ...(attachmentId ? { attachment_id: attachmentId } : {}),
       ...(fileId ? { file_ids: [fileId] } : {}),
     },
   });
@@ -101,7 +101,7 @@ export async function* streamMessage(conversationId, text, signal, attachmentId 
     while (true) {
       const { done, value } = await reader.read();
       if (done) {
-        throw new Error("The reply ended before it was complete.");
+        throw Object.assign(new Error("The reply ended before it was complete."), { code: "incomplete_reply" });
       }
       buffered += value;
 

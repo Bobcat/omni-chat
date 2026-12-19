@@ -624,6 +624,8 @@ export function mountChat(root, onHistoryChange) {
 
     let answer = "";
     let id = null;
+    let requestId = null;
+    let toolEvents = 0;
     let accepted = false;
     let output = null;
     let allowReplyLinks = true;
@@ -653,8 +655,10 @@ export function mountChat(root, onHistoryChange) {
       updateReply(() => startReplyActivity(reply, updateReply));
       const audioId = csv ? null : selection?.id;
       const csvId = csv ? selection.id : null;
-      for await (const event of streamMessage(id, text, request.signal, audioId, replyControls(), dev, csvId)) {
+      requestId = crypto.randomUUID();
+      for await (const event of streamMessage(id, text, requestId, request.signal, audioId, replyControls(), dev, csvId)) {
         request.signal.throwIfAborted();
+        if (event.type === "tool_call") toolEvents += 1;
         if (allowReplyLinks && (event.type === "csv_files" || event.type === "reply_file"
           || (event.type === "tool_call" && event.name === "create_csv" && event.status === "completed"))) {
           allowReplyLinks = false;
@@ -694,10 +698,17 @@ export function mountChat(root, onHistoryChange) {
       onHistoryChange(id);
       setStatus(voice?.ready ? "Listening…" : "");
     } catch (error) {
-      if (!accepted && !csv && id && selection?.id && sending === request) {
-        const saved = await readConversation(id, AbortSignal.timeout(3000)).catch(() => null);
+      if (sending !== request) return;
+      if (renderFrame !== null) cancelAnimationFrame(renderFrame);
+      const disconnected = request.signal.aborted || error instanceof TypeError
+        || error instanceof SyntaxError || error.code === "incomplete_reply";
+      let saved = null;
+      if (!accepted && requestId && (disconnected || (!csv && selection?.id))) {
+        const ready = !disconnected || await onHistoryChange(id, { afterReply: true });
         if (sending !== request) return;
-        const job = saved?.jobs?.find(({ attachment_id }) => attachment_id === selection.id);
+        if (ready) saved = await readConversation(id, AbortSignal.timeout(3000)).catch(() => null);
+        if (sending !== request) return;
+        const job = !csv && selection?.id && saved?.jobs?.find(({ attachment_id }) => attachment_id === selection.id);
         if (job) {
           accepted = true;
           tasks.watch(id, job, reply);
@@ -713,26 +724,40 @@ export function mountChat(root, onHistoryChange) {
           !request.signal.aborted);
         return;
       }
-      if (request.signal.aborted) {
-        if (sending === request) {
-          if (answer.trim()) {
-            renderAnswer();
-            updateReply(() => {
-              interruptToolCalls(reply);
-              finishReplyActivity(reply, "Interrupted");
-              appendReplySources(reply);
-              appendMessageCopy(reply.message, answer);
-            });
-          } else {
-            user.message.remove();
-            reply.message.remove();
-            input.value = draft;
-            selectAttachment(selection);
-          }
-          if (reply.activity) await onHistoryChange(id, { afterReply: true });
-          if (sending !== request) return;
-          setStatus(voice?.ready ? "Listening…" : "");
+      if (disconnected && requestId) {
+        if (!saved) {
+          renderAnswer();
+          interruptToolCalls(reply);
+          finishReplyActivity(reply, "Unconfirmed");
+          setStatus("Couldn’t check whether this reply was saved. Reopen the chat before resending.", true);
+          return;
         }
+        const turn = saved.turns.find((entry) => entry.request_id === requestId);
+        if (turn) {
+          answer = turn.assistant;
+          if (saved.files?.some((file) => file.format === "csv")) allowReplyLinks = false;
+          renderAnswer();
+          updateReply(() => {
+            for (const event of turn.tool_activity.slice(toolEvents)) {
+              if (event.name !== "transcribe_audio") updateToolCall(reply, event);
+            }
+            if (turn.interrupted) interruptToolCalls(reply);
+            finishReplyActivity(reply, turn.interrupted ? "Interrupted" : "");
+            appendReplySources(reply);
+            appendFileLink(reply.message, saved.files?.find((file) => file.origin_turn_id === turn.id));
+            appendMessageCopy(reply.message, answer);
+          });
+          setStatus(voice?.ready ? "Listening…" : "");
+          return;
+        }
+      }
+      if (request.signal.aborted || (disconnected && requestId)) {
+        user.message.remove();
+        reply.message.remove();
+        input.value = draft;
+        selectAttachment(selection);
+        if (request.signal.aborted) setStatus(voice?.ready ? "Listening…" : "");
+        else setStatus(error.message, true);
         return;
       }
       if (hasReplyActivity(reply)) {

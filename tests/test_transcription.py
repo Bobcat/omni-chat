@@ -295,6 +295,16 @@ class TranscriptionWorkflowTests(unittest.TestCase):
         with patch.object(self.pool, "stream_reply", stream_reply):
             self.assertEqual(asyncio.run(self.service._summarize(job)), "A concise summary.")
 
+    def test_summary_rejects_tool_calls_after_reasoning(self):
+        async def stream_reply(messages, **kwargs):
+            yield {"type": "reasoning_delta", "text": "Look it up."}
+            yield [call("web_search", "search", query="Details")]
+
+        job = {"model": self.pool.model, "user_text": "Summarize", "transcript": "The first line."}
+        with patch.object(self.pool, "stream_reply", stream_reply):
+            with self.assertRaisesRegex(PoolError, "Unexpected tool call"):
+                asyncio.run(self.service._summarize(job))
+
     def test_queue_allowance_includes_runtime_of_long_jobs_ahead(self):
         two_hours = 2 * 60 * 60 * 1000
         self.send(self.attach(two_hours))

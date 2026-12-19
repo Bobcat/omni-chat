@@ -91,6 +91,9 @@ class ChatStore:
             columns = {column["name"] for column in db.execute("PRAGMA table_info(chats)")}
             if "model" not in columns:
                 db.execute("ALTER TABLE chats ADD COLUMN model TEXT")
+            columns = {column["name"] for column in db.execute("PRAGMA table_info(turns)")}
+            if "request_id" not in columns:
+                db.execute("ALTER TABLE turns ADD COLUMN request_id TEXT")
 
     @contextmanager
     def _connect(self):
@@ -162,7 +165,7 @@ class ChatStore:
                 ChatTurn(
                     row["user_text"], row["assistant_text"], row["model"],
                     json.loads(row["tool_activity"]), bool(row["interrupted"]), row["id"],
-                    tuple(links.get(row["id"], ())),
+                    tuple(links.get(row["id"], ())), row["request_id"],
                 )
                 for row in db.execute("""
                     SELECT turns.* FROM turns JOIN chats ON chats.id = turns.chat_id
@@ -197,11 +200,11 @@ class ChatStore:
         if not updated.rowcount:
             raise sqlite3.IntegrityError("Chat no longer exists.")
         return db.execute("""
-            INSERT INTO turns (chat_id, user_text, assistant_text, model, tool_activity, interrupted)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO turns (chat_id, user_text, assistant_text, model, tool_activity, interrupted, request_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (
             chat_id, turn.user, turn.assistant, turn.model,
-            json.dumps(turn.tool_activity, ensure_ascii=False), turn.interrupted,
+            json.dumps(turn.tool_activity, ensure_ascii=False), turn.interrupted, turn.request_id,
         )).lastrowid
 
     def add_file(

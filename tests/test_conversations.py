@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -597,17 +597,19 @@ class ConversationRoutesTests(unittest.TestCase):
                 self.assertEqual(socket.receive_json()["type"], "done")
         self.assertEqual(self.pool.requested_controls, [{"thinking": "disabled"}])
 
-    def test_old_chat_database_gains_model_column_without_losing_history(self):
+    def test_old_chat_database_gains_new_columns_without_losing_history(self):
         chat_id = self.new_chat()
         path = f"/api/conversations/{chat_id}"
         self.client.post(f"{path}/messages", json={"text": "Oude chat."})
         with sqlite3.connect(self.db) as db:
             db.execute("ALTER TABLE chats DROP COLUMN model")
+            db.execute("ALTER TABLE turns DROP COLUMN request_id")
         self.conversations.clear()
         app.state.chat_store = ChatStore(self.db)
         chat = self.client.get(path).json()
         self.assertEqual(chat["model"], self.pool.model)
         self.assertEqual(chat["turns"][0]["user"], "Oude chat.")
+        self.assertIsNone(chat["turns"][0]["request_id"])
 
     def test_resumed_voice_history_keeps_only_played_text(self):
         path = f"/api/conversations/{self.new_chat()}"
@@ -637,6 +639,7 @@ class ConversationRoutesTests(unittest.TestCase):
         chat_id = self.new_chat()
         path = f"/api/conversations/{chat_id}"
         history = f"/api/conversations?after_reply={chat_id}"
+        request_id = str(uuid4())
         other = self.browser()
         self.new_chat(other)
         self.assertEqual(other.get(history).status_code, 404)
@@ -656,7 +659,9 @@ class ConversationRoutesTests(unittest.TestCase):
                     transport=httpx.ASGITransport(app=app), base_url=ORIGIN,
                     headers={"Origin": ORIGIN}, cookies=self.client.cookies,
                 ) as client:
-                    request = asyncio.create_task(client.post(f"{path}/messages", json={"text": "Tips voor Rome."}))
+                    request = asyncio.create_task(client.post(f"{path}/messages", json={
+                        "text": "Tips voor Rome.", "request_id": request_id if partial else str(uuid4()),
+                    }))
                     try:
                         await asyncio.wait_for(waiting.wait(), timeout=2)
                         refresh = asyncio.create_task(client.get(history))
@@ -676,6 +681,7 @@ class ConversationRoutesTests(unittest.TestCase):
         [turn] = self.client.get(path).json()["turns"]
         self.assertTrue(turn["interrupted"])
         self.assertEqual(turn["user"], "Tips voor Rome.")
+        self.assertEqual(turn["request_id"], request_id)
         self.assertEqual(turn["assistant"], "Tip 1. Tip 2.")
         self.assertNotIn("Private preview.", json.dumps(turn))
         self.assertEqual(self.client.post(f"{path}/messages", json={"text": "Ga verder."}).status_code, 200)
