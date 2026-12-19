@@ -430,7 +430,7 @@ body {
   line-height: 1.65;
 }
 
-.message.assistant:has(.tool-activity, .pool-trace) {
+.message.assistant:has(.tool-activity:not([hidden]), .pool-trace) {
   width: min(100%, 68ch);
 }
 
@@ -568,6 +568,10 @@ body {
   color: var(--muted);
 }
 
+.message-markdown:not(:empty) + .pool-trace {
+  margin-block-start: 0.5rem;
+}
+
 .tool-activity summary,
 .pool-trace summary {
   cursor: pointer;
@@ -578,6 +582,124 @@ body {
 .tool-activity summary:hover,
 .pool-trace summary:hover {
   color: var(--accent);
+}
+
+.tool-activity > summary {
+  display: block;
+  list-style: none;
+  width: 100%;
+}
+
+.tool-activity > summary::-webkit-details-marker {
+  display: none;
+}
+
+.tool-activity[data-empty] > summary {
+  cursor: default;
+  color: inherit;
+}
+
+.tool-activity {
+  --activity-dots-size: 0.875rem;
+  --activity-gap: 0.85em;
+  --activity-indent: calc(var(--activity-dots-size) + var(--activity-gap));
+}
+
+.activity-row {
+  display: flex;
+  align-items: center;
+  gap: var(--activity-gap);
+}
+
+.activity-elapsed {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-chevron {
+  flex: none;
+  width: 0.4rem;
+  height: 0.4rem;
+  border: solid currentColor;
+  border-width: 1.4px 1.4px 0 0;
+  transform: rotate(45deg);
+}
+
+.tool-activity[open] .activity-chevron {
+  transform: rotate(135deg);
+}
+
+.tool-activity[data-empty] .activity-chevron {
+  display: none;
+}
+
+.activity-dots {
+  display: none;
+  flex: none;
+  width: var(--activity-dots-size);
+  height: var(--activity-dots-size);
+  grid-template: repeat(2, 0.25rem) / repeat(2, 0.25rem);
+  place-content: space-between;
+}
+
+.tool-activity:is([data-phase="working"], [data-phase="thinking"], [data-phase="tool"]) .activity-dots {
+  display: grid;
+}
+
+.activity-dots i {
+  border-radius: 50%;
+  background: currentColor;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tool-activity[data-phase="working"] .activity-dots {
+    animation: activity-spin 1.5s linear infinite;
+  }
+  .tool-activity[data-phase="thinking"] .activity-dots i {
+    --step: calc(var(--activity-dots-size) - 0.25rem);
+    animation: activity-swap 0.8s ease-in-out infinite alternate;
+  }
+  .tool-activity[data-phase="thinking"] .activity-dots i:nth-child(1) { --x: 1; --y: 1; }
+  .tool-activity[data-phase="thinking"] .activity-dots i:nth-child(2) { --x: -1; --y: 1; animation-delay: 0.4s; }
+  .tool-activity[data-phase="thinking"] .activity-dots i:nth-child(3) { --x: 1; --y: -1; animation-delay: 0.4s; }
+  .tool-activity[data-phase="thinking"] .activity-dots i:nth-child(4) { --x: -1; --y: -1; }
+  .tool-activity[data-phase="tool"] .activity-dots { animation: activity-turn 1s ease-in-out infinite; }
+}
+
+@keyframes activity-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes activity-swap {
+  to { transform: translate(calc(var(--x) * var(--step)), calc(var(--y) * var(--step))); }
+}
+
+@keyframes activity-turn {
+  0%, 10% { transform: rotate(0deg); }
+  65%, 100% { transform: rotate(90deg); }
+}
+
+.reasoning-preview:not([hidden]) {
+  display: block;
+  margin-inline-start: var(--activity-indent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tool-activity[open] .reasoning-preview {
+  display: none;
+}
+
+.reply-timeline {
+  margin-inline-start: calc(var(--activity-dots-size) / 2);
+  padding-inline-start: calc(var(--activity-indent) - var(--activity-dots-size) / 2 - 1px);
+  border-inline-start: 1px solid var(--line);
+}
+
+.reply-reasoning {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .tool-activity table {

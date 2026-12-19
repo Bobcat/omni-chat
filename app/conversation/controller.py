@@ -159,6 +159,7 @@ class Conversation:
             deadline = tool_deadline = None
             tools_closed = False
             seen_ids: set[str] = set()
+            round_number = 0
             while True:
                 tools_closed |= tool_deadline is not None and loop.time() >= tool_deadline
                 tools_closed |= close_tools is not None and close_tools()
@@ -184,6 +185,8 @@ class Conversation:
                 calls = []
                 round_chunks = []
                 round_reasoning = None
+                round_number += 1
+                yield {"type": "model_round", "round": round_number}
                 upstream = pool.stream_reply(
                     messages,
                     model=self.model or None,
@@ -205,6 +208,8 @@ class Conversation:
                             if isinstance(chunk, dict):
                                 if chunk["type"] == "model_reasoning":
                                     round_reasoning = chunk["text"]
+                                elif chunk["type"] == "reasoning_delta":
+                                    yield {**chunk, "round": round_number}
                                 else:
                                     yield chunk
                                 continue
@@ -240,7 +245,7 @@ class Conversation:
                     if call_id in seen_ids:
                         raise PoolError("llm-pool repeated a tool call ID.")
                     seen_ids.add(call_id)
-                    activity = {"type": "tool_call", "id": call_id, "name": name}
+                    activity = {"type": "tool_call", "id": call_id, "name": name, "round": round_number}
                     if reject_batch:
                         batch.append((activity, None, None, "No tools are available for the rest of this reply."))
                         continue

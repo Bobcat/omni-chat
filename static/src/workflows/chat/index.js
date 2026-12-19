@@ -8,7 +8,10 @@ import { languagePicker } from "./language-picker.js";
 import { renderAssistantMarkdown } from "./markdown.js";
 import { modelLabel, modelPicker } from "./model-picker.js";
 import { appendPoolTrace } from "./pool-trace.js";
-import { appendReplySources, interruptToolCalls, updateToolCall } from "./tool-activity.js";
+import {
+  appendReplySources, finishReplyActivity, hasReplyActivity, interruptToolCalls,
+  startReplyActivity, updateReplyActivity, updateToolCall,
+} from "./tool-activity.js";
 import { transcriptionCards } from "./transcription.js";
 
 function appendMessageCopy(message, value) {
@@ -315,11 +318,11 @@ export function mountChat(root, onHistoryChange) {
   function finishInterruptedReply() {
     if (!voiceReply) return;
     interruptToolCalls(voiceReply.reply);
-    if (!voiceReply.reply.text.data.trim() && !voiceReply.reply.toolActivity) {
+    finishReplyActivity(voiceReply.reply, "Stopped");
+    if (!voiceReply.reply.text.data.trim() && !hasReplyActivity(voiceReply.reply)) {
       voiceReply.user.message.remove();
       voiceReply.reply.message.remove();
     } else {
-      markReply(voiceReply.reply, "Interrupted");
       appendMessageCopy(voiceReply.reply.message, voiceReply.reply.text.data);
     }
     voiceReply = null;
@@ -371,20 +374,27 @@ export function mountChat(root, onHistoryChange) {
           const reply = voiceReply;
           reply.committed = new Promise((resolve) => { reply.confirm = resolve; });
         }
+        startReplyActivity(voiceReply.reply, updateReply);
         log.scrollTop = log.scrollHeight;
-        setStatus("Generating a reply…");
+        setStatus("");
         updateAction();
+        break;
+      case "model_round":
+      case "reasoning_delta":
+        if (voiceReply) updateReplyActivity(voiceReply.reply, event);
         break;
       case "tool_call":
         if (voiceReply) updateReply(() => updateToolCall(voiceReply.reply, event));
         break;
       case "delta":
         if (voiceReply) {
+          updateReplyActivity(voiceReply.reply, event);
           updateReply(() => voiceReply.reply.text.appendData(event.text));
         }
         break;
       case "done":
         if (voiceReply) updateReply(() => {
+          finishReplyActivity(voiceReply.reply);
           appendReplySources(voiceReply.reply);
           if (!session.playbackReply) appendMessageCopy(voiceReply.reply.message, voiceReply.reply.text.data);
         });
@@ -432,10 +442,9 @@ export function mountChat(root, onHistoryChange) {
         session.playback.clear(event.response_id);
         if (event.interrupted) {
           interruptToolCalls(reply.reply);
+          finishReplyActivity(reply.reply, "Stopped");
           reply.reply.text.data = event.text;
-          if (event.text.trim() || reply.reply.toolActivity) {
-            markReply(reply.reply, "Interrupted");
-          } else {
+          if (!event.text.trim() && !hasReplyActivity(reply.reply)) {
             reply.reply.message.remove();
           }
         }
@@ -458,11 +467,12 @@ export function mountChat(root, onHistoryChange) {
       case "error":
         if (voiceReply) {
           if (!input.value.trim()) input.value = voiceReply.user.text.data;
-          if (voiceReply.reply.toolActivity) {
+          if (hasReplyActivity(voiceReply.reply)) {
             interruptToolCalls(voiceReply.reply);
             voiceReply.reply.text.data = "";
-            markReply(voiceReply.reply, "Failed");
+            finishReplyActivity(voiceReply.reply, "Failed");
           } else {
+            finishReplyActivity(voiceReply.reply);
             voiceReply.user.message.remove();
             voiceReply.reply.message.remove();
           }
@@ -606,7 +616,7 @@ export function mountChat(root, onHistoryChange) {
     input.readOnly = true;
     updateAction();
     status.classList.remove("error");
-    status.textContent = selection ? "Uploading file…" : "Generating a reply…";
+    status.textContent = selection ? "Uploading file…" : "";
     const user = appendMessage(messages, "user", text);
     const reply = appendMessage(messages, "assistant", "");
     reply.content.classList.add("message-markdown");
@@ -639,7 +649,8 @@ export function mountChat(root, onHistoryChange) {
       if (csv) {
         updateReply(() => appendFileLink(user.message, selection));
       }
-      setStatus("Generating a reply…");
+      setStatus("");
+      updateReply(() => startReplyActivity(reply, updateReply));
       const audioId = csv ? null : selection?.id;
       const csvId = csv ? selection.id : null;
       for await (const event of streamMessage(id, text, request.signal, audioId, replyControls(), dev, csvId)) {
@@ -654,6 +665,8 @@ export function mountChat(root, onHistoryChange) {
           tasks.watch(id, { id: event.job_id, name: selection?.file.name, state: "pending" }, reply);
         } else if (event.type === "tool_call" && event.name !== "transcribe_audio") {
           updateReply(() => updateToolCall(reply, event));
+        } else if (event.type === "model_round" || event.type === "reasoning_delta") {
+          updateReplyActivity(reply, event);
         } else if (event.type === "pool_trace") {
           updateReply(() => appendPoolTrace(reply, event.exchanges));
         } else if (event.type === "context_usage") {
@@ -662,6 +675,7 @@ export function mountChat(root, onHistoryChange) {
         } else if (event.type === "reply_file") {
           output = event.file;
         } else if (event.type === "delta") {
+          updateReplyActivity(reply, event);
           answer += event.text;
           renderFrame ??= requestAnimationFrame(renderReply);
         }
@@ -672,6 +686,7 @@ export function mountChat(root, onHistoryChange) {
         renderReply();
       }
       updateReply(() => {
+        finishReplyActivity(reply);
         appendReplySources(reply);
         if (output) appendFileLink(reply.message, output);
         appendMessageCopy(reply.message, answer);
@@ -690,6 +705,7 @@ export function mountChat(root, onHistoryChange) {
       }
       if (accepted && sending === request) {
         renderAnswer();
+        finishReplyActivity(reply);
         appendReplySources(reply);
         appendMessageCopy(reply.message, answer);
         onHistoryChange(id);
@@ -699,19 +715,30 @@ export function mountChat(root, onHistoryChange) {
       }
       if (request.signal.aborted) {
         if (sending === request) {
-          user.message.remove();
-          reply.message.remove();
+          if (answer.trim() || hasReplyActivity(reply) || reply.activity) {
+            renderAnswer();
+            updateReply(() => {
+              interruptToolCalls(reply);
+              finishReplyActivity(reply, "Stopped");
+              appendReplySources(reply);
+              appendMessageCopy(reply.message, answer);
+            });
+          } else {
+            user.message.remove();
+            reply.message.remove();
+          }
           input.value = draft;
           selectAttachment(selection);
-          setStatus(voice?.ready ? "Listening…" : "Reply stopped.");
+          setStatus(voice?.ready ? "Listening…" : "");
         }
         return;
       }
-      if (reply.toolActivity) {
+      if (hasReplyActivity(reply)) {
         const contextLimitExceeded = error.code === "context_limit_exceeded";
         renderAnswer();
         updateReply(() => {
           interruptToolCalls(reply);
+          finishReplyActivity(reply, "Failed");
           const notice = document.createElement("p");
           notice.className = "reply-notice";
           notice.setAttribute("role", "status");
@@ -736,10 +763,11 @@ export function mountChat(root, onHistoryChange) {
       }
       input.value = draft;
       selectAttachment(selection);
-      if (!reply.toolActivity) setStatus(error.message, true);
+      if (!hasReplyActivity(reply)) setStatus(error.message, true);
       void refreshModels();
     } finally {
       if (renderFrame !== null) cancelAnimationFrame(renderFrame);
+      if (reply.activity?.clock != null) finishReplyActivity(reply);
       if (sending === request) {
         sending = null;
         input.readOnly = false;

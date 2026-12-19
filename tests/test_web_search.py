@@ -97,18 +97,20 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(searches, [{
             "query": f"Python docs pathlib lang:en after:{cutoff}", "count": 5
         }])
-        self.assertEqual([event["type"] for event in events], ["tool_call", "tool_call", "delta", "done"])
-        self.assertEqual(events[0], {
+        self.assertEqual([event["type"] for event in events],
+                         ["model_round", "tool_call", "tool_call", "model_round", "delta", "done"])
+        self.assertEqual(events[1], {
             "type": "tool_call",
             "id": "call_1",
             "name": "web_search",
+            "round": 1,
             "status": "started",
             "arguments": json.loads(tool_call["function"]["arguments"]),
             "query": searches[0]["query"],
         })
-        self.assertEqual(events[1]["id"], "call_1")
-        self.assertEqual(events[1]["status"], "completed")
-        self.assertEqual(events[1]["sources"], [
+        self.assertEqual(events[2]["id"], "call_1")
+        self.assertEqual(events[2]["status"], "completed")
+        self.assertEqual(events[2]["sources"], [
             {"title": "pathlib", "url": "https://docs.python.org/3/library/pathlib.html"},
             {"title": "Undated page", "url": "https://example.com/undated"},
             {"title": "Unknown date", "url": "https://example.com/unknown"},
@@ -118,7 +120,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Keep URLs and citation numbers out of the spoken text", replies[1]["instructions"])
             self.assertNotIn("supplied numbers", replies[1]["instructions"])
             self.assertIn("The default shopping market is the Netherlands.", replies[0]["instructions"])
-            self.assertEqual(events[2]["text"], "Zie de Python-documentatie.")
+            self.assertEqual(events[4]["text"], "Zie de Python-documentatie.")
         else:
             for reply in replies:
                 self.assertEqual(reply["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
@@ -187,9 +189,10 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(requests), 1)
         self.assertEqual(events, [
+            {"type": "model_round", "round": 1},
             {
                 "type": "tool_call", "id": "call_incomplete", "name": "web_search",
-                "status": "failed", "error": "The model returned an invalid web search request.",
+                "round": 1, "status": "failed", "error": "The model returned an invalid web search request.",
             },
             {"type": "error", "message": "The model returned an invalid web search request."},
         ])
@@ -225,11 +228,11 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                     pool = LLMPool(llm_client, "gemma")
                     events = await search_reply(conversation, pool, "Zoek dit op.", WebSearch(search_client))
 
-                self.assertEqual(events[1], {
+                self.assertEqual(events[2], {
                     "type": "tool_call", "id": "call_no_results", "name": "web_search",
-                    "status": status, **fields,
+                    "round": 1, "status": status, **fields,
                 })
-                self.assertEqual([event["type"] for event in events[2:]], ["delta", "done"])
+                self.assertEqual([event["type"] for event in events[3:]], ["model_round", "delta", "done"])
 
     async def test_schema_invalid_tool_call_can_continue_without_search(self):
         requests = []
@@ -267,12 +270,12 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             events = await search_reply(conversation, pool, "Zoek dit op.", WebSearch(search_client))
 
         self.assertEqual(len(requests), 2)
-        self.assertEqual(events[0]["status"], "failed")
-        self.assertEqual([event["type"] for event in events], ["tool_call", "delta", "done"])
+        self.assertEqual(events[1]["status"], "failed")
+        self.assertEqual([event["type"] for event in events], ["model_round", "tool_call", "model_round", "delta", "done"])
         self.assertEqual(requests[1]["messages"][-2]["tool_calls"], [call])
         tool_result = requests[1]["messages"][-1]
         self.assertEqual(tool_result["tool_call_id"], call["id"])
-        self.assertEqual(json.loads(tool_result["content"]), {"error": events[0]["error"]})
+        self.assertEqual(json.loads(tool_result["content"]), {"error": events[1]["error"]})
 
     async def test_parallel_searches_and_later_round_keep_model_order(self):
         requests = []
@@ -445,7 +448,10 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             pool = LLMPool(llm_client, "gemma")
             events = await search_reply(conversation, pool, "Zoek beide op.", WebSearch(search_client))
 
-        self.assertEqual(events, [{"type": "error", "message": "llm-pool repeated a tool call ID."}])
+        self.assertEqual(events, [
+            {"type": "model_round", "round": 1},
+            {"type": "error", "message": "llm-pool repeated a tool call ID."},
+        ])
         self.assertEqual(conversation.messages, [])
 
     async def test_direct_answer_does_not_use_tool_deadline(self):
@@ -468,7 +474,9 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
 
                 self.assertEqual(len(requests), 1)
                 self.assertEqual("tools" in requests[0], search is not None)
-                self.assertEqual(events, [{"type": "delta", "text": "Hallo."}, {"type": "done"}])
+                self.assertEqual(events, [
+                    {"type": "model_round", "round": 1}, {"type": "delta", "text": "Hallo."}, {"type": "done"},
+                ])
 
     async def test_search_cutoff_starts_after_first_batch_and_closes_silent_later_round(self):
         requests = []

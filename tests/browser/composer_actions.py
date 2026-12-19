@@ -149,6 +149,17 @@ window.fetch = (input, options) => {
     window.lastMessage = JSON.parse(options.body);
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
+      if (window.lastMessage.text === 'Test reasoning') {
+        push({type: 'model_round', round: 1});
+        window.pushActivity = push;
+        window.completeActivity = () => {
+          push({type: 'delta', text: 'Verified result.'});
+          push({type: 'done'});
+          controller.close();
+        };
+        options.signal.addEventListener('abort', () => controller.error(options.signal.reason), {once: true});
+        return;
+      }
       if (window.lastMessage.text === 'Show formulas') {
         push({type: 'delta', text: window.mathDelta});
         window.completeReply = () => {
@@ -316,6 +327,16 @@ def check_composer(browser, url, mobile):
     page.wait_for_function("window.replyAborted === true")
     expect(draft).to_have_value("Typed prompt")
     expect(action).to_have_accessible_name("Send message")
+    expect(page.locator(".message.assistant .tool-activity > summary")).to_contain_text("Stopped")
+    expect(page.get_by_text("Partial reply", exact=True)).to_be_visible()
+    if mobile:
+        page.locator("#sidebar-toggle").click()
+    page.locator("#new-chat").click()
+    model.click()
+    menu.get_by_role("button", name="Test Qwen").click()
+    menu.get_by_role("button", name="High", exact=True).click()
+    page.keyboard.press("Escape")
+    draft.fill("Typed prompt")
     if mobile:
         action.tap()
     else:
@@ -474,6 +495,10 @@ def check_composer(browser, url, mobile):
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-1", "text": "Spoken prompt", "audio": False}))
     expect(action).to_have_accessible_name("Stop reply")
     expect(context).to_be_hidden()
+    socket.send(json.dumps({"type": "model_round", "round": 1}))
+    socket.send(json.dumps({"type": "reasoning_delta", "round": 1, "text": "Consider the spoken question."}))
+    expect(assistant.last.locator(".reasoning-preview")).to_have_text("Consider the spoken question.")
+    expect(assistant.last.locator(".message-text")).to_be_empty()
     action.click()
     expect(action).to_have_accessible_name("Stop listening")
     expect(page.get_by_text("Listening…")).to_be_visible()
@@ -586,6 +611,92 @@ def check_model_load_navigation(browser, url):
     expect(menu.get_by_role("button", name="test-cold")).to_have_attribute("aria-pressed", "false")
     expect(model).to_have_text("test-gemma · Default")
     page.close()
+
+
+def check_reply_activity(browser, url, mobile):
+    page = browser.new_page(
+        viewport={"width": 360 if mobile else 1440, "height": 850},
+        is_mobile=mobile, has_touch=mobile, reduced_motion="reduce" if mobile else "no-preference",
+    )
+    page.add_init_script(MOCK_MESSAGES)
+    try:
+        page.goto(url, wait_until="domcontentloaded")
+        draft = page.locator("#message")
+        action = page.locator("#composer-action")
+        draft.fill("Test reasoning")
+        action.click()
+        activity = page.locator(".message.assistant").last.locator(".tool-activity")
+        summary = activity.locator(":scope > summary")
+        dots = summary.locator(".activity-dots")
+        chevron = summary.locator(".activity-chevron")
+        expect(summary).to_contain_text("Working…")
+        expect(summary).to_have_attribute("aria-disabled", "true")
+        expect(dots).to_have_css("animation-name", "none" if mobile else "activity-spin")
+        expect(chevron).to_be_hidden()
+        page.evaluate("window.pushActivity({type: 'reasoning_delta', round: 1, text: 'Read it. <b>First step</b>'})")
+        expect(summary).to_contain_text("Thinking…")
+        expect(dots.locator("i").first).to_have_css("animation-name", "none" if mobile else "activity-swap")
+        preview = summary.locator(".reasoning-preview")
+        expect(preview).to_have_text("<b>First step</b>")
+        expect(chevron).to_be_visible()
+        expect(chevron).to_have_css("transform", "matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)")
+        label = summary.locator("[aria-live]").bounding_box()
+        assert abs(preview.bounding_box()["x"] - label["x"]) < 1
+        assert chevron.bounding_box()["x"] >= summary.locator(".activity-elapsed").bounding_box()["x"]
+        expect(activity).to_have_js_property("open", False)
+        summary.click()
+        expect(chevron).to_have_css("transform", "matrix(-0.707107, 0.707107, -0.707107, -0.707107, 0, 0)")
+        expect(activity.locator(".reply-reasoning")).to_have_text("Read it. <b>First step</b>")
+        expect(activity.locator(".reply-reasoning b")).to_have_count(0)
+        page.evaluate("""window.pushActivity({
+            type: 'tool_call', round: 1, id: 'check', name: 'run_python', status: 'waiting',
+        })""")
+        expect(summary).to_contain_text("Waiting for sandbox…")
+        expect(activity.locator("tbody tr")).to_have_count(1)
+        page.evaluate("""window.pushActivity({
+            type: 'tool_call', round: 1, id: 'check', name: 'run_python', status: 'started',
+        })""")
+        expect(summary).to_contain_text("Running Python…")
+        expect(activity.locator("tbody tr")).to_have_count(1)
+        expect(dots).to_have_css("animation-name", "none" if mobile else "activity-turn")
+        page.evaluate("""[
+            {type: 'tool_call', round: 1, id: 'check', name: 'run_python', status: 'failed', error: 'Short diagnostic'},
+            {type: 'model_round', round: 2},
+        ].forEach(window.pushActivity)""")
+        expect(summary).to_contain_text("Working…")
+        page.evaluate("window.pushActivity({type: 'reasoning_delta', round: 2, text: 'Try a second approach.'})")
+        expect(activity.locator(".reply-reasoning").last).to_have_text("Try a second approach.")
+        page.evaluate("window.completeActivity()")
+        expect(summary).to_contain_text("1 tool call · 1 failed")
+        expect(activity).to_have_js_property("open", True)
+        expect(activity.locator(".reply-round")).to_have_count(2)
+        expect(page.get_by_text("Verified result.", exact=True)).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+
+        draft.fill("Test reasoning")
+        action.click()
+        expect(summary).to_contain_text("Working…")
+        page.evaluate("window.pushActivity({type: 'reasoning_delta', round: 1, text: 'Keep my partial reasoning.'})")
+        expect(activity.locator(".reasoning-preview")).to_have_text("Keep my partial reasoning.")
+        action.click()
+        expect(summary).to_contain_text("Stopped")
+        expect(activity).to_have_js_property("open", False)
+        summary.click()
+        expect(activity.locator(".reply-reasoning")).to_have_text("Keep my partial reasoning.")
+
+        draft.fill("Test reasoning")
+        action.click()
+        expect(summary).to_contain_text("Working…")
+        page.evaluate("""window.pushActivity({
+            type: 'tool_call', round: 1, id: 'queued', name: 'bash', status: 'waiting',
+        })""")
+        expect(summary).to_contain_text("Waiting for sandbox…")
+        action.click()
+        expect(summary).to_contain_text("Stopped")
+        summary.click()
+        expect(activity.locator("tbody tr")).to_contain_text("Interrupted")
+    finally:
+        page.close()
 
 
 def check_failed_tool_reply(browser, url):
@@ -728,6 +839,8 @@ if __name__ == "__main__":
             print(f"{'Mobile' if mobile else 'Desktop'}: composer controls and message copy")
             check_math(chromium, args.url, mobile)
             print(f"{'Mobile' if mobile else 'Desktop'}: streamed and saved LaTeX")
+            check_reply_activity(chromium, args.url, mobile)
+            print(f"{'Mobile' if mobile else 'Desktop'}: reasoning, tools and stop")
         check_model_load_navigation(chromium, args.url)
         print("Desktop: another chat can send while a model is loading")
         check_failed_tool_reply(chromium, args.url)

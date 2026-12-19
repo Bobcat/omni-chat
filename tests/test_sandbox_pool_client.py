@@ -302,6 +302,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         pool = SimpleNamespace(stream_reply=stream_reply)
         async with self.listen(respond) as runner:
             async with aclosing(conversation.reply(pool, "Run a calculation.", handlers=[RunPython(runner, owner="guest")])) as events:
+                self.assertEqual(await anext(events), {"type": "model_round", "round": 1})
                 self.assertEqual((await anext(events))["status"], "waiting")
                 pending = asyncio.create_task(anext(events))
                 try:
@@ -380,7 +381,10 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                     if not reply.done():
                         reply.cancel()
                         await asyncio.gather(reply, return_exceptions=True)
-        self.assertEqual(events, [{"type": "tool_call", "id": "python", "name": "run_python", "status": "waiting"}])
+        self.assertEqual(events, [
+            {"type": "model_round", "round": 1},
+            {"type": "tool_call", "id": "python", "name": "run_python", "round": 1, "status": "waiting"},
+        ])
         self.assertFalse(runner.available)
         self.assertEqual(store.turns(owner, chat), [])
 
