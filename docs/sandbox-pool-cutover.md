@@ -45,6 +45,7 @@ revision with its matching launcher and config. Verify a Python tool call
 and a CSV upload. For an installation using transcription, verify an MP3
 upload as well. If a database restore is needed, restore the database
 and its attachment directory together.
+The previous UI can leave the status blank for a tool call saved as `waiting`.
 
 After a successful switch and rollback check, stop and disable the old
 launcher before the final startup of Sandbox Pool and OmniChat. Retire

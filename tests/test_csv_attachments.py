@@ -79,6 +79,7 @@ class CSVAttachmentTests(unittest.TestCase):
         return httpx.Response(200, text=self.replies.pop(0))
 
     async def inspect(self, deadline, source, size, *, fairness_key):
+        self.assertEqual(fairness_key, self.store.owner(self.client.cookies[GUEST_COOKIE]))
         self.assertEqual(source.read(), INPUT)
         self.assertEqual(size, len(INPUT))
         return {"records": 2, "columns": 2}
@@ -679,6 +680,7 @@ class CSVAttachmentTests(unittest.TestCase):
                          'event: response.completed\ndata: {}\n']
 
     async def verify_output(self, deadline, source, size, *, fairness_key):
+        self.assertEqual(fairness_key, self.store.owner(self.client.cookies[GUEST_COOKIE]))
         self.assertEqual(deadline, self.runner.run.await_args.args[0])
         self.assertEqual(size, len(OUTPUT))
         self.assertEqual(source.read(), OUTPUT)
