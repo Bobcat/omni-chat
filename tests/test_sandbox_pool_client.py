@@ -174,9 +174,14 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         async def respond(reader, writer):
             request = await receive(reader)
             self.assertEqual(request["profile"], "python")
-            requested.append(request["program"])
-            writer.write(frame({"run_id": request["run_id"], "status": "admitted"}) +
-                         frame({"run_id": request["run_id"], **program_reply(expected[len(requested) - 1])}))
+            self.assertNotIn("program", request)
+            self.assertEqual(request["storage"], "volatile-v1")
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(reader.read(1), .01)
+            writer.write(frame({"run_id": request["run_id"], "status": "admitted", "storage": "volatile-v1"}))
+            await writer.drain()
+            requested.append((await reader.readexactly(request["program_size"])).decode())
+            writer.write(frame({"run_id": request["run_id"], **program_reply(expected[len(requested) - 1])}))
             await writer.drain()
 
         async def stream_reply(messages, **kwargs):
@@ -418,8 +423,13 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(request["timeout_ms"], 2000)
             with self.assertRaises(TimeoutError):
                 await asyncio.wait_for(reader.read(1), .01)
-            writer.write(frame({"run_id": request["run_id"], "status": "admitted"}))
+            self.assertNotIn("program", request)
+            self.assertEqual(request["storage"], "volatile-v1")
+            writer.write(frame({"run_id": request["run_id"], "status": "admitted", "storage": "volatile-v1"}))
             await writer.drain()
+            program = "echo café".encode() if request["profile"] == "bash" else b""
+            self.assertEqual(request["program_size"], len(program))
+            self.assertEqual(await reader.readexactly(len(program)), program)
             self.assertEqual(await reader.readexactly(len(payload)), payload)
             writer.write(frame({"run_id": request["run_id"], **outputs[request["profile"]]}))
             await writer.drain()
@@ -430,12 +440,10 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await sandbox.inspect_csv(deadline, BytesIO(payload), len(payload), **key),
                              {"records": 1, "columns": 2})
             self.assertEqual(await sandbox.inspect_mp3(deadline, BytesIO(payload), len(payload), **key), 2400)
-            result = await sandbox.run(deadline, code="echo part", profile="bash",
+            result = await sandbox.run(deadline, code="echo café", profile="bash",
                                        csv_input=(BytesIO(payload), len(payload)), **key)
             self.assertEqual(result, ProgramResult("part", "error", 41))
         self.assertEqual([request["profile"] for request in requests], ["csv", "mp3", "bash"])
-        self.assertTrue(all("program" not in request for request in requests[:2]))
-        self.assertEqual(requests[2]["program"], "echo part")
         self.assertEqual(len({request["run_id"] for request in requests}), 3)
 
     async def test_queue_refusal_is_distinct_and_never_sends_csv_bytes(self):
@@ -457,6 +465,52 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(error.exception.reason, reason)
                     self.assertFalse(admitted.is_set())
 
+    async def test_missing_or_incompatible_storage_never_receives_content(self):
+        for profile in ("python", "bash", "csv", "mp3"):
+            for extra in ({}, {"storage": "disk"}, {"storage": "volatile-v2"},
+                          {"storage": "volatile-v1", "run_id": "wrong"},
+                          {"storage": "volatile-v1", "unverified": True}):
+                source = BytesIO(b"secret")
+                admitted = Mock()
+
+                async def respond(reader, writer):
+                    request = await receive(reader)
+                    self.assertEqual(request.keys(), {"run_id", "profile", "access", "fairness_key",
+                                                     "storage", "input_size", "program_size", "timeout_ms"})
+                    self.assertEqual(request["storage"], "volatile-v1")
+                    self.assertNotIn("secret", json.dumps(request))
+                    writer.write(frame({"run_id": request["run_id"], "status": "admitted", **extra}))
+                    await writer.drain()
+                    self.assertEqual(await reader.read(), b"")
+
+                with self.subTest(profile=profile, extra=extra):
+                    async with self.listen(respond) as sandbox:
+                        deadline = asyncio.get_running_loop().time() + 2
+                        with self.assertRaises(SandboxError):
+                            if profile in ("python", "bash"):
+                                await sandbox.run(deadline, profile=profile, code="secret", fairness_key="guest",
+                                                  csv_input=(source, 6) if profile == "bash" else None,
+                                                  on_admitted=admitted)
+                            elif profile == "csv":
+                                await sandbox.inspect_csv(deadline, source, 6, fairness_key="guest")
+                            else:
+                                await sandbox.inspect_mp3(deadline, source, 6, fairness_key="guest")
+                    self.assertEqual(source.tell(), 0)
+                    admitted.assert_not_called()
+
+    async def test_duplicate_storage_in_admission_is_rejected(self):
+        async def respond(reader, writer):
+            request = await receive(reader)
+            body = json.dumps({"run_id": request["run_id"], "status": "admitted", "storage": "disk"})
+            body = (body[:-1] + ', "storage": "volatile-v1"}').encode()
+            writer.write(LENGTH.pack(len(body)) + body)
+            await writer.drain()
+            self.assertEqual(await reader.read(), b"")
+
+        async with self.listen(respond) as sandbox:
+            with self.assertRaises(SandboxError):
+                await sandbox.run(asyncio.get_running_loop().time() + 2, code=CODE, fairness_key="guest")
+
     async def test_wrong_service_uid_receives_no_job_header(self):
         async def respond(reader, writer):
             self.assertEqual(await reader.read(), b"")
@@ -477,7 +531,10 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             async def respond(reader, writer):
                 request = await receive(reader)
                 run_id = request["run_id"]
-                writer.write(frame({"run_id": run_id, "status": "admitted"}) + frame({"run_id": run_id, **reply}))
+                writer.write(frame({"run_id": run_id, "status": "admitted", "storage": "volatile-v1"}))
+                await writer.drain()
+                self.assertEqual(await reader.readexactly(request["program_size"]), CODE.encode())
+                writer.write(frame({"run_id": run_id, **reply}))
                 await writer.drain()
                 self.assertEqual(await reader.read(), b"")
 

@@ -80,8 +80,7 @@ requires a credential held in the original tab's memory. Keep it out of
 URLs and logs.
 A chat ID alone grants no access. Keep the guest as the sandbox queue key.
 
-**Code and files in Temporary Chat require Sandbox Pool.** It currently
-writes programs and input under `/var/lib/sandbox-pool/runs`. A program can
+**Code and files in Temporary Chat require Sandbox Pool.** A program can
 contain pasted text or entire CSV rows, even without an upload. Disable
 `run_python`, Bash, `create_csv`, uploads and inspection in temporary chats
 until the sandbox keeps programs, input, scratch data and results off
@@ -90,13 +89,14 @@ and dispatch. Reject unsupported uploads before accepting bytes. Never run
 tools outside the sandbox.
 
 Temporary Chat and each sandbox capability in this mode default to off.
-Operators enable them explicitly after verification. For every sandbox job
-in Temporary Chat, require the authenticated pool to confirm volatile storage
-at admission on the same connection. Send no program or file bytes before
-that confirmation. The [current client](../app/upstreams/sandbox/client.py)
-includes code in the admission request. Change that protocol before enabling
-sandbox jobs in Temporary Chat. Reject missing or incompatible declarations,
-including after rollback.
+Operators enable them explicitly after verification. For every sandbox
+job, the [client](../app/upstreams/sandbox/client.py) sends a metadata
+header and waits for the authenticated pool to confirm `volatile-v1` for
+that job on the same connection. Only then does it send program and file
+bytes. Missing or incompatible declarations stop the transfer, including
+after rollback. Upgrade both sides together. Regular chats use the same
+protocol and keep their usual history and file storage. The declaration
+alone does not establish that the deployment passes the tests below.
 
 ### Session lifetime in Temporary Chat
 
