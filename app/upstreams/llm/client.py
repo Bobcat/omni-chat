@@ -200,6 +200,12 @@ class LLMPool:
                             has_answer_text |= bool(delta.strip())
                             if delta:
                                 yield delta
+                        elif event == "response.reasoning_text.delta":
+                            delta = json.loads(line.removeprefix("data:"))["delta"]
+                            if not isinstance(delta, str):
+                                raise PoolError("llm-pool sent an invalid reasoning fragment.")
+                            if delta:
+                                yield {"type": "reasoning_delta", "text": delta}
                         elif event == "response.metrics" and (with_context_usage or exchange is not None):
                             data = json.loads(line.removeprefix("data:"))
                             metrics = data.get("metrics") if isinstance(data, dict) else None

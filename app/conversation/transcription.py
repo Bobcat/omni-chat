@@ -194,7 +194,7 @@ class Transcriptions:
                 allow_remote=self.pool.is_remote_chat_model(job["model"]),
             )) as events:
                 async for part in events:
-                    if isinstance(part, dict) and part.get("type") == "model_reasoning":
+                    if isinstance(part, dict) and part.get("type") in ("reasoning_delta", "model_reasoning"):
                         continue
                     if not isinstance(part, str):
                         raise PoolError("Unexpected tool call while summarizing a transcript.")

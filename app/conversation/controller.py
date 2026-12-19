@@ -39,11 +39,15 @@ class Conversation:
     last_activity: float = field(default_factory=monotonic, init=False)
     voice_connections: int = field(default=0, init=False)
     _interrupted: set[int] = field(default_factory=set, init=False)
-    _replying: bool = field(default=False, init=False)
+    _reply_done: asyncio.Event | None = field(default=None, init=False)
 
     @property
     def active(self) -> bool:
-        return self.voice_connections > 0 or self._replying or self.playback is not None
+        return self.voice_connections > 0 or self._reply_done is not None or self.playback is not None
+
+    async def wait_for_reply(self) -> None:
+        if self._reply_done is not None:
+            await self._reply_done.wait()
 
     def idle_before(self, cutoff: float) -> bool:
         return self.last_activity < cutoff and not self.active
@@ -110,11 +114,11 @@ class Conversation:
         save_turn: Callable[[ChatTurn], None] | None = None,
         close_tools: Callable[[], bool] | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
-        if self._replying or self.playback is not None:
+        if self._reply_done is not None or self.playback is not None:
             yield {"type": "error", "message": "A reply is already in progress."}
             return
 
-        self._replying = True
+        self._reply_done = asyncio.Event()
         user = {"role": "user", "content": text}
         messages: list[dict[str, Any]] = [
             {**message, "content": f"{message['content']}\n\n{prompts.INTERRUPTED_MARKER}".strip()}
@@ -159,6 +163,7 @@ class Conversation:
             deadline = tool_deadline = None
             tools_closed = False
             seen_ids: set[str] = set()
+            round_number = 0
             while True:
                 tools_closed |= tool_deadline is not None and loop.time() >= tool_deadline
                 tools_closed |= close_tools is not None and close_tools()
@@ -184,6 +189,8 @@ class Conversation:
                 calls = []
                 round_chunks = []
                 round_reasoning = None
+                round_number += 1
+                yield {"type": "model_round", "round": round_number}
                 upstream = pool.stream_reply(
                     messages,
                     model=self.model or None,
@@ -205,6 +212,8 @@ class Conversation:
                             if isinstance(chunk, dict):
                                 if chunk["type"] == "model_reasoning":
                                     round_reasoning = chunk["text"]
+                                elif chunk["type"] == "reasoning_delta":
+                                    yield {**chunk, "round": round_number}
                                 else:
                                     yield chunk
                                 continue
@@ -240,7 +249,7 @@ class Conversation:
                     if call_id in seen_ids:
                         raise PoolError("llm-pool repeated a tool call ID.")
                     seen_ids.add(call_id)
-                    activity = {"type": "tool_call", "id": call_id, "name": name}
+                    activity = {"type": "tool_call", "id": call_id, "name": name, "round": round_number}
                     if reject_batch:
                         batch.append((activity, None, None, "No tools are available for the rest of this reply."))
                         continue
@@ -344,8 +353,8 @@ class Conversation:
         except (asyncio.CancelledError, GeneratorExit):
             partial = "".join(chunks)
             accepted = finish_accepted()
-            if not accepted and response_id is None and spoken and partial.strip():
-                self._commit(text, partial, tool_activity, interrupted=True)
+            if not accepted and response_id is None and partial.strip():
+                self._commit(text, partial, tool_activity, interrupted=True, file_ids=file_ids, save_turn=save_turn)
             raise
         except (PoolError, TimeoutError) as exc:
             finish_accepted()
@@ -356,7 +365,8 @@ class Conversation:
             if isinstance(exc, ContextLimitExceeded):
                 terminal["code"] = exc.code
         finally:
-            self._replying = False
+            self._reply_done.set()
+            self._reply_done = None
             self.last_activity = monotonic()
 
         if pool_trace:

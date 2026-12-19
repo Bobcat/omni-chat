@@ -8,7 +8,10 @@ import { languagePicker } from "./language-picker.js";
 import { renderAssistantMarkdown } from "./markdown.js";
 import { modelLabel, modelPicker } from "./model-picker.js";
 import { appendPoolTrace } from "./pool-trace.js";
-import { appendReplySources, interruptToolCalls, updateToolCall } from "./tool-activity.js";
+import {
+  appendReplySources, finishReplyActivity, hasReplyActivity, interruptToolCalls,
+  startReplyActivity, updateReplyActivity, updateToolCall,
+} from "./tool-activity.js";
 import { transcriptionCards } from "./transcription.js";
 
 function appendMessageCopy(message, value) {
@@ -315,11 +318,11 @@ export function mountChat(root, onHistoryChange) {
   function finishInterruptedReply() {
     if (!voiceReply) return;
     interruptToolCalls(voiceReply.reply);
-    if (!voiceReply.reply.text.data.trim() && !voiceReply.reply.toolActivity) {
+    finishReplyActivity(voiceReply.reply, "Interrupted");
+    if (!voiceReply.reply.text.data.trim() && !hasReplyActivity(voiceReply.reply)) {
       voiceReply.user.message.remove();
       voiceReply.reply.message.remove();
     } else {
-      markReply(voiceReply.reply, "Interrupted");
       appendMessageCopy(voiceReply.reply.message, voiceReply.reply.text.data);
     }
     voiceReply = null;
@@ -371,20 +374,27 @@ export function mountChat(root, onHistoryChange) {
           const reply = voiceReply;
           reply.committed = new Promise((resolve) => { reply.confirm = resolve; });
         }
+        startReplyActivity(voiceReply.reply, updateReply);
         log.scrollTop = log.scrollHeight;
-        setStatus("Generating a reply…");
+        setStatus("");
         updateAction();
+        break;
+      case "model_round":
+      case "reasoning_delta":
+        if (voiceReply) updateReplyActivity(voiceReply.reply, event);
         break;
       case "tool_call":
         if (voiceReply) updateReply(() => updateToolCall(voiceReply.reply, event));
         break;
       case "delta":
         if (voiceReply) {
+          updateReplyActivity(voiceReply.reply, event);
           updateReply(() => voiceReply.reply.text.appendData(event.text));
         }
         break;
       case "done":
         if (voiceReply) updateReply(() => {
+          finishReplyActivity(voiceReply.reply);
           appendReplySources(voiceReply.reply);
           if (!session.playbackReply) appendMessageCopy(voiceReply.reply.message, voiceReply.reply.text.data);
         });
@@ -432,10 +442,9 @@ export function mountChat(root, onHistoryChange) {
         session.playback.clear(event.response_id);
         if (event.interrupted) {
           interruptToolCalls(reply.reply);
+          finishReplyActivity(reply.reply, "Interrupted");
           reply.reply.text.data = event.text;
-          if (event.text.trim() || reply.reply.toolActivity) {
-            markReply(reply.reply, "Interrupted");
-          } else {
+          if (!event.text.trim() && !hasReplyActivity(reply.reply)) {
             reply.reply.message.remove();
           }
         }
@@ -458,11 +467,12 @@ export function mountChat(root, onHistoryChange) {
       case "error":
         if (voiceReply) {
           if (!input.value.trim()) input.value = voiceReply.user.text.data;
-          if (voiceReply.reply.toolActivity) {
+          if (hasReplyActivity(voiceReply.reply)) {
             interruptToolCalls(voiceReply.reply);
             voiceReply.reply.text.data = "";
-            markReply(voiceReply.reply, "Failed");
+            finishReplyActivity(voiceReply.reply, "Failed");
           } else {
+            finishReplyActivity(voiceReply.reply);
             voiceReply.user.message.remove();
             voiceReply.reply.message.remove();
           }
@@ -606,7 +616,7 @@ export function mountChat(root, onHistoryChange) {
     input.readOnly = true;
     updateAction();
     status.classList.remove("error");
-    status.textContent = selection ? "Uploading file…" : "Generating a reply…";
+    status.textContent = selection ? "Uploading file…" : "";
     const user = appendMessage(messages, "user", text);
     const reply = appendMessage(messages, "assistant", "");
     reply.content.classList.add("message-markdown");
@@ -614,6 +624,8 @@ export function mountChat(root, onHistoryChange) {
 
     let answer = "";
     let id = null;
+    let requestId = null;
+    let toolEvents = 0;
     let accepted = false;
     let output = null;
     let allowReplyLinks = true;
@@ -639,11 +651,14 @@ export function mountChat(root, onHistoryChange) {
       if (csv) {
         updateReply(() => appendFileLink(user.message, selection));
       }
-      setStatus("Generating a reply…");
+      setStatus("");
+      updateReply(() => startReplyActivity(reply, updateReply));
       const audioId = csv ? null : selection?.id;
       const csvId = csv ? selection.id : null;
-      for await (const event of streamMessage(id, text, request.signal, audioId, replyControls(), dev, csvId)) {
+      requestId = crypto.randomUUID();
+      for await (const event of streamMessage(id, text, requestId, request.signal, audioId, replyControls(), dev, csvId)) {
         request.signal.throwIfAborted();
+        if (event.type === "tool_call") toolEvents += 1;
         if (allowReplyLinks && (event.type === "csv_files" || event.type === "reply_file"
           || (event.type === "tool_call" && event.name === "create_csv" && event.status === "completed"))) {
           allowReplyLinks = false;
@@ -654,6 +669,8 @@ export function mountChat(root, onHistoryChange) {
           tasks.watch(id, { id: event.job_id, name: selection?.file.name, state: "pending" }, reply);
         } else if (event.type === "tool_call" && event.name !== "transcribe_audio") {
           updateReply(() => updateToolCall(reply, event));
+        } else if (event.type === "model_round" || event.type === "reasoning_delta") {
+          updateReplyActivity(reply, event);
         } else if (event.type === "pool_trace") {
           updateReply(() => appendPoolTrace(reply, event.exchanges));
         } else if (event.type === "context_usage") {
@@ -662,6 +679,7 @@ export function mountChat(root, onHistoryChange) {
         } else if (event.type === "reply_file") {
           output = event.file;
         } else if (event.type === "delta") {
+          updateReplyActivity(reply, event);
           answer += event.text;
           renderFrame ??= requestAnimationFrame(renderReply);
         }
@@ -672,6 +690,7 @@ export function mountChat(root, onHistoryChange) {
         renderReply();
       }
       updateReply(() => {
+        finishReplyActivity(reply);
         appendReplySources(reply);
         if (output) appendFileLink(reply.message, output);
         appendMessageCopy(reply.message, answer);
@@ -679,10 +698,17 @@ export function mountChat(root, onHistoryChange) {
       onHistoryChange(id);
       setStatus(voice?.ready ? "Listening…" : "");
     } catch (error) {
-      if (!accepted && !csv && id && selection?.id && sending === request) {
-        const saved = await readConversation(id, AbortSignal.timeout(3000)).catch(() => null);
+      if (sending !== request) return;
+      if (renderFrame !== null) cancelAnimationFrame(renderFrame);
+      const disconnected = request.signal.aborted || error instanceof TypeError
+        || error instanceof SyntaxError || error.code === "incomplete_reply";
+      let saved = null;
+      if (!accepted && requestId && (disconnected || (!csv && selection?.id))) {
+        const ready = !disconnected || await onHistoryChange(id, { afterReply: true });
         if (sending !== request) return;
-        const job = saved?.jobs?.find(({ attachment_id }) => attachment_id === selection.id);
+        if (ready) saved = await readConversation(id, AbortSignal.timeout(3000)).catch(() => null);
+        if (sending !== request) return;
+        const job = !csv && selection?.id && saved?.jobs?.find(({ attachment_id }) => attachment_id === selection.id);
         if (job) {
           accepted = true;
           tasks.watch(id, job, reply);
@@ -690,6 +716,7 @@ export function mountChat(root, onHistoryChange) {
       }
       if (accepted && sending === request) {
         renderAnswer();
+        finishReplyActivity(reply);
         appendReplySources(reply);
         appendMessageCopy(reply.message, answer);
         onHistoryChange(id);
@@ -697,21 +724,48 @@ export function mountChat(root, onHistoryChange) {
           !request.signal.aborted);
         return;
       }
-      if (request.signal.aborted) {
-        if (sending === request) {
-          user.message.remove();
-          reply.message.remove();
-          input.value = draft;
-          selectAttachment(selection);
-          setStatus(voice?.ready ? "Listening…" : "Reply stopped.");
+      if (disconnected && requestId) {
+        if (!saved) {
+          renderAnswer();
+          interruptToolCalls(reply);
+          finishReplyActivity(reply, "Unconfirmed");
+          setStatus("Couldn’t check whether this reply was saved. Reopen the chat before resending.", true);
+          return;
         }
+        const turn = saved.turns.find((entry) => entry.request_id === requestId);
+        if (turn) {
+          answer = turn.assistant;
+          if (saved.files?.some((file) => file.format === "csv")) allowReplyLinks = false;
+          renderAnswer();
+          updateReply(() => {
+            for (const event of turn.tool_activity.slice(toolEvents)) {
+              if (event.name !== "transcribe_audio") updateToolCall(reply, event);
+            }
+            if (turn.interrupted) interruptToolCalls(reply);
+            finishReplyActivity(reply, turn.interrupted ? "Interrupted" : "");
+            appendReplySources(reply);
+            appendFileLink(reply.message, saved.files?.find((file) => file.origin_turn_id === turn.id));
+            appendMessageCopy(reply.message, answer);
+          });
+          setStatus(voice?.ready ? "Listening…" : "");
+          return;
+        }
+      }
+      if (request.signal.aborted || (disconnected && requestId)) {
+        user.message.remove();
+        reply.message.remove();
+        input.value = draft;
+        selectAttachment(selection);
+        if (request.signal.aborted) setStatus(voice?.ready ? "Listening…" : "");
+        else setStatus(error.message, true);
         return;
       }
-      if (reply.toolActivity) {
+      if (hasReplyActivity(reply)) {
         const contextLimitExceeded = error.code === "context_limit_exceeded";
         renderAnswer();
         updateReply(() => {
           interruptToolCalls(reply);
+          finishReplyActivity(reply, "Failed");
           const notice = document.createElement("p");
           notice.className = "reply-notice";
           notice.setAttribute("role", "status");
@@ -736,10 +790,11 @@ export function mountChat(root, onHistoryChange) {
       }
       input.value = draft;
       selectAttachment(selection);
-      if (!reply.toolActivity) setStatus(error.message, true);
+      if (!hasReplyActivity(reply)) setStatus(error.message, true);
       void refreshModels();
     } finally {
       if (renderFrame !== null) cancelAnimationFrame(renderFrame);
+      if (reply.activity?.clock != null) finishReplyActivity(reply);
       if (sending === request) {
         sending = null;
         input.readOnly = false;

@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -297,7 +297,7 @@ class ConversationRoutesTests(unittest.TestCase):
                 self.assertIsNone(app.state.transcription)
                 transcriptions.assert_not_called()
 
-    def test_dev_trace_shows_each_pool_exchange_only_on_direct_local_requests(self):
+    def test_reasoning_is_streamed_on_both_routes_and_pool_traces_stay_local(self):
         requests, responses = [], []
 
         def infer(request):
@@ -315,7 +315,10 @@ class ConversationRoutesTests(unittest.TestCase):
                 first = 'event: response.output_text.delta\ndata: {"delta":"Antwoord met bron [1]."}\n\n'
                 completed = {}
             else:
-                first = 'event: response.reasoning_text.delta\ndata: {"delta":"Check the source first."}\n\n'
+                first = (
+                    'event: response.reasoning_text.delta\ndata: {"delta":"Check the source first."}\n\n'
+                    'event: response.reasoning_text.delta\ndata: {"delta":" Search now."}\n\n'
+                )
                 completed = {"tool_calls": [{
                     "id": "test-call", "type": "function",
                     "function": {"name": "web_search", "arguments": '{"query":"test","language":"nl"}'},
@@ -331,15 +334,28 @@ class ConversationRoutesTests(unittest.TestCase):
         self.addCleanup(local.close)
         chat = f"/api/conversations/{self.new_chat(local)}"
         local.headers["cookie"] = f"{GUEST_COOKIE}={local.cookies[GUEST_COOKIE]}"
-        public_chat = f"/api/conversations/{self.new_chat()}"
+        public_origin = "https://chat.example.com"
+        public = TestClient(app, base_url=public_origin, headers={"Origin": public_origin})
+        self.addCleanup(public.close)
 
         async_client = httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer))
         self.addCleanup(lambda: asyncio.run(async_client.aclose()))
-        with patch.dict(app.state._state, {"llm_pool": LLMPool(async_client, self.pool.model)}):
+        with patch.dict(app.state._state, {
+            "llm_pool": LLMPool(async_client, self.pool.model), "public_origin": public_origin,
+        }):
+            public_chat = f"/api/conversations/{self.new_chat(public)}"
             body = {"text": "Zoek dit op."}
             response = local.post(f"{chat}/messages?dev", json=body)
             self.assertEqual(response.status_code, 200)
             events = [json.loads(line) for line in response.text.splitlines()]
+            reasoning = [
+                {"type": "reasoning_delta", "round": 1, "text": "Check the source first."},
+                {"type": "reasoning_delta", "round": 1, "text": " Search now."},
+            ]
+            self.assertEqual(events[:3], [{"type": "model_round", "round": 1}, *reasoning])
+            self.assertEqual([(event["round"], event["status"]) for event in events if event["type"] == "tool_call"],
+                             [(1, "started"), (1, "completed")])
+            self.assertEqual(events[5], {"type": "model_round", "round": 2})
             trace = events[-2]
             self.assertEqual(trace["type"], "pool_trace")
             self.assertEqual(trace["exchanges"], [
@@ -352,15 +368,22 @@ class ConversationRoutesTests(unittest.TestCase):
             for client, path, headers in (
                 (local, f"{chat}/messages", {}),
                 (local, f"{chat}/messages?dev", {"X-Forwarded-For": "127.0.0.1"}),
-                (self.client, f"{public_chat}/messages?dev", {}),
+                (public, f"{public_chat}/messages", {}),
+                (public, f"{public_chat}/messages?dev", {}),
             ):
                 with self.subTest(path=path, headers=headers):
                     response = client.post(path, headers=headers, json=body)
                     self.assertEqual(response.status_code, 200)
                     self.assertNotIn("pool_trace", response.text)
-            self.assertEqual(self.client.post(f"{chat}/messages?dev", json=body).status_code, 404)
-            self.assertNotIn("pool_trace", local.get(chat).text)
-            self.assertNotIn("Check the source first.", local.get(chat).text)
+                    deltas = [event for line in response.text.splitlines()
+                              if (event := json.loads(line))["type"] == "reasoning_delta"]
+                    self.assertEqual(deltas, reasoning)
+            self.assertEqual(public.post(f"{chat}/messages?dev", json=body).status_code, 404)
+            for client, path in ((local, chat), (public, public_chat)):
+                saved = client.get(path).text
+                self.assertNotIn("pool_trace", saved)
+                self.assertNotIn("Check the source first.", saved)
+            self.assertTrue(all("Check the source first." not in request for request in requests))
 
     def test_python_tool_is_off_by_default_and_only_offered_on_the_pilot_listener(self):
         calls = []
@@ -569,21 +592,24 @@ class ConversationRoutesTests(unittest.TestCase):
         with patch("app.main.VoiceSession.run", new=run):
             with self.client.websocket_connect(f"{VOICE_ORIGIN}{path}?thinking=disabled") as socket:
                 self.assertEqual(socket.receive_json()["type"], "spoken_turn")
+                self.assertEqual(socket.receive_json(), {"type": "model_round", "round": 1})
                 self.assertEqual(socket.receive_json()["type"], "delta")
                 self.assertEqual(socket.receive_json()["type"], "done")
         self.assertEqual(self.pool.requested_controls, [{"thinking": "disabled"}])
 
-    def test_old_chat_database_gains_model_column_without_losing_history(self):
+    def test_old_chat_database_gains_new_columns_without_losing_history(self):
         chat_id = self.new_chat()
         path = f"/api/conversations/{chat_id}"
         self.client.post(f"{path}/messages", json={"text": "Oude chat."})
         with sqlite3.connect(self.db) as db:
             db.execute("ALTER TABLE chats DROP COLUMN model")
+            db.execute("ALTER TABLE turns DROP COLUMN request_id")
         self.conversations.clear()
         app.state.chat_store = ChatStore(self.db)
         chat = self.client.get(path).json()
         self.assertEqual(chat["model"], self.pool.model)
         self.assertEqual(chat["turns"][0]["user"], "Oude chat.")
+        self.assertIsNone(chat["turns"][0]["request_id"])
 
     def test_resumed_voice_history_keeps_only_played_text(self):
         path = f"/api/conversations/{self.new_chat()}"
@@ -609,6 +635,58 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertEqual(self.client.post(f"{path}/messages", json={"text": "Ga door."}).status_code, 200)
         self.assertEqual(self.pool.calls[-1][1]["content"], f"Eerst dit.\n\n{INTERRUPTED_MARKER}")
 
+    def test_stopped_text_reply_reopens_with_only_the_partial_answer(self):
+        chat_id = self.new_chat()
+        path = f"/api/conversations/{chat_id}"
+        history = f"/api/conversations?after_reply={chat_id}"
+        request_id = str(uuid4())
+        other = self.browser()
+        self.new_chat(other)
+        self.assertEqual(other.get(history).status_code, 404)
+
+        async def stop_reply(partial):
+            waiting = asyncio.Event()
+
+            async def stream_reply(*args, **kwargs):
+                yield {"type": "reasoning_delta", "text": "Private preview."}
+                if partial:
+                    yield partial
+                waiting.set()
+                await asyncio.Event().wait()
+
+            with patch.object(self.pool, "stream_reply", stream_reply):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url=ORIGIN,
+                    headers={"Origin": ORIGIN}, cookies=self.client.cookies,
+                ) as client:
+                    request = asyncio.create_task(client.post(f"{path}/messages", json={
+                        "text": "Tips voor Rome.", "request_id": request_id if partial else str(uuid4()),
+                    }))
+                    try:
+                        await asyncio.wait_for(waiting.wait(), timeout=2)
+                        refresh = asyncio.create_task(client.get(history))
+                        await asyncio.sleep(0)
+                        self.assertFalse(refresh.done())
+                    finally:
+                        request.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await request
+                    [chat] = (await refresh).json()
+                    self.assertEqual(chat["title"], "Tips voor Rome." if partial else None)
+
+        asyncio.run(stop_reply(""))
+        self.assertEqual(self.client.get(path).json()["turns"], [])
+        asyncio.run(stop_reply("Tip 1. Tip 2."))
+        self.conversations.clear()
+        [turn] = self.client.get(path).json()["turns"]
+        self.assertTrue(turn["interrupted"])
+        self.assertEqual(turn["user"], "Tips voor Rome.")
+        self.assertEqual(turn["request_id"], request_id)
+        self.assertEqual(turn["assistant"], "Tip 1. Tip 2.")
+        self.assertNotIn("Private preview.", json.dumps(turn))
+        self.assertEqual(self.client.post(f"{path}/messages", json={"text": "Ga verder."}).status_code, 200)
+        self.assertEqual(self.pool.calls[-1][1]["content"], f"Tip 1. Tip 2.\n\n{INTERRUPTED_MARKER}")
+
     def test_stopped_text_only_voice_reply_reopens_as_interrupted(self):
         path = f"/api/conversations/{self.new_chat()}"
 
@@ -629,6 +707,7 @@ class ConversationRoutesTests(unittest.TestCase):
         with patch("app.main.VoiceSession.run", new=run):
             with self.client.websocket_connect(f"{VOICE_ORIGIN}{path}/voice") as socket:
                 self.assertFalse(socket.receive_json()["audio"])
+                self.assertEqual(socket.receive_json(), {"type": "model_round", "round": 1})
                 self.assertEqual(socket.receive_json(), {"type": "delta", "text": "Eerst dit."})
                 self.assertEqual(socket.receive_json()["type"], "interrupted")
 
@@ -689,6 +768,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
             conversation = Conversation()
             events = [event async for event in conversation.reply(pool, "Hi")]
         self.assertEqual(events, [
+            {"type": "model_round", "round": 1},
             {"type": "delta", "text": "OK"},
             {"type": "context_usage", "used": 275, "limit": 20480, "model": "test-model"},
             {"type": "done"},
@@ -767,10 +847,12 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         transport = httpx.MockTransport(lambda request: httpx.Response(200, text=response))
         async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
             pool = LLMPool(client, "test-model")
+            reply = pool.stream_reply(
+                [{"role": "user", "content": "Hi"}], instructions="", thinking="enabled",
+            )
+            self.assertEqual(await anext(reply), {"type": "reasoning_delta", "text": "Still thinking."})
             with self.assertRaisesRegex(PoolError, "used its output limit before answering"):
-                await anext(pool.stream_reply(
-                    [{"role": "user", "content": "Hi"}], instructions="", thinking="enabled",
-                ))
+                await anext(reply)
 
     async def test_selected_model_is_sent_and_never_retried_on_default(self):
         calls = []
@@ -800,7 +882,9 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
 
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer)) as client:
             events = [event async for event in Conversation().reply(LLMPool(client, "test-model"), "Hello", spoken=True)]
-        self.assertEqual(events, [{"type": "delta", "text": "Hi."}, {"type": "done"}])
+        self.assertEqual(events, [
+            {"type": "model_round", "round": 1}, {"type": "delta", "text": "Hi."}, {"type": "done"},
+        ])
         [payload] = requests
         self.assertNotIn("stream_batch_ms", payload)
         self.assertEqual(payload["instructions"], (
@@ -848,7 +932,8 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
                     reply = Conversation().reply(
                         LLMPool(client, "test-model"), "Hi", trace_pool=True,
                     )
-                    trace, terminal = [event async for event in reply]
+                    round_start, trace, terminal = [event async for event in reply]
+                self.assertEqual(round_start, {"type": "model_round", "round": 1})
                 self.assertEqual(terminal["type"], "error")
                 self.assertEqual(terminal["code"], "context_limit_exceeded")
                 self.assertIn("This request exceeds the model’s context limit", terminal["message"])

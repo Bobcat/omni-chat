@@ -31,8 +31,11 @@ export async function createConversation(model) {
   return id;
 }
 
-export async function listConversations() {
-  const response = await request("/api/conversations");
+export async function listConversations(afterReply) {
+  const query = afterReply ? "?" + new URLSearchParams({ after_reply: afterReply }) : "";
+  const response = await request("/api/conversations" + query, {
+    signal: afterReply ? AbortSignal.timeout(6000) : undefined,
+  });
   return response.json();
 }
 
@@ -82,12 +85,12 @@ export function transcriptDownload(conversationId, jobId) {
   return `/api/conversations/${conversationId}/jobs/${jobId}/download`;
 }
 
-export async function* streamMessage(conversationId, text, signal, attachmentId = null, controls = {}, dev = false, fileId = null) {
+export async function* streamMessage(conversationId, text, requestId, signal, attachmentId = null, controls = {}, dev = false, fileId = null) {
   const query = dev ? "?dev" : "";
   const response = await request(`/api/conversations/${conversationId}/messages${query}`, {
     method: "POST", signal,
     body: {
-      text, ...controls, ...(attachmentId ? { attachment_id: attachmentId } : {}),
+      text, request_id: requestId, ...controls, ...(attachmentId ? { attachment_id: attachmentId } : {}),
       ...(fileId ? { file_ids: [fileId] } : {}),
     },
   });
@@ -98,7 +101,7 @@ export async function* streamMessage(conversationId, text, signal, attachmentId 
     while (true) {
       const { done, value } = await reader.read();
       if (done) {
-        throw new Error("The reply ended before it was complete.");
+        throw Object.assign(new Error("The reply ended before it was complete."), { code: "incomplete_reply" });
       }
       buffered += value;
 
@@ -112,7 +115,7 @@ export async function* streamMessage(conversationId, text, signal, attachmentId 
         if (event.type === "error") {
           throw Object.assign(new Error(event.message), { code: event.code });
         }
-        if (["delta", "tool_call", "context_usage", "reply_file", "csv_files"].includes(event.type)
+        if (["delta", "model_round", "reasoning_delta", "tool_call", "context_usage", "reply_file", "csv_files"].includes(event.type)
             || (dev && event.type === "pool_trace")) {
           yield event;
         }

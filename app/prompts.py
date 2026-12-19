@@ -13,14 +13,14 @@ DEFAULT_VOICE_INSTRUCTIONS = (
     "and give the full answer when the user asks for a story or more detail."
 )
 
-INTERRUPTED_MARKER = "[Playback interrupted]"
+INTERRUPTED_MARKER = "[Reply interrupted]"
 DEFAULT_INTERRUPTION_INSTRUCTIONS = (
-    f" {INTERRUPTED_MARKER} marks a reply that ended early during voice mode. "
+    f" {INTERRUPTED_MARKER} marks a reply that ended early. "
     "Answer a new question or follow a new request, even if the user also told you to stop "
     "the earlier reply. If they only ask you to stop or wait, acknowledge briefly and wait. "
     "If they ask to continue, or briefly acknowledge immediately after interrupting, "
     "continue from the relevant interruption marker. The preceding assistant text contains "
-    "the fully played segments or the text displayed after synthesis failed. Do not repeat "
+    "the text streamed to the user or the fully played voice segments. Do not repeat "
     "or recap it, even after an intervening acknowledgement. Do not include the interruption "
     "marker in your reply."
 )

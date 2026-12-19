@@ -11,3 +11,4 @@ class ChatTurn:
     interrupted: bool = False
     id: int | None = None
     file_ids: tuple[str, ...] = ()
+    request_id: str | None = None

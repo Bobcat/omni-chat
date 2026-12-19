@@ -73,16 +73,17 @@ export function mountChatHistory(root, { selectChat, openChat, newChat }) {
     }
   }
 
-  async function refresh(id = activeId) {
+  async function refresh(id = activeId, { afterReply = false } = {}) {
     const version = ++refreshVersion;
     activeId = id;
     render();
     try {
-      const entries = await listConversations();
+      const entries = await listConversations(afterReply ? id : null);
       if (version !== refreshVersion) return;
       chats = entries;
       render();
       status.textContent = entries.length ? "" : "No saved chats yet.";
+      return true;
     } catch (error) {
       if (version === refreshVersion) status.textContent = error.message;
     }

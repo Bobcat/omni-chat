@@ -212,7 +212,10 @@ class CSVAttachmentTests(unittest.TestCase):
         self.runner.run.return_value = ProgramResult("out", "err", 41)
         with patch.dict(app.state._state, {"bash_enabled": True}):
             response = self.client.post(f"{chat}/messages", json={"text": "Run Bash."})
-        self.assertIn('"type": "done"', response.text)
+        events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertIn({"type": "tool_call", "id": "bash", "name": "bash",
+                       "round": 1, "status": "completed"}, events)
+        self.assertEqual(events[-1], {"type": "done"})
         self.assertEqual(self.runner.run.await_args.kwargs["code"], command)
         self.assertEqual(json.loads(self.requests[-1]["messages"][-1]["content"]),
                          {"stdout": "out", "stderr": "err", "exit_code": 41})
@@ -321,10 +324,11 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual(events[-1], {"type": "done"})
         self.assertEqual(self.runner.run.await_count, 8)
         self.assertIn({"type": "tool_call", "id": "call-0", "name": "run_python",
-                       "status": "completed", "truncated": True, "stopped": False}, events)
+                       "round": 1, "status": "completed", "truncated": True, "stopped": False}, events)
         self.assertIn({"type": "tool_call", "id": "call-1", "name": "run_python",
-                       "status": "failed", "error": error, "diagnostic": diagnostic}, events)
-        self.assertIn({"type": "tool_call", "id": "call-2", "name": "run_python", "status": "completed"}, events)
+                       "round": 2, "status": "failed", "error": error, "diagnostic": diagnostic}, events)
+        self.assertIn({"type": "tool_call", "id": "call-2", "name": "run_python",
+                       "round": 3, "status": "completed"}, events)
         self.assertEqual([tool["function"]["name"] for tool in self.requests[2]["tools"]],
                          ["run_python", "bash", "create_csv"])
         self.assertEqual(json.loads(self.requests[2]["messages"][-1]["content"]),
@@ -343,7 +347,7 @@ class CSVAttachmentTests(unittest.TestCase):
             "role": "tool", "tool_call_id": "call-8",
             "content": json.dumps({"error": "No tools are available for the rest of this reply."}),
         })
-        self.assertIn({"type": "tool_call", "id": "call-8", "name": "run_python", "status": "failed",
+        self.assertIn({"type": "tool_call", "id": "call-8", "name": "run_python", "round": 9, "status": "failed",
                        "error": "No tools are available for the rest of this reply."}, events)
         saved = self.client.get(chat).json()
         self.assertEqual(saved["turns"][0]["assistant"], "It looks like an archive index.")
@@ -755,7 +759,9 @@ class CSVAttachmentTests(unittest.TestCase):
               patch.object(self.runner, "inspect_csv", side_effect=self.verify_output)):
             asyncio.run(stop_after_generation())
         saved = self.client.get(chat).json()
-        self.assertEqual(saved["turns"], [])
+        [turn] = saved["turns"]
+        self.assertTrue(turn["interrupted"])
+        self.assertEqual(turn["assistant"], "Result.")
         self.assertEqual(self.store.file_ids(), set())
         self.assertIsNone(self.attachments.csv_write_chat)
         self.assertEqual([path.name for path in self.attachments.storage.root.iterdir()], [".lock"])
@@ -783,7 +789,7 @@ class CSVAttachmentTests(unittest.TestCase):
             response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
         events = [json.loads(line) for line in response.text.splitlines()]
         self.assertIn({"type": "tool_call", "id": "csv-output", "name": "create_csv",
-                       "status": "failed", "error": error}, events)
+                       "round": 1, "status": "failed", "error": error}, events)
         self.assertEqual(events[-1], {"type": "done"})
         self.assertEqual(self.store.file_ids(), set())
         self.assertIsNone(self.attachments.csv_write_chat)
