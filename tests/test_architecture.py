@@ -70,7 +70,7 @@ class ArchitectureTests(unittest.TestCase):
         cases = [
             ("app.upstreams.llm.client", "from app import prompts", True),
             ("app.upstreams.asr.pool", "from app.config import SAMPLE_RATE_HZ", False),
-            ("app.upstreams.sandbox_pool.client", "from ...tools.contract import ToolError", True),
+            ("app.upstreams.sandbox.client", "from ...tools.contract import ToolError", True),
             ("app.attachments.service", "from app import main", True),
             ("app.attachments.service", "from ..conversation import controller", True),
             ("app.attachments.service", "from ..conversation.model import ChatTurn", False),
@@ -93,7 +93,7 @@ class ArchitectureTests(unittest.TestCase):
             ("app.newpkg.x", "from app.tools import create_csv", True),
             ("app.tools.create_csv", "from app.newpkg import x", True),
             ("app.main", "from runner import launcher", True),
-            ("app.upstreams.sandbox_pool.client", "from sandbox_pool import ipc", True),
+            ("app.upstreams.sandbox.client", "from sandbox_pool import ipc", True),
         ]
         modules = {
             "app.prompts", "app.main", "app.conversation.controller", "app.conversation.live_voice",

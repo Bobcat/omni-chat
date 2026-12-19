@@ -10,7 +10,7 @@ from app.tools.create_csv import CreateCSV
 from app.tools.run_python import ExecutionBudget, RunPython
 from app.tools.transcribe_audio import TranscribeAudio
 from app.tools.web_search import SearchTurn, WebSearch
-from app.upstreams.sandbox_pool.client import SandboxPool
+from app.upstreams.sandbox.client import SandboxPool
 
 
 SEARCH_MAX_CALLS = 4

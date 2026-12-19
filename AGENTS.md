@@ -11,8 +11,8 @@ disabled. Never run it directly on the OmniChat host as a fallback.
 ## Backend architecture
 
 - `app/` runs FastAPI. Sandbox Pool is a separately installed service.
-  OmniChat talks to it through `app/upstreams/sandbox_pool/` over an
-  authenticated Unix socket.
+  OmniChat talks to it through `app/upstreams/sandbox/` over an
+  authenticated Unix socket. Do not import the service package into OmniChat.
 - `app/main.py` wires routes and services. Keep origin and ownership checks
   at the API boundary. Check ownership before exposing a file to a turn or
   publishing an output to a chat.
@@ -22,13 +22,17 @@ disabled. Never run it directly on the OmniChat host as a fallback.
 - `app/upstreams/` handles transport and upstream protocol details.
   Compose model instructions in the conversation layer and keep the prompt
   text in `app/prompts.py`.
-- `app/attachments/` owns file inspection, storage and publication. Keep
-  runner and file errors in their own layers. Translate these errors into
+- `app/attachments/` owns CSV inspection, storage and publication.
+  `app/conversation/transcription.py` coordinates MP3 inspection and transcription.
+  Keep sandbox and file errors in their own layers. Translate them into
   the existing tool results and HTTP responses at their call sites.
 - File tools use the attachment service. The service uses the conversation
   model and store for file records and turn links.
-- `run_python` accepts code. The local CSV pilot can pass one read-only file
-  authorized by the app. Keep file access within the documented pilot scope.
+- Restrict sandbox tools and CSV and MP3 uploads to the direct local
+  listener. Python and Bash can read one authorized CSV as `/input.csv`.
+- Use the server-side guest ID as the queue key. Send file bytes only
+  after admission. Close the socket on cancellation so the pool can
+  release the slot.
 
 The static import checks in `tests/test_architecture.py` enforce these
 dependency directions. Declare the dependencies of a new backend package
@@ -59,3 +63,6 @@ prompt. Prepare the next prompt when review fixes are pushed. For
 architecture changes, ask how well the design serves OmniChat's
 product goals. Ask the reviewer to record concrete findings by severity
 and give architecture suggestions in a separate section.
+
+After addressing a review, summarize the changes and tests, say whether
+another review would help, and propose the next step.

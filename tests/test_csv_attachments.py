@@ -25,7 +25,7 @@ from app.tools.contract import ToolError
 from app.tools.create_csv import CreateCSV
 from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.llm.client import LLMPool
-from app.upstreams.sandbox_pool.client import ProgramResult, SandboxError
+from app.upstreams.sandbox.client import ProgramResult, SandboxError
 
 
 LOCAL = "http://127.0.0.1:8016"

@@ -23,7 +23,7 @@ from app import prompts
 from app.conversation.controller import Conversation
 from app.tools.run_python import RunPython
 from app.upstreams.llm.client import LLMPool
-from app.upstreams.sandbox_pool.client import SandboxPool
+from app.upstreams.sandbox.client import SandboxPool
 
 
 CSV = (

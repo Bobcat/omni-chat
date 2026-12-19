@@ -13,7 +13,7 @@ from app.conversation.instructions import reply_instructions
 from app.conversation.store import ChatStore
 from app.upstreams.asr.worker import ASRWorker
 from app.upstreams.llm.client import LLMPool, PoolError
-from app.upstreams.sandbox_pool.client import MAX_AUDIO_BYTES, SandboxPool
+from app.upstreams.sandbox.client import MAX_AUDIO_BYTES, SandboxPool
 
 
 SUMMARY_SECTION_CHARS = 6000

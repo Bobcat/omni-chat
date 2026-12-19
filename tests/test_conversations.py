@@ -24,7 +24,7 @@ from app.conversation.store import ChatStore
 from app.main import CONVERSATION_IDLE_S, GUEST_COOKIE, MAX_MESSAGE_CHARS, app
 from app.prompts import INTERRUPTED_MARKER
 from app.tools.web_search import SearchResult, WebSearch
-from app.upstreams.sandbox_pool.client import ProgramResult
+from app.upstreams.sandbox.client import ProgramResult
 from app.upstreams.llm.client import LLMPool, PoolError
 
 

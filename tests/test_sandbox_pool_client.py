@@ -19,7 +19,7 @@ from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, app, is_direct_local_request
 from app.tools.contract import MalformedToolArguments, ToolError
 from app.tools.run_python import RunPython
-from app.upstreams.sandbox_pool.client import ProgramResult, SandboxError, SandboxPool
+from app.upstreams.sandbox.client import ProgramResult, SandboxError, SandboxPool
 
 
 def python_call(code, call_id="python"):
@@ -385,7 +385,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.turns(owner, chat), [])
 
     def test_pool_requires_a_separate_non_root_account(self):
-        with patch("app.upstreams.sandbox_pool.client.pwd.getpwnam", return_value=SimpleNamespace(pw_uid=1001)):
+        with patch("app.upstreams.sandbox.client.pwd.getpwnam", return_value=SimpleNamespace(pw_uid=1001)):
             for app_uid in (0, 1000, 1001):
                 with self.subTest(app_uid=app_uid), patch("os.geteuid", return_value=app_uid):
                     pool = SandboxPool.configured()
@@ -393,7 +393,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                     if pool is not None:
                         self.assertEqual(pool.path, Path("/run/sandbox-pool/pool.sock"))
                         self.assertEqual(pool.service_uid, 1001)
-        with patch("app.upstreams.sandbox_pool.client.pwd.getpwnam", side_effect=KeyError):
+        with patch("app.upstreams.sandbox.client.pwd.getpwnam", side_effect=KeyError):
             self.assertIsNone(SandboxPool.configured())
 
     async def test_fixed_inspections_and_code_share_one_socket_and_guest(self):

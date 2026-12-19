@@ -1,6 +1,6 @@
 from app.prompts import DEFAULT_BASH_DESCRIPTION
 from app.tools.run_python import RunPython
-from app.upstreams.sandbox_pool.client import MAX_CODE_BYTES
+from app.upstreams.sandbox.client import MAX_CODE_BYTES
 
 
 class Bash(RunPython):

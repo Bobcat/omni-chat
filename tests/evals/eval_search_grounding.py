@@ -30,7 +30,7 @@ from app.conversation.controller import Conversation
 from app.conversation.tool_selection import select_reply_tools, select_text_tools
 from app.tools.web_search import WebSearch
 from app.upstreams.llm.client import LLMPool
-from app.upstreams.sandbox_pool.client import SandboxError, SandboxPool
+from app.upstreams.sandbox.client import SandboxError, SandboxPool
 
 
 CLOCK = datetime.fromisoformat("2026-12-02T18:25:00+01:00")

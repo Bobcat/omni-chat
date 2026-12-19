@@ -12,7 +12,7 @@ from app.attachments import AttachmentError
 from app.attachments.inspection import InvalidCSV, inspect_csv
 from app.attachments.service import Attachments
 from app.tools.contract import Completed, PreparedCall, ReplyTool, ToolError
-from app.upstreams.sandbox_pool.client import (
+from app.upstreams.sandbox.client import (
     MAX_CODE_BYTES, SandboxError, SandboxPool, valid_code, valid_runner_text,
 )
 

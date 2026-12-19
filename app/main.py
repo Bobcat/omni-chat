@@ -40,7 +40,7 @@ from app.tools.web_search import WebSearch
 from app.upstreams.asr.pool import ASRPool, ASRPoolError
 from app.upstreams.asr.worker import ASRWorker
 from app.upstreams.llm.client import LLMPool, PoolError
-from app.upstreams.sandbox_pool.client import MAX_AUDIO_BYTES, SandboxError, SandboxPool
+from app.upstreams.sandbox.client import MAX_AUDIO_BYTES, SandboxError, SandboxPool
 from app.upstreams.tts.client import TTSPool
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"

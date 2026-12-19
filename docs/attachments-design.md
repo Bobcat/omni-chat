@@ -125,7 +125,7 @@ app/
     store.py            Chat, file and turn records in SQLite
     transcription.py    Audio job orchestration and progress
   upstreams/
-    sandbox_pool/
+    sandbox/
       client.py         Send requests and receive replies
       ipc.py            Authenticate peers and frame messages
 ```

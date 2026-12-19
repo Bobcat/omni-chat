@@ -3,7 +3,7 @@ from pathlib import PurePosixPath
 import unicodedata
 from typing import BinaryIO
 
-from app.upstreams.sandbox_pool.client import MAX_CSV_BYTES, SandboxPool
+from app.upstreams.sandbox.client import MAX_CSV_BYTES, SandboxPool
 
 
 class InvalidCSV(ValueError):

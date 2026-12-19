@@ -6,7 +6,7 @@ from typing import BinaryIO
 
 from app import prompts
 from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ReplyTool, ToolError
-from app.upstreams.sandbox_pool.client import MAX_CODE_BYTES, ProgramResult, SandboxError, SandboxPool, valid_code
+from app.upstreams.sandbox.client import MAX_CODE_BYTES, ProgramResult, SandboxError, SandboxPool, valid_code
 
 
 @dataclass

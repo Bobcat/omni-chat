@@ -16,7 +16,7 @@ De huidige werkafspraken staan in [AGENTS.md](../AGENTS.md).
 | 4. Registratie van tools | Afgerond. `tool_selection.py` stelt de toolset samen. De controller gebruikt het toolcontract. |
 | 5. Splitsen van routes | Open. De routes staan in `app/main.py`. |
 | 6. Plaats van transcriptie | Open. De orchestratie staat in `app/conversation/transcription.py`. |
-| 7. Runnerprotocol | De client in `app/upstreams/sandbox_pool/` volgt het [Unix-socketprotocol van Sandbox Pool](https://github.com/Bobcat/sandbox-pool/blob/main/docs/local-pool.md). |
+| 7. Runnerprotocol | De client in `app/upstreams/sandbox/` volgt het [Unix-socketprotocol van Sandbox Pool](https://github.com/Bobcat/sandbox-pool/blob/main/docs/local-pool.md). |
 | 8. Runnerstructuur | Profielen en sandboxbeheer staan in [Sandbox Pool](https://github.com/Bobcat/sandbox-pool). De oude `runner/`-map is uit OmniChat verwijderd. Zie het [omschakelplan](sandbox-pool-cutover.md). |
 
 `run_python` kan één geautoriseerde CSV alleen-lezen openen als `/input.csv`.
