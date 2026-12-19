@@ -633,6 +633,54 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertEqual(self.client.post(f"{path}/messages", json={"text": "Ga door."}).status_code, 200)
         self.assertEqual(self.pool.calls[-1][1]["content"], f"Eerst dit.\n\n{INTERRUPTED_MARKER}")
 
+    def test_stopped_text_reply_reopens_with_only_the_partial_answer(self):
+        chat_id = self.new_chat()
+        path = f"/api/conversations/{chat_id}"
+        history = f"/api/conversations?after_reply={chat_id}"
+        other = self.browser()
+        self.new_chat(other)
+        self.assertEqual(other.get(history).status_code, 404)
+
+        async def stop_reply(partial):
+            waiting = asyncio.Event()
+
+            async def stream_reply(*args, **kwargs):
+                yield {"type": "reasoning_delta", "text": "Private preview."}
+                if partial:
+                    yield partial
+                waiting.set()
+                await asyncio.Event().wait()
+
+            with patch.object(self.pool, "stream_reply", stream_reply):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url=ORIGIN,
+                    headers={"Origin": ORIGIN}, cookies=self.client.cookies,
+                ) as client:
+                    request = asyncio.create_task(client.post(f"{path}/messages", json={"text": "Tips voor Rome."}))
+                    try:
+                        await asyncio.wait_for(waiting.wait(), timeout=2)
+                        refresh = asyncio.create_task(client.get(history))
+                        await asyncio.sleep(0)
+                        self.assertFalse(refresh.done())
+                    finally:
+                        request.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await request
+                    [chat] = (await refresh).json()
+                    self.assertEqual(chat["title"], "Tips voor Rome." if partial else None)
+
+        asyncio.run(stop_reply(""))
+        self.assertEqual(self.client.get(path).json()["turns"], [])
+        asyncio.run(stop_reply("Tip 1. Tip 2."))
+        self.conversations.clear()
+        [turn] = self.client.get(path).json()["turns"]
+        self.assertTrue(turn["interrupted"])
+        self.assertEqual(turn["user"], "Tips voor Rome.")
+        self.assertEqual(turn["assistant"], "Tip 1. Tip 2.")
+        self.assertNotIn("Private preview.", json.dumps(turn))
+        self.assertEqual(self.client.post(f"{path}/messages", json={"text": "Ga verder."}).status_code, 200)
+        self.assertEqual(self.pool.calls[-1][1]["content"], f"Tip 1. Tip 2.\n\n{INTERRUPTED_MARKER}")
+
     def test_stopped_text_only_voice_reply_reopens_as_interrupted(self):
         path = f"/api/conversations/{self.new_chat()}"
 

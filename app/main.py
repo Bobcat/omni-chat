@@ -382,11 +382,21 @@ async def reply_controls(
 
 
 @app.get("/api/conversations")
-async def list_conversations(request: Request, response: Response) -> list[dict]:
+async def list_conversations(request: Request, response: Response, after_reply: UUID | None = None) -> list[dict]:
     response.headers["Cache-Control"] = "no-store"
-    owner = guest_owner(request)
-    if owner is None:
-        return []
+    if after_reply is None:
+        owner = guest_owner(request)
+        if owner is None:
+            return []
+    else:
+        # Stop closes the stream before the interrupted turn has necessarily been saved.
+        owner, _ = require_chat(request, after_reply)
+        conversation = request.app.state.conversations.get(after_reply)
+        if conversation is not None:
+            try:
+                await asyncio.wait_for(conversation.wait_for_reply(), timeout=3)
+            except TimeoutError:
+                raise HTTPException(409, "The previous reply is still finishing.") from None
     return request.app.state.chat_store.list_chats(owner)
 
 
@@ -755,7 +765,7 @@ async def send_message(
                 for event in turn.tool_activity
             ):
                 turn = replace(turn, file_ids=(str(csv_file),))
-            if creator.output is None:
+            if turn.interrupted or creator.output is None:
                 conversation.save_turn(turn)
                 return
             try:

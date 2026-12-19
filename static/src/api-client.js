@@ -31,8 +31,11 @@ export async function createConversation(model) {
   return id;
 }
 
-export async function listConversations() {
-  const response = await request("/api/conversations");
+export async function listConversations(afterReply) {
+  const query = afterReply ? "?" + new URLSearchParams({ after_reply: afterReply }) : "";
+  const response = await request("/api/conversations" + query, {
+    signal: afterReply ? AbortSignal.timeout(6000) : undefined,
+  });
   return response.json();
 }
 

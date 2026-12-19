@@ -318,7 +318,7 @@ export function mountChat(root, onHistoryChange) {
   function finishInterruptedReply() {
     if (!voiceReply) return;
     interruptToolCalls(voiceReply.reply);
-    finishReplyActivity(voiceReply.reply, "Stopped");
+    finishReplyActivity(voiceReply.reply, "Interrupted");
     if (!voiceReply.reply.text.data.trim() && !hasReplyActivity(voiceReply.reply)) {
       voiceReply.user.message.remove();
       voiceReply.reply.message.remove();
@@ -442,7 +442,7 @@ export function mountChat(root, onHistoryChange) {
         session.playback.clear(event.response_id);
         if (event.interrupted) {
           interruptToolCalls(reply.reply);
-          finishReplyActivity(reply.reply, "Stopped");
+          finishReplyActivity(reply.reply, "Interrupted");
           reply.reply.text.data = event.text;
           if (!event.text.trim() && !hasReplyActivity(reply.reply)) {
             reply.reply.message.remove();
@@ -715,20 +715,22 @@ export function mountChat(root, onHistoryChange) {
       }
       if (request.signal.aborted) {
         if (sending === request) {
-          if (answer.trim() || hasReplyActivity(reply) || reply.activity) {
+          if (answer.trim()) {
             renderAnswer();
             updateReply(() => {
               interruptToolCalls(reply);
-              finishReplyActivity(reply, "Stopped");
+              finishReplyActivity(reply, "Interrupted");
               appendReplySources(reply);
               appendMessageCopy(reply.message, answer);
             });
           } else {
             user.message.remove();
             reply.message.remove();
+            input.value = draft;
+            selectAttachment(selection);
           }
-          input.value = draft;
-          selectAttachment(selection);
+          if (reply.activity) await onHistoryChange(id, { afterReply: true });
+          if (sending !== request) return;
           setStatus(voice?.ready ? "Listening…" : "");
         }
         return;

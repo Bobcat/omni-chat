@@ -325,9 +325,9 @@ def check_composer(browser, url, mobile):
     assert action.locator(".stop-icon").is_visible()
     action.click()
     page.wait_for_function("window.replyAborted === true")
-    expect(draft).to_have_value("Typed prompt")
-    expect(action).to_have_accessible_name("Send message")
-    expect(page.locator(".message.assistant .tool-activity > summary")).to_contain_text("Stopped")
+    expect(draft).to_have_value("")
+    expect(action).to_have_accessible_name("Turn on voice mode")
+    expect(page.locator(".message.assistant .tool-activity > summary")).to_contain_text("Interrupted")
     expect(page.get_by_text("Partial reply", exact=True)).to_be_visible()
     if mobile:
         page.locator("#sidebar-toggle").click()
@@ -501,6 +501,7 @@ def check_composer(browser, url, mobile):
     expect(assistant.last.locator(".message-text")).to_be_empty()
     action.click()
     expect(action).to_have_accessible_name("Stop listening")
+    expect(assistant.last.locator(".tool-activity > summary")).to_contain_text("Interrupted")
     expect(page.get_by_text("Listening…")).to_be_visible()
 
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-2", "text": "Spoken again", "audio": True}))
@@ -673,13 +674,28 @@ def check_reply_activity(browser, url, mobile):
         expect(page.get_by_text("Verified result.", exact=True)).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
 
+        for thinking in (False, True):
+            draft.fill("Test reasoning")
+            action.click()
+            expect(summary).to_contain_text("Working…")
+            if thinking:
+                page.evaluate("window.pushActivity({type: 'reasoning_delta', round: 1, text: 'Just thinking.'})")
+                expect(summary).to_contain_text("Thinking…")
+            action.click()
+            expect(draft).to_have_value("Test reasoning")
+            expect(page.locator(".message.user")).to_have_count(1)
+            expect(page.locator(".message.assistant")).to_have_count(1)
+
         draft.fill("Test reasoning")
         action.click()
         expect(summary).to_contain_text("Working…")
         page.evaluate("window.pushActivity({type: 'reasoning_delta', round: 1, text: 'Keep my partial reasoning.'})")
         expect(activity.locator(".reasoning-preview")).to_have_text("Keep my partial reasoning.")
+        page.evaluate("window.pushActivity({type: 'delta', text: 'First tip.'})")
+        expect(page.get_by_text("First tip.", exact=True)).to_be_visible()
         action.click()
-        expect(summary).to_contain_text("Stopped")
+        expect(summary).to_contain_text("Interrupted")
+        expect(draft).to_have_value("")
         expect(activity).to_have_js_property("open", False)
         summary.click()
         expect(activity.locator(".reply-reasoning")).to_have_text("Keep my partial reasoning.")
@@ -687,12 +703,13 @@ def check_reply_activity(browser, url, mobile):
         draft.fill("Test reasoning")
         action.click()
         expect(summary).to_contain_text("Working…")
+        page.evaluate("window.pushActivity({type: 'delta', text: 'Checking the file.'})")
         page.evaluate("""window.pushActivity({
             type: 'tool_call', round: 1, id: 'queued', name: 'bash', status: 'waiting',
         })""")
         expect(summary).to_contain_text("Waiting for sandbox…")
         action.click()
-        expect(summary).to_contain_text("Stopped")
+        expect(summary).to_contain_text("Interrupted")
         summary.click()
         expect(activity.locator("tbody tr")).to_contain_text("Interrupted")
     finally:

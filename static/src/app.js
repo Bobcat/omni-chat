@@ -25,7 +25,7 @@ if (viewport) {
 }
 
 const chat = document.querySelector("#chat");
-const { newConversation, restoreConversation, stopListening } = mountChat(chat, (id) => history.refresh(id));
+const { newConversation, restoreConversation, stopListening } = mountChat(chat, (id, options) => history.refresh(id, options));
 const sidebar = document.querySelector("#sidebar");
 const sidebarToggle = document.querySelector("#sidebar-toggle");
 const sidebarContent = document.querySelector("#sidebar-content");

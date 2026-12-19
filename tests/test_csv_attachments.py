@@ -759,7 +759,9 @@ class CSVAttachmentTests(unittest.TestCase):
               patch.object(self.runner, "inspect_csv", side_effect=self.verify_output)):
             asyncio.run(stop_after_generation())
         saved = self.client.get(chat).json()
-        self.assertEqual(saved["turns"], [])
+        [turn] = saved["turns"]
+        self.assertTrue(turn["interrupted"])
+        self.assertEqual(turn["assistant"], "Result.")
         self.assertEqual(self.store.file_ids(), set())
         self.assertIsNone(self.attachments.csv_write_chat)
         self.assertEqual([path.name for path in self.attachments.storage.root.iterdir()], [".lock"])
