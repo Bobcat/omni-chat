@@ -15,6 +15,7 @@ from . import ipc
 
 _SOCKET = Path("/run/sandbox-pool/pool.sock")
 _MAX_TIMEOUT_MS = 300_000
+_STORAGE = "volatile-v1"
 MAX_CODE_BYTES = 4096
 MAX_CSV_BYTES = 1024 * 1024
 MAX_AUDIO_BYTES = 128 * 1024 * 1024
@@ -176,21 +177,23 @@ class SandboxPool:
         loop = asyncio.get_running_loop()
         run_id = secrets.token_hex(16)
         admitted = False
+        source_bytes = program.encode("utf-8") if program is not None else b""
         header = {"run_id": run_id, "profile": profile, "access": "local", "fairness_key": fairness_key,
+                  "storage": _STORAGE, "program_size": len(source_bytes),
                   "input_size": attachment[1] if attachment is not None else 0}
-        if program is not None:
-            header["program"] = program
         try:
             async with asyncio.timeout_at(deadline), ipc.connect(self.path, self.service_uid) as peer:
                 header["timeout_ms"] = min(_MAX_TIMEOUT_MS, max(0, int((deadline - loop.time()) * 1000)))
                 await ipc.send(peer, header)
                 result = await self._receive(peer, run_id)
                 _raise_failure(result, name)
-                if result != {"status": "admitted"}:
+                if result != {"status": "admitted", "storage": _STORAGE}:
                     raise ValueError("Expected sandbox admission")
                 admitted = True
                 if on_admitted is not None:
                     on_admitted()
+                if source_bytes:
+                    await loop.sock_sendall(peer, source_bytes)
                 if attachment is not None:
                     source, remaining = attachment
                     while remaining:
