@@ -301,16 +301,12 @@ class TemporaryChatTests(CSVFixture):
             self.assertEqual(client.post(path, headers=headers).status_code, 201)
             self.assertNotIn("csv_attachments", client.get("/api/models", headers=headers).json())
 
-    def test_proxy_notice_is_escaped_and_shown_only_on_the_public_host(self):
+    def test_privacy_notice_opens_only_on_the_public_host(self):
         headers = self.enable_public()
-        with patch.dict(app.state._state, {"public_proxy_name": "Edge & Co <example>"}):
-            self.assertNotIn("Edge &amp; Co", self.client.get("/").text)
-            page = self.client.get("/", headers=headers).text
-            self.assertIn("Edge &amp; Co &lt;example&gt;", page)
-            self.assertNotIn("<example>", page)
-            self.assertIn('data-public-chat="1"', page)
-        with patch.dict(app.state._state, {"public_proxy_name": None}):
-            self.assertIn("The services that handle this connection", self.client.get("/", headers=headers).text)
+        self.assertIn('data-public-chat="0"', self.client.get("/").text)
+        page = self.client.get("/", headers=headers).text
+        self.assertIn('data-public-chat="1"', page)
+        self.assertNotIn('data-provider=', page)
 
     def test_proxy_headers_never_grant_local_tools(self):
         for name in ("cf-ray", "cf-connecting-ip", "cf-visitor", "via", "x-real-ip"):

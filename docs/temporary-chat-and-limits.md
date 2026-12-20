@@ -21,16 +21,13 @@ own retention policies.
 
 > **Temporary Chat**
 >
-> This chat won’t appear in your history. Messages and files are available
-> only during this session.
+> This chat won’t appear in your history and your messages and files won’t be saved.
 >
-> Web searches can send details from this chat to DeepSeek Search.
 > **Learn more**
 
-**Learn more** explains that closing or reloading the tab ends access,
-that a missed close signal leaves the session to expire after inactivity,
-and that downloads remain on the device. It also names the search provider
-and explains that technical records may remain.
+**Learn more** opens the full **Privacy & data** dialog with a single
+**Close** button. It covers session expiry, external searches and technical
+records. The local view explains that saved downloads remain on the device.
 
 The [session registry](../app/conversation/temporary.py) lives in one
 OmniChat process. The guest cookie identifies the owner across tabs.
@@ -49,7 +46,11 @@ processing. Technical records such as request times may remain. Browsers
 can retain drafts and download names. Files saved to the device stay there.
 
 **Public access.** The site operator chooses the HTTPS endpoint and the
-services that handle traffic. The guest sees a notice before starting.
+services that handle traffic. The opening notice summarizes both chat modes.
+**Learn more** and **Privacy & data** in the sidebar explain what OmniChat
+stores, deletes and sends to web search. **Continue to chat** confirms the opening notice.
+The guest can then start Temporary Chat in one click. **Do not show again**
+applies to the current version of the notice in that browser.
 A proxy that terminates TLS can read messages and replies. The app cannot
 control what the proxy, model runtime or operating system retains. Host
 policies for logs, swap, dumps and caches belong to the operator.
@@ -79,11 +80,15 @@ upload or starts a voice session. The server must enforce the mode before
 accepting content and reject later changes. Removing an upload never
 reopens the choice. Existing chats keep their history and retention policy.
 
-Welcome guests to Temporary Chat with the dashed bubble, the title
+Welcome guests to Temporary Chat with the checked dashed bubble, the title
 **Temporary Chat** and the [guest explanation](#what-temporary-chat-means).
+On mobile, hide the welcome block when the guest taps the message field.
+Bring it back when the keyboard closes if the chat and composer are still
+empty. Keep the corner toggle visible.
 On desktop, hide the sidebar and frame the chat in black. Keep the
-existing composer and theme. In both modes, show this line below the
-composer on desktop and mobile.
+existing composer and theme. In both modes, left-align the following line
+under the composer on desktop. On mobile, show it only below the latest
+completed reply.
 
 > OmniChat is AI and can make mistakes.
 

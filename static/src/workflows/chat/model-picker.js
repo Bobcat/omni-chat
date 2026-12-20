@@ -99,7 +99,9 @@ export function modelPicker(form, onSelectModel) {
       item.append(check);
     }
     item.addEventListener("click", () => {
-      if (!state.busy) onClick?.();
+      if (state.busy || !onClick) return;
+      close();
+      onClick();
     });
     return item;
   }

@@ -11,14 +11,17 @@ from app.main import app
 
 
 class StaticAssetsTests(TestCase):
-    def test_public_notice_explains_separate_voice_storage(self):
+    def test_public_notice_explains_chat_history_voice_cleanup_and_search(self):
         origin = "https://chat.example.test"
         with patch.dict(app.state._state, {"public_origin": origin}), closing(TestClient(app, base_url=origin)) as client:
             page = client.get("/")
         _, _, notice = page.text.partition('<dialog id="privacy-notice"')
-        self.assertIn("<h3>Live voice</h3>", notice)
-        self.assertIn("speech recognition service", notice)
-        self.assertIn("Deleting a chat leaves any stored voice audio", notice)
+        self.assertEqual(re.findall(r"<h3>(.*?)</h3>", notice),
+                         ["Regular chats", "Temporary Chat", "Voice chat", "Web search"])
+        self.assertIn("<p>OmniChat deletes the audio after processing.</p>", notice)
+        self.assertIn("OmniChat can include language and date filters", notice)
+        self.assertIn("external search provider", notice)
+        self.assertNotIn("DeepSeek", notice)
 
     def test_chat_shell_enforces_same_origin_resources(self):
         with closing(TestClient(app)) as client:

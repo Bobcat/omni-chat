@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 
-def exercise(browser, url, mobile, screenshots):
+def exercise(browser, url, mobile, screenshots, *, public=False):
     size = {"width": 390, "height": 844} if mobile else {"width": 1280, "height": 820}
     page = browser.new_page(viewport=size, is_mobile=mobile, has_touch=mobile)
     page.set_default_timeout(4000)
@@ -27,16 +27,18 @@ def exercise(browser, url, mobile, screenshots):
         assert not urlsplit(request.url).query
         if path == "/api/models":
             controls = {"thinking_modes": ["default"], "reasoning_efforts": []}
+            models = ["local"] if public else ["cloud", "local"]
             return route.fulfill(json={
-                "models": ["cloud", "local"], "default_model": "cloud", "csv_attachments": True,
-                "model_display": {}, "model_controls": {"local": controls, "cloud": controls},
-                "temporary_chat": {"models": ["local"], "csv_upload": True, "idle_s": 1800},
+                "models": models, "default_model": models[0], "csv_attachments": not public,
+                "model_display": {}, "model_controls": {name: controls for name in models},
+                "temporary_chat": {"models": ["local"], "csv_upload": not public, "idle_s": 900 if public else 1800},
             })
         if path == "/api/conversations" and request.method == "GET":
             return route.fulfill(json=[{"id": "saved", "title": "Saved chat"}])
         if path == "/api/conversations/saved":
             return route.fulfill(json={"id": "saved", "model": "local", "turns": [], "files": []})
         if path == "/api/temporary/start":
+            assert request.headers.get("x-temporary-disclosure") == ("accepted" if public else None)
             return route.fulfill(status=201, json={"key": "tab-credential", "idle_s": 1800})
         assert request.method == "POST" and request.headers.get("x-temporary-key") == "tab-credential"
         if expired:
@@ -61,51 +63,122 @@ def exercise(browser, url, mobile, screenshots):
         if lost:
             lost = False
             return route.fulfill(body="", content_type="application/x-ndjson")
-        events = [{"type": "delta", "text": "Test answer"},
-                  {"type": "reply_file", "file": {"id": "result", "name": "out.csv"}}, {"type": "done"}]
+        events = [{"type": "delta", "text": "Test answer"}]
+        if not public:
+            events.append({"type": "reply_file", "file": {"id": "result", "name": "out.csv"}})
+        events.append({"type": "done"})
         return route.fulfill(body="".join(json.dumps(event) + "\n" for event in events),
                              content_type="application/x-ndjson")
 
     page.route("**/api/**", handle)
+    if public:
+        exercise_public(page, url, mobile, calls)
+        assert not errors, errors
+        page.close()
+        return
     page.goto(url + "?dev")
     toggle = page.locator("#temporary-toggle")
     message = page.locator("#message")
     dialog = page.locator("#temporary-dialog")
-    disclaimer = page.locator(".ai-disclaimer")
-    expect(disclaimer).to_have_text("OmniChat is AI and can make mistakes.")
-    expect(disclaimer).to_be_in_viewport()
+    disclaimer = page.locator(".ai-disclaimer:visible")
+    expect(disclaimer).to_have_count(0 if mobile else 1)
+    if not mobile:
+        # Measure both positions in the same frame while the sidebar opens.
+        assert disclaimer.evaluate("""el => {
+            const form = document.querySelector("#message-form");
+            const radius = parseFloat(getComputedStyle(form).borderBottomLeftRadius);
+            return Math.abs(el.getBoundingClientRect().x - form.getBoundingClientRect().x - radius) < 1;
+        }""")
     expect(toggle).to_have_attribute("aria-pressed", "false")
+    assert toggle.locator("svg").bounding_box()["width"] == 20
+    assert min(toggle.bounding_box()[key] for key in ("width", "height")) >= 44
+    expect(page.locator(".sidebar-brand-title")).to_have_text("Omni Chat")
+    if mobile:
+        sidebar = page.locator("#sidebar")
+        dock = page.locator("#sidebar-toggle")
+        chat = page.locator("#chat")
+        expect(sidebar).to_have_css("background-color", chat.evaluate("el => getComputedStyle(el).backgroundColor"))
+        expect(sidebar).to_have_css("border-bottom-width", "0px")
+        dock.tap()
+        expect(dock).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+        dock.tap()
+        expect(dock).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+
     def warns_on_reload():
         return page.evaluate("!window.dispatchEvent(new Event('beforeunload', { cancelable: true }))")
 
     assert not warns_on_reload()
-    toggle.click()
+    if mobile:
+        toggle.tap()
+    else:
+        toggle.click()
     expect(toggle).to_have_attribute("aria-pressed", "true")
+    if mobile:
+        expect(toggle).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+        expect(sidebar).to_have_css("background-color", chat.evaluate("el => getComputedStyle(el).backgroundColor"))
     assert not warns_on_reload()
-    expect(page.locator("#temporary-welcome")).to_be_in_viewport()
+    welcome = page.locator("#temporary-welcome")
+    expect(welcome).to_be_in_viewport()
+    expect(welcome.locator("p")).to_have_text(
+        "This chat won’t appear in your history and your messages and files won’t be saved.")
+    expect(welcome.locator("h1")).to_have_css("font-size", "20px")
+    expect(welcome.locator("svg")).to_have_css("width", "32px")
+    expect(welcome.locator("use")).to_have_attribute("href", "#temporary-bubble")
+    expect(page.locator("#temporary-bubble .temporary-check")).to_be_visible()
     expect(page.locator("#voice-language")).to_be_hidden()
     expect(page.locator("#chat-model")).to_contain_text("local")
-    expect(disclaimer).to_be_in_viewport()
+    expect(disclaimer).to_have_count(0 if mobile else 1)
     if not mobile:
         expect(page.locator("#sidebar")).to_be_hidden()
     if screenshots:
         page.screenshot(path=screenshots / ("mobile.png" if mobile else "desktop.png"))
-    learn = page.get_by_text("Learn more")
+    learn = welcome.get_by_text("Learn more")
     box = learn.bounding_box()
-    paragraph = page.locator("#temporary-welcome p").last.bounding_box()
+    paragraph = welcome.locator("p").bounding_box()
     assert box["height"] >= 44 and box["y"] >= paragraph["y"] + paragraph["height"]
     learn.click()
-    expect(dialog).to_contain_text("DeepSeek Search")
-    page.keyboard.press("Escape")
+    privacy = page.get_by_role("dialog", name="Privacy & data")
+    expect(privacy).to_be_visible()
+    expect(privacy.locator(".local-downloads")).to_be_visible()
+    expect(privacy.get_by_text("Your connection")).to_have_count(0)
+    expect(privacy.locator("#privacy-dismiss")).to_be_hidden()
+    expect(privacy.locator("#privacy-continue")).to_be_hidden()
+    privacy.get_by_role("button", name="Close", exact=True).click()
+    expect(welcome).to_be_visible()
+    if mobile:
+        message.tap()
+        expect(welcome).to_be_hidden()
+        message.blur()
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(welcome).to_be_visible()
+        message.tap()
+        page.set_viewport_size({**size, "height": size["height"] - 300})
+        page.wait_for_function("visualViewport.height < 600")
+        expect(welcome).to_be_hidden()
+        page.set_viewport_size(size)
+        expect(welcome).to_be_visible()
+        expect(message).to_be_focused()
+        message.tap()
+        expect(welcome).to_be_hidden()
+    else:
+        message.click()
+        expect(welcome).to_be_visible()
+    assert not warns_on_reload()
     toggle.click()
     expect(toggle).to_have_attribute("aria-pressed", "false")
     toggle.click()
     expect(toggle).to_have_attribute("aria-pressed", "true")
+    expect(welcome).to_be_visible()
     message.fill("private draft")
     assert warns_on_reload()
     message.fill("")
     assert not warns_on_reload()
+    if mobile:
+        expect(welcome).to_be_hidden()
     message.fill("private draft")
+    if mobile:
+        message.blur()
+        expect(welcome).to_be_hidden()
     toggle.click()
     expect(dialog).to_be_visible()
     expect(dialog.get_by_text("Cancel")).to_be_focused()
@@ -117,6 +190,14 @@ def exercise(browser, url, mobile, screenshots):
     })
     page.locator("#composer-action").click()
     expect(page.get_by_text("Test answer")).to_be_visible()
+    expect(disclaimer).to_have_text("OmniChat is AI and can make mistakes.")
+    expect(disclaimer).to_be_in_viewport()
+    if mobile:
+        expect(disclaimer).to_have_css("font-size", "11px")
+        expect(disclaimer).to_have_css("font-weight", "300")
+        expect(page.locator(".composer .ai-disclaimer")).to_be_hidden()
+    if screenshots:
+        page.screenshot(path=screenshots / ("mobile-reply.png" if mobile else "desktop-reply.png"))
     assert warns_on_reload()
     expect(page.locator("#temporary-welcome")).to_be_hidden()
     expect(toggle).to_have_attribute("aria-pressed", "true")
@@ -142,6 +223,7 @@ def exercise(browser, url, mobile, screenshots):
     dialog.get_by_text("End chat").click()
     expect(toggle).to_have_attribute("aria-pressed", "false")
     expect(page.locator("#messages")).to_be_empty()
+    expect(disclaimer).to_have_count(0 if mobile else 1)
     assert not warns_on_reload()
     expect(message).to_have_value("")
     if mobile:
@@ -175,6 +257,83 @@ def exercise(browser, url, mobile, screenshots):
     page.close()
 
 
+def exercise_public(page, url, mobile, calls):
+    # Serve the local shell as a public page without contacting a public host.
+    html = page.request.get(url).text().replace('data-public-chat="0"', 'data-public-chat="1"')
+    page.route(url, lambda route: route.fulfill(content_type="text/html", body=html))
+    start = ("POST", "/api/temporary/start")
+    page.goto(url)
+    privacy = page.locator("#privacy-notice")
+    toggle = page.locator("#temporary-toggle")
+    details = privacy.locator(".privacy-detail").first
+    expect(privacy).to_be_visible()
+    expect(privacy.locator("#privacy-idle")).to_contain_text("15 minutes")
+    expect(privacy.get_by_text("Your connection")).to_have_count(0)
+    expect(privacy.get_by_text("external search provider", exact=False)).to_be_visible()
+    expect(details).to_be_hidden()
+    expect(privacy.locator("#privacy-continue")).to_be_in_viewport()
+    privacy.locator("#privacy-more").click()
+    expect(details).to_be_visible()
+    expect(privacy.locator("#privacy-dismiss")).to_be_visible()
+    expect(privacy.locator("#privacy-continue")).to_be_visible()
+    expect(privacy.locator("#privacy-close")).to_be_hidden()
+    page.keyboard.press("Escape")
+    if mobile:
+        page.locator("#sidebar-toggle").click()
+    page.locator("#open-privacy").click()
+    expect(privacy.locator("#privacy-dismiss")).to_be_hidden()
+    expect(privacy.locator("#privacy-continue")).to_be_hidden()
+    privacy.get_by_role("button", name="Close", exact=True).click()
+    toggle.click()
+    expect(privacy).to_be_visible()
+    expect(details).to_be_hidden()
+    expect(privacy.locator("#privacy-continue")).to_be_visible()
+    assert start not in calls
+    page.keyboard.press("Escape")
+    expect(toggle).to_be_enabled()
+    assert start not in calls
+    page.reload()
+    page.locator("#privacy-dismiss").check()
+    page.locator("#privacy-continue").click()
+    if mobile:
+        page.locator("#sidebar-toggle").click()
+    page.locator("#open-privacy").click()
+    expect(details).to_be_visible()
+    expect(privacy.locator("#privacy-title")).to_be_in_viewport()
+    expect(privacy.locator("#privacy-dismiss")).to_be_hidden()
+    expect(privacy.locator("#privacy-continue")).to_be_hidden()
+    privacy.get_by_role("button", name="Close", exact=True).click()
+    for count in (1, 2):
+        expect(privacy).to_be_hidden()
+        toggle.click()
+        expect(toggle).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#temporary-dialog")).to_be_hidden()
+        assert calls.count(start) == count
+        if count == 1:
+            page.locator("#temporary-welcome button").click()
+            expect(privacy).to_be_visible()
+            expect(details).to_be_visible()
+            expect(privacy.locator(".local-downloads")).to_be_hidden()
+            expect(privacy.locator("#privacy-close")).to_be_visible()
+            expect(privacy.locator("#privacy-continue")).to_be_hidden()
+            expect(privacy.locator("#privacy-dismiss")).to_be_hidden()
+            expect(page.locator("#temporary-dialog")).to_be_hidden()
+            page.keyboard.press("Escape")
+            toggle.click()
+            expect(toggle).to_have_attribute("aria-pressed", "false")
+            page.reload()
+    for count in (1, 2):
+        page.locator("#message").fill(f"Question {count}")
+        page.locator("#composer-action").click()
+        copies = page.locator(".assistant > .message-copy")
+        expect(copies).to_have_count(count)
+        disclaimer = page.locator(".ai-disclaimer:visible")
+        expect(disclaimer).to_have_count(1)
+        if mobile:
+            last = copies.last.bounding_box()
+            assert last["y"] + last["height"] <= disclaimer.bounding_box()["y"]
+
+
 if __name__ == "__main__":
     parser = ArgumentParser()
     parser.add_argument("--url", required=True)
@@ -185,4 +344,5 @@ if __name__ == "__main__":
         with playwright.chromium.launch(executable_path=args.chromium, chromium_sandbox=True) as browser:
             for mobile in (False, True):
                 exercise(browser, args.url, mobile, args.screenshots)
+                exercise(browser, args.url, mobile, args.screenshots, public=True)
                 print("Mobile" if mobile else "Desktop", "Temporary Chat passed")

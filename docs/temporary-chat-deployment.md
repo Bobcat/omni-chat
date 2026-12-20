@@ -29,11 +29,10 @@ separate switches and restrictions.
 Expose the site through a trusted HTTPS proxy. Set `OMNICHAT_PUBLIC_ORIGIN`
 to one HTTPS origin without a port, path or trailing slash. Set the same
 origin and a list of allowed local models for Temporary Chat. Replace the
-example host, provider and model with your own values.
+example host and model with your own values.
 
 ```json
 {
-  "public_proxy_name": "Example Proxy",
   "temporary_chat": {
     "enabled": true,
     "public_origin": "https://chat.example.org",
@@ -59,12 +58,11 @@ proxy_set_header X-Forwarded-Proto https;
 Disable request body logging and response caching. Keep cookies and
 session keys out of access logs.
 
-The browser shows the proxy notice before starting a public temporary
-chat. Set `public_proxy_name` to identify a provider that handles plaintext.
-An empty name gives a general notice. The app checks the origin, the
-confirmation, the guest cookie and the separate tab key. The proxy handles
-TLS and any site access controls. Public temporary chats have no file,
-code or voice tools.
+The opening notice links to **Learn more**. The same explanation of how
+OmniChat handles data is available from **Privacy & data** in the sidebar.
+The app checks the origin, confirmation, guest cookie and separate tab key.
+The proxy handles TLS and any site access controls. Public temporary chats
+have no file, code or voice tools.
 
 ## Upgrading an existing installation
 
@@ -72,8 +70,7 @@ Before restarting, rename `temporary_chat.cloudflare_origin` to
 `temporary_chat.public_origin` and remove any overrides for
 `limits.temporary_guard_s` and `limits.temporary_route_max_age_s`.
 Unknown keys in these sections prevent startup. Keep the existing public
-URL and model list. If the current notice names a provider, set the
-top-level `public_proxy_name` to that name before restarting. Set
+URL and model list. Remove the obsolete top-level `public_proxy_name` setting. Set
 `temporary_chat.public_origin` to `null` to keep Temporary Chat local only.
 
 A code update leaves installed host services alone. If a separate service
@@ -81,8 +78,7 @@ carries the site's traffic, keep it running until a replacement has passed
 the local and public checks. Plan for a short interruption when switching
 the listener. Restarting OmniChat ends every temporary session.
 
-Check the local and public pages. Confirm the provider name appears in
-the public notice before starting a session. Through the public proxy,
+Check the local and public pages. Through the public proxy,
 `GET /api/models` must omit `csv_attachments`, model switching controls
 and remote models, even with an `Origin` header set to the local URL.
 End a test chat, confirm the old key fails and check that the chat never

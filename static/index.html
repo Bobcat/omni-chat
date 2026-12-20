@@ -21,7 +21,7 @@
     <aside id="sidebar" class="sidebar" aria-label="Main navigation">
       <div class="sidebar-header">
         <div class="sidebar-brand">
-          <span class="sidebar-brand-title wordmark"><strong>Omni</strong>Chat</span>
+          <span class="sidebar-brand-title wordmark"><strong>Omni</strong> Chat</span>
         </div>
         <button id="sidebar-toggle" class="icon-btn" type="button" aria-label="Expand sidebar" aria-controls="sidebar-content" aria-expanded="false" title="Expand sidebar">
           <span class="toggle-icon sidebar-dock-icon" aria-hidden="true"></span>
@@ -63,37 +63,56 @@
           </li>
         </ul>
       </nav>
+      <dialog id="delete-dialog" class="modal-card dialog-card" aria-labelledby="delete-title" aria-describedby="delete-description">
+        <div class="dialog-topbar">
+          <h2 class="dialog-title" id="delete-title">Delete chat?</h2>
+        </div>
+        <div class="dialog-body">
+          <p id="delete-description">You can’t undo this.</p>
+        </div>
+        <form class="modal-actions" method="dialog">
+          <button value="cancel" autofocus>Cancel</button>
+          <button value="delete" class="destructive">Delete</button>
+        </form>
+      </dialog>
     </aside>
     <div class="sidebar-scrim" aria-hidden="true"></div>
     <main id="chat" class="main-content chat" aria-label="Chat">
       <button id="temporary-toggle" type="button" aria-pressed="false" aria-label="Temporary Chat"
         title="Start Temporary Chat" hidden>
         <span>Temporary Chat</span>
-        <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true">
-          <path d="M5 18H4a2 2 0 0 1-2-2V6a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-8l-6 4Z" stroke-dasharray="3.1 3.1"/>
-          <path class="temporary-check" d="m8 10.5 2.7 2.7 5.3-5.3"/>
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <g id="temporary-bubble">
+            <path d="M2.5 10V6a3 3 0 0 1 3-3h13a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H11" stroke-dasharray="3.1 3.1"/>
+            <path d="M2.5 13.5v8l5-4.5"/>
+            <path class="temporary-check" d="m8 10.5 2.7 2.7 5.3-5.3"/>
+          </g>
         </svg>
       </button>
-      <dialog id="temporary-dialog" aria-labelledby="temporary-dialog-title">
-        <h2 id="temporary-dialog-title"></h2>
-        <p></p>
-        <div class="temporary-choices"></div>
-        <form method="dialog">
+      <dialog id="temporary-dialog" class="modal-card dialog-card" aria-labelledby="temporary-dialog-title" aria-describedby="temporary-description">
+        <div class="dialog-topbar">
+          <h2 class="dialog-title" id="temporary-dialog-title"></h2>
+        </div>
+        <div class="dialog-body">
+          <p id="temporary-description"></p>
+          <div class="temporary-choices"></div>
+        </div>
+        <form class="modal-actions" method="dialog">
           <button value="cancel" autofocus>Cancel</button>
-          <button value="confirm">End chat</button>
+          <button value="confirm" class="destructive">End chat</button>
         </form>
       </dialog>
       <section class="chat-log" aria-label="Conversation" tabindex="0">
         <section id="temporary-welcome" class="column" hidden>
-          <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden="true">
-            <path d="M5 18H4a2 2 0 0 1-2-2V6a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-8l-6 4Z" stroke-dasharray="3.1 3.1"/>
+          <svg viewBox="0 0 24 24" width="32" height="32" aria-hidden="true">
+            <use href="#temporary-bubble"/>
           </svg>
           <h1>Temporary Chat</h1>
-          <p>This chat won’t appear in your history. Messages and files are available only during this session.</p>
-          <p>Web searches can send details from this chat to DeepSeek Search.</p>
-          <button type="button">Learn more</button>
+          <p>This chat won’t appear in your history and your messages and files won’t be saved.</p>
+          <button type="button" aria-haspopup="dialog" aria-controls="privacy-notice">Learn more</button>
         </section>
         <div id="messages" class="column messages"></div>
+        <p class="column ai-disclaimer">OmniChat is AI and can make mistakes.</p>
       </section>
       <div class="composer">
         <div class="column">
@@ -131,7 +150,7 @@
                   aria-haspopup="dialog" aria-controls="language-menu" aria-expanded="false">
                   <span class="voice-language-label" aria-hidden="true">Auto</span>
                 </button>
-                <button id="composer-action" class="composer-button" type="button" data-action="voice" aria-label="Turn on voice mode" title="Turn on voice mode">
+                <button id="composer-action" class="composer-button" type="button" data-action="voice" aria-label="Start voice chat" title="Start voice chat">
                   <span class="voice-wave" aria-hidden="true"><span></span></span>
                   <svg class="send-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M12 19V5m-6 6 6-6 6 6" />
@@ -141,20 +160,20 @@
               </div>
             </div>
             <dialog id="model-menu" aria-labelledby="model-menu-title">
-              <header class="picker-header">
+              <header class="picker-header dialog-topbar">
                 <button class="picker-close" type="button" aria-label="Close model selector">
                   <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
                     <path d="m6 9 6 6 6-6" />
                   </svg>
                 </button>
-                <h2 id="model-menu-title">Select a model</h2>
+                <h2 class="dialog-title" id="model-menu-title">Select a model</h2>
               </header>
               <p class="chat-status model-menu-status" role="status"></p>
               <div class="model-menu-options"></div>
             </dialog>
             <dialog id="language-menu" aria-labelledby="language-menu-title">
-              <header class="picker-header">
-                <h2 id="language-menu-title">Spoken language</h2>
+              <header class="picker-header dialog-topbar">
+                <h2 class="dialog-title" id="language-menu-title">Spoken language</h2>
                 <button class="picker-close" type="button" aria-label="Close language selector">
                   <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
                     <path class="language-close-sheet" d="m6 9 6 6 6-6" />
@@ -198,14 +217,14 @@
       </section>
     </main>
     <dialog id="settings-sheet" aria-labelledby="settings-sheet-title">
-      <header class="settings-sheet-header">
+      <header class="settings-sheet-header dialog-topbar">
         <button id="settings-back" type="button" aria-label="Close settings">
           <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
             <path class="settings-close-icon" d="m6 9 6 6 6-6"/>
             <path class="settings-back-icon" d="M19 12H5m7-7-7 7 7 7"/>
           </svg>
         </button>
-        <h2 id="settings-sheet-title">Settings</h2>
+        <h2 class="dialog-title" id="settings-sheet-title">Settings</h2>
       </header>
       <div class="settings-sheet-body">
         <button id="open-appearance" type="button" aria-labelledby="open-appearance-title"
@@ -219,28 +238,36 @@
       </div>
     </dialog>
   </div>
-  <dialog id="privacy-notice" aria-labelledby="privacy-title">
-    <h2 id="privacy-title" tabindex="-1" autofocus>Privacy &amp; data</h2>
-    <h3>Web search</h3>
-    <p>When OmniChat searches, it sends the search query to the DeepSeek Search API.
-      The query may include details from your conversation.</p>
-    <h3>File uploads</h3>
-    <p>Files can be attached in local OmniChat. Public uploads are disabled while we work on safely
-      processing and storing files from visitors.</p>
-    <h3>Live voice</h3>
-    <p>Live voice sends microphone audio to our speech recognition service. That service stores audio
-      separately and may keep it after processing. Deleting a chat leaves any stored voice audio in
-      the speech service.</p>
-    <h3>Chat history</h3>
-    <p>Some models show a live reasoning preview. OmniChat leaves this text out of saved chats.</p>
-    <p>Temporary Chat stays out of your history. Closing or reloading the tab ends access.
-      <span id="public-route-notice">{{PUBLIC_PROXY}} may be able to read messages and replies. Separate retention policies may apply.</span></p>
-    <p>In regular chats, OmniChat stores your messages, replies and tool activity on the server. A browser cookie links you
-      to your chats. Use the × next to a chat to delete it from OmniChat. Clearing browser data only
-      removes your access from that browser.</p>
-    <div class="privacy-actions">
+  <dialog id="privacy-notice" class="modal-card dialog-card" aria-labelledby="privacy-title">
+    <div class="dialog-topbar">
+      <h2 class="dialog-title" id="privacy-title" tabindex="-1" autofocus>Privacy &amp; data</h2>
+      <button id="privacy-more" type="button">Learn more</button>
+    </div>
+    <div class="dialog-body">
+      <h3>Regular chats</h3>
+      <p>Pick up where you left off in Recent chats. Use × to delete a chat.</p>
+      <p class="privacy-detail">OmniChat saves your messages, replies and tool activity on the server.
+        A cookie links this browser to your chats. If the cookie expires or you clear it, you lose
+        access. Saved chats have no automatic deletion date.</p>
+      <h3>Temporary Chat</h3>
+      <p>Choose the dotted bubble to keep a new chat out of your history.
+        Access ends when you close or reload this tab<span id="privacy-idle"></span>.</p>
+      <p class="privacy-detail">OmniChat keeps the conversation in memory until the session ends.
+        If the server misses the signal that you closed the tab, the inactivity timer still applies.
+        <span class="local-downloads">Files you download stay on your device.</span>
+        Technical records such as request times may remain.</p>
+      <h3>Voice chat</h3>
+      <p>OmniChat deletes the audio after processing.</p>
+      <h3>Web search</h3>
+      <p>For up-to-date answers, OmniChat can send a query to an external search provider.
+        The query may include details from your chat.</p>
+      <p class="privacy-detail">In both chat modes, OmniChat can include language and date filters
+        to find more relevant results.</p>
+    </div>
+    <div class="modal-actions privacy-actions">
       <label><input id="privacy-dismiss" type="checkbox"> Do not show again</label>
       <button id="privacy-continue" type="button">Continue to chat</button>
+      <button id="privacy-close" type="button">Close</button>
     </div>
   </dialog>
 </body>

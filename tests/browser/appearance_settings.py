@@ -33,7 +33,7 @@ def check_desktop(browser, url):
     theme_controls = card.get_by_role("radiogroup", name="Theme").bounding_box()
     assert theme_label["x"] + theme_label["width"] < theme_controls["x"]
     page.go_back()
-    expect(action).to_have_accessible_name("Turn on voice mode")
+    expect(action).to_have_accessible_name("Start voice chat")
     draft.fill("Keep this draft")
     settings.click()
     expect(card).to_be_visible()

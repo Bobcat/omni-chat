@@ -125,7 +125,7 @@ export function mountChat(root, onHistoryChange) {
   const retry = root.querySelector(".temporary-retry");
   const newChat = root.querySelector(".temporary-new");
   newChat.addEventListener("click", () => void navigate());
-  const temporary = temporaryChat(root, { notice: setStatus, changed(reason) {
+  const temporary = temporaryChat(root, { mobile, hasChatContent, notice: setStatus, changed(reason) {
     if (reason === "ended" || reason === "departed") {
       replaceConversation(null, [], null);
       ended = true;
@@ -250,13 +250,13 @@ export function mountChat(root, onHistoryChange) {
 
   function updateAction() {
     temporary.render(Boolean(temporaryOptions?.models.length && modelChangeVersion === null),
-      started || ended, messages.childElementCount > 0, hasChatContent());
+      started || ended, messages.childElementCount > 0);
     const activeReply = activeVoiceReply();
     const mode = sending || activeReply ? "stop"
       : (attachment || input.value.trim() || temporary.session) ? "send"
       : voice ? "stop-listening" : "voice";
     const label = mode === "stop" ? "Stop reply" : mode === "send" ? "Send message"
-      : mode === "stop-listening" ? "Stop listening" : "Turn on voice mode";
+      : mode === "stop-listening" ? "Stop listening" : "Start voice chat";
     action.dataset.action = mode;
     action.disabled = Boolean(ended || temporary.pending || modelChangeVersion === chatVersion || voice?.closing || sending?.signal.aborted || activeReply?.finishing
       || (mode === "send" && !input.value.trim()));
@@ -315,6 +315,7 @@ export function mountChat(root, onHistoryChange) {
       modelListError = "Model list unavailable. Reload to try again.";
     }).finally(() => {
       readingModels = null;
+      temporary.setIdleNotice(temporaryOptions?.idle_s);
       renderModels();
     });
     return readingModels;

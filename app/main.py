@@ -3,7 +3,6 @@ from collections.abc import Coroutine
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import asdict, replace
 from hashlib import blake2s
-from html import escape
 from io import BytesIO
 import logging
 import json
@@ -144,10 +143,6 @@ async def lifespan(app: FastAPI):
         "OMNICHAT_MODEL", "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
     )
     settings = load_settings()
-    proxy_name = settings["public_proxy_name"]
-    if proxy_name is not None and not isinstance(proxy_name, str):
-        raise ValueError("public_proxy_name must be a string or null.")
-    app.state.public_proxy_name = proxy_name.strip() if proxy_name else None
     temporary = TemporaryChatOptions.model_validate(settings["temporary_chat"])
     python_pilot = os.environ.get("OMNICHAT_RUN_PYTHON", "")
     asr_settings = settings["asr_pool"]
@@ -244,14 +239,11 @@ def home(request: Request) -> HTMLResponse:
     if getattr(request.app.state, "transcription", None) is not None and is_direct_local_request(request):
         html = html.replace('data-audio-upload="0"', 'data-audio-upload="1"')
     public_origin = getattr(request.app.state, "public_origin", None)
-    proxy = None
     if public_origin and request.headers.getlist("host") == [public_origin.removeprefix("https://")]:
         html = html.replace('data-public-chat="0"', 'data-public-chat="1"')
-        proxy = getattr(request.app.state, "public_proxy_name", None)
     return HTMLResponse(
         html.replace("{{MESSAGE_CHARS}}", str(MAX_MESSAGE_CHARS))
-        .replace("/static/", f"/assets/{revision.hexdigest()}/")
-        .replace("{{PUBLIC_PROXY}}", escape(proxy or "The services that handle this connection")),
+        .replace("/static/", f"/assets/{revision.hexdigest()}/"),
         headers={
             "Cache-Control": "no-store",
             "Content-Security-Policy": CHAT_CONTENT_SECURITY_POLICY,

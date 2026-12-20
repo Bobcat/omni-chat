@@ -3,6 +3,7 @@ import { deleteConversation, getConversation, listConversations } from "../../ap
 export function mountChatHistory(root, { selectChat, openChat, newChat }) {
   const list = root.querySelector("ul");
   const status = root.querySelector("p");
+  const dialog = document.querySelector("#delete-dialog");
   let chats = [];
   let activeId = null;
   let refreshVersion = 0;
@@ -31,8 +32,10 @@ export function mountChatHistory(root, { selectChat, openChat, newChat }) {
   }
 
   async function remove(chat) {
-    const title = chat.title || "New chat";
-    if (!window.confirm('Delete "' + title + '"?')) return;
+    dialog.returnValue = "cancel";
+    dialog.showModal();
+    await new Promise((resolve) => dialog.addEventListener("close", resolve, { once: true }));
+    if (dialog.returnValue !== "delete") return;
     cancelOpen();
     status.textContent = "";
     try {
@@ -67,6 +70,8 @@ export function mountChatHistory(root, { selectChat, openChat, newChat }) {
       removeButton.textContent = "×";
       removeButton.title = "Delete chat";
       removeButton.setAttribute("aria-label", "Delete " + title);
+      removeButton.setAttribute("aria-haspopup", "dialog");
+      removeButton.setAttribute("aria-controls", dialog.id);
       removeButton.addEventListener("click", () => remove(chat));
       row.append(select, removeButton);
       list.append(row);

@@ -80,6 +80,7 @@ const csvOutput = {id: 'csv-test', name: 'test.csv', format: 'csv', kind: 'outpu
 let currentModel = 'test-gemma';
 let coldLoaded = false;
 const savedTurns = [];
+window.deletedChats = [];
 const fetchFromApp = window.fetch;
 window.fetch = (input, options) => {
   const path = new URL(input, location.href).pathname;
@@ -120,7 +121,11 @@ window.fetch = (input, options) => {
     const saved = [{id: 'saved-copy', title: 'Saved copy'}, {id: 'saved-local', title: 'Saved local'}];
     if (window.mathSent) saved.unshift({id: 'composer-test', title: 'Show formulas'});
     return Promise.resolve(Response.json(options.method === 'POST'
-      ? {id: 'composer-test'} : saved));
+      ? {id: 'composer-test'} : saved.filter(chat => !window.deletedChats.includes(chat.id))));
+  }
+  if (options?.method === 'DELETE') {
+    window.deletedChats.push(path.split('/').pop());
+    return Promise.resolve(new Response(null, {status: 204}));
   }
   if (path === '/api/conversations/saved-copy') {
     return Promise.resolve(Response.json({
@@ -287,7 +292,8 @@ def check_composer(browser, url, mobile):
     effort = page.locator(".model-menu-options section").filter(has=page.get_by_role("heading", name="Reasoning effort"))
     context = page.locator("#context-meter")
     expect(context).to_be_hidden()
-    expect(action).to_have_accessible_name("Turn on voice mode")
+    expect(action).to_have_accessible_name("Start voice chat")
+    expect(action).to_have_attribute("title", "Start voice chat")
     expect(language).to_have_js_property("hidden", mobile)
     for pill in (model,) if mobile else (model, language):
         assert abs(pill.bounding_box()["height"] - action.bounding_box()["height"]) < 1
@@ -315,7 +321,10 @@ def check_composer(browser, url, mobile):
     model.click()
     menu.get_by_role("button", name="Test Qwen").click()
     expect(model).to_have_text("Test Qwen · Default")
-    expect(menu).to_be_visible()
+    expect(menu).to_be_hidden()
+    expect(model).to_be_focused()
+    expect(model).to_have_attribute("aria-expanded", "false")
+    model.click()
     expect(menu.get_by_role("button", name="Test Qwen")).to_have_attribute("aria-pressed", "true")
     expect(effort.locator("button > span:first-child")).to_have_text(["Default", "Off", "Low", "High", "Extra high"])
     assert page.locator(".composer-controls").evaluate("(row) => row.scrollWidth <= row.clientWidth")
@@ -323,9 +332,10 @@ def check_composer(browser, url, mobile):
     high.focus()
     page.keyboard.press("Enter")
     expect(model).to_have_text("Test Qwen · High")
+    expect(menu).to_be_hidden()
+    expect(model).to_be_focused()
+    model.click()
     expect(high).to_have_attribute("aria-pressed", "true")
-    expect(high).to_be_focused()
-    expect(menu).to_be_visible()
     page.keyboard.press("Escape")
     expect(menu).to_be_hidden()
 
@@ -346,7 +356,7 @@ def check_composer(browser, url, mobile):
     action.click()
     page.wait_for_function("window.replyAborted === true")
     expect(draft).to_have_value("")
-    expect(action).to_have_accessible_name("Turn on voice mode")
+    expect(action).to_have_accessible_name("Start voice chat")
     expect(page.locator(".message.assistant .tool-activity > summary")).to_contain_text("Interrupted")
     expect(page.get_by_text("Partial reply", exact=True)).to_be_visible()
     if mobile:
@@ -354,8 +364,10 @@ def check_composer(browser, url, mobile):
     page.locator("#new-chat").click()
     model.click()
     menu.get_by_role("button", name="Test Qwen").click()
+    expect(menu).to_be_hidden()
+    model.click()
     menu.get_by_role("button", name="High", exact=True).click()
-    page.keyboard.press("Escape")
+    expect(menu).to_be_hidden()
     draft.fill("Typed prompt")
     if mobile:
         action.tap()
@@ -364,7 +376,7 @@ def check_composer(browser, url, mobile):
     expect(page.get_by_text("Partial reply")).to_be_visible()
     expect(page.locator(".message.assistant > .message-copy")).to_have_count(0)
     page.evaluate("window.completeReply()")
-    expect(action).to_have_accessible_name("Turn on voice mode")
+    expect(action).to_have_accessible_name("Start voice chat")
     expect(language).to_have_js_property("hidden", mobile)
     if mobile:
         expect(action).to_have_css("background-color", "rgba(0, 0, 0, 0)")
@@ -532,14 +544,22 @@ def check_composer(browser, url, mobile):
     expect(action).to_have_accessible_name("Stop listening")
     socket.send(json.dumps({"type": "playback_committed", "response_id": "voice-2", "interrupted": False, "text": ""}))
     action.click()
-    expect(action).to_have_accessible_name("Turn on voice mode")
+    expect(action).to_have_accessible_name("Start voice chat")
     expect(language).to_have_js_property("hidden", mobile)
     model.click()
     menu.get_by_role("button", name="test-gemma (locked)").click()
     expect(model).to_have_text("test-gemma · Default")
+    expect(menu).to_be_hidden()
+    model.click()
     expect(menu.get_by_role("button", name="Default")).to_have_attribute("aria-pressed", "true")
+    menu.get_by_role("button", name="On", exact=True).click()
+    expect(menu).to_be_hidden()
+    expect(model).to_have_text("test-gemma · On")
+    model.click()
     menu.get_by_role("button", name="test-plain").click()
     expect(model).to_have_text("test-plain")
+    expect(menu).to_be_hidden()
+    model.click()
     expect(menu.get_by_role("heading", name="Thinking")).to_have_count(0)
     page.mouse.click(page.viewport_size["width"] - 12, 12)
     expect(menu).to_be_hidden()
@@ -548,26 +568,27 @@ def check_composer(browser, url, mobile):
     page.mouse.click(page.viewport_size["width"] - 12, 12)
     expect(menu).to_be_hidden()
     expect(draft).to_have_value("Keep my draft")
-    model.click()
+    status = page.locator("#model-status")
     for ok in (False, True):
+        model.click()
         expect(menu.get_by_role("heading", name="Not loaded")).to_be_visible()
         menu.get_by_role("button", name="test-cold").click()
-        expect(menu.get_by_role("status")).to_have_text("Loading test-cold…")
+        expect(menu).to_be_hidden()
+        expect(status).to_have_text("Loading test-cold…")
+        expect(status).to_be_visible()
+        model.click()
         expect(menu.get_by_role("button", name="test-cold")).to_have_attribute("aria-disabled", "true")
+        page.keyboard.press("Escape")
         expect(action).to_be_disabled()
         assert page.evaluate("window.lastLoad") == "test-cold"
         page.evaluate("ok => window.completeLoad(ok)", ok)
         expect(model).to_have_text("test-cold" if ok else "test-plain")
         expect(action).to_be_enabled()
-        expect(menu).to_be_visible()
+        expect(menu).to_be_hidden()
         expect(draft).to_have_value("Keep my draft")
         if not ok:
-            expect(menu.get_by_role("status")).to_have_text("All switchable models are busy.")
-    if mobile:
-        menu.get_by_role("button", name="Close model selector").click()
-    else:
-        page.mouse.click(page.viewport_size["width"] - 12, 12)
-    expect(menu).to_be_hidden()
+            expect(status).to_have_text("All switchable models are busy.")
+            expect(status).to_be_visible()
     draft.clear()
     if not mobile:
         page.get_by_role("button", name="Saved copy", exact=True).click()
@@ -599,9 +620,40 @@ def check_composer(browser, url, mobile):
         expect(streaming.locator(".message-text a, .message-text img")).to_have_count(0)
         expect(streaming.get_by_role("list", name="Sources", exact=True)).to_have_count(0)
         page.evaluate("window.completeLocalReply()")
-        expect(action).to_have_accessible_name("Turn on voice mode")
+        expect(action).to_have_accessible_name("Start voice chat")
     assert not errors, errors
     assert page.evaluate("window.cspViolations") == []
+    page.close()
+
+
+def check_delete_chat(browser, url, mobile):
+    page = browser.new_page(viewport={"width": 360 if mobile else 1280, "height": 720},
+                            is_mobile=mobile, has_touch=mobile)
+    page.add_init_script(MOCK_MESSAGES)
+    page.goto(url)
+    if mobile:
+        page.locator("#sidebar-toggle").click()
+    page.get_by_role("button", name="Saved copy", exact=True).click()
+    expect(page.get_by_text("Saved prompt")).to_be_visible()
+    if mobile:
+        page.locator("#sidebar-toggle").click()
+    remove = page.get_by_role("button", name="Delete Saved copy", exact=True)
+    dialog = page.get_by_role("dialog", name="Delete chat?")
+    for key in ("Enter", "Escape"):
+        remove.click()
+        expect(dialog).to_have_accessible_description("You can’t undo this.")
+        expect(dialog).not_to_contain_text("Saved copy")
+        expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
+        page.keyboard.press(key)
+        expect(dialog).to_be_hidden()
+        expect(remove).to_be_focused()
+        assert page.evaluate("window.deletedChats") == []
+    remove.click()
+    dialog.get_by_role("button", name="Delete", exact=True).click()
+    expect(remove).to_have_count(0)
+    expect(page.get_by_text("Saved prompt")).to_have_count(0)
+    expect(page.get_by_role("button", name="Saved local", exact=True)).to_be_visible()
+    assert page.evaluate("window.deletedChats") == ["saved-copy"]
     page.close()
 
 
@@ -614,7 +666,8 @@ def check_model_load_navigation(browser, url):
     menu = page.get_by_role("dialog", name="Select a model")
     model.click()
     menu.get_by_role("button", name="test-cold").click()
-    expect(menu.get_by_role("status")).to_have_text("Loading test-cold…")
+    expect(menu).to_be_hidden()
+    expect(page.locator("#model-status")).to_have_text("Loading test-cold…")
     expect(action).to_be_disabled()
 
     page.get_by_role("button", name="Saved copy", exact=True).click()
@@ -625,7 +678,7 @@ def check_model_load_navigation(browser, url):
     action.click()
     expect(page.get_by_text("Partial reply", exact=True)).to_be_visible()
     page.evaluate("window.completeReply()")
-    expect(action).to_have_accessible_name("Turn on voice mode")
+    expect(action).to_have_accessible_name("Start voice chat")
 
     page.evaluate("window.completeLoad(true)")
     model.click()
@@ -916,6 +969,7 @@ if __name__ == "__main__":
         )
         for mobile in (False, True):
             check_composer(chromium, args.url, mobile)
+            check_delete_chat(chromium, args.url, mobile)
             print(f"{'Mobile' if mobile else 'Desktop'}: composer controls and message copy")
             check_math(chromium, args.url, mobile)
             print(f"{'Mobile' if mobile else 'Desktop'}: streamed and saved LaTeX")

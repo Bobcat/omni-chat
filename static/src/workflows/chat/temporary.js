@@ -1,14 +1,24 @@
 import { downloadTemporary, endTemporary, startTemporary, temporaryStatus } from "../../api-client.js";
 
-export function temporaryChat(root, { changed, notice }) {
+function idleDuration(seconds) {
+  const minutes = seconds % 60 === 0;
+  return new Intl.NumberFormat("en", {
+    style: "unit", unit: minutes ? "minute" : "second", unitDisplay: "long",
+  }).format(minutes ? seconds / 60 : seconds);
+}
+
+export function temporaryChat(root, { changed, mobile, hasChatContent, notice }) {
   const button = root.querySelector("#temporary-toggle");
   const welcome = root.querySelector("#temporary-welcome");
+  const input = root.querySelector("#message");
+  const viewport = window.visualViewport;
   const dialog = root.querySelector("#temporary-dialog");
   const choices = dialog.querySelector(".temporary-choices");
   const cancel = dialog.querySelector('[value="cancel"]');
   const confirm = dialog.querySelector('[value="confirm"]');
   const publicChat = document.body.dataset.publicChat === "1";
-  const publicNotice = document.querySelector("#public-route-notice").textContent;
+  const privacy = document.querySelector("#privacy-notice");
+  let focusHeight = 0;
   let session = null;
   let timer;
   let pending = false;
@@ -30,8 +40,6 @@ export function temporaryChat(root, { changed, notice }) {
       row.append(radio, "Started " + time(item.started) + " · Last used " + time(item.last));
       choices.append(row);
     }
-    cancel.textContent = action ? "Cancel" : "Close";
-    confirm.hidden = !action;
     confirm.disabled = sessions.length > 0;
     confirm.textContent = action;
     dialog.returnValue = "cancel";
@@ -44,13 +52,24 @@ export function temporaryChat(root, { changed, notice }) {
     }, { once: true }));
   }
 
-  welcome.querySelector("button").addEventListener("click", () => {
-    const minutes = session.idle_s / 60;
-    void ask("About Temporary Chat", "Closing or reloading this tab ends access. " +
-      "The session expires after " + minutes + " minutes of inactivity. " +
-      (publicChat ? publicNotice + " " : "Saved downloads stay on your device. ") +
-      "OmniChat uses a local model. Web search sends queries to DeepSeek Search, " +
-      "which has its own retention policy. Technical records such as request times may remain.", "");
+  function hideWelcome() {
+    if (!session || !mobile.matches || focusHeight) return;
+    focusHeight = viewport?.height ?? window.innerHeight;
+    welcome.hidden = true;
+  }
+
+  function restoreWelcome() {
+    if (!focusHeight) return;
+    focusHeight = 0;
+    if (session && !hasChatContent()) welcome.hidden = false;
+  }
+
+  input.addEventListener("focus", hideWelcome);
+  input.addEventListener("click", hideWelcome);
+  input.addEventListener("blur", restoreWelcome);
+  // Android can dismiss the keyboard without moving focus out of the input.
+  viewport?.addEventListener("resize", () => {
+    if (focusHeight && viewport.scale === 1 && viewport.height >= focusHeight) restoreWelcome();
   });
 
   function warnBeforeLeaving(event) {
@@ -64,7 +83,9 @@ export function temporaryChat(root, { changed, notice }) {
     clearTimeout(timer);
     transfers.abort();
     transfers = new AbortController();
+    if (session && privacy.open) privacy.close();
     session = null;
+    focusHeight = 0;
     pending = false;
     if (dialog.open) dialog.close("cancel");
     document.body.classList.remove("temporary-chat");
@@ -99,10 +120,10 @@ export function temporaryChat(root, { changed, notice }) {
     pending = true;
     changed("pending");
     try {
-      if (publicChat) {
-        const accepted = await ask("Start Temporary Chat?",
-          "This chat won’t appear in your history. " + publicNotice, "Start chat");
-        if (!accepted || generation !== version) return;
+      if (publicChat && privacy.dataset.confirmed !== "true") {
+        privacy.showModal();
+        await new Promise((resolve) => privacy.addEventListener("close", resolve, { once: true }));
+        if (privacy.dataset.confirmed !== "true" || generation !== version) return;
       }
       let result = await startTemporary();
       if (generation === version && result.choices?.length) {
@@ -185,9 +206,14 @@ export function temporaryChat(root, { changed, notice }) {
 
   return {
     button, start, leave, download, check, expire,
+    setIdleNotice(seconds) {
+      privacy.querySelector("#privacy-idle").textContent = seconds
+        ? " or after " + idleDuration(seconds) + " of inactivity" : "";
+    },
     get session() { return session; },
     get pending() { return pending; },
-    render(available, started, hasMessages, hasContent) {
+    render(available, started, hasMessages) {
+      const hasContent = hasChatContent();
       if (session && hasContent) window.addEventListener("beforeunload", warnBeforeLeaving);
       else window.removeEventListener("beforeunload", warnBeforeLeaving);
       button.hidden = !session && (!available || started);
@@ -195,7 +221,7 @@ export function temporaryChat(root, { changed, notice }) {
       button.setAttribute("aria-pressed", String(Boolean(session)));
       button.title = session ? "End Temporary Chat" : "Start Temporary Chat";
       button.setAttribute("aria-label", button.title);
-      welcome.hidden = !session || hasMessages;
+      welcome.hidden = !session || hasMessages || (mobile.matches && (hasContent || focusHeight > 0));
     },
   };
 }

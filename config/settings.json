@@ -1,6 +1,5 @@
 {
   "loopback_port": 8016,
-  "public_proxy_name": null,
   "limits": {
     "message_chars": 16000,
     "chat_title_chars": 80,
