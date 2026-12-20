@@ -231,9 +231,11 @@ settings for the public route default to `null`.
   process dump filter at startup, before admission and during the session.
   Set `MemorySwapMax=0`, `LimitCORE=0` and
   `CoredumpFilter=0x0`. If these checks fail, regular chat stays available.
-  The dc2 deployment checks the hibernation masks and the limits of all
-  processes in the local LLM Pool service. Loss of those protections ends
-  all temporary sessions. Check the actual inference hosts, GPU and disk
+  Every installation requires the same user's `llm-pool.service` in
+  `app.slice` and persistent masks in `/etc/systemd/system` for `hibernate`,
+  `hybrid-sleep` and `suspend-then-hibernate`. OmniChat checks every live
+  worker and requires at least one. Loss of those protections ends all
+  temporary sessions. Check the actual inference hosts, GPU and disk
   caches, logs and request traces for every model before listing it.
 - `python`, `bash`, `csv_upload` and `create_csv` independently allow
   features within the existing [local sandbox configuration](local-python-pilot.md).

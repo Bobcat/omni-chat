@@ -277,6 +277,46 @@ class TemporaryChatTests(CSVFixture):
                 self.assertEqual(self.client.post("/api/temporary/start", headers=headers).status_code, 404)
                 self.route.return_value = "restored"
 
+    def test_worker_exit_keeps_both_routes_but_unprotected_live_worker_revokes_them(self):
+        headers = self.enable_public()
+        self.assertEqual(self.client.post("/api/temporary/start", headers=headers).status_code, 201)
+        sessions = dict(self.registry.sessions)
+        self.pool_safe.side_effect = protected_inference
+        with (patch("os.readlink", return_value="/dev/null"),
+              patch("resource.prlimit", return_value=(0, 0)) as core,
+              patch("pathlib.Path.read_text") as read):
+            read.side_effect = ["0", "1 2", "0", ""]
+            self.assertTrue(self.registry.protected())
+            read.side_effect = ["0", "1 2", "0", FileNotFoundError, "1", "0"]
+            self.assertTrue(self.registry.protected())
+            core.side_effect = [(0, 0), ProcessLookupError, (0, 0)]
+            read.side_effect = ["0", "1 2", "0", "0", "1", "0"]
+            self.assertTrue(self.registry.protected())
+            self.assertEqual(self.registry.sessions, sessions)
+            self.assertTrue(all(not session.closed for session in sessions.values()))
+            core.side_effect = [(0, 0), (0, -1)]
+            read.side_effect = ["0", "1 2", "0", "0"]
+            self.assertFalse(self.registry.protected())
+        self.assertTrue(all(session.closed for session in sessions.values()))
+        self.assertFalse(self.registry.sessions)
+
+    def test_guard_logs_state_changes_once_without_session_or_connection_ids(self):
+        with self.assertLogs("app.conversation.temporary", level="INFO") as log:
+            self.route.return_value = "secret-replacement"
+            for _ in range(2):
+                self.registry.protected()
+            self.route.return_value = None
+            for _ in range(2):
+                self.registry.protected()
+            self.pool_safe.return_value = False
+            for _ in range(2):
+                self.registry.protected()
+            self.pool_safe.return_value = True
+            self.registry.protected()
+        self.assertEqual(len(log.output), 4)
+        for secret in ("secret-replacement", self.key):
+            self.assertNotIn(secret, " ".join(log.output))
+
     def test_guard_closes_sessions_without_a_new_request_and_preserves_saved_chats(self):
         chat = self.chat()
         headers = self.enable_public()
@@ -472,10 +512,35 @@ class LimitTests(unittest.TestCase):
                 with patch("pathlib.Path.read_text", side_effect=readings):
                     self.assertEqual(protected_inference(), expected)
             limits.return_value = (0, -1)
-            with patch("pathlib.Path.read_text", side_effect=["0", "1"]):
+            with patch("pathlib.Path.read_text", side_effect=["0", "1", "0"]):
                 self.assertFalse(protected_inference())
             link.side_effect = FileNotFoundError
             self.assertFalse(protected_inference())
+
+    def test_memoryless_workers_are_skipped_only_with_a_protected_live_worker(self):
+        for reads, safe in (
+            (["0", "1 2", "0", ""], True),
+            (["0", "1 2", "", "0"], True),
+            (["0", "1 2", "", ""], False),
+            (["0", "1 2", "", "33"], False),
+            (["0", "1 2", "0", " "], False),
+        ):
+            with (self.subTest(reads=reads), patch("os.readlink", return_value="/dev/null"),
+                  patch("resource.prlimit", return_value=(0, 0)),
+                  patch("pathlib.Path.read_text", side_effect=reads)):
+                self.assertEqual(protected_inference(), safe)
+
+    def test_inference_rejects_unreadable_or_unprotected_workers_after_rescan(self):
+        for reads in (
+            ["0", "1", FileNotFoundError, ""],
+            ["0", "1", ProcessLookupError, "2", "33"],
+            ["0", "1", FileNotFoundError, "1", FileNotFoundError],
+            ["0", "1 2", "0", PermissionError],
+        ):
+            with (self.subTest(reads=reads), patch("os.readlink", return_value="/dev/null"),
+                  patch("resource.prlimit", return_value=(0, 0)),
+                  patch("pathlib.Path.read_text", side_effect=reads)):
+                self.assertFalse(protected_inference())
 
     def test_configuration_rejects_unsafe_values(self):
         defaults = json.loads((CONFIG_DIR / "settings.json").read_text())

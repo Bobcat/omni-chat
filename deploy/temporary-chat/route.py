@@ -121,6 +121,13 @@ def relay():
                 os.write(1, b"+")
 
 
+def client_protected(pid):
+    group = Path("/proc/self/cgroup").read_text().strip()
+    if not group.startswith("0::/") or ".." in Path(group[3:]).parts:
+        return False
+    return protected(Path("/sys/fs/cgroup" + group[3:]), [str(pid)])
+
+
 def cloudflare_ready():
     import yaml
 
@@ -131,6 +138,19 @@ def cloudflare_ready():
     config = Path("/etc/cloudflared/config.yml")
     command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
     if os.fsencode(config) not in command or any(b"loglevel" in arg or b"logfile" in arg for arg in command):
+        return False
+    deadline = time.monotonic() + CONFIG["interval_s"]
+    unit = subprocess.check_output(
+        ["/usr/bin/systemctl", "show", "cloudflared.service",
+         "-p", "Environment", "-p", "EnvironmentFiles", "-p", "PassEnvironment"],
+        text=True, timeout=CONFIG["interval_s"],
+    )
+    if not re.search(r"^Environment=", unit, re.M) or re.search(r"^(EnvironmentFiles|PassEnvironment)=.+", unit, re.M):
+        return False
+    manager = subprocess.check_output(
+        ["/usr/bin/systemctl", "show-environment"], text=True, timeout=deadline - time.monotonic(),
+    )
+    if any(re.search(r"TUNNEL_[A-Z0-9_]*LOG", source) for source in (unit, manager)):
         return False
     tunnel = yaml.safe_load(config.read_text())
     ingress = [item for item in tunnel["ingress"] if item.get("hostname") == CONFIG["origin"].removeprefix("https://")]
@@ -147,25 +167,36 @@ def forward(*, check=False):
            "-oExitOnForwardFailure=yes", "-oControlPersist=no",
            "-oForwardAgent=no", "-oForwardX11=no", "-S", control]
     peer = CONFIG["peer"]
-    with subprocess.Popen([*ssh, "-M", "-T", peer, f"exec {DIRECTORY}/route.py relay"],
+    with subprocess.Popen([*ssh, "-oClearAllForwardings=yes", "-M", "-T", peer, f"exec {DIRECTORY}/route.py relay"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as client:
         try:
             require(select.select([client.stdout], [], [], CONFIG["timeout_s"])[0], "SSH startup timed out")
-            port = int(client.stdout.readline(12))
+            reply = client.stdout.readline(12)
+            require(reply.strip().isdigit(), "SSH session verification failed")
+            port = int(reply)
             require(tunnel_peer(client.pid) == port, "Server checked a different SSH connection")
-            subprocess.run([*ssh, "-O", "forward", "-L", destination, peer],
+            # The control command must not request additional forwards from the user's SSH config.
+            subprocess.run([*ssh, "-F", "/dev/null", "-O", "forward", "-L", destination, peer],
                            check=True, timeout=CONFIG["timeout_s"])
+            previous = None
             while True:
                 [listener] = sockets("l", f"( sport = :{port_number} )")
                 require(listener.split()[3] == listen
                         and f"pid={client.pid}," in listener and tunnel_peer(client.pid) == port,
                         "Unexpected listener or SSH connection")
-                ready = cloudflare_ready()
+                try:
+                    ready = client_protected(client.pid) and cloudflare_ready()
+                except Exception:
+                    # A failed dc1 check withdraws the proof. Keep the verified SSH transport up.
+                    ready = False
+                if ready != previous:
+                    print("dc1 Temporary Chat checks " + ("passed" if ready else "failed"), flush=True)
+                    previous = ready
                 client.stdin.write(b"1" if ready and not check else b"0")
                 require(select.select([client.stdout], [], [], CONFIG["timeout_s"])[0]
                         and client.stdout.read(1) == b"+", "Missing route acknowledgement")
                 if check:
-                    require(ready, "cloudflared is not protected")
+                    require(ready, "dc1 SSH client or Cloudflare route is not protected")
                     print("PASS protected SSH session, exact peer, loopback listener and Cloudflare route")
                     return
                 time.sleep(CONFIG["interval_s"])

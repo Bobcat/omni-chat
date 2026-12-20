@@ -7,7 +7,12 @@ umask 022
 cd -- "$(dirname -- "$0")"
 host=$(hostname -s)
 [[ $host = dc1 || $host = dc2 ]]
-sha256sum --strict -c SHA256SUMS
+files=(70-omni-memory.conf install-host.sh omni-chat-route.socket
+       omni-chat-route@.service omni-chat-forward.service route.json route.py)
+if ! sha256sum -- "${files[@]}" | cmp -s - SHA256SUMS; then
+    echo "Expected the seven deployment files and their checksums in the documented order." >&2
+    exit 1
+fi
 [[ $(/usr/bin/python3 -I -c 'import json; print(json.load(open("route.json"))["user"])') = "$SUDO_USER" ]]
 grep -Fxq "SocketUser=$SUDO_USER" omni-chat-route.socket
 target=/usr/local/libexec/omni-chat
