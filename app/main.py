@@ -3,6 +3,7 @@ from collections.abc import Coroutine
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import asdict, replace
 from hashlib import blake2s
+from html import escape
 from io import BytesIO
 import logging
 import json
@@ -30,13 +31,15 @@ from app.attachments import AttachmentError
 from app.attachments.inspection import MAX_CSV_BYTES, InvalidCSV, csv_name, inspect_csv
 from app.attachments.service import Attachments, CSVStorageFull, CSVWriteBusy
 from app.attachments.storage import AttachmentStorage
-from app.config import LIMITS, TemporaryChatOptions, VoiceSettings, load_deepseek_key, load_public_origin, load_settings
+from app.config import (
+    LIMITS, LOOPBACK_PORT, TemporaryChatOptions, VoiceSettings, load_deepseek_key, load_public_origin, load_settings,
+)
 from app.conversation.controller import Conversation
 from app.conversation.live_voice import VOICE_LANGUAGE_PATTERN, VoiceSession
 from app.conversation.model import ChatTurn
 from app.conversation.model_switch import ModelSwitch, ModelSwitchError, loadable_models
 from app.conversation.store import GUEST_AGE_S, ChatStore
-from app.conversation.temporary import Session, SessionFull, TemporaryChats, protected_memory
+from app.conversation.temporary import Session, SessionFull, TemporaryChats
 from app.conversation.tool_selection import select_reply_tools, select_text_tools
 from app.conversation.transcription import Transcriptions
 from app.tools.contract import Deferred, ToolError
@@ -141,6 +144,10 @@ async def lifespan(app: FastAPI):
         "OMNICHAT_MODEL", "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
     )
     settings = load_settings()
+    proxy_name = settings["public_proxy_name"]
+    if proxy_name is not None and not isinstance(proxy_name, str):
+        raise ValueError("public_proxy_name must be a string or null.")
+    app.state.public_proxy_name = proxy_name.strip() if proxy_name else None
     temporary = TemporaryChatOptions.model_validate(settings["temporary_chat"])
     python_pilot = os.environ.get("OMNICHAT_RUN_PYTHON", "")
     asr_settings = settings["asr_pool"]
@@ -203,8 +210,8 @@ async def lifespan(app: FastAPI):
             task = asyncio.create_task(app.state.transcription.run())
         app.state.temporary = None
         background = [asyncio.create_task(expire_csv_periodically(app.state))]
-        if temporary.enabled and (client.base_url.host not in {"127.0.0.1", "::1"} or not protected_memory()):
-            logger.error("Temporary Chat disabled. Verify the local LLM endpoint, zero swap and core dump limits.")
+        if temporary.enabled and client.base_url.host not in {"127.0.0.1", "::1"}:
+            logger.error("Temporary Chat requires a loopback LLM Pool endpoint.")
         elif temporary.enabled:
             app.state.temporary = TemporaryChats(temporary, app.state.attachments)
             background.append(asyncio.create_task(app.state.temporary.run()))
@@ -237,10 +244,14 @@ def home(request: Request) -> HTMLResponse:
     if getattr(request.app.state, "transcription", None) is not None and is_direct_local_request(request):
         html = html.replace('data-audio-upload="0"', 'data-audio-upload="1"')
     public_origin = getattr(request.app.state, "public_origin", None)
+    proxy = None
     if public_origin and request.headers.getlist("host") == [public_origin.removeprefix("https://")]:
         html = html.replace('data-public-chat="0"', 'data-public-chat="1"')
+        proxy = getattr(request.app.state, "public_proxy_name", None)
     return HTMLResponse(
-        html.replace("{{MESSAGE_CHARS}}", str(MAX_MESSAGE_CHARS)).replace("/static/", f"/assets/{revision.hexdigest()}/"),
+        html.replace("{{MESSAGE_CHARS}}", str(MAX_MESSAGE_CHARS))
+        .replace("/static/", f"/assets/{revision.hexdigest()}/")
+        .replace("{{PUBLIC_PROXY}}", escape(proxy or "The services that handle this connection")),
         headers={
             "Cache-Control": "no-store",
             "Content-Security-Policy": CHAT_CONTENT_SECURITY_POLICY,
@@ -275,13 +286,17 @@ def require_same_origin(request: Request) -> None:
         raise HTTPException(403, "Temporary credentials cannot be used for regular chats.")
 
 
+def on_loopback_listener(request: HTTPConnection) -> bool:
+    return (tuple(request.scope.get("server") or ()) == ("127.0.0.1", LOOPBACK_PORT)
+            and request.client is not None and request.client.host == "127.0.0.1")
+
+
 def is_direct_local_request(request: HTTPConnection) -> bool:
-    # Only the existing local dc2 instance can offer local diagnostics or Python.
     scheme = "ws" if request.scope["type"] == "websocket" else "http"
-    return (tuple(request.scope.get("server") or ()) == ("127.0.0.1", 8016)
-            and request.client is not None and request.client.host == "127.0.0.1"
-            and request.url.scheme == scheme and request.headers.getlist("host") == ["127.0.0.1:8016"]
-            and not any(key == "forwarded" or key.startswith(("x-forwarded-", "cf-"))
+    host = "127.0.0.1" if LOOPBACK_PORT == 80 else f"127.0.0.1:{LOOPBACK_PORT}"
+    return (on_loopback_listener(request)
+            and request.url.scheme == scheme and request.headers.getlist("host") == [host]
+            and not any(key in {"forwarded", "via", "x-real-ip"} or key.startswith(("x-forwarded-", "cf-"))
                         for key in request.headers))
 
 
@@ -363,7 +378,7 @@ async def list_models(request: Request, response: Response) -> dict:
     if csv_input_enabled(request):
         result["csv_attachments"] = True
     registry = getattr(request.app.state, "temporary", None)
-    if registry is not None and registry.protected() and (direct_local or temporary_public_request(request)):
+    if registry is not None and (direct_local or temporary_public_request(request)):
         allowed = registry.options.verified_models
         result["temporary_chat"] = {
             "models": [name for name in models if not catalog[name].get("remote")
@@ -944,20 +959,17 @@ def temporary_public_request(request: Request) -> bool:
     state = request.app.state
     origin = getattr(state, "public_origin", None)
     options = state.temporary.options
-    if (not origin or options.cloudflare_origin != origin or not options.verified_models
-            or not state.temporary.route):
+    if not origin or options.public_origin != origin or not options.verified_models:
         return False
-    return (tuple(request.scope.get("server") or ()) == ("127.0.0.1", 8016)
-            and request.client is not None and request.client.host == "127.0.0.1"
+    return (on_loopback_listener(request)
             and request.headers.getlist("host") == [origin.removeprefix("https://")]
-            and request.headers.getlist("x-forwarded-proto") == ["https"]
-            and len(request.headers.getlist("cf-ray")) == 1)
+            and request.headers.getlist("x-forwarded-proto") == ["https"])
 
 
 def temporary_registry(request: Request) -> TemporaryChats:
     require_same_origin(request)
     registry = getattr(request.app.state, "temporary", None)
-    if registry is None or request.query_params or not registry.protected() or not (
+    if registry is None or request.query_params or not (
         is_direct_local_request(request) or temporary_public_request(request)
     ):
         raise HTTPException(404, "Temporary Chat is unavailable.", headers={"Cache-Control": "no-store"})
@@ -978,8 +990,8 @@ def temporary_session(request: Request) -> Session:
 async def start_temporary(request: Request) -> Response:
     registry = temporary_registry(request)
     public = temporary_public_request(request)
-    if public and request.headers.getlist("x-temporary-disclosure") != ["cloudflare"]:
-        raise HTTPException(403, "Confirm the Cloudflare notice before starting Temporary Chat.")
+    if public and request.headers.getlist("x-temporary-disclosure") != ["accepted"]:
+        raise HTTPException(403, "Confirm the notice before starting Temporary Chat.")
     owner = guest_owner(request)
     token = None
     if "x-temporary-key" in request.headers or len(request.headers.getlist("x-replace-session")) > 1:

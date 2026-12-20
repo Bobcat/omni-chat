@@ -1,6 +1,8 @@
 import asyncio
 from contextlib import closing
 import json
+import os
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -11,7 +13,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.config import CONFIG_DIR, LIMITS, Limits, TemporaryChatOptions
-from app.conversation.temporary import TemporaryChats, protected_memory, protected_inference, public_route
+from app.conversation.temporary import TemporaryChats
 from app.tools.web_search import WebSearch
 from app.main import GUEST_COOKIE, app
 from test_csv_attachments import CSVFixture, INPUT, LOCAL, OUTPUT, PUBLIC
@@ -21,9 +23,6 @@ class TemporaryChatTests(CSVFixture):
     def setUp(self):
         super().setUp()
         options = TemporaryChatOptions(enabled=True, python=False, bash=False, csv_upload=False, create_csv=False)
-        self.memory = self.enterContext(patch("app.conversation.temporary.protected_memory", return_value=True))
-        self.pool_safe = self.enterContext(patch("app.conversation.temporary.protected_inference", return_value=True))
-        self.route = self.enterContext(patch("app.conversation.temporary.public_route", return_value="connection"))
         self.registry = TemporaryChats(options, self.attachments)
         self.addCleanup(self.registry.close)
         app.state.temporary = self.registry
@@ -184,15 +183,18 @@ class TemporaryChatTests(CSVFixture):
         self.assertEqual(self.post("status").status_code, 200)
         self.assert_empty_store()
 
-    def test_public_temporary_requires_verified_route_and_disclosure(self):
+    def test_public_temporary_requires_opt_in_exact_origin_and_disclosure(self):
         path = "/api/temporary/start"
         headers = {"Host": "chat.example.test", "Origin": PUBLIC, "X-Forwarded-Proto": "https",
-                   "CF-Ray": "example", "X-Temporary-Disclosure": "cloudflare"}
+                   "X-Temporary-Disclosure": "accepted"}
         self.assertEqual(self.client.post(path, headers=headers).status_code, 404)
-        self.registry.options = self.registry.options.model_copy(update={"cloudflare_origin": PUBLIC})
+        self.registry.options = self.registry.options.model_copy(update={"public_origin": PUBLIC})
         self.assertEqual(self.client.post(path, headers=headers).status_code, 404)
         self.registry.options = self.registry.options.model_copy(update={"verified_models": ["local"]})
-        for missing in ("CF-Ray", "X-Forwarded-Proto", "X-Temporary-Disclosure"):
+        self.registry.options = self.registry.options.model_copy(update={"public_origin": "https://other.test"})
+        self.assertEqual(self.client.post(path, headers=headers).status_code, 404)
+        self.registry.options = self.registry.options.model_copy(update={"public_origin": PUBLIC})
+        for missing in ("X-Forwarded-Proto", "X-Temporary-Disclosure"):
             short = {k: v for k, v in headers.items() if k != missing}
             status = 403 if missing == "X-Temporary-Disclosure" else 404
             self.assertEqual(self.client.post(path, headers=short).status_code, status)
@@ -200,17 +202,23 @@ class TemporaryChatTests(CSVFixture):
         self.assertEqual(self.client.post(path, headers={**headers, "Host": "unverified.test"}).status_code, 403)
         self.assertEqual(self.client.post(path, headers={**headers, "X-Forwarded-Proto": "http"}).status_code, 404)
         self.assertNotIn("temporary_chat", self.client.get("/api/models", headers={"Host": "chat.example.test"}).json())
+        for name in ("X-Forwarded-Proto", "X-Temporary-Disclosure"):
+            duplicate = [*headers.items(), (name, headers[name])]
+            expected = 403 if name == "X-Temporary-Disclosure" else 404
+            self.assertEqual(self.client.post(path, headers=duplicate).status_code, expected)
+        with closing(TestClient(app, base_url=LOCAL, client=("192.0.2.10", 51000))) as remote:
+            self.assertEqual(remote.post(path, headers=headers).status_code, 404)
         self.assertEqual(self.client.post(path, headers=headers).status_code, 201)
 
     def test_public_temporary_is_text_only_and_bound_to_its_route(self):
         self.registry.options = self.registry.options.model_copy(update={
-            "cloudflare_origin": PUBLIC, "verified_models": ["local"],
+            "public_origin": PUBLIC, "verified_models": ["local"],
             "csv_upload": True, "create_csv": True, "python": True, "bash": True,
         })
         app.state.bash_enabled = True
         app.state.web_search = SimpleNamespace(market="NL")
         headers = {"Host": "chat.example.test", "Origin": PUBLIC, "X-Forwarded-Proto": "https",
-                   "CF-Ray": "example", "X-Temporary-Disclosure": "cloudflare"}
+                   "X-Temporary-Disclosure": "accepted"}
         info = self.client.get("/api/models", headers=headers).json()["temporary_chat"]
         self.assertFalse(info["csv_upload"])
         self.assertEqual(info["models"], ["local"])
@@ -240,10 +248,10 @@ class TemporaryChatTests(CSVFixture):
 
     def enable_public(self):
         self.registry.options = self.registry.options.model_copy(update={
-            "cloudflare_origin": PUBLIC, "verified_models": ["local"],
+            "public_origin": PUBLIC, "verified_models": ["local"],
         })
         return {"Host": "chat.example.test", "Origin": PUBLIC, "X-Forwarded-Proto": "https",
-                "CF-Ray": "example", "X-Temporary-Disclosure": "cloudflare"}
+                "X-Temporary-Disclosure": "accepted"}
 
     def test_public_capacity_reserves_local_slots_before_creating_guest_rows(self):
         headers = self.enable_public()
@@ -263,86 +271,49 @@ class TemporaryChatTests(CSVFixture):
             self.assertEqual(self.client.post(path).status_code, 201)
             self.assertEqual(len(self.registry.sessions), 4)
 
-    def test_route_loss_and_replacement_close_only_public_sessions(self):
+    def test_expiry_runs_without_requests_and_keeps_other_sessions(self):
         headers = self.enable_public()
-        for generation in (None, "new"):
-            key = self.client.post("/api/temporary/start", headers=headers).json()["key"]
-            session = self.registry.sessions[key]
-            self.route.return_value = generation
-            self.assertEqual(self.post("status", headers=headers, key=key).status_code, 404)
-            self.assertTrue(session.closed)
-            self.assertEqual(self.post("status").status_code, 200)
-            if generation is None:
-                self.assertNotIn("temporary_chat", self.client.get("/api/models", headers=headers).json())
-                self.assertEqual(self.client.post("/api/temporary/start", headers=headers).status_code, 404)
-                self.route.return_value = "restored"
+        key = self.client.post("/api/temporary/start", headers=headers).json()["key"]
+        expired = self.registry.sessions[key]
+        expired.expires = 0
 
-    def test_worker_exit_keeps_both_routes_but_unprotected_live_worker_revokes_them(self):
+        async def sweep_once():
+            with patch("app.conversation.temporary.asyncio.sleep", side_effect=[None, asyncio.CancelledError]) as sleep:
+                with self.assertRaises(asyncio.CancelledError):
+                    await self.registry.run()
+                sleep.assert_called_with(LIMITS.temporary_sweep_s)
+
+        asyncio.run(sweep_once())
+        self.assertTrue(expired.closed)
+        self.assertEqual(self.post("status", key=key, headers=headers).status_code, 404)
+        self.assertEqual(self.post("status").status_code, 200)
+
+    def test_configured_loopback_port_applies_to_local_and_public_chats(self):
         headers = self.enable_public()
-        self.assertEqual(self.client.post("/api/temporary/start", headers=headers).status_code, 201)
-        sessions = dict(self.registry.sessions)
-        self.pool_safe.side_effect = protected_inference
-        with (patch("os.readlink", return_value="/dev/null"),
-              patch("resource.prlimit", return_value=(0, 0)) as core,
-              patch("pathlib.Path.read_text") as read):
-            read.side_effect = ["0", "1 2", "0", ""]
-            self.assertTrue(self.registry.protected())
-            read.side_effect = ["0", "1 2", "0", FileNotFoundError, "1", "0"]
-            self.assertTrue(self.registry.protected())
-            core.side_effect = [(0, 0), ProcessLookupError, (0, 0)]
-            read.side_effect = ["0", "1 2", "0", "0", "1", "0"]
-            self.assertTrue(self.registry.protected())
-            self.assertEqual(self.registry.sessions, sessions)
-            self.assertTrue(all(not session.closed for session in sessions.values()))
-            core.side_effect = [(0, 0), (0, -1)]
-            read.side_effect = ["0", "1 2", "0", "0"]
-            self.assertFalse(self.registry.protected())
-        self.assertTrue(all(session.closed for session in sessions.values()))
-        self.assertFalse(self.registry.sessions)
+        origin = "http://127.0.0.1:9707"
+        path = "/api/temporary/start"
+        with patch("app.main.LOOPBACK_PORT", 9707), closing(TestClient(
+            app, base_url=origin, headers={"Origin": origin}, client=("127.0.0.1", 52002),
+        )) as client:
+            self.assertEqual(self.client.post(path).status_code, 404)
+            self.assertEqual(self.client.post(path, headers=headers).status_code, 404)
+            self.assertEqual(client.post(path).status_code, 201)
+            self.assertEqual(client.post(path, headers=headers).status_code, 201)
+            self.assertNotIn("csv_attachments", client.get("/api/models", headers=headers).json())
 
-    def test_guard_logs_state_changes_once_without_session_or_connection_ids(self):
-        with self.assertLogs("app.conversation.temporary", level="INFO") as log:
-            self.route.return_value = "secret-replacement"
-            for _ in range(2):
-                self.registry.protected()
-            self.route.return_value = None
-            for _ in range(2):
-                self.registry.protected()
-            self.pool_safe.return_value = False
-            for _ in range(2):
-                self.registry.protected()
-            self.pool_safe.return_value = True
-            self.registry.protected()
-        self.assertEqual(len(log.output), 4)
-        for secret in ("secret-replacement", self.key):
-            self.assertNotIn(secret, " ".join(log.output))
-
-    def test_guard_closes_sessions_without_a_new_request_and_preserves_saved_chats(self):
-        chat = self.chat()
+    def test_proxy_notice_is_escaped_and_shown_only_on_the_public_host(self):
         headers = self.enable_public()
-        self.assertEqual(self.client.post("/api/temporary/start", headers=headers).status_code, 201)
-        sessions = list(self.registry.sessions.values())
-        self.pool_safe.return_value = False
+        with patch.dict(app.state._state, {"public_proxy_name": "Edge & Co <example>"}):
+            self.assertNotIn("Edge &amp; Co", self.client.get("/").text)
+            page = self.client.get("/", headers=headers).text
+            self.assertIn("Edge &amp; Co &lt;example&gt;", page)
+            self.assertNotIn("<example>", page)
+            self.assertIn('data-public-chat="1"', page)
+        with patch.dict(app.state._state, {"public_proxy_name": None}):
+            self.assertIn("The services that handle this connection", self.client.get("/", headers=headers).text)
 
-        async def run_check():
-            job = asyncio.create_task(self.registry.run())
-            await asyncio.sleep(0)
-            job.cancel()
-            await asyncio.gather(job, return_exceptions=True)
-
-        asyncio.run(run_check())
-        self.assertTrue(all(session.closed for session in sessions))
-        self.assertFalse(self.registry.sessions)
-        self.assertEqual(self.client.get(chat).status_code, 200)
-        self.assertNotIn("temporary_chat", self.client.get("/api/models").json())
-        self.pool_safe.return_value = True
-        self.start()
-        self.memory.return_value = False
-        self.assertEqual(self.client.post("/api/temporary/start").status_code, 404)
-        self.assertFalse(self.registry.sessions)
-
-    def test_cloudflare_headers_never_grant_local_tools(self):
-        for name in ("cf-ray", "cf-connecting-ip", "cf-visitor"):
+    def test_proxy_headers_never_grant_local_tools(self):
+        for name in ("cf-ray", "cf-connecting-ip", "cf-visitor", "via", "x-real-ip"):
             headers = {name: "test"}
             info = self.client.get("/api/models", headers=headers).json()
             self.assertNotIn("csv_attachments", info)
@@ -474,79 +445,29 @@ class TemporaryChatTests(CSVFixture):
 
 
 class LimitTests(unittest.TestCase):
-    def test_memory_requires_all_protections_and_readable_cgroup(self):
-        with patch("app.conversation.temporary.resource.getrlimit", return_value=(0, 0)) as core:
-            for swap, mask, safe in (("0", "0", True), ("max", "0", False), ("0", "33", False)):
-                with patch("pathlib.Path.read_text", side_effect=["0::/test", swap, mask]):
-                    self.assertEqual(protected_memory(), safe)
-            core.return_value = (0, -1)
-            with patch("pathlib.Path.read_text", side_effect=["0::/test", "0", "0"]):
-                self.assertFalse(protected_memory())
-            with patch("pathlib.Path.read_text", side_effect=OSError):
-                self.assertFalse(protected_memory())
-
-    def test_route_proof_requires_root_freshness_and_matching_origin(self):
-        with patch("app.conversation.temporary.ROUTE") as proof, patch(
-            "app.conversation.temporary.clock_gettime", return_value=100,
+    def test_startup_uses_only_an_opted_in_loopback_pool_for_temporary_chats(self):
+        settings = json.loads((CONFIG_DIR / "settings.json").read_text())
+        for enabled, pool, status in (
+            (False, "http://127.0.0.1:9999", 404),
+            (True, "http://pool.example.test", 404),
+            (True, "http://127.0.0.1:9999", 201),
         ):
-            info = proof.lstat.return_value
-            info.st_uid, info.st_mode = 0, 0o100644
-            proof.read_text.return_value = f"{PUBLIC} session 100"
-            self.assertEqual(public_route(PUBLIC), "session")
-            self.assertIsNone(public_route(LOCAL))
-            for invalid in ("garbage", f"{PUBLIC} session 101", f"{PUBLIC} session 0", f"{PUBLIC} session nan"):
-                proof.read_text.return_value = invalid
-                self.assertIsNone(public_route(PUBLIC))
-            proof.read_text.return_value = f"{PUBLIC} session 100"
-            for info.st_uid, info.st_mode in ((1, 0o100644), (0, 0o100666), (0, 0o120777)):
-                self.assertIsNone(public_route(PUBLIC))
-            proof.lstat.side_effect = FileNotFoundError
-            self.assertIsNone(public_route(PUBLIC))
-
-    def test_inference_requires_hibernation_masks_and_protected_workers(self):
-        with patch("os.readlink", return_value="/dev/null") as link, patch(
-            "app.conversation.temporary.resource.prlimit", return_value=(0, 0),
-        ) as limits:
-            for readings, expected in ((["0", "1 2", "0", "0"], True), (["0", ""], False),
-                                       (["max"], False), (["0", "1 2", "0", "33"], False)):
-                with patch("pathlib.Path.read_text", side_effect=readings):
-                    self.assertEqual(protected_inference(), expected)
-            limits.return_value = (0, -1)
-            with patch("pathlib.Path.read_text", side_effect=["0", "1", "0"]):
-                self.assertFalse(protected_inference())
-            link.side_effect = FileNotFoundError
-            self.assertFalse(protected_inference())
-
-    def test_memoryless_workers_are_skipped_only_with_a_protected_live_worker(self):
-        for reads, safe in (
-            (["0", "1 2", "0", ""], True),
-            (["0", "1 2", "", "0"], True),
-            (["0", "1 2", "", ""], False),
-            (["0", "1 2", "", "33"], False),
-            (["0", "1 2", "0", " "], False),
-        ):
-            with (self.subTest(reads=reads), patch("os.readlink", return_value="/dev/null"),
-                  patch("resource.prlimit", return_value=(0, 0)),
-                  patch("pathlib.Path.read_text", side_effect=reads)):
-                self.assertEqual(protected_inference(), safe)
-
-    def test_inference_rejects_unreadable_or_unprotected_workers_after_rescan(self):
-        for reads in (
-            ["0", "1", FileNotFoundError, ""],
-            ["0", "1", ProcessLookupError, "2", "33"],
-            ["0", "1", FileNotFoundError, "1", FileNotFoundError],
-            ["0", "1 2", "0", PermissionError],
-        ):
-            with (self.subTest(reads=reads), patch("os.readlink", return_value="/dev/null"),
-                  patch("resource.prlimit", return_value=(0, 0)),
-                  patch("pathlib.Path.read_text", side_effect=reads)):
-                self.assertFalse(protected_inference())
+            settings["temporary_chat"]["enabled"] = enabled
+            with (self.subTest(enabled=enabled, pool=pool), TemporaryDirectory() as root,
+                  patch.dict(app.state._state), patch.dict(os.environ, {
+                      "OMNICHAT_CHAT_DB": root + "/chats.sqlite3", "OMNICHAT_LLM_POOL_URL": pool,
+                      "OMNICHAT_PUBLIC_ORIGIN": "", "OMNICHAT_TRANSCRIPTION_QUEUE": "",
+                  }), patch("app.main.load_deepseek_key", return_value=""),
+                  patch("app.main.load_settings", return_value=settings),
+                  TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}, client=("127.0.0.1", 52000)) as client):
+                self.assertEqual(client.post("/api/temporary/start").status_code, status)
+                self.assertEqual(client.get("/api/conversations").json(), [])
 
     def test_configuration_rejects_unsafe_values(self):
         defaults = json.loads((CONFIG_DIR / "settings.json").read_text())
         self.assertFalse(any(defaults["temporary_chat"].values()))
         for updates in ({"temporary_public_sessions_total": LIMITS.temporary_sessions_total},
-                        {"temporary_guard_s": 0}, {"temporary_route_max_age_s": 2}, {"message_chars": True}, {"temporary_idle_s": 0}, {"code_bytes": 4097},
+                        {"message_chars": True}, {"temporary_idle_s": 0}, {"code_bytes": 4097},
                         {"voice_frame_bytes": 1000}, {"voice_frame_bytes": 2561}, {"csv_output_bytes": 16384},
                         {"csv_output_rows": 10000}, {"code_bytes": 512, "csv_output_bytes": 512},
                         {"csv_output_bytes": 100}, {"mp3_unclaimed_s": 0}, {"mp3_sweep_s": 0},

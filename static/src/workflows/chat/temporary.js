@@ -8,8 +8,7 @@ export function temporaryChat(root, { changed, notice }) {
   const cancel = dialog.querySelector('[value="cancel"]');
   const confirm = dialog.querySelector('[value="confirm"]');
   const publicChat = document.body.dataset.publicChat === "1";
-  const cloudflareNotice = "Cloudflare can read messages and replies on this site. " +
-    "OmniChat can’t guarantee how long Cloudflare keeps them.";
+  const publicNotice = document.querySelector("#public-route-notice").textContent;
   let session = null;
   let timer;
   let pending = false;
@@ -49,7 +48,7 @@ export function temporaryChat(root, { changed, notice }) {
     const minutes = session.idle_s / 60;
     void ask("About Temporary Chat", "Closing or reloading this tab ends access. " +
       "The session expires after " + minutes + " minutes of inactivity. " +
-      (publicChat ? cloudflareNotice + " " : "Saved downloads stay on your device. ") +
+      (publicChat ? publicNotice + " " : "Saved downloads stay on your device. ") +
       "OmniChat uses a local model. Web search sends queries to DeepSeek Search, " +
       "which has its own retention policy. Technical records such as request times may remain.", "");
   });
@@ -102,7 +101,7 @@ export function temporaryChat(root, { changed, notice }) {
     try {
       if (publicChat) {
         const accepted = await ask("Start Temporary Chat?",
-          "This chat won’t appear in your history. " + cloudflareNotice, "Start chat");
+          "This chat won’t appear in your history. " + publicNotice, "Start chat");
         if (!accepted || generation !== version) return;
       }
       let result = await startTemporary();

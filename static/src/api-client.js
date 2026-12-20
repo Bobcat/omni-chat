@@ -146,7 +146,7 @@ export async function startTemporary(replacement) {
     method: "POST",
     headers: {
       ...(replacement ? { "X-Replace-Session": replacement } : {}),
-      ...(document.body.dataset.publicChat === "1" ? { "X-Temporary-Disclosure": "cloudflare" } : {}),
+      ...(document.body.dataset.publicChat === "1" ? { "X-Temporary-Disclosure": "accepted" } : {}),
     },
   });
   const result = await response.json();

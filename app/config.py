@@ -111,8 +111,6 @@ class Limits(BaseModel):
     temporary_sessions_per_guest: PositiveInt
     temporary_sessions_total: PositiveInt
     temporary_public_sessions_total: PositiveInt
-    temporary_guard_s: PositiveInt = Field(le=10)
-    temporary_route_max_age_s: PositiveInt = Field(le=60)
     temporary_content_bytes: PositiveInt
     temporary_idle_s: PositiveInt
     temporary_sweep_s: PositiveInt = Field(le=60)
@@ -125,8 +123,6 @@ class Limits(BaseModel):
     def consistent(self):
         if self.temporary_public_sessions_total >= self.temporary_sessions_total:
             raise ValueError("Reserve at least one Temporary Chat slot for local use.")
-        if self.temporary_route_max_age_s <= self.temporary_guard_s:
-            raise ValueError("Check the temporary route before its verification expires.")
         if self.final_reply_reserve_s >= self.reply_timeout_s:
             raise ValueError("The reply timeout must leave time for tools.")
         if self.summary_section_chars < 2 * self.summary_excerpt_chars + 2:
@@ -154,12 +150,20 @@ class TemporaryChatOptions(BaseModel):
     bash: bool
     csv_upload: bool
     create_csv: bool
-    cloudflare_origin: str | None = None
+    public_origin: str | None = None
     verified_models: list[str] | None = None
 
 
+def _process_settings() -> tuple[Limits, int]:
+    settings = load_settings()
+    port = settings["loopback_port"]
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("loopback_port must be a TCP port from 1 to 65535.")
+    return Limits.model_validate(settings["limits"]), port
+
+
 # Tool schemas and their validators must use the same settings for the process lifetime.
-LIMITS = Limits.model_validate(load_settings()["limits"])
+LIMITS, LOOPBACK_PORT = _process_settings()
 
 
 class VoiceSettings:

@@ -5,13 +5,8 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing, contextmanager
 from dataclasses import asdict, replace
 import json
-import logging
-import os
-import stat
-from pathlib import Path
-import resource
 from secrets import token_urlsafe
-from time import CLOCK_BOOTTIME, clock_gettime, monotonic, time
+from time import monotonic, time
 from uuid import UUID, uuid4
 
 from app import prompts
@@ -22,75 +17,6 @@ from app.conversation.controller import Conversation
 from app.conversation.model import ChatTurn
 from app.conversation.tool_selection import select_reply_tools, select_text_tools
 from app.upstreams.llm.client import PoolError
-
-logger = logging.getLogger(__name__)
-
-
-def protected_memory() -> bool:
-    """Check this process. The operator must also verify the inference services."""
-    try:
-        group, = (line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines()
-                  if line.startswith("0::/"))
-        if ".." in Path(group).parts:
-            return False
-        swap = Path("/sys/fs/cgroup") / group.lstrip("/") / "memory.swap.max"
-        return (swap.read_text().strip() == "0"
-                and resource.getrlimit(resource.RLIMIT_CORE) == (0, 0)
-                and int(Path("/proc/self/coredump_filter").read_text(), 16) == 0)
-    except (OSError, ValueError):
-        return False
-
-
-ROUTE = Path("/run/omni-chat-route/ready")
-
-
-def public_route(origin: str | None) -> str | None:
-    """Only the protected tunnel service publishes this boot-local proof."""
-    if not origin:
-        return None
-    try:
-        info = ROUTE.lstat()
-        if info.st_uid or info.st_mode & 0o022 or not stat.S_ISREG(info.st_mode):
-            return None
-        host, connection, issued = ROUTE.read_text().split()
-        age = clock_gettime(CLOCK_BOOTTIME) - float(issued)
-        if host == origin and 0 <= age < LIMITS.temporary_route_max_age_s:
-            return connection
-    except (OSError, ValueError):
-        pass
-    return None
-
-
-def _protected_workers(group: Path) -> bool:
-    live = False
-    for pid in (group / "cgroup.procs").read_text().split():
-        mask = Path("/proc", pid, "coredump_filter").read_text()
-        # Linux returns zero bytes after a task drops its address space, even before state Z.
-        if mask == "":
-            continue
-        if int(mask, 16) != 0 or resource.prlimit(int(pid), resource.RLIMIT_CORE) != (0, 0):
-            return False
-        live = True
-    return live
-
-
-def protected_inference() -> bool:
-    """Require the local pool and its workers to inherit the same limits."""
-    uid = os.getuid()
-    group = Path(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/llm-pool.service")
-    try:
-        for target in ("hibernate", "hybrid-sleep", "suspend-then-hibernate"):
-            if os.readlink(f"/etc/systemd/system/{target}.target") != "/dev/null":
-                return False
-        if (group / "memory.swap.max").read_text().strip() != "0":
-            return False
-        try:
-            return _protected_workers(group)
-        except (FileNotFoundError, ProcessLookupError):
-            # A worker may have exited after enumeration. Check the entire new snapshot once.
-            return _protected_workers(group)
-    except (OSError, ValueError):
-        return False
 
 
 class SessionFull(PoolError):
@@ -220,38 +146,6 @@ class TemporaryChats:
         self.options = options
         self.shared = shared
         self.sessions: dict[str, Session] = {}
-        self.route: str | None = None
-        self.failure: str | None = None
-
-    def protected(self) -> bool:
-        failure = None
-        if not protected_memory():
-            failure = "OmniChat memory"
-        elif not protected_inference():
-            failure = "LLM Pool or hibernation"
-        if self.failure != failure:
-            self.failure = failure
-            if failure:
-                logger.warning("Temporary Chat disabled. Check %s protections.", failure)
-            else:
-                logger.info("Temporary Chat protections restored.")
-        if failure:
-            self.close()
-            self.route = None
-            return False
-        route = public_route(self.options.cloudflare_origin)
-        if route != self.route:
-            if self.route is None:
-                logger.info("Public Temporary Chat route verified.")
-            elif route is None:
-                logger.warning("Public Temporary Chat route unavailable.")
-            else:
-                logger.warning("Public Temporary Chat connection replaced.")
-            for key, session in list(self.sessions.items()):
-                if session.public:
-                    self.end(key)
-            self.route = route
-        return True
 
     def capacity_error(self, public: bool) -> str | None:
         self.sweep()
@@ -268,13 +162,9 @@ class TemporaryChats:
                 self.end(key)
 
     async def run(self) -> None:
-        next_sweep = monotonic()
         while True:
-            self.protected()
-            if monotonic() >= next_sweep:
-                self.sweep()
-                next_sweep = monotonic() + LIMITS.temporary_sweep_s
-            await asyncio.sleep(min(LIMITS.temporary_guard_s, LIMITS.temporary_sweep_s))
+            await asyncio.sleep(LIMITS.temporary_sweep_s)
+            self.sweep()
 
     def end(self, key: str) -> None:
         self.sessions.pop(key).close()
