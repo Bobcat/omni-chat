@@ -38,7 +38,8 @@ visible reply and tool activity. See
    Set `OMNICHAT_RUN_BASH=1` alongside it to enable Bash.
 3. Set `OMNICHAT_CSV_ATTACHMENTS=1` for CSV downloads. Also set
    `OMNICHAT_PYTHON_CSV=1` for CSV uploads and read-only input in sandbox jobs.
-4. Bind the app to `127.0.0.1:8016` with `--no-proxy-headers`. The sandbox
+4. Bind the app to `127.0.0.1` on the configured `loopback_port` (default
+   `8016`) with `--no-proxy-headers`. The sandbox
    routes require the direct local listener. A proxy can serve public chat
    using the exact `OMNICHAT_PUBLIC_ORIGIN` value and the public Host header.
 

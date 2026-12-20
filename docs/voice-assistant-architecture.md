@@ -315,45 +315,16 @@ request includes the tool result and generates the reply.
   as parallel audio streams.
   [Moshi paper](https://arxiv.org/abs/2410.00037)
 
-## Public route through dc1
+## Public access
 
-The [protected forward](temporary-chat-deployment.md) owns port 8006 on
-dc1 and connects to OmniChat on dc2 at port 8016. Keep a single OmniChat
-process for the chat store and temporary sessions. To run the app manually
-on dc2 while its user service is stopped, use the checkout with `.venv`
-installed.
+For voice on a public site, forward HTTPS and WebSocket traffic to the
+loopback listener. Preserve the public Host and Origin. Both must match
+`OMNICHAT_PUBLIC_ORIGIN`. The [deployment guide](temporary-chat-deployment.md)
+covers the listener and proxy settings. Voice is available in regular chats
+only.
 
-```bash
-cd ~/projects/omni-chat
-source .venv/bin/activate
-OMNICHAT_PUBLIC_ORIGIN=https://chat.omniscripta.com \
-  python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8016 --no-proxy-headers
-```
-
-The
-`translation-services` worktrees use `8030 + 100*n` for the service and `8012 + 100*n` for
-Workbench, with `n` from 1 to 9.
-
-The public Host and Origin must match `OMNICHAT_PUBLIC_ORIGIN`. Do not
-rewrite the Host to a loopback address. Without the configured origin, the
-public site cannot start chats or voice sessions.
-
-The tunnel on dc1 loads `/etc/cloudflared/config.yml`. Add the OmniChat hostname to its
-`ingress` list above the final catch-all rule.
-
-```yaml
-  - hostname: chat.omniscripta.com
-    service: http://127.0.0.1:8006
-```
-
-In Cloudflare's **DNS → Records** for `omniscripta.com`, add a proxied CNAME named `chat`
-with the same tunnel target as `translate`. Validate the ingress rules and restart
-`cloudflared` to load the change. Open `https://chat.omniscripta.com` on the phone once
-the forward is running on dc1 and Uvicorn is running on dc2.
-[Local tunnel configuration](https://developers.cloudflare.com/tunnel/features/locally-managed-tunnels/configuration-file/) · [Tunnel DNS records](https://developers.cloudflare.com/tunnel/concepts/routing/#dns-records)
-
-Update the deployed checkout on dc2 and restart the `omni-chat-8016` user service.
-[OmniChat on GitHub](https://github.com/Bobcat/omni-chat)
+The `translation-services` worktrees use `8030 + 100*n` for the service
+and `8012 + 100*n` for Workbench, with `n` from 1 to 9.
 
 ## Voice settings
 
@@ -362,7 +333,7 @@ Update the deployed checkout on dc2 and restart the `omni-chat-8016` user servic
 `gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve`.
 
 Set `llm_pool.locked_model` in `config/local.json` to the pool ID of a
-loaded model to enable switching at `http://127.0.0.1:8016`. The locked
+loaded model to enable switching on the direct local listener. The locked
 model stays loaded during OmniChat switches. Each switch can unload one
 idle model. When several are idle, OmniChat uses the largest measured
 VRAM use reported by llm-pool. The public origin lists available and unloaded

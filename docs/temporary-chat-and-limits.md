@@ -1,10 +1,9 @@
 # Temporary Chat and storage limits in OmniChat
 
-Temporary Chat is disabled by default. This implementation supports local
-text chat, web search and optional local sandbox tools. A verified Cloudflare
-route can offer text and search. Speech and disk storage for temporary
-outputs remain unavailable. The [verification
-steps](#delivery-and-verification) apply before enabling each path.
+Temporary Chat keeps a conversation out of saved history. It defaults to
+off. Both local and public temporary chats support text and web search.
+Only direct local sessions can use optional sandbox tools. Temporary voice
+and disk storage for generated files remain unavailable.
 
 On the direct local listener, a guest who generates ten files can download
 all ten repeatedly. Regular chats keep them until deletion or expiry. In
@@ -43,24 +42,18 @@ The browser keeps a second, per-session key in memory. Requests send it in
 `X-Temporary-Key`. A separate, single-use replacement token can end an
 idle session without giving another tab access to its contents.
 
-Keep temporary content out of persistent storage, including logs, swap,
-crash dumps, hibernation images and on-disk caches. Ending a session revokes
-access and drops OmniChat's references to messages and files. Process and GPU
-memory can still contain data until reuse. Inference caches can retain state
-until eviction. OmniChat cannot guarantee a memory wipe.
+OmniChat keeps temporary content in process memory and out of its chat
+database, file store and application logs. Ending the session removes the
+key and releases the content. The host can see the conversation during
+processing. Technical records such as request times may remain. Browsers
+can retain drafts and download names. Files saved to the device stay there.
 
-The host can see content during processing. Technical records may still
-show that someone used the service. Saved downloads remain on the guest's
-device. Browsers may retain download names, URLs and drafts.
-
-**Public access.** Reject temporary chats on the public origin until the
-operator identifies every TLS termination point and tests that on-host
-proxies and tunnel clients keep requests and replies out of persistent
-buffers, logs and caches. If a provider terminates TLS off the host, name
-it before the guest starts a temporary chat. Explain that it can read the
-entire conversation and that OmniChat cannot guarantee its retention policy.
-Reject routes with unknown providers or missing disclosures. Files and code
-remain local only.
+**Public access.** The site operator chooses the HTTPS endpoint and the
+services that handle traffic. The guest sees a notice before starting.
+A proxy that terminates TLS can read messages and replies. The app cannot
+control what the proxy, model runtime or operating system retains. Host
+policies for logs, swap, dumps and caches belong to the operator.
+See [Temporary Chat setup](temporary-chat-deployment.md).
 
 **Web search stays available automatically.** The local model can send a short
 query with language and date filters to DeepSeek Search. The query can reveal
@@ -164,8 +157,7 @@ alone does not establish that the deployment passes the tests below.
   and capacity atomically. If the choice is stale or no chat is eligible,
   decline the new start. Never evict another guest's chat.
 - On end, revoke access first. Cancel work and transfers, reject late results,
-  release buffers and destroy any session key. Retry failed file removal.
-  Sweep abandoned encrypted files at startup. Never resume a temporary chat.
+  release buffers and discard the session key. Never resume a temporary chat.
 - If a download returns 404, check the session. A 404 for the session
   itself ends the chat in that tab. Clear its content, credentials and links,
   explain that it ended and offer only to start a new chat. Never resend
@@ -212,31 +204,16 @@ limit and the sandbox program containing its rows. Each row, column and
 byte limit applies separately. Escaping, Unicode and cell length affect
 how much data fits. A file can reach one limit before the others.
 
-The five switches in `temporary_chat` default to false. Both optional
-settings for the public route default to `null`.
+The five switches in `temporary_chat` default to false.
 
-- `verified_models` restricts temporary sessions to the listed local models.
-  Check the pool and each inference worker before listing a model.
-- `cloudflare_origin` enables public text and search only when it matches
-  `OMNICHAT_PUBLIC_ORIGIN` and `verified_models` is nonempty. Use it only
-  after verifying the Cloudflare tunnel described above. The browser asks
-  the guest to confirm the Cloudflare notice before creating a session.
-  Local and public sessions cannot use each other's keys. A fresh
-  [tunnel verification](temporary-chat-deployment.md) for the configured
-  origin is required. Losing or replacing that connection ends its public
-  sessions. A new connection cannot recover them.
-- `enabled` starts the session registry.
-  Use one process per store. The LLM Pool URL must use a loopback IP.
-  OmniChat checks its own cgroup v2 swap limit, both core limits and the
-  process dump filter at startup, before admission and during the session.
-  Set `MemorySwapMax=0`, `LimitCORE=0` and
-  `CoredumpFilter=0x0`. If these checks fail, regular chat stays available.
-  Every installation requires the same user's `llm-pool.service` in
-  `app.slice` and persistent masks in `/etc/systemd/system` for `hibernate`,
-  `hybrid-sleep` and `suspend-then-hibernate`. OmniChat checks every live
-  worker and requires at least one. Loss of those protections ends all
-  temporary sessions. Check the actual inference hosts, GPU and disk
-  caches, logs and request traces for every model before listing it.
+- `enabled` starts the in-memory session registry. Use one process per
+  store and a loopback LLM Pool endpoint.
+- `verified_models` limits temporary sessions to the listed local models.
+  With the default `null`, only direct local temporary chats are available.
+- `public_origin` must match `OMNICHAT_PUBLIC_ORIGIN` exactly. Public
+  temporary chats also require a nonempty model list. Local and public
+  sessions cannot use each other's keys. A proxy reconnect has no effect
+  on the lifetime of a chat.
 - `python`, `bash`, `csv_upload` and `create_csv` independently allow
   features within the existing [local sandbox configuration](local-python-pilot.md).
   Enable at least one authorized reader when allowing CSV input. A missing
@@ -337,10 +314,10 @@ the entire path passes the checks below.
 
 1. **Text and search.** Verify that temporary chats and turns never enter the
    [saved chat store](../app/conversation/store.py). Inspect a fake search
-   provider's requests. Reject remote chat, debug traces and unverified public
-   routes. Test on-host proxies with a marked 16,000-character message and
-   reply. Check that the guest sees the name and access of any off-host TLS
-   provider before starting. Separate browser-managed traces from app writes.
+   provider's requests. Reject remote chat, debug traces and mismatched public
+   origins. Test with a marked 16,000-character message and reply. Check
+   the public notice before starting. Separate browser-managed traces
+   from app writes.
 2. **Session loss.** Withhold the first reply chunk and press Stop. Compare
    the next model history with the visible turns. Lose the newer tab's close
    signal on reload. Cancel replacement, then select that abandoned session
