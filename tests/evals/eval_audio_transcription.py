@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 from time import monotonic, sleep
+from urllib.parse import quote
 
 import httpx
 
@@ -19,7 +20,7 @@ def run_recording(url: str, recording: Path, timeout: float, require_progress: b
             client.headers["Cookie"] = f"{key}={client.cookies[key]}"
         chat = f"/api/conversations/{response.json()['id']}"
         with recording.open("rb") as audio:
-            response = client.post(chat + "/attachments", params={"name": recording.name}, content=audio)
+            response = client.post(chat + "/attachments", headers={"X-Upload-Name": quote(recording.name, safe="")}, content=audio)
         response.raise_for_status()
         attachment = response.json()["id"]
         response = client.post(chat + "/messages", json={

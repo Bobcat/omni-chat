@@ -10,16 +10,18 @@ import re
 import secrets
 from typing import BinaryIO, Self
 
+from app.config import LIMITS
+
 from . import ipc
 
 
 _SOCKET = Path("/run/sandbox-pool/pool.sock")
 _MAX_TIMEOUT_MS = 300_000
 _STORAGE = "volatile-v1"
-MAX_CODE_BYTES = 4096
-MAX_CSV_BYTES = 1024 * 1024
-MAX_AUDIO_BYTES = 128 * 1024 * 1024
-MAX_AUDIO_MS = 2 * 60 * 60 * 1000
+MAX_CODE_BYTES = LIMITS.code_bytes
+MAX_CSV_BYTES = LIMITS.csv_upload_bytes
+MAX_AUDIO_BYTES = LIMITS.mp3_upload_bytes
+MAX_AUDIO_MS = LIMITS.mp3_duration_ms
 MAX_STDOUT_BYTES = 16 * 1024
 MAX_STDERR_BYTES = 4 * 1024
 _MAX_REPLY_BYTES = 6 * (MAX_STDOUT_BYTES + MAX_STDERR_BYTES) + 2048
@@ -158,8 +160,9 @@ class SandboxPool:
         result = await self._exchange(deadline, fairness_key, "mp3", "MP3 inspection", attachment=(source, size))
         if result == {"status": "invalid_mp3"}:
             raise ValueError("The attachment is not a readable MP3 file.")
-        if result == {"status": "too_long"}:
-            raise ValueError("MP3 recordings can be up to 2 hours long.")
+        if result == {"status": "too_long"} or (result.get("status") == "ok" and type(result.get("duration_ms")) is int
+                                                and result["duration_ms"] > MAX_AUDIO_MS):
+            raise ValueError(f"MP3 recordings can be up to {MAX_AUDIO_MS / 3600000:g} hours long.")
         if (result.keys() == {"status", "duration_ms"} and result["status"] == "ok"
                 and type(result["duration_ms"]) is int and 0 < result["duration_ms"] <= MAX_AUDIO_MS):
             return result["duration_ms"]

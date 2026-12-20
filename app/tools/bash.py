@@ -7,7 +7,7 @@ class Bash(RunPython):
     _name = "Bash"
     _profile = "bash"
     _code_field = "command"
-    _argument_error = "Provide one Bash command of up to 4096 UTF-8 bytes."
+    _argument_error = f"Provide one Bash command of up to {MAX_CODE_BYTES} UTF-8 bytes."
 
     definition = {
         "type": "function",

@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
+from urllib.parse import quote
 from uuid import UUID
 
 import httpx
@@ -18,6 +19,7 @@ from app import prompts
 from app.attachments.inspection import MAX_CSV_BYTES
 from app.attachments.service import Attachments
 from app.attachments.storage import AttachmentStorage
+from app.config import LIMITS
 from app.conversation.model import ChatTurn
 from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, MessageRequest, app, expire_csv_periodically, send_message, upload_csv
@@ -42,7 +44,7 @@ def csv_call(call_id="csv-output", filename="report.csv"):
     })}}
 
 
-class CSVAttachmentTests(unittest.TestCase):
+class CSVFixture(unittest.TestCase):
     def setUp(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "chats.sqlite3"
         self.store = ChatStore(database)
@@ -91,10 +93,24 @@ class CSVAttachmentTests(unittest.TestCase):
         return "/api/conversations/" + response.json()["id"]
 
     def upload(self, chat):
-        response = self.client.post(f"{chat}/files", params={"name": "fixture.csv"}, content=INPUT)
+        response = self.client.post(f"{chat}/files", headers={"X-Upload-Name": "fixture.csv"}, content=INPUT)
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["id"]
 
+    def offer_csv(self, *calls):
+        self.replies += [f"event: response.completed\ndata: {json.dumps({'tool_calls': calls or (csv_call(),)})}\n",
+                         'event: response.output_text.delta\ndata: {"delta": "Result."}\n'
+                         'event: response.completed\ndata: {}\n']
+
+    async def verify_output(self, deadline, source, size, *, fairness_key):
+        self.assertEqual(fairness_key, self.store.owner(self.client.cookies[GUEST_COOKIE]))
+        self.assertEqual(deadline, self.runner.run.await_args.args[0])
+        self.assertEqual(size, len(OUTPUT))
+        self.assertEqual(source.read(), OUTPUT)
+        return {"records": 2, "columns": 2}
+
+
+class CSVAttachmentTests(CSVFixture):
     def test_follow_up_offers_csv_creation_with_input_disabled(self):
         chat = self.chat()
         self.upload(chat)
@@ -481,7 +497,7 @@ class CSVAttachmentTests(unittest.TestCase):
     def test_upload_and_selection_require_csv_switch_and_local_access(self):
         chat = self.chat()
         file_id = self.upload(chat)
-        operations = {"files?name=fixture.csv": {"content": INPUT},
+        operations = {"files": {"content": INPUT, "headers": {"X-Upload-Name": "fixture.csv"}},
                       "messages": {"json": {"text": "Count records.", "file_ids": [file_id]}}}
         with patch.object(LLMPool, "chat_models", return_value={}):
             self.assertIs(self.client.get("/api/models").json()["csv_attachments"], True)
@@ -492,7 +508,7 @@ class CSVAttachmentTests(unittest.TestCase):
                         self.assertEqual(self.client.post(f"{chat}/{path}", **body).status_code, 403)
         headers = {"Origin": PUBLIC, "Cookie": self.client.headers["Cookie"]}
         with closing(TestClient(app, base_url=PUBLIC, headers=headers)) as exposed:
-            self.assertEqual(exposed.post(f"{chat}/files?name=fixture.csv", content=INPUT).status_code, 403)
+            self.assertEqual(exposed.post(f"{chat}/files", headers={"X-Upload-Name": "fixture.csv"}, content=INPUT).status_code, 403)
         self.runner.inspect_csv.assert_awaited_once()
         self.assertEqual(self.requests, [])
 
@@ -503,12 +519,12 @@ class CSVAttachmentTests(unittest.TestCase):
         headers = {"Origin": PUBLIC, "Cookie": self.client.headers["Cookie"]}
         with closing(TestClient(app, base_url=PUBLIC, headers=headers)) as exposed:
             conversation.voice_connections = 1
-            response = self.client.post(f"{chat}/files?name=fixture.csv", content=INPUT)
+            response = self.client.post(f"{chat}/files", headers={"X-Upload-Name": "fixture.csv"}, content=INPUT)
             self.assertEqual(response.status_code, 409)
             self.runner.inspect_csv.assert_not_awaited()
             conversation.voice_connections = 0
             with patch.object(self.runner, "inspect_csv", AsyncMock(return_value=None)):
-                response = self.client.post(f"{chat}/files?name=fixture.csv", content=INPUT)
+                response = self.client.post(f"{chat}/files", headers={"X-Upload-Name": "fixture.csv"}, content=INPUT)
                 self.assertEqual(response.status_code, 422)
             self.assertEqual(self.store.file_ids(), set())
             self.assertIs(app.state.conversations[chat_id], conversation)
@@ -526,7 +542,7 @@ class CSVAttachmentTests(unittest.TestCase):
         scope = {"type": "http", "scheme": "http", "server": ("127.0.0.1", 8016),
                  "query_string": b"",
                  "client": ("127.0.0.1", 52000), "path": chat + "/messages", "app": app,
-                 "headers": [(b"host", b"127.0.0.1:8016"), *(
+                 "headers": [(b"host", b"127.0.0.1:8016"), (b"x-upload-name", b"x.csv"), *(
                      (key.encode(), value.encode()) for key, value in self.client.headers.items()
                  )]}
 
@@ -534,7 +550,7 @@ class CSVAttachmentTests(unittest.TestCase):
             response = await send_message(chat_id, MessageRequest(text="Hello."), Request(scope))
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=LOCAL,
                                          headers=self.client.headers) as client:
-                uploaded = await client.post(f"{chat}/files?name=fixture.csv", content=INPUT)
+                uploaded = await client.post(f"{chat}/files", headers={"X-Upload-Name": "fixture.csv"}, content=INPUT)
             self.assertEqual(uploaded.status_code, 201)
             events = [json.loads(line) async for line in response.body_iterator]
             self.assertEqual(events[0], {"type": "csv_files"})
@@ -548,16 +564,16 @@ class CSVAttachmentTests(unittest.TestCase):
         url = f"{chat}/files"
         for name in ("bad\u202e.csv", "wrong.txt", "x" * 125 + ".csv"):
             with self.subTest(name=name):
-                self.assertEqual(self.client.post(url, params={"name": name}, content=INPUT).status_code, 422)
-        self.assertEqual(self.client.post(f"{url}?name=x.csv", content=INPUT,
-                                          headers={"Content-Length": str(MAX_CSV_BYTES + 1)}).status_code, 413)
-        self.assertEqual(self.client.post(f"{url}?name=x.csv", content=iter([b"x" * MAX_CSV_BYTES, b"y"])).status_code, 413)
+                self.assertEqual(self.client.post(url, headers={"X-Upload-Name": quote(name)}, content=INPUT).status_code, 422)
+        self.assertEqual(self.client.post(url, content=INPUT,
+                                          headers={"X-Upload-Name": "x.csv", "Content-Length": str(MAX_CSV_BYTES + 1)}).status_code, 413)
+        self.assertEqual(self.client.post(f"{url}", headers={"X-Upload-Name": "x.csv"}, content=iter([b"x" * MAX_CSV_BYTES, b"y"])).status_code, 413)
         self.runner.inspect_csv.assert_not_awaited()
         invalid = AsyncMock(return_value=None)
         unavailable = AsyncMock(side_effect=SandboxError("Runner unavailable"))
         for inspect, status in ((invalid, 422), (unavailable, 503)):
             with patch.object(self.runner, "inspect_csv", inspect):
-                response = self.client.post(f"{url}?name=x.csv", content=INPUT)
+                response = self.client.post(f"{url}", headers={"X-Upload-Name": "x.csv"}, content=INPUT)
                 self.assertEqual(response.status_code, status)
                 if status == 503:
                     self.assertEqual(response.json()["detail"], "The CSV could not be inspected or saved.")
@@ -570,15 +586,15 @@ class CSVAttachmentTests(unittest.TestCase):
             self.client.headers.pop("Cookie", None)
             return self.chat()
 
-        with patch("app.attachments.service.MAX_FILES_PER_OWNER", 1), patch("app.attachments.service.MAX_FILES_TOTAL", 2):
+        with patch("app.attachments.service.LIMITS", LIMITS.model_copy(update={"csv_uploads_per_guest": 1, "csv_files_total": 2})):
             first = self.chat()
             self.upload(first)
             same_guest = self.chat()
-            self.assertEqual(self.client.post(f"{same_guest}/files?name=x.csv", content=INPUT).status_code, 429)
+            self.assertEqual(self.client.post(f"{same_guest}/files", headers={"X-Upload-Name": "x.csv"}, content=INPUT).status_code, 429)
             second = new_guest_chat()
             self.upload(second)
             third = new_guest_chat()
-            self.assertEqual(self.client.post(f"{third}/files?name=x.csv", content=INPUT).status_code, 429)
+            self.assertEqual(self.client.post(f"{third}/files", headers={"X-Upload-Name": "x.csv"}, content=INPUT).status_code, 429)
         self.assertEqual(len(self.store.file_ids()), 2)
         self.assertEqual(self.runner.inspect_csv.await_count, 2)
 
@@ -586,7 +602,7 @@ class CSVAttachmentTests(unittest.TestCase):
         chat = self.chat()
         owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
         with self.attachments.reserve_csv(owner, chat.rsplit("/", 1)[-1]):
-            response = self.client.post(f"{chat}/files?name=fixture.csv", content=INPUT)
+            response = self.client.post(f"{chat}/files", headers={"X-Upload-Name": "fixture.csv"}, content=INPUT)
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()["detail"], "Another CSV is being saved. Try again shortly.")
         self.runner.inspect_csv.assert_not_awaited()
@@ -617,17 +633,17 @@ class CSVAttachmentTests(unittest.TestCase):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app), base_url=LOCAL, headers=self.client.headers,
                 ) as concurrent:
-                    self.assertEqual((await concurrent.post(f"{chat}/files?name=y.csv", content=INPUT)).status_code, 503)
+                    self.assertEqual((await concurrent.post(f"{chat}/files", headers={"X-Upload-Name": "y.csv"}, content=INPUT)).status_code, 503)
                     self.assertEqual((await concurrent.delete(chat)).status_code, 409)
                 return {"type": "http.disconnect"}
 
             scope = {"type": "http", "scheme": "http", "server": ("127.0.0.1", 8016),
-                     "client": ("127.0.0.1", 52000), "path": chat + "/files", "app": app,
-                     "headers": [(b"host", b"127.0.0.1:8016"), *(
+                     "client": ("127.0.0.1", 52000), "path": chat + "/files", "app": app, "query_string": b"",
+                     "headers": [(b"host", b"127.0.0.1:8016"), (b"x-upload-name", b"x.csv"), *(
                          (key.encode(), value.encode()) for key, value in self.client.headers.items()
                      )]}
             with patch.object(self.runner, "inspect_csv", side_effect=inspect), self.assertRaises(HTTPException) as error:
-                await asyncio.wait_for(upload_csv(chat_id, Request(scope, receive), Response(), "x.csv"), timeout=1)
+                await asyncio.wait_for(upload_csv(chat_id, Request(scope, receive), Response()), timeout=1)
             self.assertEqual(error.exception.status_code, 499)
             self.assertTrue(closed.is_set())
 
@@ -677,18 +693,6 @@ class CSVAttachmentTests(unittest.TestCase):
         ):
             asyncio.run(expire_csv_periodically(state))
         state.attachments.expire.assert_called_once_with({"reply", "upload"})
-
-    def offer_csv(self, *calls):
-        self.replies += [f"event: response.completed\ndata: {json.dumps({'tool_calls': calls or (csv_call(),)})}\n",
-                         'event: response.output_text.delta\ndata: {"delta": "Result."}\n'
-                         'event: response.completed\ndata: {}\n']
-
-    async def verify_output(self, deadline, source, size, *, fairness_key):
-        self.assertEqual(fairness_key, self.store.owner(self.client.cookies[GUEST_COOKIE]))
-        self.assertEqual(deadline, self.runner.run.await_args.args[0])
-        self.assertEqual(size, len(OUTPUT))
-        self.assertEqual(source.read(), OUTPUT)
-        return {"records": 2, "columns": 2}
 
     def test_created_csv_is_downloadable_only_after_turn_commit(self):
         with patch.dict(app.state._state, {"web_search": SimpleNamespace(market="NL")}):
@@ -741,7 +745,7 @@ class CSVAttachmentTests(unittest.TestCase):
             scope = {"type": "http", "scheme": "http", "server": ("127.0.0.1", 8016),
                      "query_string": b"",
                      "client": ("127.0.0.1", 52000), "path": chat + "/messages", "app": app,
-                     "headers": [(b"host", b"127.0.0.1:8016"), *(
+                     "headers": [(b"host", b"127.0.0.1:8016"), (b"x-upload-name", b"x.csv"), *(
                          (key.encode(), value.encode()) for key, value in self.client.headers.items()
                      )]}
             chat_id = UUID(chat.rsplit("/", 1)[-1])
@@ -794,19 +798,41 @@ class CSVAttachmentTests(unittest.TestCase):
         self.assertEqual(self.store.file_ids(), set())
         self.assertIsNone(self.attachments.csv_write_chat)
 
-    def test_create_csv_shares_storage_quota_with_uploads(self):
+    def test_upload_names_must_use_a_single_header(self):
         chat = self.chat()
-        existing = self.upload(chat)
-        self.offer_csv()
-        with patch("app.attachments.service.MAX_FILES_PER_OWNER", 1):
+        for suffix, headers in (("?name=secret.csv", {}), ("?name=unused.csv", {"X-Upload-Name": "ok.csv"}),
+                                ("", {"X-Upload-Name": "bad%0Aname.csv"}),
+                                ("", [("X-Upload-Name", "a.csv"), ("X-Upload-Name", "b.csv")])):
+            with self.subTest(headers=headers):
+                response = self.client.post(chat + "/files" + suffix, content=INPUT, headers=headers)
+                self.assertEqual(response.status_code, 422)
+        self.runner.inspect_csv.assert_not_awaited()
+
+    def test_upload_and_ten_results_remain_downloadable_at_the_chat_limit(self):
+        chat = self.chat()
+        upload = self.upload(chat)
+        data = {upload: INPUT}
+        limits = LIMITS.model_copy(update={"csv_uploads_per_guest": 1, "outputs_per_chat": 10})
+        with patch("app.attachments.service.LIMITS", limits), patch.object(
+            self.runner, "inspect_csv", side_effect=self.verify_output,
+        ):
+            for _ in range(10):
+                self.offer_csv()
+                response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
+                events = [json.loads(line) for line in response.text.splitlines()]
+                result = next(event["file"] for event in events if event["type"] == "reply_file")
+                data[result["id"]] = OUTPUT
+            self.offer_csv()
             response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
-        self.assertIn("CSV storage is full", response.text)
-        self.assertNotIn("reply_file", response.text)
-        self.runner.run.assert_not_awaited()
-        self.assertEqual(self.store.file_ids(), {existing})
+            self.assertIn("10 generated files", response.text)
+            self.assertNotIn("reply_file", response.text)
+        self.assertEqual(len(data), 11)
+        for _ in range(2):
+            for file_id, expected in data.items():
+                self.assertEqual(self.client.get(f"{chat}/files/{file_id}/download").content, expected)
         self.assertIsNone(self.attachments.csv_write_chat)
 
-    def test_csv_output_counts_toward_upload_quota_and_expires(self):
+    def test_csv_output_expires_without_consuming_the_upload_allowance(self):
         chat = self.chat()
         chat_id = chat.rsplit("/", 1)[-1]
         self.offer_csv()
@@ -814,9 +840,8 @@ class CSVAttachmentTests(unittest.TestCase):
             response = self.client.post(f"{chat}/messages", json={"text": "Make a CSV."})
         self.assertIn("reply_file", response.text)
         [file_id] = self.store.file_ids()
-        with patch("app.attachments.service.MAX_FILES_PER_OWNER", 1):
-            response = self.client.post(f"{chat}/files?name=fixture.csv", content=INPUT)
-        self.assertEqual(response.status_code, 429)
+        with patch("app.attachments.service.LIMITS", LIMITS.model_copy(update={"csv_uploads_per_guest": 1})):
+            self.upload(chat)
         with self.store._connect() as db:
             db.execute("UPDATE chats SET updated_at = '2000-01-01' WHERE id = ?", (chat_id,))
         self.attachments.expire(set())

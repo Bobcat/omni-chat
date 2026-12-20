@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from app import prompts
+from app.config import LIMITS
 from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ToolError
 
 
@@ -22,7 +23,7 @@ WEB_SEARCH_TOOL = {
                 "query": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 96,
+                    "maxLength": LIMITS.search_query_chars,
                     "description": prompts.DEFAULT_WEB_SEARCH_QUERY_DESCRIPTION,
                 },
                 "language": {
@@ -33,7 +34,7 @@ WEB_SEARCH_TOOL = {
                 "recent_days": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": 365,
+                    "maximum": LIMITS.search_days,
                     "description": prompts.DEFAULT_WEB_SEARCH_RECENT_DAYS_DESCRIPTION,
                 },
             },
@@ -92,11 +93,11 @@ class WebSearch:
                 raise ValueError("invalid search arguments")
             query, language = payload.get("query"), payload.get("language")
             days = payload.get("recent_days")
-            if not isinstance(query, str) or not 1 <= len(query.strip()) <= 96:
+            if not isinstance(query, str) or not 1 <= len(query.strip()) <= LIMITS.search_query_chars:
                 raise ValueError("invalid query length")
             if not isinstance(language, str) or not re.fullmatch(r"[a-z]{2,3}(,[a-z]{2,3})?", language):
                 raise ValueError("invalid language")
-            if days is not None and (type(days) is not int or not 1 <= days <= 365):
+            if days is not None and (type(days) is not int or not 1 <= days <= LIMITS.search_days):
                 raise ValueError("invalid publication window")
         except ValueError as exc:
             raise WebSearchError(INVALID_SEARCH_REQUEST) from exc
@@ -110,7 +111,7 @@ class WebSearch:
     async def search(self, request: SearchRequest) -> list[SearchResult]:
         try:
             response = await self.client.post(
-                "/v1/tools/search", json={"query": request.query, "count": 5}
+                "/v1/tools/search", json={"query": request.query, "count": LIMITS.search_results}
             )
             response.raise_for_status()
             hits = response.json()["results"]
@@ -121,7 +122,7 @@ class WebSearch:
 
         results = []
         seen = set()
-        for hit in hits[:5]:
+        for hit in hits[:LIMITS.search_results]:
             if not isinstance(hit, dict):
                 continue
             title, url = hit.get("title"), hit.get("url")
@@ -147,7 +148,7 @@ class WebSearch:
                 continue
             seen.add(url)
             results.append(SearchResult(
-                title.strip(), url, summary.strip()[:1000],
+                title.strip(), url, summary.strip()[:LIMITS.search_summary_chars],
                 published_at=published_at if isinstance(published_at, str) else None,
             ))
         return results

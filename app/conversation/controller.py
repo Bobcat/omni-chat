@@ -8,14 +8,15 @@ from time import monotonic
 from typing import Any
 
 from app import prompts
+from app.config import LIMITS
 from app.conversation.instructions import reply_instructions
 from app.conversation.model import ChatTurn
 from app.tools.contract import Deferred, MalformedToolArguments, ReplyTool, ToolError
-from app.upstreams.llm.client import ContextLimitExceeded, LLMPool, PoolError
+from app.upstreams.llm.client import LLMPool, PoolError
 
 
-REPLY_TIMEOUT_S = 60
-FINAL_REPLY_RESERVE_S = 20
+REPLY_TIMEOUT_S = LIMITS.reply_timeout_s
+FINAL_REPLY_RESERVE_S = LIMITS.final_reply_reserve_s
 
 
 @dataclass
@@ -113,6 +114,8 @@ class Conversation:
         file_ids: tuple[str, ...] = (),
         save_turn: Callable[[ChatTurn], None] | None = None,
         close_tools: Callable[[], bool] | None = None,
+        charge: Callable[[object], None] | None = None,
+        extra_instructions: str = "",
     ) -> AsyncGenerator[dict[str, Any], None]:
         if self._reply_done is not None or self.playback is not None:
             yield {"type": "error", "message": "A reply is already in progress."}
@@ -143,6 +146,8 @@ class Conversation:
             stream_options["with_context_usage"] = True
 
         def remember_tool(event: dict[str, Any]) -> dict[str, Any]:
+            if charge:
+                charge(event)
             tool_activity.append(event)
             return event
 
@@ -195,7 +200,7 @@ class Conversation:
                     messages,
                     model=self.model or None,
                     tools=tools,
-                    instructions=instructions,
+                    instructions=instructions + extra_instructions,
                     **(controls or {}),
                     **stream_options,
                 )
@@ -209,6 +214,8 @@ class Conversation:
                                 chunk = await anext(events, None)
                             if chunk is None:
                                 break
+                            if charge and (not isinstance(chunk, dict) or chunk.get("type") == "reasoning_delta"):
+                                charge(chunk["text"] if isinstance(chunk, dict) else chunk)
                             if isinstance(chunk, dict):
                                 if chunk["type"] == "model_reasoning":
                                     round_reasoning = chunk["text"]
@@ -233,6 +240,8 @@ class Conversation:
                     break
                 round_text = "".join(round_chunks)
                 if round_text.strip():
+                    if charge:
+                        charge("\n\n")
                     chunks.append("\n\n")
                     yield {"type": "delta", "text": "\n\n"}
 
@@ -328,6 +337,8 @@ class Conversation:
                                 task.cancel()
                         await asyncio.gather(*tasks.values(), return_exceptions=True)
 
+                if charge:
+                    charge(results)
                 messages.append({
                     "role": "assistant", "content": round_text, "tool_calls": calls,
                     **({"reasoning_content": round_reasoning} if round_reasoning is not None else {}),
@@ -362,8 +373,8 @@ class Conversation:
                 self.playback = None
             message = "The reply took too long." if isinstance(exc, TimeoutError) else str(exc)
             terminal = {"type": "error", "message": message}
-            if isinstance(exc, ContextLimitExceeded):
-                terminal["code"] = exc.code
+            if code := getattr(exc, "code", None):
+                terminal["code"] = code
         finally:
             self._reply_done.set()
             self._reply_done = None

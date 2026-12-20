@@ -6,9 +6,11 @@ import os
 from pathlib import Path
 import re
 import stat
-from time import time
+from time import monotonic, time
+from uuid import UUID
 
 from app import prompts
+from app.config import LIMITS
 from app.conversation.instructions import reply_instructions
 from app.conversation.store import ChatStore
 from app.upstreams.asr.worker import ASRWorker
@@ -16,7 +18,7 @@ from app.upstreams.llm.client import LLMPool, PoolError
 from app.upstreams.sandbox.client import MAX_AUDIO_BYTES, SandboxPool
 
 
-SUMMARY_SECTION_CHARS = 6000
+SUMMARY_SECTION_CHARS = LIMITS.summary_section_chars
 log = logging.getLogger(__name__)
 
 
@@ -32,24 +34,101 @@ def transcript_text(srt: str) -> str:
 
 class Transcriptions:
     def __init__(self, store: ChatStore, worker: ASRWorker, pool: LLMPool, *,
-                 sandbox_pool: SandboxPool | None = None, pool_timeout: float = 300):
+                 sandbox_pool: SandboxPool | None = None, pool_timeout: float = LIMITS.transcription_pool_timeout_s):
         self.store = store
         self.worker = worker
         self.pool = pool
         self.sandbox_pool = sandbox_pool
         self.pool_timeout = pool_timeout
-        self.audio_root = store.path.parent / "audio-attachments"
+        # The store lock covers one database. Never sweep a directory shared
+        # with other databases in the same parent.
+        self.audio_root = store.path.with_name(store.path.name + ".audio")
         self.audio_root.mkdir(mode=0o700, exist_ok=True)
+        self.pending_audio: dict[str, str] = {}
+        self._check_directory(self.audio_root)
+        # Move only outstanding work. Previously completed recordings retain
+        # their original lifetime, ending when the owner deletes the chat.
+        self.previous_root = store.path.parent / "audio-attachments"
+        if self.previous_root.exists():
+            self._check_directory(self.previous_root)
+            for identity in store.audio_inputs():
+                target = self.audio_path(identity)
+                source = self.previous_root / target.name
+                if os.path.lexists(source):
+                    if not stat.S_ISREG(source.lstat().st_mode) or os.path.lexists(target):
+                        raise RuntimeError("Cannot safely migrate the audio input.")
+                    source.rename(target)
+        self.sweep_audio()
         self._stop = asyncio.Event()
         self._missing: set[str] = set()
 
+    @staticmethod
+    def _check_directory(path: Path) -> None:
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise RuntimeError("Audio inputs require a private directory owned by OmniChat.")
+
     def audio_path(self, attachment_id: str) -> Path:
-        return self.audio_root / f"{attachment_id}.mp3"
+        return self.audio_root / f"{UUID(attachment_id)}.mp3"
+
+    def remove_audio(self, attachment_id: str) -> None:
+        name = self.audio_path(attachment_id).name
+        for directory, warning in (
+            (self.audio_root, "Could not remove MP3 from <database>.audio. The next sweep will retry."),
+            (self.previous_root, "Could not remove MP3 from audio-attachments. Manual cleanup required."),
+        ):
+            try:
+                self._check_directory(directory)
+                (directory / name).unlink(missing_ok=True)
+            except FileNotFoundError:
+                continue
+            except (OSError, RuntimeError):
+                log.warning(warning)
+
+    def sweep_audio(self) -> dict[str, str | None]:
+        self._check_directory(self.audio_root)
+        inputs = self.store.audio_inputs()
+        cutoff = time() - LIMITS.mp3_unclaimed_s
+        usage: dict[str, str | None] = dict(self.pending_audio)
+        for identity, (owner, state) in inputs.items():
+            if state is None:
+                try:
+                    stale = self.audio_path(identity).lstat().st_mtime <= cutoff
+                except FileNotFoundError:
+                    stale = True
+                if stale and self.store.discard_unclaimed_audio(identity):
+                    continue
+            usage[identity] = owner
+        for path in self.audio_root.iterdir():
+            if path.suffix != ".mp3" or path.stem in usage:
+                continue
+            try:
+                if self.audio_path(path.stem) != path:
+                    continue
+            except ValueError:
+                continue
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                # A failed deletion still occupies a physical slot. Retry on the next sweep.
+                usage[path.stem] = None
+                log.warning("Could not remove a retired MP3 input")
+        self._next_sweep = monotonic() + LIMITS.mp3_sweep_s
+        return usage
+
+    def reserve_audio(self, owner: str, attachment_id: str) -> None:
+        usage = self.sweep_audio()
+        if sum(uid == owner for uid in usage.values()) >= LIMITS.mp3_per_guest:
+            raise ValueError(f"You have {LIMITS.mp3_per_guest} MP3 uploads in use. "
+                             "Wait for transcription to finish or delete a chat with an unused MP3.")
+        if len(usage) >= LIMITS.mp3_total:
+            raise ValueError(f"All {LIMITS.mp3_total} MP3 slots are in use. Try again after a transcription finishes.")
+        self.pending_audio[attachment_id] = owner
 
     async def inspect_audio(self, path: Path, *, owner: str) -> int:
         if self.sandbox_pool is None:
             raise OSError("MP3 inspection is unavailable")
-        deadline = asyncio.get_running_loop().time() + 50
+        deadline = asyncio.get_running_loop().time() + LIMITS.mp3_inspection_timeout_s
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         with os.fdopen(fd, "rb") as audio:
             info = os.fstat(audio.fileno())
@@ -63,10 +142,10 @@ class Transcriptions:
             (self.run_timeout(job["duration_ms"]) for job in active),
             default=self.pool_timeout,
         )
-        return 120 + longest_run * (len(active) // 2 + 1)
+        return LIMITS.transcription_margin_s + longest_run * (len(active) // LIMITS.transcription_parallel_jobs + 1)
 
     def run_timeout(self, duration_ms: int) -> float:
-        return 120 + max(self.pool_timeout, duration_ms / 8_000)
+        return LIMITS.transcription_margin_s + max(self.pool_timeout, duration_ms / (1000 * LIMITS.transcription_speed))
 
     async def close(self) -> None:
         self._stop.set()
@@ -88,7 +167,8 @@ class Transcriptions:
             await asyncio.gather(summary_task, return_exceptions=True)
 
     async def tick(self) -> None:
-        for job in self.store.active_transcriptions():
+        jobs = self.store.active_transcriptions()
+        for job in jobs:
             job_id = job["id"]
             now = time()
             try:
@@ -145,6 +225,8 @@ class Transcriptions:
 
         # A timed-out job or one from a deleted chat may still be running at the worker.
         active_ids = {job["id"] for job in self.store.active_transcriptions()}
+        if monotonic() >= self._next_sweep or any(job["id"] not in active_ids for job in jobs):
+            self.sweep_audio()
         await asyncio.to_thread(self.worker.prune_inactive, active_ids)
 
     async def status(self, job: dict) -> dict:
@@ -185,10 +267,10 @@ class Transcriptions:
     async def _summarize(self, job: dict) -> str:
         async def summarize(text: str) -> str:
             messages = [{"role": "user", "content": prompts.DEFAULT_TRANSCRIPT_SUMMARY_REQUEST.format(
-                user_text=job["user_text"][:1000], transcript=text,
+                user_text=job["user_text"][:LIMITS.summary_excerpt_chars], transcript=text, words=LIMITS.summary_words,
             )}]
             parts = []
-            async with asyncio.timeout(90), aclosing(self.pool.stream_reply(
+            async with asyncio.timeout(LIMITS.summary_timeout_s), aclosing(self.pool.stream_reply(
                 messages, model=job["model"],
                 instructions=reply_instructions(additional=prompts.DEFAULT_TRANSCRIPT_SUMMARY),
                 allow_remote=self.pool.is_remote_chat_model(job["model"]),
@@ -208,6 +290,6 @@ class Transcriptions:
         while len(material) > SUMMARY_SECTION_CHARS:
             sections = []
             for start in range(0, len(material), SUMMARY_SECTION_CHARS):
-                sections.append((await summarize(material[start:start + SUMMARY_SECTION_CHARS]))[:1000])
+                sections.append((await summarize(material[start:start + SUMMARY_SECTION_CHARS]))[:LIMITS.summary_excerpt_chars])
             material = "\n\n".join(sections)
         return await summarize(material)

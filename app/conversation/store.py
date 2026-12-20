@@ -8,10 +8,11 @@ import sqlite3
 from time import time
 from uuid import uuid4
 
+from app.config import LIMITS
 from app.conversation.model import ChatTurn
 
 
-GUEST_AGE_S = 365 * 24 * 60 * 60
+GUEST_AGE_S = LIMITS.guest_days * 86400
 
 
 class ChatStore:
@@ -113,16 +114,25 @@ class ChatStore:
             ).fetchone()
         return row["id"] if row is not None else None
 
+    @staticmethod
+    def _create_guest(db: sqlite3.Connection) -> tuple[str, str]:
+        token = token_urlsafe(32)
+        owner = str(uuid4())
+        db.execute(
+            "INSERT INTO guests VALUES (?, ?, ?)",
+            (owner, sha256(token.encode()).hexdigest(), int(time()) + GUEST_AGE_S),
+        )
+        return owner, token
+
+    def create_guest(self) -> tuple[str, str]:
+        with self._connect() as db:
+            return self._create_guest(db)
+
     def create_chat(self, owner_id: str | None, chat_id: str, model: str) -> tuple[str, str | None]:
         token = None
         with self._connect() as db:
             if owner_id is None:
-                token = token_urlsafe(32)
-                owner_id = str(uuid4())
-                db.execute(
-                    "INSERT INTO guests VALUES (?, ?, ?)",
-                    (owner_id, sha256(token.encode()).hexdigest(), int(time()) + GUEST_AGE_S),
-                )
+                owner_id, token = self._create_guest(db)
             db.execute(
                 "INSERT INTO chats (id, owner_id, updated_at, model) VALUES (?, ?, ?, ?)",
                 (chat_id, owner_id, datetime.now(timezone.utc).isoformat(), model),
@@ -192,7 +202,7 @@ class ChatStore:
 
     @staticmethod
     def _insert_turn(db: sqlite3.Connection, owner_id: str, chat_id: str, turn: ChatTurn) -> int:
-        title = " ".join(turn.user.split())[:80]
+        title = " ".join(turn.user.split())[:LIMITS.chat_title_chars]
         updated = db.execute("""
                 UPDATE chats SET title = COALESCE(title, ?), updated_at = ?
                 WHERE owner_id = ? AND id = ?
@@ -240,13 +250,28 @@ class ChatStore:
         with self._connect() as db:
             return {row["id"] for row in db.execute("SELECT id FROM files")}
 
-    def csv_counts(self, owner: str) -> tuple[int, int]:
+    def csv_usage(self) -> list[tuple[str, str, str, str, int]]:
         with self._connect() as db:
-            row = db.execute("""
-                SELECT COUNT(*) AS total, COUNT(CASE WHEN chats.owner_id = ? THEN 1 END) AS owner_count
+            return [tuple(row) for row in db.execute("""
+                SELECT files.id, owner_id, chat_id, kind, size_bytes
                 FROM files JOIN chats ON files.chat_id = chats.id WHERE files.format = 'csv'
-            """, (owner,)).fetchone()
-            return row["owner_count"], row["total"]
+            """)]
+
+    def audio_inputs(self) -> dict[str, tuple[str, str | None]]:
+        with self._connect() as db:
+            return {row["id"]: (row["owner_id"], row["state"]) for row in db.execute("""
+                SELECT audio.id, chats.owner_id, jobs.state
+                FROM audio_attachments AS audio JOIN chats ON audio.chat_id = chats.id
+                LEFT JOIN transcription_jobs AS jobs ON jobs.attachment_id = audio.id
+                WHERE jobs.id IS NULL OR jobs.state IN ('pending', 'submitted')
+            """)}
+
+    def discard_unclaimed_audio(self, attachment_id: str) -> bool:
+        with self._connect() as db:
+            return bool(db.execute("""
+                DELETE FROM audio_attachments WHERE id = ?
+                AND NOT EXISTS (SELECT 1 FROM transcription_jobs WHERE attachment_id = audio_attachments.id)
+            """, (attachment_id,)).rowcount)
 
     def expired_csv(self, now: int, cutoff: str, busy: set[str]) -> list[str]:
         with self._connect() as db:

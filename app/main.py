@@ -3,6 +3,7 @@ from collections.abc import Coroutine
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import asdict, replace
 from hashlib import blake2s
+from io import BytesIO
 import logging
 import json
 import os
@@ -10,15 +11,17 @@ from pathlib import Path
 import sqlite3
 from time import monotonic
 from typing import Any, BinaryIO, Literal, TypeVar
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from uuid import UUID, uuid4
 
 import grpc
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.exception_handlers import http_exception_handler
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect, HTTPConnection
 from starlette.types import Receive, Scope, Send
 
@@ -27,12 +30,13 @@ from app.attachments import AttachmentError
 from app.attachments.inspection import MAX_CSV_BYTES, InvalidCSV, csv_name, inspect_csv
 from app.attachments.service import Attachments, CSVStorageFull, CSVWriteBusy
 from app.attachments.storage import AttachmentStorage
-from app.config import VoiceSettings, load_deepseek_key, load_public_origin, load_settings
+from app.config import LIMITS, TemporaryChatOptions, VoiceSettings, load_deepseek_key, load_public_origin, load_settings
 from app.conversation.controller import Conversation
 from app.conversation.live_voice import VOICE_LANGUAGE_PATTERN, VoiceSession
 from app.conversation.model import ChatTurn
 from app.conversation.model_switch import ModelSwitch, ModelSwitchError, loadable_models
 from app.conversation.store import GUEST_AGE_S, ChatStore
+from app.conversation.temporary import Session, SessionFull, TemporaryChats, protected_memory
 from app.conversation.tool_selection import select_reply_tools, select_text_tools
 from app.conversation.transcription import Transcriptions
 from app.tools.contract import Deferred, ToolError
@@ -50,29 +54,34 @@ CHAT_CONTENT_SECURITY_POLICY = (
     "style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; "
     "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
-CONVERSATION_IDLE_S = 24 * 60 * 60
-MAX_MESSAGE_CHARS = 16_000
+CONVERSATION_IDLE_S = LIMITS.conversation_idle_s
+MAX_MESSAGE_CHARS = LIMITS.message_chars
 GUEST_COOKIE = "__Host-omnichat-guest"
 T = TypeVar("T")
 logger = logging.getLogger(__name__)
 SANDBOX_BUSY_REASONS = {"queue_full", "queue_timeout", "expired", "restart"}
 
 
-class MessageRequest(BaseModel):
+class MessageRequest(BaseModel, extra="forbid"):
     text: str
     request_id: UUID | None = None
     attachment_id: UUID | None = None
     file_ids: list[UUID] = Field(default_factory=list, max_length=1)
     thinking: Literal["enabled", "disabled"] | None = None
-    reasoning_effort: str | None = Field(default=None, min_length=1, max_length=32)
+    reasoning_effort: str | None = Field(default=None, min_length=1, max_length=LIMITS.reasoning_effort_chars)
+
+
+class TemporaryMessage(MessageRequest):
+    model: str = Field(min_length=1, max_length=LIMITS.model_name_chars)
+    request_id: UUID
 
 
 class ModelChoice(BaseModel):
-    model: str
+    model: str = Field(max_length=LIMITS.model_name_chars)
 
 
-class ChatChoice(BaseModel):
-    model: str | None = None
+class ChatChoice(BaseModel, extra="forbid"):
+    model: str | None = Field(default=None, max_length=LIMITS.model_name_chars)
 
 
 class ReplyResponse(StreamingResponse):
@@ -114,7 +123,7 @@ class AttachmentDownload(StreamingResponse):
 
 async def expire_csv_periodically(state) -> None:
     while True:
-        await asyncio.sleep(3600)
+        await asyncio.sleep(LIMITS.csv_sweep_s)
         busy = {str(chat_id) for chat_id, chat in state.conversations.items() if chat.active}
         if state.attachments.csv_write_chat is not None:
             busy.add(state.attachments.csv_write_chat)
@@ -132,13 +141,17 @@ async def lifespan(app: FastAPI):
         "OMNICHAT_MODEL", "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
     )
     settings = load_settings()
+    temporary = TemporaryChatOptions.model_validate(settings["temporary_chat"])
     python_pilot = os.environ.get("OMNICHAT_RUN_PYTHON", "")
     asr_settings = settings["asr_pool"]
     tts_settings = settings["tts_pool"]
     headers = {"Authorization": f"Bearer {asr_settings['token']}"} if asr_settings["token"] else {}
     async with AsyncExitStack() as stack:
         client = await stack.enter_async_context(
-            httpx.AsyncClient(base_url=pool_url, timeout=httpx.Timeout(120.0, connect=5.0))
+            httpx.AsyncClient(
+                base_url=pool_url, trust_env=False,
+                timeout=httpx.Timeout(LIMITS.llm_timeout_s, connect=LIMITS.llm_connect_timeout_s),
+            )
         )
         asr_client = await stack.enter_async_context(
             httpx.AsyncClient(base_url=asr_settings["base_url"], headers=headers, timeout=5.0)
@@ -165,9 +178,9 @@ async def lifespan(app: FastAPI):
         app.state.python_csv = os.environ.get("OMNICHAT_PYTHON_CSV") == "1"
         if search_key := load_deepseek_key(settings["web_search"]["env_file"]):
             search_client = await stack.enter_async_context(httpx.AsyncClient(
-                base_url="https://api.deepseek.com",
+                base_url="https://api.deepseek.com", trust_env=False,
                 headers={"Authorization": f"Bearer {search_key}"},
-                timeout=8.0,
+                timeout=LIMITS.search_timeout_s,
             ))
             app.state.web_search = WebSearch(search_client, market=settings["web_search"]["market"])
         app.state.conversations = {}
@@ -186,15 +199,23 @@ async def lifespan(app: FastAPI):
             app.state.transcription = Transcriptions(
                 app.state.chat_store, ASRWorker(Path(queue).expanduser()), app.state.llm_pool,
                 sandbox_pool=sandbox_pool,
-                pool_timeout=float(os.environ.get("OMNICHAT_TRANSCRIPTION_POOL_TIMEOUT_S", "300")),
             )
             task = asyncio.create_task(app.state.transcription.run())
-        expiry_task = asyncio.create_task(expire_csv_periodically(app.state))
+        app.state.temporary = None
+        background = [asyncio.create_task(expire_csv_periodically(app.state))]
+        if temporary.enabled and (client.base_url.host not in {"127.0.0.1", "::1"} or not protected_memory()):
+            logger.error("Temporary Chat disabled. Verify the local LLM endpoint, zero swap and core dump limits.")
+        elif temporary.enabled:
+            app.state.temporary = TemporaryChats(temporary, app.state.attachments)
+            background.append(asyncio.create_task(app.state.temporary.run()))
         try:
             yield
         finally:
-            expiry_task.cancel()
-            await asyncio.gather(expiry_task, return_exceptions=True)
+            if app.state.temporary is not None:
+                app.state.temporary.close()
+            for job in background:
+                job.cancel()
+            await asyncio.gather(*background, return_exceptions=True)
             if app.state.transcription is not None:
                 await app.state.transcription.close()
                 await task
@@ -219,7 +240,7 @@ def home(request: Request) -> HTMLResponse:
     if public_origin and request.headers.getlist("host") == [public_origin.removeprefix("https://")]:
         html = html.replace('data-public-chat="0"', 'data-public-chat="1"')
     return HTMLResponse(
-        html.replace("/static/", f"/assets/{revision.hexdigest()}/"),
+        html.replace("{{MESSAGE_CHARS}}", str(MAX_MESSAGE_CHARS)).replace("/static/", f"/assets/{revision.hexdigest()}/"),
         headers={
             "Cache-Control": "no-store",
             "Content-Security-Policy": CHAT_CONTENT_SECURITY_POLICY,
@@ -250,6 +271,8 @@ def same_origin(connection: HTTPConnection) -> bool:
 def require_same_origin(request: Request) -> None:
     if not same_origin(request):
         raise HTTPException(403, "Request origin does not match OmniChat.")
+    if "x-temporary-key" in request.headers and not request.url.path.startswith("/api/temporary/"):
+        raise HTTPException(403, "Temporary credentials cannot be used for regular chats.")
 
 
 def is_direct_local_request(request: HTTPConnection) -> bool:
@@ -338,6 +361,13 @@ async def list_models(request: Request, response: Response) -> dict:
     result["model_display"] = display
     if csv_input_enabled(request):
         result["csv_attachments"] = True
+    registry = getattr(request.app.state, "temporary", None)
+    if registry is not None and direct_local:
+        result["temporary_chat"] = {
+            "models": [name for name in models if not catalog[name].get("remote") and not pool.is_remote_chat_model(name)],
+            "csv_upload": temporary_csv_input(request),
+            "idle_s": LIMITS.temporary_idle_s,
+        }
     return result
 
 
@@ -362,6 +392,13 @@ def csv_enabled(request: Request) -> bool:
 
 def csv_input_enabled(request: Request) -> bool:
     return getattr(request.app.state, "python_csv", False) and csv_enabled(request)
+
+
+def temporary_csv_input(request: Request) -> bool:
+    state = request.app.state
+    options = state.temporary.options
+    reader = options.python or (options.bash and state.bash_enabled)
+    return options.csv_upload and reader and csv_input_enabled(request)
 
 
 async def reply_controls(
@@ -395,7 +432,7 @@ async def list_conversations(request: Request, response: Response, after_reply: 
         conversation = request.app.state.conversations.get(after_reply)
         if conversation is not None:
             try:
-                await asyncio.wait_for(conversation.wait_for_reply(), timeout=3)
+                await asyncio.wait_for(conversation.wait_for_reply(), timeout=LIMITS.reply_settle_s)
             except TimeoutError:
                 raise HTTPException(409, "The previous reply is still finishing.") from None
     return request.app.state.chat_store.list_chats(owner)
@@ -466,21 +503,35 @@ async def list_files(conversation_id: UUID, request: Request, response: Response
     return request.app.state.attachments.list_files(owner, str(conversation_id))
 
 
+def upload_name(request: Request) -> str:
+    values = request.headers.getlist("x-upload-name")
+    if len(values) != 1 or "name" in request.query_params:
+        raise HTTPException(422, "Send one encoded file name in X-Upload-Name.")
+    try:
+        name = unquote(values[0], errors="strict")
+    except UnicodeError:
+        raise HTTPException(422, "Invalid file name.") from None
+    if not name or len(name) > LIMITS.upload_name_chars or not name.isprintable():
+        raise HTTPException(422, "Invalid file name.")
+    return name
+
+
 @app.post("/api/conversations/{conversation_id}/files", status_code=201)
 async def upload_csv(
-    conversation_id: UUID, request: Request, response: Response, name: str = Query(min_length=1, max_length=255),
+    conversation_id: UUID, request: Request, response: Response,
 ) -> dict:
     require_same_origin(request)
     owner, _ = require_chat(request, conversation_id)
     if not csv_input_enabled(request):
         raise HTTPException(403, "CSV uploads require local Python file access.")
+    name = upload_name(request)
     state = request.app.state
     conversation = state.conversations.get(conversation_id)
     if conversation is not None and conversation.active:
         raise HTTPException(409, "Wait for the active reply or voice session before attaching a file.")
     length = request.headers.get("content-length", "")
     if length.isdecimal() and (len(length) > 10 or int(length) > MAX_CSV_BYTES):
-        raise HTTPException(413, "CSV files can be up to 1 MiB.")
+        raise HTTPException(413, f"CSV files can be up to {MAX_CSV_BYTES:,} bytes.")
     chat_id = str(conversation_id)
     file_id = uuid4()
     try:
@@ -488,11 +539,11 @@ async def upload_csv(
             name = csv_name(name)
             size = 0
             with state.attachments.storage.stage(file_id) as source:
-                async with asyncio.timeout(30):
+                async with asyncio.timeout(LIMITS.upload_timeout_s):
                     async for chunk in request.stream():
                         size += len(chunk)
                         if size > MAX_CSV_BYTES:
-                            raise HTTPException(413, "CSV files can be up to 1 MiB.")
+                            raise HTTPException(413, f"CSV files can be up to {MAX_CSV_BYTES:,} bytes.")
                         source.write(chunk)
                 source.seek(0)
                 await while_connected(request, inspect_csv(state.sandbox_pool, source, size, owner=owner))
@@ -550,7 +601,7 @@ async def delete_conversation(conversation_id: UUID, request: Request) -> Respon
     if file_ids:
         state.attachments.reclaim(file_ids)
     for attachment_id in audio_ids:
-        state.transcription.audio_path(attachment_id).unlink(missing_ok=True)
+        state.transcription.remove_audio(attachment_id)
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
@@ -582,28 +633,38 @@ async def while_connected(request: Request, operation: Coroutine[Any, Any, T]) -
 
 @app.post("/api/conversations/{conversation_id}/attachments", status_code=201)
 async def upload_audio(
-    conversation_id: UUID, request: Request, name: str = Query(min_length=1, max_length=255),
+    conversation_id: UUID, request: Request,
 ) -> Response:
     require_same_origin(request)
     owner, _ = require_chat(request, conversation_id)
     transcription = require_transcription(request)
-    name = Path(name.replace("\\", "/")).name
+    name = Path(upload_name(request).replace("\\", "/")).name
     if not name.lower().endswith(".mp3"):
         raise HTTPException(415, "Attach an MP3 file.")
     length = request.headers.get("content-length", "")
-    if length.isdecimal() and int(length) > MAX_AUDIO_BYTES:
-        raise HTTPException(413, "MP3 files can be up to 128 MiB.")
+    if length.isdecimal() and (len(length) > 10 or int(length) > MAX_AUDIO_BYTES):
+        raise HTTPException(413, f"MP3 files can be up to {MAX_AUDIO_BYTES:,} bytes.")
     attachment_id = str(uuid4())
     path = transcription.audio_path(attachment_id)
+    try:
+        transcription.reserve_audio(owner, attachment_id)
+    except ValueError as exc:
+        raise HTTPException(429, str(exc)) from exc
     stored = False
     size = 0
     try:
-        with path.open("xb") as audio:
-            async for chunk in request.stream():
-                size += len(chunk)
-                if size > MAX_AUDIO_BYTES:
-                    raise HTTPException(413, "MP3 files can be up to 128 MiB.")
-                audio.write(chunk)
+        try:
+            async with asyncio.timeout(LIMITS.mp3_upload_timeout_s):
+                with path.open("xb") as audio:
+                    async for chunk in request.stream():
+                        size += len(chunk)
+                        if size > MAX_AUDIO_BYTES:
+                            raise HTTPException(413, f"MP3 files can be up to {MAX_AUDIO_BYTES:,} bytes.")
+                        audio.write(chunk)
+        except TimeoutError:
+            raise HTTPException(408, "MP3 upload timed out.") from None
+        except ClientDisconnect:
+            raise HTTPException(499, "Upload disconnected.") from None
         try:
             duration = await while_connected(request, transcription.inspect_audio(path, owner=owner))
         except ValueError as exc:
@@ -617,6 +678,7 @@ async def upload_audio(
         if not stored:
             raise HTTPException(404, "Chat not found.")
     finally:
+        transcription.pending_audio.pop(attachment_id, None)
         if not stored:
             path.unlink(missing_ok=True)
     return Response(json.dumps({"id": attachment_id, "name": name}), status_code=201,
@@ -732,7 +794,7 @@ async def send_message(
         for job in transcription.store.transcription_jobs(chat_id)[-3:]:
             note = f"Audio job for attachment {job['attachment_id']}: {job['state']}."
             if job["summary"]:
-                note += f" Transcript summary: {job['summary'][:1000]}"
+                note += f" Transcript summary: {job['summary'][:LIMITS.summary_excerpt_chars]}"
             notes.append(note)
 
     model = conversation.model
@@ -812,10 +874,11 @@ async def voice_session(
     conversation_id: UUID,
     language: str | None = Query(default=None, pattern=VOICE_LANGUAGE_PATTERN),
     thinking: Literal["enabled", "disabled"] | None = None,
-    reasoning_effort: str | None = Query(default=None, min_length=1, max_length=32),
+    reasoning_effort: str | None = Query(default=None, min_length=1, max_length=LIMITS.reasoning_effort_chars),
 ) -> None:
     state = socket.app.state
-    result = owned_chat(socket, conversation_id) if same_origin(socket) else None
+    result = (owned_chat(socket, conversation_id)
+              if same_origin(socket) and "x-temporary-key" not in socket.headers else None)
     attachments = getattr(state, "attachments", None)
     if (result is None
             or attachments is not None and attachments.csv_write_chat == str(conversation_id)):
@@ -864,3 +927,216 @@ async def voice_session(
     finally:
         conversation.voice_connections -= 1
         conversation.last_activity = monotonic()
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
+    response = await http_exception_handler(request, exc)
+    if request.url.path.startswith("/api/temporary/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def temporary_registry(request: Request) -> TemporaryChats:
+    require_same_origin(request)
+    registry = getattr(request.app.state, "temporary", None)
+    if registry is None or not is_direct_local_request(request) or request.query_params:
+        raise HTTPException(404, "Temporary Chat is unavailable.", headers={"Cache-Control": "no-store"})
+    return registry
+
+
+def temporary_session(request: Request) -> Session:
+    registry = temporary_registry(request)
+    keys = request.headers.getlist("x-temporary-key")
+    owner = guest_owner(request)
+    session = registry.find(owner, keys[0]) if owner and len(keys) == 1 else None
+    if session is None:
+        raise HTTPException(404, "Temporary Chat ended.", headers={"Cache-Control": "no-store"})
+    return session
+
+
+@app.post("/api/temporary/start")
+async def start_temporary(request: Request) -> Response:
+    registry = temporary_registry(request)
+    owner = guest_owner(request)
+    token = None
+    if "x-temporary-key" in request.headers or len(request.headers.getlist("x-replace-session")) > 1:
+        raise HTTPException(422, "Start a new temporary chat without a session key.")
+    if not owner:
+        if "x-replace-session" in request.headers:
+            raise HTTPException(404, "Temporary Chat ended.")
+        registry.sweep()
+        if len(registry.sessions) >= LIMITS.temporary_sessions_total:
+            raise HTTPException(409, f"All {LIMITS.temporary_sessions_total} temporary chat slots are in use.")
+        owner, token = request.app.state.chat_store.create_guest()
+    result = registry.start(owner, request.headers.get("x-replace-session"))
+    response = JSONResponse(result, status_code=201 if "key" in result else 409, headers={"Cache-Control": "no-store"})
+    if token:
+        response.set_cookie(GUEST_COOKIE, token, max_age=GUEST_AGE_S, httponly=True, secure=True, samesite="lax")
+    return response
+
+
+@app.post("/api/temporary/end")
+async def end_temporary(request: Request) -> Response:
+    temporary_session(request)
+    request.app.state.temporary.end(request.headers["x-temporary-key"])
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/temporary/status")
+async def temporary_status(request: Request) -> Response:
+    session = temporary_session(request)
+    request_id = request.headers.get("x-reply-id")
+    result = {"idle_s": max(0, session.expires - monotonic()), "busy": session.writing}
+    if request_id and not session.writing:
+        try:
+            request_id = str(UUID(request_id))
+        except ValueError:
+            raise HTTPException(422, "Invalid reply ID.") from None
+        result.update(session.outcome(request_id))
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/temporary/files")
+async def temporary_upload(request: Request) -> Response:
+    session = temporary_session(request)
+    state = request.app.state
+    if not temporary_csv_input(request):
+        raise HTTPException(403, "CSV uploads are unavailable in Temporary Chat.")
+    if session.writing:
+        raise HTTPException(409, "Wait for the current operation to finish.")
+    try:
+        name = csv_name(upload_name(request))
+        length = request.headers.get("content-length", "")
+        if length.isdecimal() and (len(length) > 10 or int(length) > MAX_CSV_BYTES):
+            raise HTTPException(413, f"CSV files can be up to {MAX_CSV_BYTES:,} bytes.")
+        with session.operation(write=True), session.files.reserve_csv(session.owner, session.id), BytesIO() as data:
+            async with asyncio.timeout(LIMITS.upload_timeout_s):
+                async for chunk in request.stream():
+                    if data.tell() + len(chunk) > MAX_CSV_BYTES:
+                        raise HTTPException(413, f"CSV files can be up to {MAX_CSV_BYTES:,} bytes.")
+                    data.write(chunk)
+            size = data.tell()
+            data.seek(0)
+            await while_connected(request, inspect_csv(state.sandbox_pool, data, size, owner=session.owner))
+            temporary_session(request)
+            record = session.files.publish(name, data.getvalue())
+            session.touch()
+            return JSONResponse(record, status_code=201, headers={"Cache-Control": "no-store"})
+    except CSVStorageFull as exc:
+        raise HTTPException(429, str(exc)) from exc
+    except InvalidCSV as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except ClientDisconnect:
+        raise HTTPException(499, "Upload disconnected.") from None
+    except asyncio.CancelledError:
+        if not session.closed:
+            raise
+        raise HTTPException(404, "Temporary Chat ended.") from None
+    except CSVWriteBusy as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except (AttachmentError, SandboxError, TimeoutError, OSError):
+        raise HTTPException(503, "The CSV could not be inspected.") from None
+
+
+class TemporaryDownload(AttachmentDownload):
+    def __init__(self, session, record, file):
+        super().__init__(record, file)
+        self.session = session
+
+    async def __call__(self, scope, receive, send):
+        with self.session.operation(write=False):
+            self.session.touch()
+            try:
+                await super().__call__(scope, receive, send)
+            except asyncio.CancelledError:
+                if not self.session.closed:
+                    raise
+                raise ClientDisconnect() from None
+
+
+@app.post("/api/temporary/download")
+async def temporary_download(request: Request) -> Response:
+    session = temporary_session(request)
+    try:
+        file_id = UUID(request.headers["x-file-id"])
+    except (KeyError, ValueError):
+        raise HTTPException(404, "File not found.") from None
+    result = session.files.open(session.owner, session.id, file_id)
+    if result is None:
+        raise HTTPException(404, "File not found.")
+    return TemporaryDownload(session, *result)
+
+
+@app.post("/api/temporary/messages")
+async def temporary_message(request: Request) -> Response:
+    session = temporary_session(request)
+    state = request.app.state
+    options = state.temporary.options
+    if session.writing:
+        raise HTTPException(409, "Wait for the current operation to finish.")
+    payload = bytearray()
+    try:
+        with session.operation(write=True):
+            async with asyncio.timeout(LIMITS.upload_timeout_s):
+                async for chunk in request.stream():
+                    # JSON can encode one Unicode character as two escaped surrogates.
+                    if len(payload) + len(chunk) > MAX_MESSAGE_CHARS * 12 + LIMITS.message_envelope_bytes:
+                        raise HTTPException(413, "Message too large.")
+                    payload.extend(chunk)
+    except asyncio.CancelledError:
+        if not session.closed:
+            raise
+        raise HTTPException(404, "Temporary Chat ended.") from None
+    except TimeoutError:
+        raise HTTPException(408, "Message timed out.") from None
+    except ClientDisconnect:
+        raise HTTPException(499, "Message disconnected.") from None
+    try:
+        message = TemporaryMessage.model_validate_json(payload)
+    except ValidationError:
+        raise HTTPException(422, "Invalid temporary message.") from None
+    text = message.text.strip()
+    if not text or len(message.text) > MAX_MESSAGE_CHARS or message.attachment_id is not None:
+        raise HTTPException(422, f"Enter a text message of up to {MAX_MESSAGE_CHARS:,} characters.")
+    if state.llm_pool.is_remote_chat_model(message.model):
+        raise HTTPException(403, "Temporary Chat requires a local model.")
+    csv_input = temporary_csv_input(request)
+    file_id = message.file_ids[0] if message.file_ids else None
+    if file_id and (not csv_input or str(file_id) not in session.files.records):
+        raise HTTPException(404, "CSV file not found.")
+    request_id = str(message.request_id)
+
+    async def lines():
+        try:
+            temporary_session(request)
+            if session.writing or request_id in session.turns:
+                raise HTTPException(409, "This reply is active or already complete.")
+            with session.operation(write=True):
+                controls = await reply_controls(
+                    state.llm_pool, message.model, message.thinking, message.reasoning_effort, include_remote=False,
+                )
+                if controls.get("allow_remote"):
+                    raise HTTPException(403, "Temporary Chat requires a local model.")
+                temporary_session(request)
+                session.charge({"text": text, "request_id": request_id, "model": message.model,
+                                "file_ids": [str(file_id)] if file_id else []})
+                session.turns[request_id] = None
+                session.touch()
+                async with aclosing(session.reply(
+                    state, model=message.model, text=text, request_id=request_id, controls=controls,
+                    csv_file=file_id, csv_input=csv_input, csv_output=options.create_csv and csv_enabled(request),
+                    options=options,
+                )) as events:
+                    async for event in events:
+                        yield json.dumps(event, ensure_ascii=False) + "\n"
+        except asyncio.CancelledError:
+            if not session.closed:
+                raise
+            yield json.dumps({"type": "error", "code": "session_ended", "message": "Temporary Chat ended."}) + "\n"
+        except (HTTPException, SessionFull) as exc:
+            detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            code = "session_ended" if session.closed else getattr(exc, "code", None)
+            yield json.dumps({"type": "error", "message": detail, "code": code}) + "\n"
+
+    return ReplyResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store, no-transform"})

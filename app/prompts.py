@@ -85,7 +85,7 @@ DEFAULT_TRANSCRIPTION_QUEUED_INSTRUCTIONS = (
 DEFAULT_TRANSCRIPTION_ACCEPTED = "Audio transcription was queued."
 DEFAULT_TRANSCRIPT_SUMMARY_REQUEST = (
     "User request: {user_text}\n\n"
-    "Summarize this material in no more than 120 words.\n\n{transcript}"
+    "Summarize this material in no more than {words} words.\n\n{transcript}"
 )
 DEFAULT_TRANSCRIPT_SUMMARY = (
     " Summarize the supplied transcript briefly in the user's language."
@@ -110,3 +110,9 @@ DEFAULT_TOOLS_CLOSED = (
 )
 
 DEFAULT_CREATE_CSV_DESCRIPTION = "Create one downloadable CSV from rows of text cells."
+
+
+TEMPORARY_SEARCH = (
+    " When searching the web, omit personal details and excerpts from files. "
+    "Send only the shortest query needed to answer the question."
+)
