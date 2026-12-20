@@ -7,6 +7,9 @@ export function temporaryChat(root, { changed, notice }) {
   const choices = dialog.querySelector(".temporary-choices");
   const cancel = dialog.querySelector('[value="cancel"]');
   const confirm = dialog.querySelector('[value="confirm"]');
+  const publicChat = document.body.dataset.publicChat === "1";
+  const cloudflareNotice = "Cloudflare can read messages and replies on this site. " +
+    "OmniChat can’t guarantee how long Cloudflare keeps them.";
   let session = null;
   let timer;
   let pending = false;
@@ -34,6 +37,7 @@ export function temporaryChat(root, { changed, notice }) {
     confirm.textContent = action;
     dialog.returnValue = "cancel";
     dialog.showModal();
+    cancel.focus({ preventScroll: true });
     return new Promise((resolve) => dialog.addEventListener("close", () => {
       const index = choices.querySelector("input:checked")?.value;
       resolve(dialog.returnValue === "confirm" ? sessions[index]?.replacement ?? true : false);
@@ -44,12 +48,19 @@ export function temporaryChat(root, { changed, notice }) {
   welcome.querySelector("button").addEventListener("click", () => {
     const minutes = session.idle_s / 60;
     void ask("About Temporary Chat", "Closing or reloading this tab ends access. " +
-      "The session expires after " + minutes + " minutes of inactivity. Download files before leaving. " +
-      "Saved downloads stay on your device. OmniChat uses a local model. Web search sends queries to DeepSeek Search, " +
+      "The session expires after " + minutes + " minutes of inactivity. " +
+      (publicChat ? cloudflareNotice + " " : "Saved downloads stay on your device. ") +
+      "OmniChat uses a local model. Web search sends queries to DeepSeek Search, " +
       "which has its own retention policy. Technical records such as request times may remain.", "");
   });
 
+  function warnBeforeLeaving(event) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
+
   function clear() {
+    window.removeEventListener("beforeunload", warnBeforeLeaving);
     version++;
     clearTimeout(timer);
     transfers.abort();
@@ -89,6 +100,11 @@ export function temporaryChat(root, { changed, notice }) {
     pending = true;
     changed("pending");
     try {
+      if (publicChat) {
+        const accepted = await ask("Start Temporary Chat?",
+          "This chat won’t appear in your history. " + cloudflareNotice, "Start chat");
+        if (!accepted || generation !== version) return;
+      }
       let result = await startTemporary();
       if (generation === version && result.choices?.length) {
         const replacement = await ask("Replace a temporary chat?",
@@ -172,7 +188,9 @@ export function temporaryChat(root, { changed, notice }) {
     button, start, leave, download, check, expire,
     get session() { return session; },
     get pending() { return pending; },
-    render(available, started, hasMessages) {
+    render(available, started, hasMessages, hasContent) {
+      if (session && hasContent) window.addEventListener("beforeunload", warnBeforeLeaving);
+      else window.removeEventListener("beforeunload", warnBeforeLeaving);
       button.hidden = !session && (!available || started);
       button.disabled = pending;
       button.setAttribute("aria-pressed", String(Boolean(session)));

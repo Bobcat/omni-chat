@@ -1,0 +1,31 @@
+[Unit]
+Description=Protect the dc2 SSH session for OmniChat
+
+[Service]
+Type=exec
+ExecStart=/usr/local/libexec/omni-chat/route.py attest
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeDirectory=omni-chat-route
+RuntimeDirectoryMode=0755
+UMask=0077
+MemorySwapMax=0
+LimitCORE=0
+CoredumpFilter=0x0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+CapabilityBoundingSet=CAP_SYS_RESOURCE CAP_SYS_PTRACE CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH

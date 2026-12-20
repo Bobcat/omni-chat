@@ -315,18 +315,22 @@ request includes the tool result and generates the reply.
   as parallel audio streams.
   [Moshi paper](https://arxiv.org/abs/2410.00037)
 
-## Running on dc1
+## Public route through dc1
 
-Once the app is installed in `.venv`, start it with Uvicorn from the checkout.
+The [protected forward](temporary-chat-deployment.md) owns port 8006 on
+dc1 and connects to OmniChat on dc2 at port 8016. Keep a single OmniChat
+process for the chat store and temporary sessions. To run the app manually
+on dc2 while its user service is stopped, use the checkout with `.venv`
+installed.
 
 ```bash
 cd ~/projects/omni-chat
 source .venv/bin/activate
 OMNICHAT_PUBLIC_ORIGIN=https://chat.omniscripta.com \
-  python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8006 --no-proxy-headers
+  python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8016 --no-proxy-headers
 ```
 
-OmniChat uses port 8006 on dc1 and port 8016 on dc2. The
+The
 `translation-services` worktrees use `8030 + 100*n` for the service and `8012 + 100*n` for
 Workbench, with `n` from 1 to 9.
 
@@ -345,10 +349,10 @@ The tunnel on dc1 loads `/etc/cloudflared/config.yml`. Add the OmniChat hostname
 In Cloudflare's **DNS → Records** for `omniscripta.com`, add a proxied CNAME named `chat`
 with the same tunnel target as `translate`. Validate the ingress rules and restart
 `cloudflared` to load the change. Open `https://chat.omniscripta.com` on the phone once
-Uvicorn is running on dc1.
+the forward is running on dc1 and Uvicorn is running on dc2.
 [Local tunnel configuration](https://developers.cloudflare.com/tunnel/features/locally-managed-tunnels/configuration-file/) · [Tunnel DNS records](https://developers.cloudflare.com/tunnel/concepts/routing/#dns-records)
 
-Update the checkout on dc1 with `git pull --ff-only` and then restart Uvicorn.
+Update the deployed checkout on dc2 and restart the `omni-chat-8016` user service.
 [OmniChat on GitHub](https://github.com/Bobcat/omni-chat)
 
 ## Voice settings

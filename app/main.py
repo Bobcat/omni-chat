@@ -281,7 +281,8 @@ def is_direct_local_request(request: HTTPConnection) -> bool:
     return (tuple(request.scope.get("server") or ()) == ("127.0.0.1", 8016)
             and request.client is not None and request.client.host == "127.0.0.1"
             and request.url.scheme == scheme and request.headers.getlist("host") == ["127.0.0.1:8016"]
-            and not any(key == "forwarded" or key.startswith("x-forwarded-") for key in request.headers))
+            and not any(key == "forwarded" or key.startswith(("x-forwarded-", "cf-"))
+                        for key in request.headers))
 
 
 def guest_owner(connection: HTTPConnection) -> str | None:
@@ -362,9 +363,11 @@ async def list_models(request: Request, response: Response) -> dict:
     if csv_input_enabled(request):
         result["csv_attachments"] = True
     registry = getattr(request.app.state, "temporary", None)
-    if registry is not None and direct_local:
+    if registry is not None and registry.protected() and (direct_local or temporary_public_request(request)):
+        allowed = registry.options.verified_models
         result["temporary_chat"] = {
-            "models": [name for name in models if not catalog[name].get("remote") and not pool.is_remote_chat_model(name)],
+            "models": [name for name in models if not catalog[name].get("remote")
+                       and not pool.is_remote_chat_model(name) and (allowed is None or name in allowed)],
             "csv_upload": temporary_csv_input(request),
             "idle_s": LIMITS.temporary_idle_s,
         }
@@ -937,10 +940,26 @@ async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
     return response
 
 
+def temporary_public_request(request: Request) -> bool:
+    state = request.app.state
+    origin = getattr(state, "public_origin", None)
+    options = state.temporary.options
+    if (not origin or options.cloudflare_origin != origin or not options.verified_models
+            or not state.temporary.route):
+        return False
+    return (tuple(request.scope.get("server") or ()) == ("127.0.0.1", 8016)
+            and request.client is not None and request.client.host == "127.0.0.1"
+            and request.headers.getlist("host") == [origin.removeprefix("https://")]
+            and request.headers.getlist("x-forwarded-proto") == ["https"]
+            and len(request.headers.getlist("cf-ray")) == 1)
+
+
 def temporary_registry(request: Request) -> TemporaryChats:
     require_same_origin(request)
     registry = getattr(request.app.state, "temporary", None)
-    if registry is None or not is_direct_local_request(request) or request.query_params:
+    if registry is None or request.query_params or not registry.protected() or not (
+        is_direct_local_request(request) or temporary_public_request(request)
+    ):
         raise HTTPException(404, "Temporary Chat is unavailable.", headers={"Cache-Control": "no-store"})
     return registry
 
@@ -950,7 +969,7 @@ def temporary_session(request: Request) -> Session:
     keys = request.headers.getlist("x-temporary-key")
     owner = guest_owner(request)
     session = registry.find(owner, keys[0]) if owner and len(keys) == 1 else None
-    if session is None:
+    if session is None or session.public != temporary_public_request(request):
         raise HTTPException(404, "Temporary Chat ended.", headers={"Cache-Control": "no-store"})
     return session
 
@@ -958,6 +977,9 @@ def temporary_session(request: Request) -> Session:
 @app.post("/api/temporary/start")
 async def start_temporary(request: Request) -> Response:
     registry = temporary_registry(request)
+    public = temporary_public_request(request)
+    if public and request.headers.getlist("x-temporary-disclosure") != ["cloudflare"]:
+        raise HTTPException(403, "Confirm the Cloudflare notice before starting Temporary Chat.")
     owner = guest_owner(request)
     token = None
     if "x-temporary-key" in request.headers or len(request.headers.getlist("x-replace-session")) > 1:
@@ -965,11 +987,10 @@ async def start_temporary(request: Request) -> Response:
     if not owner:
         if "x-replace-session" in request.headers:
             raise HTTPException(404, "Temporary Chat ended.")
-        registry.sweep()
-        if len(registry.sessions) >= LIMITS.temporary_sessions_total:
-            raise HTTPException(409, f"All {LIMITS.temporary_sessions_total} temporary chat slots are in use.")
+        if error := registry.capacity_error(public):
+            raise HTTPException(409, error)
         owner, token = request.app.state.chat_store.create_guest()
-    result = registry.start(owner, request.headers.get("x-replace-session"))
+    result = registry.start(owner, request.headers.get("x-replace-session"), public=public)
     response = JSONResponse(result, status_code=201 if "key" in result else 409, headers={"Cache-Control": "no-store"})
     if token:
         response.set_cookie(GUEST_COOKIE, token, max_age=GUEST_AGE_S, httponly=True, secure=True, samesite="lax")
@@ -1058,6 +1079,8 @@ class TemporaryDownload(AttachmentDownload):
 @app.post("/api/temporary/download")
 async def temporary_download(request: Request) -> Response:
     session = temporary_session(request)
+    if session.public:
+        raise HTTPException(404, "File not found.")
     try:
         file_id = UUID(request.headers["x-file-id"])
     except (KeyError, ValueError):
@@ -1099,8 +1122,9 @@ async def temporary_message(request: Request) -> Response:
     text = message.text.strip()
     if not text or len(message.text) > MAX_MESSAGE_CHARS or message.attachment_id is not None:
         raise HTTPException(422, f"Enter a text message of up to {MAX_MESSAGE_CHARS:,} characters.")
-    if state.llm_pool.is_remote_chat_model(message.model):
-        raise HTTPException(403, "Temporary Chat requires a local model.")
+    if (state.llm_pool.is_remote_chat_model(message.model)
+            or (options.verified_models is not None and message.model not in options.verified_models)):
+        raise HTTPException(403, "Temporary Chat requires a verified local model.")
     csv_input = temporary_csv_input(request)
     file_id = message.file_ids[0] if message.file_ids else None
     if file_id and (not csv_input or str(file_id) not in session.files.records):

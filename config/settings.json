@@ -60,6 +60,9 @@
     "search_summary_chars": 1000,
     "temporary_sessions_per_guest": 2,
     "temporary_sessions_total": 16,
+    "temporary_public_sessions_total": 14,
+    "temporary_guard_s": 5,
+    "temporary_route_max_age_s": 20,
     "temporary_content_bytes": 4194304,
     "temporary_idle_s": 1800,
     "temporary_sweep_s": 60,
@@ -73,7 +76,9 @@
     "python": false,
     "bash": false,
     "csv_upload": false,
-    "create_csv": false
+    "create_csv": false,
+    "cloudflare_origin": null,
+    "verified_models": null
   },
   "llm_pool": {
     "locked_model": "",

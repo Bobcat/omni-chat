@@ -144,7 +144,10 @@ export function openVoiceSocket(conversationId, language, controls = {}) {
 export async function startTemporary(replacement) {
   const response = await fetch("/api/temporary/start", {
     method: "POST",
-    headers: replacement ? { "X-Replace-Session": replacement } : {},
+    headers: {
+      ...(replacement ? { "X-Replace-Session": replacement } : {}),
+      ...(document.body.dataset.publicChat === "1" ? { "X-Temporary-Disclosure": "cloudflare" } : {}),
+    },
   });
   const result = await response.json();
   if (!response.ok && response.status !== 409) throw new Error("Temporary Chat is unavailable.");

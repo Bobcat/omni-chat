@@ -1,8 +1,9 @@
 # Temporary Chat and storage limits in OmniChat
 
 Temporary Chat is disabled by default. This implementation supports local
-text chat, web search and optional sandbox tools. Public access, speech
-and disk storage for temporary outputs remain unavailable. The [verification
+text chat, web search and optional local sandbox tools. A verified Cloudflare
+route can offer text and search. Speech and disk storage for temporary
+outputs remain unavailable. The [verification
 steps](#delivery-and-verification) apply before enabling each path.
 
 On the direct local listener, a guest who generates ten files can download
@@ -103,6 +104,10 @@ temporary chat is completely empty.
 > files you want to keep before leaving.
 >
 > **Cancel** · **End chat**
+
+Focus **Cancel** when the dialog opens. While a temporary chat has content
+or a draft, request the browser’s native warning before a reload or tab
+close. Browsers can skip this warning, especially on mobile.
 
 **Cancel** keeps the session, draft and downloads intact. **End chat**
 ends the session before opening the requested chat. Never copy temporary
@@ -207,17 +212,31 @@ limit and the sandbox program containing its rows. Each row, column and
 byte limit applies separately. Escaping, Unicode and cell length affect
 how much data fits. A file can reach one limit before the others.
 
-The `temporary_chat` block has five switches. All default to false.
+The five switches in `temporary_chat` default to false. Both optional
+settings for the public route default to `null`.
 
-- `enabled` allows temporary sessions on the direct local listener only.
+- `verified_models` restricts temporary sessions to the listed local models.
+  Check the pool and each inference worker before listing a model.
+- `cloudflare_origin` enables public text and search only when it matches
+  `OMNICHAT_PUBLIC_ORIGIN` and `verified_models` is nonempty. Use it only
+  after verifying the Cloudflare tunnel described above. The browser asks
+  the guest to confirm the Cloudflare notice before creating a session.
+  Local and public sessions cannot use each other's keys. A fresh
+  [tunnel verification](temporary-chat-deployment.md) for the configured
+  origin is required. Losing or replacing that connection ends its public
+  sessions. A new connection cannot recover them.
+- `enabled` starts the session registry.
   Use one process per store. The LLM Pool URL must use a loopback IP.
   OmniChat checks its own cgroup v2 swap limit, both core limits and the
-  process dump filter at startup. Set `MemorySwapMax=0`, `LimitCORE=0` and
+  process dump filter at startup, before admission and during the session.
+  Set `MemorySwapMax=0`, `LimitCORE=0` and
   `CoredumpFilter=0x0`. If these checks fail, regular chat stays available.
-  Verify the host's crash handler and hibernation policy separately.
-  A loopback URL only identifies the pool endpoint. Check the actual
-  inference hosts, GPU and disk caches, swap, dumps, logs and request traces
-  for every model offered in Temporary Chat.
+  Every installation requires the same user's `llm-pool.service` in
+  `app.slice` and persistent masks in `/etc/systemd/system` for `hibernate`,
+  `hybrid-sleep` and `suspend-then-hibernate`. OmniChat checks every live
+  worker and requires at least one. Loss of those protections ends all
+  temporary sessions. Check the actual inference hosts, GPU and disk
+  caches, logs and request traces for every model before listing it.
 - `python`, `bash`, `csv_upload` and `create_csv` independently allow
   features within the existing [local sandbox configuration](local-python-pilot.md).
   Enable at least one authorized reader when allowing CSV input. A missing
@@ -258,9 +277,14 @@ blocks the next write while preserving existing downloads.
 | Generated results | 20 per chat, 40 per guest | Same shared allowances |
 | CSV files across all guests | 128 per instance | Same shared pool |
 | CSV retention | Keep the current expiry policy | End of session at the latest |
-| Session capacity | Saved chats keep their existing lifecycle | 2 simultaneous temporary chats per guest, 16 per instance |
+| Session capacity | Saved chats keep their existing lifecycle | 2 simultaneous temporary chats per guest, 16 per instance, up to 14 public |
 | Conversation content | Existing model context limit applies | 4 MiB of UTF-8 session content per chat, also subject to the model context limit |
 | MP3 | 2 outstanding inputs per guest and 8 per instance | Disabled pending speech-service verification |
+
+The public cap (`temporary_public_sessions_total`) must stay below the
+instance cap. A full public allocation leaves two local slots at the
+defaults. OmniChat checks both caps before creating a guest row. Replacing
+an idle session on the same route consumes no extra slot.
 
 An MP3 occupies a slot during upload, inspection and the wait for a job.
 Queued and running jobs keep their slots. On completion or failure, OmniChat
