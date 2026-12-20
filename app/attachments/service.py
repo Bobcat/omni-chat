@@ -5,6 +5,7 @@ import sqlite3
 from typing import BinaryIO
 from uuid import UUID, uuid4
 
+from app.config import LIMITS
 from app.attachments import AttachmentError
 from app.attachments.storage import AttachmentStorage
 from app.conversation.model import ChatTurn
@@ -12,8 +13,6 @@ from app.conversation.store import ChatStore
 
 
 logger = logging.getLogger(__name__)
-MAX_FILES_PER_OWNER = 10
-MAX_FILES_TOTAL = 128
 
 
 class CSVWriteBusy(AttachmentError):
@@ -29,18 +28,43 @@ class Attachments:
         self.store = store
         self.storage = storage
         self.csv_write_chat: str | None = None
+        self.temporary_files: dict[str, tuple[str, str, str, int]] = {}
 
     @contextmanager
-    def reserve_csv(self, owner: str, chat_id: str):
+    def reserve_csv(self, owner: str, chat_id: str, *, output: bool = False):
+        # The store lock and this single writer cover saved and temporary files.
         if self.csv_write_chat is not None:
             raise CSVWriteBusy("Another CSV is being saved. Try again shortly.")
         try:
-            count, total = self.store.csv_counts(owner)
-        except sqlite3.Error as exc:
+            saved = self.store.csv_usage()
+            known = {row[0] for row in saved}
+            pending = [path for path in self.storage.root.iterdir()
+                       if path.name != ".lock" and path.name not in known]
+            pending_bytes = sum(path.lstat().st_size for path in pending)
+        except (sqlite3.Error, OSError) as exc:
             logger.warning("Could not check CSV capacity (%s)", type(exc).__name__)
             raise AttachmentError("CSV storage is unavailable.") from exc
-        if count >= MAX_FILES_PER_OWNER or total >= MAX_FILES_TOTAL:
-            raise CSVStorageFull("CSV storage is full. Delete a chat with CSVs or try again later.")
+        files = [(uid, chat, kind, size) for _, uid, chat, kind, size in saved]
+        files.extend(self.temporary_files.values())
+        if len(files) + len(pending) >= LIMITS.csv_files_total:
+            raise CSVStorageFull(f"CSV storage is full ({LIMITS.csv_files_total} files across all guests).")
+        if output:
+            results = [(uid, chat, size) for uid, chat, kind, size in files if kind == "output"]
+            guest = [size for uid, _, size in results if uid == owner]
+            here = [size for uid, chat, size in results if uid == owner and chat == chat_id]
+            if len(here) >= LIMITS.outputs_per_chat:
+                raise CSVStorageFull(f"This chat has reached its limit of {LIMITS.outputs_per_chat} generated files.")
+            if len(guest) >= LIMITS.outputs_per_guest:
+                raise CSVStorageFull(f"You have reached the limit of {LIMITS.outputs_per_guest} generated files.")
+            for used, limit, scope in (
+                (sum(here), LIMITS.output_chat_bytes, "this chat"),
+                (sum(guest), LIMITS.output_guest_bytes, "your chats"),
+                (sum(size for _, _, size in results) + pending_bytes, LIMITS.output_total_bytes, "all guests"),
+            ):
+                if used + LIMITS.csv_output_bytes > limit:
+                    raise CSVStorageFull(f"Cannot reserve an output within the {limit:,} byte limit for {scope}.")
+        elif sum(uid == owner and kind == "upload" for uid, _, kind, _ in files) >= LIMITS.csv_uploads_per_guest:
+            raise CSVStorageFull(f"You have reached the limit of {LIMITS.csv_uploads_per_guest} CSV uploads.")
         self.csv_write_chat = chat_id
         try:
             yield
@@ -55,7 +79,7 @@ class Attachments:
 
     def expire(self, busy: set[str]) -> None:
         now = datetime.now(timezone.utc)
-        cutoff = (now - timedelta(days=30)).isoformat()
+        cutoff = (now - timedelta(days=LIMITS.csv_expiry_days)).isoformat()
         self.reclaim(self.store.expired_csv(int(now.timestamp()), cutoff, busy))
 
     def publish_staged_upload(

@@ -5,6 +5,8 @@ from urllib.parse import quote
 
 import httpx
 
+from app.config import LIMITS
+
 from .tool_text import _ToolTextFilter
 
 
@@ -97,7 +99,7 @@ class LLMPool:
         try:
             response = await self.client.post(
                 f"/v1/admin/models/{quote(model, safe='')}/{operation}",
-                json=overrides, timeout=httpx.Timeout(300.0, connect=5.0),
+                json=overrides, timeout=httpx.Timeout(LIMITS.model_load_timeout_s, connect=LIMITS.llm_connect_timeout_s),
             )
             if loaded and response.status_code in {400, 404, 409, 422}:
                 raise ModelLoadRejected(message)

@@ -8,8 +8,10 @@ import re
 import unicodedata
 
 from app import prompts
+from app.config import LIMITS
 from app.attachments import AttachmentError
 from app.attachments.inspection import InvalidCSV, inspect_csv
+from app.attachments.memory import SessionFiles
 from app.attachments.service import Attachments
 from app.tools.contract import Completed, PreparedCall, ReplyTool, ToolError
 from app.upstreams.sandbox.client import (
@@ -17,10 +19,10 @@ from app.upstreams.sandbox.client import (
 )
 
 
-MAX_OUTPUT_BYTES = 4096
-_MAX_ROWS = 128
-_MAX_COLUMNS = 128
-_FILENAME = re.compile(r"[A-Za-z0-9_-]{1,64}\.csv")
+MAX_OUTPUT_BYTES = LIMITS.csv_output_bytes
+_MAX_ROWS = LIMITS.csv_output_rows
+_MAX_COLUMNS = LIMITS.csv_output_columns
+_FILENAME = re.compile(rf"[A-Za-z0-9_-]{{1,{LIMITS.csv_output_name_chars}}}\.csv")
 _SIGNED_NUMBER = re.compile(r"[+-][0-9]+(?:[.,][0-9]+)?")
 
 
@@ -49,7 +51,7 @@ class CreateCSV(ReplyTool):
     }
 
     def __init__(
-        self, attachments: Attachments, runner: SandboxPool, owner: str, chat_id: str,
+        self, attachments: Attachments | SessionFiles, runner: SandboxPool, owner: str, chat_id: str,
         *, voice_connected: Callable[[], bool] | None = None, serial: asyncio.Lock | None = None,
     ):
         self.attachments = attachments
@@ -58,7 +60,7 @@ class CreateCSV(ReplyTool):
         self.chat_id = chat_id
         self.voice_connected = voice_connected
         self._serial = serial if serial is not None else asyncio.Lock()
-        self._preparations_left = 2
+        self._preparations_left = LIMITS.csv_create_attempts
         self.output: CSVOutput | None = None
         self._reservation = ExitStack()
 
@@ -93,7 +95,7 @@ class CreateCSV(ReplyTool):
                     if self.voice_connected is not None and self.voice_connected():
                         raise ToolError("Close the voice session before creating a CSV file.")
                     with ExitStack() as reservation:
-                        reservation.enter_context(self.attachments.reserve_csv(self.owner, self.chat_id))
+                        reservation.enter_context(self.attachments.reserve_csv(self.owner, self.chat_id, output=True))
                         result = await self.runner.run(deadline, code=code, fairness_key=self.owner,
                                                        on_admitted=ready.set)
                         if result.stdout_truncated or result.stop_reason == "output_limit":
@@ -125,7 +127,7 @@ class CreateCSV(ReplyTool):
     @staticmethod
     def _arguments(arguments: str) -> tuple[str, list[list[str]]]:
         error = "Provide a .csv filename and nonempty rows of text cells with equal column counts."
-        if len(arguments) > 6 * MAX_CODE_BYTES + 1024:
+        if len(arguments) > 6 * MAX_CODE_BYTES + LIMITS.tool_argument_overhead_chars:
             raise ToolError("The CSV data is too large for this tool.")
         try:
             fields = json.loads(arguments, object_pairs_hook=tuple)

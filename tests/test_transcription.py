@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -7,11 +8,13 @@ from time import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import httpx
 from fastapi.testclient import TestClient
 
 from app import prompts
+from app.config import LIMITS
 from app.conversation.controller import Conversation
 from app.conversation.model import ChatTurn
 from app.conversation.store import ChatStore
@@ -178,12 +181,12 @@ class TranscriptionWorkflowTests(unittest.TestCase):
         self.client.headers["Cookie"] = f"{GUEST_COOKIE}={self.client.cookies[GUEST_COOKIE]}"
         self.other.post("/api/conversations")
         self.other.headers["Cookie"] = f"{GUEST_COOKIE}={self.other.cookies[GUEST_COOKIE]}"
-        self.assertEqual(self.other.post(self.base + "/attachments?name=audio.mp3", content=b"x").status_code, 404)
+        self.assertEqual(self.other.post(self.base + "/attachments", headers={"X-Upload-Name": "audio.mp3"}, content=b"x").status_code, 404)
 
     def attach(self, duration_ms=2400):
         sandbox = SimpleNamespace(inspect_mp3=AsyncMock(return_value=duration_ms))
         with patch.object(self.service, "sandbox_pool", sandbox):
-            response = self.client.post(self.base + "/attachments?name=opname.mp3", content=b"fake MP3")
+            response = self.client.post(self.base + "/attachments", headers={"X-Upload-Name": "opname.mp3"}, content=b"fake MP3")
         self.assertEqual(response.status_code, 201)
         owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
         self.assertEqual(sandbox.inspect_mp3.await_args.kwargs["fairness_key"], owner)
@@ -200,7 +203,7 @@ class TranscriptionWorkflowTests(unittest.TestCase):
         for error, status, detail in cases:
             with self.subTest(error=error):
                 with patch.object(self.service, "inspect_audio", side_effect=error) as inspect_audio:
-                    response = self.client.post(self.base + "/attachments?name=opname.mp3", content=b"test bytes")
+                    response = self.client.post(self.base + "/attachments", headers={"X-Upload-Name": "opname.mp3"}, content=b"test bytes")
                 inspect_audio.assert_awaited_once()
                 self.assertEqual(response.status_code, status)
                 self.assertEqual(response.json(), {"detail": detail})
@@ -209,7 +212,7 @@ class TranscriptionWorkflowTests(unittest.TestCase):
 
     def test_upload_with_no_runner_never_starts_a_host_process(self):
         with patch("asyncio.create_subprocess_exec", side_effect=AssertionError("Host parser")) as spawn:
-            response = self.client.post(self.base + "/attachments?name=opname.mp3", content=b"bytes")
+            response = self.client.post(self.base + "/attachments", headers={"X-Upload-Name": "opname.mp3"}, content=b"bytes")
         self.assertEqual(response.status_code, 503)
         spawn.assert_not_called()
         self.assertEqual(list(self.service.audio_root.iterdir()), [])
@@ -263,6 +266,7 @@ class TranscriptionWorkflowTests(unittest.TestCase):
         running.rename(running.parent.parent / "done" / job_id)
         asyncio.run(self.service.tick())
         self.assertIsNone(self.service.worker.find(job_id))
+        self.assertFalse(self.service.audio_path(attachment).exists())
         download = self.client.get(path + "/download")
         self.assertEqual(download.text, "The first line.\nA second line.\n42\n")
         self.assertIn("opname.txt", download.headers["content-disposition"])
@@ -305,6 +309,178 @@ class TranscriptionWorkflowTests(unittest.TestCase):
             with self.assertRaisesRegex(PoolError, "Unexpected tool call"):
                 asyncio.run(self.service._summarize(job))
 
+    def test_mp3_limit_rejects_third_upload_before_inspection(self):
+        self.attach()
+        self.attach()
+        response = self.client.post(self.base + "/attachments", headers={"X-Upload-Name": "third.mp3"}, content=b"x")
+        self.assertEqual(response.status_code, 429)
+        self.assertIn("2 MP3", response.json()["detail"])
+        self.assertFalse(self.service.pending_audio)
+
+    def test_completed_and_failed_jobs_release_slots_without_losing_transcripts(self):
+        chat_id = self.base.rsplit("/", 1)[1]
+        owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
+        jobs = []
+        for _ in range(8):
+            identity = str(uuid4())
+            self.service.audio_path(identity).write_bytes(b"finished")
+            self.assertTrue(self.store.add_audio(owner, chat_id, identity, "test.mp3", 2400))
+            job, _, _ = self.store.accept_transcription(
+                owner, chat_id, identity, ChatTurn("transcribe", "queued", "local", []), 120,
+            )
+            self.store.finish_transcription(job, transcript="saved text")
+            self.store.finish_transcription_summary(job, "saved summary")
+            jobs.append(job)
+        new_input = self.attach()
+        self.assertEqual(list(self.service.audio_root.iterdir()), [self.service.audio_path(new_input)])
+        for job in jobs:
+            url = self.base + "/jobs/" + job
+            self.assertEqual(self.client.get(url + "/download").text, "saved text")
+            self.assertEqual(self.client.get(url).json()["summary"], "saved summary")
+        self.send(new_input)
+        [active] = self.store.active_transcriptions()
+        self.store.finish_transcription(active["id"], error="failed")
+        self.attach()
+        self.assertFalse(self.service.audio_path(new_input).exists())
+        self.assertEqual(self.store.transcription_job(chat_id, active["id"])["state"], "failed")
+
+    def test_only_unused_inputs_expire_and_inflight_uploads_keep_their_slots(self):
+        ready = self.attach()
+        active = self.attach()
+        self.send(active)
+        for identity in (ready, active):
+            os.utime(self.service.audio_path(identity), (0, 0))
+        owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
+        uploading = str(uuid4())
+        self.service.reserve_audio(owner, uploading)
+        self.service.audio_path(uploading).write_bytes(b"upload in progress")
+        os.utime(self.service.audio_path(uploading), (0, 0))
+        self.assertFalse(self.service.audio_path(ready).exists())
+        self.assertIsNone(self.store.audio(owner, self.base.rsplit("/", 1)[1], ready))
+        self.assertEqual(set(self.service.sweep_audio()), {active, uploading})
+        self.assertTrue(self.service.audio_path(active).exists())
+        self.assertTrue(self.service.audio_path(uploading).exists())
+        with self.assertRaisesRegex(ValueError, "2 MP3"):
+            self.service.reserve_audio(owner, str(uuid4()))
+        with patch("app.conversation.transcription.LIMITS", LIMITS.model_copy(update={"mp3_total": 2})):
+            with self.assertRaisesRegex(ValueError, "All 2 MP3 slots"):
+                self.service.reserve_audio("other", str(uuid4()))
+
+    def test_restart_reclaims_only_owned_orphans_and_keeps_other_stores(self):
+        ready = self.attach()
+        previous = self.root / "audio-attachments"
+        previous.mkdir(mode=0o700)
+        finished = self.attach()
+        self.send(finished)
+        [job] = self.store.active_transcriptions()
+        self.store.finish_transcription(job["id"], transcript="done")
+        self.service.audio_path(ready).rename(previous / f"{ready}.mp3")
+        archived = previous / f"{finished}.mp3"
+        self.service.audio_path(finished).rename(archived)
+        unrelated = previous / f"{uuid4()}.mp3"
+        unrelated.write_bytes(b"unrelated")
+        orphan = self.service.audio_path(str(uuid4()))
+        orphan.write_bytes(b"incomplete upload")
+        note = self.service.audio_root / "unmanaged.mp3"
+        note.write_bytes(b"not an input")
+        restarted = Transcriptions(self.store, self.service.worker, self.pool)
+        self.assertFalse(orphan.exists())
+        self.assertEqual(restarted.audio_path(ready).read_bytes(), b"fake MP3")
+        self.assertEqual(unrelated.read_bytes(), b"unrelated")
+        self.assertTrue(note.exists())
+        other = Transcriptions(ChatStore(self.root / "other.sqlite3"), self.service.worker, self.pool)
+        self.assertNotEqual(other.audio_root, restarted.audio_root)
+        self.assertTrue(restarted.audio_path(ready).exists())
+        self.assertTrue(archived.exists())
+        self.assertNotIn(finished, restarted.sweep_audio())
+        app.state.transcription = restarted
+        self.assertEqual(self.client.delete(self.base).status_code, 204)
+        self.assertFalse(archived.exists())
+        self.assertTrue(unrelated.exists())
+
+    def test_delete_chat_continues_after_failed_removal_in_shared_directory(self):
+        previous = self.service.previous_root
+        previous.mkdir(mode=0o700)
+        for _ in range(2):
+            identity = self.attach()
+            self.send(identity)
+            [job] = self.store.active_transcriptions()
+            self.store.finish_transcription(job["id"], transcript="done")
+            self.service.audio_path(identity).rename(previous / f"{identity}.mp3")
+        restarted = Transcriptions(self.store, self.service.worker, self.pool)
+        app.state.transcription = restarted
+        unlink = Path.unlink
+        failed = []
+
+        def fail_first(path, *, missing_ok=False):
+            if path.parent == previous and not failed:
+                failed.append(path)
+                raise PermissionError(str(path))
+            unlink(path, missing_ok=missing_ok)
+
+        with (
+            patch.object(Path, "unlink", fail_first),
+            self.assertLogs("app.conversation.transcription", "WARNING") as logs,
+        ):
+            self.assertEqual(self.client.delete(self.base).status_code, 204)
+        self.assertEqual(self.client.get(self.base).status_code, 404)
+        [warning] = logs.output
+        self.assertIn("audio-attachments", warning)
+        self.assertIn("Manual cleanup", warning)
+        self.assertNotIn(str(self.root), warning)
+        self.assertNotIn(failed[0].stem, warning)
+        restarted.sweep_audio()
+        self.assertEqual(list(previous.iterdir()), failed)
+
+    def test_delete_chat_retries_private_removal_on_next_sweep(self):
+        path = self.service.audio_path(self.attach())
+        with (
+            patch.object(Path, "unlink", side_effect=PermissionError(str(path))),
+            self.assertLogs("app.conversation.transcription", "WARNING") as logs,
+        ):
+            self.assertEqual(self.client.delete(self.base).status_code, 204)
+        [warning] = logs.output
+        self.assertIn("<database>.audio", warning)
+        self.assertNotIn(path.stem, warning)
+        self.assertTrue(path.exists())
+        self.service.sweep_audio()
+        self.assertFalse(path.exists())
+
+    def test_delete_chat_skips_unsafe_shared_directory(self):
+        paths = [self.service.audio_path(self.attach()) for _ in range(2)]
+        other = self.root / "other"
+        other.mkdir(mode=0o700)
+        unrelated = other / paths[0].name
+        unrelated.write_bytes(b"other store")
+        self.service.previous_root.symlink_to(other, target_is_directory=True)
+        with self.assertLogs("app.conversation.transcription", "WARNING") as logs:
+            self.assertEqual(self.client.delete(self.base).status_code, 204)
+        self.assertTrue(all("audio-attachments" in warning for warning in logs.output))
+        self.assertEqual(unrelated.read_bytes(), b"other store")
+        self.assertFalse(any(path.exists() for path in paths))
+
+    def test_sweep_rechecks_private_directory_before_retrying_removal(self):
+        other = self.root / "other"
+        other.mkdir(mode=0o700)
+        unrelated = other / f"{uuid4()}.mp3"
+        unrelated.write_bytes(b"other store")
+        self.service.audio_root.rename(self.root / "original")
+        self.service.audio_root.symlink_to(other, target_is_directory=True)
+        with self.assertRaisesRegex(RuntimeError, "private directory"):
+            self.service.sweep_audio()
+        self.assertEqual(unrelated.read_bytes(), b"other store")
+
+    def test_failed_removal_counts_until_next_successful_sweep(self):
+        path = self.service.audio_path(str(uuid4()))
+        path.write_bytes(b"retired")
+        with patch("app.conversation.transcription.LIMITS", LIMITS.model_copy(update={"mp3_total": 1})):
+            with patch.object(Path, "unlink", side_effect=PermissionError), self.assertLogs(level="WARNING"):
+                with self.assertRaisesRegex(ValueError, "MP3 slots"):
+                    self.service.reserve_audio("owner", str(uuid4()))
+            self.service.reserve_audio("owner", str(uuid4()))
+        self.assertFalse(path.exists())
+
+    @patch("app.conversation.transcription.LIMITS", LIMITS.model_copy(update={"mp3_per_guest": 3}))
     def test_queue_allowance_includes_runtime_of_long_jobs_ahead(self):
         two_hours = 2 * 60 * 60 * 1000
         self.send(self.attach(two_hours))

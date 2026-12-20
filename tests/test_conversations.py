@@ -176,7 +176,7 @@ class ConversationRoutesTests(unittest.TestCase):
             self.assertEqual(public.get(path).status_code, 200)
             self.assertEqual(public.post(f"{path}/messages", json={"text": "Hello."}).status_code, 409)
             self.assertEqual(local.post(f"{path}/messages", headers=forwarded, json={"text": "Hello."}).status_code, 409)
-            uploaded = local.post(f"{path}/files?name=example.csv", content=data)
+            uploaded = local.post(f"{path}/files", headers={"X-Upload-Name": "example.csv"}, content=data)
             self.assertEqual(uploaded.status_code, 201, uploaded.text)
             file_id = uploaded.json()["id"]
             self.assertEqual(local.post(f"{path}/messages", json={"text": "Use this file", "file_ids": [chat_id]}).status_code, 404)

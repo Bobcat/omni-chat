@@ -3,6 +3,8 @@ from collections.abc import Callable, Iterable
 from functools import partial
 from uuid import UUID
 
+from app.config import LIMITS
+from app.attachments.memory import SessionFiles
 from app.attachments.service import Attachments
 from app.tools.bash import Bash
 from app.tools.contract import Deferred, ReplyTool
@@ -13,8 +15,8 @@ from app.tools.web_search import SearchTurn, WebSearch
 from app.upstreams.sandbox.client import SandboxPool
 
 
-SEARCH_MAX_CALLS = 4
-SEARCH_TIMEOUT_S = 8
+SEARCH_MAX_CALLS = LIMITS.search_calls_per_reply
+SEARCH_TIMEOUT_S = LIMITS.search_timeout_s
 
 
 def select_reply_tools(
@@ -32,10 +34,10 @@ def select_reply_tools(
 
 
 def select_text_tools(
-    runner: SandboxPool | None, attachments: Attachments | None, *,
+    runner: SandboxPool | None, attachments: Attachments | SessionFiles | None, *,
     owner: str, chat_id: str, allow_csv_output: bool, csv_file: UUID | None,
     audio_id: str | None, accept_transcription: Callable[[], Deferred] | None,
-    voice_connected: Callable[[], bool], allow_bash: bool = False,
+    voice_connected: Callable[[], bool], allow_bash: bool = False, allow_python: bool = True,
 ) -> tuple[list[ReplyTool], CreateCSV | None]:
     handlers: list[ReplyTool] = []
     creator = None
@@ -47,7 +49,8 @@ def select_text_tools(
         if csv_file is not None:
             assert attachments is not None
             open_csv = partial(attachments.open, owner, chat_id, csv_file)
-        handlers.append(RunPython(runner, owner=owner, open_csv=open_csv, serial=serial, budget=budget))
+        if allow_python:
+            handlers.append(RunPython(runner, owner=owner, open_csv=open_csv, serial=serial, budget=budget))
         if allow_bash:
             handlers.append(Bash(runner, owner=owner, open_csv=open_csv, serial=serial, budget=budget))
         if allow_csv_output:

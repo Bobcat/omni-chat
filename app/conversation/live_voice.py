@@ -13,7 +13,7 @@ from realtime_asr_engine import ASRResult, ASRWorkItem, AudioFormat, LiveASRRunn
 from realtime_asr_engine.runner import DispatchDecision
 from realtime_asr_engine.vad_silero import SileroVadGate
 
-from app.config import PCM_BYTES_PER_MS, SAMPLE_RATE_HZ, VoiceSettings
+from app.config import LIMITS, PCM_BYTES_PER_MS, SAMPLE_RATE_HZ, VoiceSettings
 from app.conversation.controller import Conversation
 from app.conversation.realtime_turn_engine import RealtimeTurnEngine
 from app.conversation.tool_selection import select_reply_tools
@@ -104,7 +104,7 @@ class VoiceSession:
                         await self._control(json.loads(packet["text"]))
                     else:
                         frame = packet.get("bytes")
-                        if not frame or len(frame) % 2 or len(frame) > 32000:
+                        if not frame or len(frame) % 2 or len(frame) > LIMITS.voice_frame_bytes:
                             raise ValueError("Voice expects mono PCM16 audio frames.")
                         await self._audio(frame, detector)
 

@@ -5,20 +5,21 @@ import json
 from typing import BinaryIO
 
 from app import prompts
+from app.config import LIMITS
 from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ReplyTool, ToolError
 from app.upstreams.sandbox.client import MAX_CODE_BYTES, ProgramResult, SandboxError, SandboxPool, valid_code
 
 
 @dataclass
 class ExecutionBudget:
-    remaining: int = 8
+    remaining: int = LIMITS.code_calls_per_reply
 
 
 class RunPython(ReplyTool):
     _name = "Python"
     _profile = "python"
     _code_field = "code"
-    _argument_error = "Provide one Python code string of up to 4096 UTF-8 bytes."
+    _argument_error = f"Provide one Python code string of up to {MAX_CODE_BYTES} UTF-8 bytes."
 
     definition = {
         "type": "function",
@@ -54,7 +55,7 @@ class RunPython(ReplyTool):
                 raise ToolError(f"{self._name} is temporarily unavailable.")
             raise ToolError(f"{self._name} is not available for another call in this reply.")
         self._budget.remaining -= 1
-        if len(arguments) > 6 * MAX_CODE_BYTES + 1024:
+        if len(arguments) > 6 * MAX_CODE_BYTES + LIMITS.tool_argument_overhead_chars:
             raise MalformedToolArguments(self._argument_error)
         try:
             # Keep object pairs to reject duplicate fields.
@@ -96,7 +97,7 @@ class RunPython(ReplyTool):
         if self._profile == "python" and result.exit_code not in (0, None):
             prefix = "SANDBOX_PYTHON_ERROR "
             diagnostic = next((line[len(prefix):] for line in reversed(result.stderr.splitlines())
-                               if line.startswith(prefix) and 0 < len(line[len(prefix):].encode("utf-8")) <= 512
+                               if line.startswith(prefix) and 0 < len(line[len(prefix):].encode("utf-8")) <= LIMITS.code_diagnostic_bytes
                                and line.isprintable()), None)
             raise ToolError("Python did not complete successfully.", diagnostic=diagnostic)
 

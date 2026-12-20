@@ -911,7 +911,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with sync_playwright() as playwright:
         chromium = playwright.chromium.launch(
-            executable_path=args.chromium,
+            executable_path=args.chromium, chromium_sandbox=True,
             args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
         )
         for mobile in (False, True):

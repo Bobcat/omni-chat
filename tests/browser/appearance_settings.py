@@ -143,9 +143,10 @@ def check_mobile(browser, url):
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8016/")
+    parser.add_argument("--chromium")
     args = parser.parse_args()
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(args=[
+        browser = playwright.chromium.launch(executable_path=args.chromium, chromium_sandbox=True, args=[
             "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
         ])
         check_desktop(browser, args.url)
