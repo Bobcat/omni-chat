@@ -144,9 +144,12 @@ export function mountChat(root, onHistoryChange) {
     renderModels();
   } });
 
+  function hasChatContent() {
+    return Boolean(messages.childElementCount || attachment || input.value || sending || started);
+  }
+
   async function navigate(saved = null) {
-    const hasContent = Boolean(messages.childElementCount || attachment || input.value || sending || started);
-    if (temporary.pending || (temporary.session && !await temporary.leave(hasContent))) return;
+    if (temporary.pending || (temporary.session && !await temporary.leave(hasChatContent()))) return;
     if (saved) replaceConversation(saved.id, saved.turns, saved.model, saved.jobs, saved.files);
     else replaceConversation(null, [], null);
   }
@@ -246,7 +249,8 @@ export function mountChat(root, onHistoryChange) {
   }
 
   function updateAction() {
-    temporary.render(Boolean(temporaryOptions?.models.length && modelChangeVersion === null), started || ended, messages.childElementCount > 0);
+    temporary.render(Boolean(temporaryOptions?.models.length && modelChangeVersion === null),
+      started || ended, messages.childElementCount > 0, hasChatContent());
     const activeReply = activeVoiceReply();
     const mode = sending || activeReply ? "stop"
       : (attachment || input.value.trim() || temporary.session) ? "send"

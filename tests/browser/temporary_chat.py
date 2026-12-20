@@ -75,8 +75,13 @@ def exercise(browser, url, mobile, screenshots):
     expect(disclaimer).to_have_text("OmniChat is AI and can make mistakes.")
     expect(disclaimer).to_be_in_viewport()
     expect(toggle).to_have_attribute("aria-pressed", "false")
+    def warns_on_reload():
+        return page.evaluate("!window.dispatchEvent(new Event('beforeunload', { cancelable: true }))")
+
+    assert not warns_on_reload()
     toggle.click()
     expect(toggle).to_have_attribute("aria-pressed", "true")
+    assert not warns_on_reload()
     expect(page.locator("#temporary-welcome")).to_be_in_viewport()
     expect(page.locator("#voice-language")).to_be_hidden()
     expect(page.locator("#chat-model")).to_contain_text("local")
@@ -95,16 +100,24 @@ def exercise(browser, url, mobile, screenshots):
     toggle.click()
     expect(toggle).to_have_attribute("aria-pressed", "false")
     toggle.click()
+    expect(toggle).to_have_attribute("aria-pressed", "true")
+    message.fill("private draft")
+    assert warns_on_reload()
+    message.fill("")
+    assert not warns_on_reload()
     message.fill("private draft")
     toggle.click()
     expect(dialog).to_be_visible()
-    dialog.get_by_text("Cancel").click()
+    expect(dialog.get_by_text("Cancel")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(dialog).to_be_hidden()
     expect(message).to_have_value("private draft")
     page.locator("#attachment-file").set_input_files({
         "name": "private name.csv", "mimeType": "text/csv", "buffer": b"a,b\n1,2\n",
     })
     page.locator("#composer-action").click()
     expect(page.get_by_text("Test answer")).to_be_visible()
+    assert warns_on_reload()
     expect(page.locator("#temporary-welcome")).to_be_hidden()
     expect(toggle).to_have_attribute("aria-pressed", "true")
     with page.expect_download() as downloaded:
@@ -123,11 +136,13 @@ def exercise(browser, url, mobile, screenshots):
     expect(page.get_by_text("out.csv")).to_be_visible()
     toggle.click()
     expect(dialog).to_contain_text("End Temporary Chat?")
+    expect(dialog.get_by_text("Cancel")).to_be_focused()
     if screenshots:
         page.screenshot(path=screenshots / ("mobile-end.png" if mobile else "desktop-end.png"))
     dialog.get_by_text("End chat").click()
     expect(toggle).to_have_attribute("aria-pressed", "false")
     expect(page.locator("#messages")).to_be_empty()
+    assert not warns_on_reload()
     expect(message).to_have_value("")
     if mobile:
         page.locator("#sidebar-toggle").click()
@@ -142,6 +157,7 @@ def exercise(browser, url, mobile, screenshots):
     expired = True
     page.evaluate("window.dispatchEvent(new Event('focus'))")
     expect(page.locator("#chat-status")).to_contain_text("Temporary Chat ended")
+    assert not warns_on_reload()
     expect(message).to_have_value("")
     assert message.evaluate("element => element.readOnly")
     page.locator(".temporary-new").click()

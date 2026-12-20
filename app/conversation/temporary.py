@@ -1,14 +1,16 @@
-"""Local, single-process temporary sessions. The guest and tab must both match."""
+"""Single-process temporary sessions. The guest and tab must both match."""
 
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import aclosing, contextmanager
 from dataclasses import asdict, replace
 import json
+import os
+import stat
 from pathlib import Path
 import resource
 from secrets import token_urlsafe
-from time import monotonic, time
+from time import CLOCK_BOOTTIME, clock_gettime, monotonic, time
 from uuid import UUID, uuid4
 
 from app import prompts
@@ -36,13 +38,54 @@ def protected_memory() -> bool:
         return False
 
 
+ROUTE = Path("/run/omni-chat-route/ready")
+
+
+def public_route(origin: str | None) -> str | None:
+    """Only the protected tunnel service publishes this boot-local proof."""
+    if not origin:
+        return None
+    try:
+        info = ROUTE.lstat()
+        if info.st_uid or info.st_mode & 0o022 or not stat.S_ISREG(info.st_mode):
+            return None
+        host, connection, issued = ROUTE.read_text().split()
+        age = clock_gettime(CLOCK_BOOTTIME) - float(issued)
+        if host == origin and 0 <= age < LIMITS.temporary_route_max_age_s:
+            return connection
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def protected_inference() -> bool:
+    """Require the local pool and its workers to inherit the same limits."""
+    uid = os.getuid()
+    group = Path(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/llm-pool.service")
+    try:
+        for target in ("hibernate", "hybrid-sleep", "suspend-then-hibernate"):
+            if os.readlink(f"/etc/systemd/system/{target}.target") != "/dev/null":
+                return False
+        if (group / "memory.swap.max").read_text().strip() != "0":
+            return False
+        pids = (group / "cgroup.procs").read_text().split()
+        for pid in pids:
+            if (resource.prlimit(int(pid), resource.RLIMIT_CORE) != (0, 0)
+                    or int(Path(f"/proc/{pid}/coredump_filter").read_text(), 16) != 0):
+                return False
+        return bool(pids)
+    except (OSError, ValueError):
+        return False
+
+
 class SessionFull(PoolError):
     code = "temporary_limit"
 
 
 class Session:
-    def __init__(self, owner: str, shared: Attachments):
+    def __init__(self, owner: str, shared: Attachments, *, public: bool = False):
         self.owner = owner
+        self.public = public
         self.id = str(uuid4())
         self.started = time()
         self.touch()
@@ -108,7 +151,8 @@ class Session:
         self.chat.model = model
         tools, creator = select_text_tools(
             state.sandbox_pool, self.files, owner=self.owner, chat_id=self.id,
-            allow_python=options.python, allow_bash=options.bash and state.bash_enabled,
+            allow_python=not self.public and options.python,
+            allow_bash=not self.public and options.bash and state.bash_enabled,
             allow_csv_output=csv_output, csv_file=csv_file, audio_id=None,
             accept_transcription=None, voice_connected=lambda: False,
         )
@@ -161,6 +205,28 @@ class TemporaryChats:
         self.options = options
         self.shared = shared
         self.sessions: dict[str, Session] = {}
+        self.route: str | None = None
+
+    def protected(self) -> bool:
+        if not protected_memory() or not protected_inference():
+            self.close()
+            self.route = None
+            return False
+        route = public_route(self.options.cloudflare_origin)
+        if route != self.route:
+            for key, session in list(self.sessions.items()):
+                if session.public:
+                    self.end(key)
+            self.route = route
+        return True
+
+    def capacity_error(self, public: bool) -> str | None:
+        self.sweep()
+        if len(self.sessions) >= LIMITS.temporary_sessions_total:
+            return f"All {LIMITS.temporary_sessions_total} temporary chat slots are in use."
+        if public and sum(s.public for s in self.sessions.values()) >= LIMITS.temporary_public_sessions_total:
+            return "All public Temporary Chat slots are in use. Please try again later."
+        return None
 
     def sweep(self) -> None:
         now = monotonic()
@@ -169,9 +235,13 @@ class TemporaryChats:
                 self.end(key)
 
     async def run(self) -> None:
+        next_sweep = monotonic()
         while True:
-            await asyncio.sleep(LIMITS.temporary_sweep_s)
-            self.sweep()
+            self.protected()
+            if monotonic() >= next_sweep:
+                self.sweep()
+                next_sweep = monotonic() + LIMITS.temporary_sweep_s
+            await asyncio.sleep(min(LIMITS.temporary_guard_s, LIMITS.temporary_sweep_s))
 
     def end(self, key: str) -> None:
         self.sessions.pop(key).close()
@@ -187,22 +257,22 @@ class TemporaryChats:
             return session
         return None
 
-    def start(self, owner: str, replace_key: str | None) -> dict:
+    def start(self, owner: str, replace_key: str | None, *, public: bool = False) -> dict:
         # No awaits between checking ownership, capacity and removing a confirmed idle session.
         self.sweep()
         owned = {key: s for key, s in self.sessions.items() if s.owner == owner}
         if replace_key is not None:
             candidate = next((key for key, s in owned.items()
-                              if s.replacement == replace_key and not s.operations), None)
+                              if s.public == public and s.replacement == replace_key and not s.operations), None)
             if candidate is None or len(owned) < LIMITS.temporary_sessions_per_guest:
                 return {"error": "The selected session changed. Try again."}
             self.end(candidate)
         elif len(owned) >= LIMITS.temporary_sessions_per_guest:
             return {"error": f"You have {LIMITS.temporary_sessions_per_guest} temporary chats open.",
                     "choices": [{"replacement": s.replacement, "started": s.started, "last": s.last}
-                                for s in owned.values() if not s.operations]}
-        elif len(self.sessions) >= LIMITS.temporary_sessions_total:
-            return {"error": f"All {LIMITS.temporary_sessions_total} temporary chat slots are in use."}
+                                for s in owned.values() if s.public == public and not s.operations]}
+        elif error := self.capacity_error(public):
+            return {"error": error}
         key = token_urlsafe(32)
-        self.sessions[key] = Session(owner, self.shared)
+        self.sessions[key] = Session(owner, self.shared, public=public)
         return {"key": key, "idle_s": LIMITS.temporary_idle_s}

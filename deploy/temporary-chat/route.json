@@ -1,0 +1,12 @@
+{
+  "origin": "https://chat.omniscripta.com",
+  "user": "omnichat",
+  "peer": "dc2",
+  "dc1": "192.0.2.1",
+  "dc2": "192.0.2.2",
+  "port": 8006,
+  "app_port": 8016,
+  "test_port": 18006,
+  "interval_s": 5,
+  "timeout_s": 15
+}
