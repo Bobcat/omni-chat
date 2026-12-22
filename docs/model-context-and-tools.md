@@ -112,11 +112,16 @@ these limits when building each turn, including the first after a switch.
 - Check access to files and summaries for the new target. Switching models
   grants no additional access. Temporary Chat stays local.
 
-Use a configured local model for background summaries, independent of the
-chat model. Verify local inference and set `allow_remote` to `false` for
-every section and the final summary, including for previously queued jobs.
-If local inference is unavailable, mark the summary unavailable. Never retry
-remotely.
+Use a local model for background summaries, independent of the chat model.
+Default to `locked_model` when configured. At startup, disable summarization
+if no model is configured or the selected model appears in `remote_chat_models`.
+Verify local inference and set `allow_remote` to `false` for every section
+and the final summary, including for previously queued jobs.
+
+On a temporary outage or timeout, keep the summary pending and retry locally
+with increasing delays. Set a fixed deadline on the first failure and save
+it with the job so a restart cannot extend it. When the deadline expires,
+mark the summary unavailable. Never retry remotely.
 
 These limits do not redact conversation text, including authorized summaries,
 or the active tool loop. A name mentioned in a reply or file contents printed
@@ -229,6 +234,7 @@ isolated audio decoding and support for all four formats.
 
 ```text
 Available uploaded files (read-only):
+Each row names one file. List just one directory to avoid counting files twice.
 - /input/januari.csv (CSV, 142 KB) = /by-id/file-1.csv
 - /input/februari.csv (CSV, 183 KB) = /by-id/file-2.csv
 - /input/vergadering.mp3 (MP3, 12.4 MB) = /by-id/file-3.mp3
@@ -244,11 +250,12 @@ List metadata only. Include a sandbox path only for an accessible mount.
 PDF and image support require their own isolated validation. Treat filenames
 as untrusted data. Encode them unambiguously and keep instructions separate.
 
-At upload, assign a stable alias under `/by-id/` for every model. Local
-models also get the validated basename under `/input/`. Both read-only
-paths point to the same file. Transfer and count it once. A script written
-by a remote model can still open `/by-id/file-1.csv` after switching back
-to a local model. Generated outputs are never mounted as inputs.
+At upload, assign a stable path under `/by-id/` for every model. Expose it
+as a read-only regular file or bind mount. Never make it a symlink to the
+original name. Only local models get a second read-only path under `/input/`
+with the validated basename. Both paths refer to the same file. Transfer
+and count it once. A script can still open `/by-id/file-1.csv` after a
+switch back to a local model. Generated outputs are never mounted as inputs.
 
 Store both paths in the chat's [authorized file records](attachments-design.md).
 Reserve them for the life of the chat. If `report.csv` expires, a new upload
@@ -311,7 +318,11 @@ Resolve links only against the originating reply's committed files.
 A reference copied into a later reply stays inert, as do expired or invented
 references. The browser adds no links of its own, even after reload. Keep
 existing link restrictions. Never turn arbitrary paths or URLs into downloads.
-Keep link markup out of speech.
+
+For voice, speak the link label and keep the markup in the displayed reply.
+Map each speech segment to its span in that reply. Commit the display text
+through the last segment confirmed as played. This preserves the complete
+link when playback finishes. An interrupted reply still publishes nothing.
 
 ## Implementation phases
 
@@ -330,7 +341,8 @@ Keep link markup out of speech.
    Restrict background summaries to local inference. Queue a long recording
    with a remote chat model, then switch models. Check that every section
    and the final summary use local inference, including after a restart.
-   Simulate an unavailable local model and verify zero remote requests from
+   Test recovery before the retry deadline, expiry across a restart and a
+   remote model configured by mistake. Verify zero remote requests from
    the worker.
 2. **Shared tools and prompts.** Use one selection policy and one base prompt.
    Compare the first request for text, text with MP3 and voice under the
@@ -350,29 +362,37 @@ Keep link markup out of speech.
    Never fall back to the old path.
 
    Derive the CSV limit per Python or Bash run from `csv_uploads_per_guest`
-   × `csv_upload_bytes` (**10 MiB** with the current settings). Check at
-   startup that Sandbox Pool supports this total before enabling CSV input.
+   × `csv_upload_bytes` (**10 MiB** with the current settings). Check Sandbox
+   Pool capacity at startup and again at each admission. If the pool was
+   unavailable at startup, enable input only after a successful check.
    Enforce the limit on both sides before transfer. Reject an oversized set
    as a whole. Revisit the bound before mounting other formats. Send bytes
    only after authenticated admission. Keep the server-side guest ID as the
    queue key. Close the socket on cancellation.
 
    Test duplicates, expiry and re-upload, cross-chat denial, incompatible
-   service limits and exclusion of generated files. Switch from local to
-   remote and back. Rerun a script that uses an alias and verify it reads
-   the same file.
+   service limits after reconnection and exclusion of generated files.
+   Switch from local to remote. Verify that neither `ls -la /by-id` nor
+   `readlink /by-id/file-1.csv` reveals the original name. Switch back and
+   rerun a script that uses the alias. Verify it reads the same file.
 5. **Generic file output.** Deliver the output protocol and model-written
    links together. Remove `create_csv`, its special tool-loop closure and
    automatic output links for new files. Test two exports and a copied old
    link, forged and omitted links, cancellation and Temporary Chat expiry.
    Stop after a complete link streams. Verify that the link stays inert on
    reload and that a restart during staging releases the reserved quota.
+   Play a voice reply with a link to the end and check the download. Stop
+   playback after the label but before the reply ends and verify no file
+   is published.
 6. **Minimal, Placeholder and Full.** Store outcomes and the required tool
    messages separately from conversation text. Delete them with the chat.
    Keep temporary data in bounded session memory. Verify the four examples
    and the interrupted batch live and after restore. Test repeated tools,
-   failures, a switch to a remote model and searches in two different turns.
-   Check that earlier sources cannot be cited as current results.
+   failures and a switch to a remote model. Test a `failed` result whose
+   error text contains “cancelled” and a `cancelled` result with different
+   wording. Search, restart and search again. Verify that numbering resumes
+   above the highest saved number and earlier sources cannot be cited as
+   current results.
 
 ### Decisions before phase 6
 
