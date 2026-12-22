@@ -401,3 +401,19 @@ saved chats. Placeholder can expose whole programs or data in arguments.
 Full can also expose file contents in results. Apply the remote limit even
 when the chat retains richer history. Changing the mode cannot recover
 discarded data. Never reconstruct missing calls from UI events.
+
+## Lines of code by phase
+
+After each phase is approved or merged, with or without external review,
+record the totals and the corresponding commit hashes. Count Python in
+`app/` and `sandbox_pool/` and JavaScript in `static/src/`. Exclude tests,
+generated code, blank lines and comment-only lines.
+
+| Phase | Backend LOC | Frontend LOC | Sandbox LOC | Commit hashes |
+| --- | ---: | ---: | ---: | --- |
+| 1. Strict None and shopping market removal | | | | |
+| 2. Shared tools and prompts | | | | |
+| 3. One-time notification | | | | |
+| 4. Named input files | | | | |
+| 5. Generic file output | | | | |
+| 6. Minimal, Placeholder and Full | | | | |
