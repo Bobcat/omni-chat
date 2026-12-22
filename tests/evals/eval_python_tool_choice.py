@@ -14,6 +14,7 @@ from unittest.mock import Mock
 import httpx
 
 from app.conversation.controller import Conversation
+from app.conversation.model import ChatTurn
 from app.tools.run_python import RunPython
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import ProgramResult, SandboxPool
@@ -26,14 +27,8 @@ EARLIER_ANSWER = (
     "Ter controle met de formule Σn² = n(n+1)(2n+1)/6:\n\n"
     "Beide methoden geven hetzelfde resultaat: **333.833.500**"
 )
-EARLIER = (
-    {"role": "user", "content": SUM},
-    {"role": "assistant", "content": EARLIER_ANSWER},
-)
-FAILED = (
-    {"role": "user", "content": SUM},
-    {"role": "assistant", "content": "De tijdslimiet van Python is verstreken. De berekening is niet afgerond."},
-)
+EARLIER = (ChatTurn(SUM, EARLIER_ANSWER, "", []),)
+FAILED = (ChatTurn(SUM, "De tijdslimiet van Python is verstreken. De berekening is niet afgerond.", "", []),)
 WEATHER = "Wat is het weer in Nederland?"
 CASES = (
     ("fresh calculation", (), SUM, "333833500", r"333[., ]*833[., ]*500", None),
@@ -57,7 +52,7 @@ async def turn(pool: LLMPool, conversation: Conversation, prompt: str, stdout: s
 
 async def evaluate(pool: LLMPool, case, *, exercise_first_turn: bool = False):
     _, history, prompt, stdout, answer_pattern, reject_pattern = case
-    conversation = Conversation(model=pool.model, messages=[] if exercise_first_turn else list(history))
+    conversation = Conversation(model=pool.model, turns=[] if exercise_first_turn else list(history))
     if exercise_first_turn:
         first = await turn(pool, conversation, SUM, "333833500")
         if not any(event.get("status") == "completed" for event in first):

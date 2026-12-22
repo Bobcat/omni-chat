@@ -219,20 +219,19 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             events = [event async for event in conversation.reply(
                 SimpleNamespace(stream_reply=stream_reply), "Calculate both.", handlers=[RunPython(runner, owner="guest")],
             )]
-            self.assertEqual(conversation.messages, history)
+            self.assertEqual(conversation._model_history("none"), history)
             follow_up_events = [event async for event in conversation.reply(
                 SimpleNamespace(stream_reply=follow_up), "An unrelated question.", handlers=[RunPython(runner, owner="guest")],
             )]
-        self.assertTrue(all("reasoning_content" not in message for message in conversation.messages))
+        self.assertNotIn(reasoning, repr(conversation.turns))
         self.assertEqual(requested, ["print(111)", "print(222)"])
         activity = [event for event in events if event["type"] == "tool_call"]
         self.assertEqual([event["status"] for event in activity], ["waiting", "waiting", "started", "completed", "started", "completed"])
         self.assertTrue(all("arguments" not in event and "stdout" not in event for event in activity))
         self.assertFalse(any(event["type"] == "tool_call" for event in follow_up_events))
         self.assertEqual(saved[0].assistant, "I'll calculate both.\n\nThe results are 111 and 222.")
-        restored = Conversation()
-        restored.restore(saved[:1])
-        self.assertEqual(restored.messages, history)
+        restored = Conversation(saved[:1])
+        self.assertEqual(restored._model_history("none"), history)
 
 
     @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
@@ -282,7 +281,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         pool = SimpleNamespace(stream_reply=stream_reply)
         events = [event async for event in conversation.reply(pool, "Run a calculation.", handlers=[RunPython(runner, owner="guest")])]
         self.assertEqual(events[-1], {"type": "done"})
-        self.assertEqual(conversation.messages, [
+        self.assertEqual(conversation._model_history("none"), [
             {"role": "user", "content": "Run a calculation."},
             {"role": "assistant", "content": "Python was unavailable."},
         ])
@@ -318,7 +317,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(closed.wait(), timeout=1)
             self.assertFalse(conversation.active)
             self.assertTrue(runner.available)
-            self.assertEqual(conversation.messages, [])
+            self.assertEqual(conversation.turns, [])
 
 
     async def test_http_disconnect_closes_the_probe_socket(self):

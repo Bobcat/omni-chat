@@ -1,15 +1,15 @@
 # Model context and tools in OmniChat
 
-OmniChat supports **None** and **Minimal** for earlier turns. Text and voice
-share tool selection and a base prompt. Phase 4 covers Placeholder and Full.
+OmniChat supports **None**, **Minimal**, **Placeholder** and **Full** for
+earlier turns. Text and voice share tool selection and a base prompt.
 
 At the baseline, a Python-only turn without a CSV left the program and
 its output in live model history. Adding a web search to the same turn
 or restarting OmniChat removed both from the next request.
 
-One server setting controls all earlier turns. The default is `"none"`.
-To enable Minimal, set `"tool_history_mode": "minimal"` in `config/local.json`
-and restart OmniChat. The server rejects other values at startup.
+One server setting controls all earlier turns. Set `tool_history_mode` in
+`config/local.json` to `"none"` (the default), `"minimal"`, `"placeholder"`
+or `"full"` and restart OmniChat. The server rejects other values at startup.
 
 Every mode keeps the **full exchange within the current turn**. A turn
 starts with one user message. A round is one model request within that turn.
@@ -105,11 +105,28 @@ reasoning, diagnostic traces or UI activity events in the history. Full can
 include diagnostics that were part of an actual tool result. Preserve the
 original call order even when tools finish out of order.
 
-In both modes, saved chats store each call's name and outcome in SQLite.
-Temporary Chat counts them against the session's memory limit. The controller
-adds the Minimal prefix only when building model input. Switching back to
-None hides the prefix. Turns saved before phase 3 stay text-only in both
-modes because they lack recorded outcomes.
+### Storage and mode changes
+
+The mode in effect when a turn runs determines what OmniChat saves. All
+four modes keep the conversation text, browser activity and ordered tool
+outcomes. Placeholder and Full also keep the round boundaries and the
+original call IDs, names and arguments. Only Full saves the result bodies.
+The [controller](../app/conversation/controller.py) splits the visible
+answer at those boundaries. For voice, it uses the text actually played
+in each round. The browser continues to show one answer.
+
+[SQLite](../app/conversation/store.py) keeps these fields with the turn
+until the chat is deleted. There is no separate expiry. Temporary Chat
+counts tool data against its session budget and discards it on close or
+expiry. The chat and recovery APIs omit the stored exchanges. The local
+developer trace still shows the request sent to the model.
+
+Changing the setting leaves saved turns intact. For example, switching
+from Full to Placeholder hides result bodies. Switching back restores
+them for turns recorded in Full. A turn recorded in Placeholder still
+has placeholders in Full. A turn without recorded calls contributes only
+text in those two modes. Minimal uses recorded outcomes, including those
+saved in None. OmniChat never reconstructs calls from browser activity.
 
 ### Local and remote models
 
@@ -212,11 +229,11 @@ The search description asks for short queries without personal details.
 Interruption and tool closure rules apply equally to text and voice.
 Only voice adds guidance on speech and spoken attribution.
 
-Today [search](../app/tools/web_search.py) restarts numbering at 1 per reply.
-Before enabling Full, assign source numbers across the chat. Store each
-number with the source title and URL. After restore, resume above the highest
-saved number. Use the same numbers in results and in the UI. Allow citations
-only to sources returned in the current turn.
+[Search](../app/tools/web_search.py) numbers sources across the chat.
+Each result and its browser entry share the same number, title and URL.
+New searches start above the highest saved number, including after a
+restart. For older replies without explicit numbers, the position in
+that reply's list gives the number the browser displayed.
 
 Keep the same limits on attempts, time and tool closure in every mode.
 The server checks access at selection and execution. During these phases,
@@ -234,10 +251,11 @@ three trials, even though the follow-up had no new sources. An explicit
 instruction to ignore earlier citation numbers gave the same result in
 three more trials. We accept this regression for phase 2.
 
-**None** preserves visible text, including citation numbers. The browser
-lists only the current reply's sources. A copied number can have no matching
-source or point to a different source if the model searches again.
-We have not tested the second case.
+The instructions allow citations only from the current turn. A model can
+still copy an old number. The browser lists only the current reply's sources.
+With chat-wide numbering, a copied `[1]` cannot point to a new source numbered
+`[7]`. OmniChat leaves the answer text intact, including expressions such as
+`array[1]`.
 
 ## Implementation phases
 
@@ -268,13 +286,6 @@ live voice, Temporary Chat, search, Python and Bash without file services.
    the same history on each switch.
    Search, restart and search again. Verify that numbering resumes above the
    highest saved number and earlier sources cannot be cited as current results.
-
-### Decision before phase 4
-
-Before storing raw tool data, set its retention period for saved chats. Placeholder can
-expose whole programs or data in arguments. Full also exposes results.
-Changing the mode cannot recover discarded data. Never reconstruct missing
-calls from UI events.
 
 ## Lines of code by phase
 

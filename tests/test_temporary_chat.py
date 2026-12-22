@@ -75,7 +75,7 @@ class TemporaryChatTests(ChatFixture):
         self.assert_empty_store()
         self.assertEqual(self.post("end").status_code, 204)
         self.assertEqual(self.post("status").status_code, 404)
-        self.assertFalse(session.chat.messages or session.turns)
+        self.assertFalse(session.chat.turns or session.turns)
 
     def test_provider_gets_only_the_search_query_and_count(self):
         requests = []
@@ -139,11 +139,11 @@ class TemporaryChatTests(ChatFixture):
 
         session = self.registry.sessions[self.key]
         asyncio.run(stop(""))
-        self.assertEqual(session.chat.messages, [])
+        self.assertEqual(session.chat._model_history("none"), [])
         asyncio.run(stop("partial answer"))
-        self.assertEqual(len(session.chat.messages), 2)
+        self.assertEqual(len(session.chat.turns), 1)
         asyncio.run(stop("late answer", close=True))
-        self.assertFalse(session.chat.messages or session.turns or session.writing)
+        self.assertFalse(session.chat.turns or session.turns or session.writing)
         self.assert_empty_store()
 
     def test_confirmed_absence_rejects_a_late_post(self):
@@ -370,7 +370,7 @@ class TemporaryChatTests(ChatFixture):
         self.assertEqual([tool["function"]["name"] for tool in self.requests[0]["tools"]], ["run_python", "bash"])
         owner = self.registry.sessions[self.key].owner
         self.assertEqual([call.kwargs["fairness_key"] for call in self.runner.run.await_args_list], [owner, owner])
-        self.assertEqual(self.registry.sessions[self.key].chat.messages, [
+        self.assertEqual(self.registry.sessions[self.key].chat._model_history("none"), [
             {"role": "user", "content": "secret"},
             {"role": "assistant", "content": "Result."},
         ])
@@ -386,8 +386,32 @@ class TemporaryChatTests(ChatFixture):
             })
             session = self.registry.sessions[self.key]
             self.assertEqual(self.post("end").status_code, 204)
-            self.assertFalse(session.chat._model_history() or session.turns)
+            self.assertFalse(session.chat.turns or session.turns)
         self.assert_empty_store()
+
+    def test_structured_history_stays_in_temporary_session_and_is_removed_on_close(self):
+        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        call = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
+        for mode, result in (("placeholder", "[Tool succeeded. Result omitted.]"), ("full", '{"stdout": "2\\n"}')):
+            with self.subTest(mode=mode), patch("app.conversation.controller.TOOL_HISTORY_MODE", mode):
+                session = self.registry.sessions[self.key]
+                request_id = str(uuid4())
+                self.offer_calls(call)
+                self.assertIn('"type": "done"', self.send(request_id=request_id).text)
+                status = self.post("status", headers={"X-Reply-Id": request_id})
+                self.assertNotRegex(status.text, "tool_rounds|tool_outcomes|stdout|print")
+                self.replies.append('event: response.output_text.delta\ndata: {"delta":"OK"}\nevent: response.completed\ndata: {}\n')
+                self.assertIn('"type": "done"', self.send(text="Explain.").text)
+                self.assertFalse(self.requests[-1]["allow_remote"])
+                self.assertEqual(self.requests[-1]["messages"][1:3], [
+                    {"role": "assistant", "content": "", "tool_calls": [call]},
+                    {"role": "tool", "tool_call_id": "p", "content": result},
+                ])
+                self.assertEqual(self.post("end").status_code, 204)
+                self.assertFalse(session.chat.turns or session.turns)
+                self.assert_empty_store()
+                if mode == "placeholder":
+                    self.key = self.start()
 
     def test_stream_over_limit_does_not_commit_half_a_turn(self):
         limits = LIMITS.model_copy(update={"temporary_content_bytes": 200})
@@ -396,7 +420,7 @@ class TemporaryChatTests(ChatFixture):
         with patch("app.conversation.temporary.LIMITS", limits):
             events = [json.loads(line) for line in self.send().text.splitlines()]
         self.assertEqual(events[-1]["code"], "temporary_limit")
-        self.assertFalse(self.registry.sessions[self.key].chat.messages)
+        self.assertFalse(self.registry.sessions[self.key].chat.turns)
         self.assert_empty_store()
 
     def test_end_revokes_before_cancelling_inflight_work(self):

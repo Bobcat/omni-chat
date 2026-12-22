@@ -52,6 +52,8 @@ class ChatStore:
                 db.execute("ALTER TABLE turns ADD COLUMN request_id TEXT")
             if "tool_outcomes" not in columns:
                 db.execute("ALTER TABLE turns ADD COLUMN tool_outcomes TEXT NOT NULL DEFAULT '[]'")
+            if "tool_rounds" not in columns:
+                db.execute("ALTER TABLE turns ADD COLUMN tool_rounds TEXT NOT NULL DEFAULT '[]'")
 
     @contextmanager
     def _connect(self):
@@ -127,7 +129,7 @@ class ChatStore:
                     row["user_text"], row["assistant_text"], row["model"],
                     json.loads(row["tool_activity"]),
                     bool(row["interrupted"]), row["id"], row["request_id"],
-                    json.loads(row["tool_outcomes"]),
+                    json.loads(row["tool_outcomes"]), json.loads(row["tool_rounds"]),
                 )
                 for row in db.execute("""
                     SELECT turns.* FROM turns JOIN chats ON chats.id = turns.chat_id
@@ -146,12 +148,12 @@ class ChatStore:
                 raise sqlite3.IntegrityError("Chat no longer exists.")
             db.execute("""
                 INSERT INTO turns (chat_id, user_text, assistant_text, model, tool_activity,
-                                   interrupted, request_id, tool_outcomes)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                                   interrupted, request_id, tool_outcomes, tool_rounds)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 chat_id, turn.user, turn.assistant, turn.model,
                 json.dumps(turn.tool_activity, ensure_ascii=False), turn.interrupted, turn.request_id,
-                json.dumps(turn.tool_outcomes),
+                json.dumps(turn.tool_outcomes), json.dumps(turn.tool_rounds, ensure_ascii=False),
             ))
 
     def delete_chat(self, owner_id: str, chat_id: str) -> bool:

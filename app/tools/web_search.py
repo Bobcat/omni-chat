@@ -156,10 +156,10 @@ class WebSearch:
 class SearchTurn:
     definition = WEB_SEARCH_TOOL
 
-    def __init__(self, search: WebSearch):
+    def __init__(self, search: WebSearch, first_source: int):
         self.search = search
         self.budget = LIMITS.search_calls_per_reply
-        self.next_source = 1
+        self.next_source = first_source
 
     @property
     def available(self) -> bool:
@@ -188,5 +188,5 @@ class SearchTurn:
         results = [{"number": index, **asdict(source)} for index, source in enumerate(sources, self.next_source)]
         self.next_source += len(sources)
         return Completed({"results": results}, {
-            "sources": [{"title": source.title, "url": source.url} for source in sources],
+            "sources": [{"number": hit["number"], "title": hit["title"], "url": hit["url"]} for hit in results],
         })

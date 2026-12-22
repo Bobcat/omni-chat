@@ -246,11 +246,11 @@ def is_direct_local_request(request: HTTPConnection) -> bool:
 
 
 def reply_tools(
-    connection: HTTPConnection, owner: str, *, temporary: TemporaryChatOptions | None = None,
+    connection: HTTPConnection, owner: str, conversation: Conversation, *, temporary: TemporaryChatOptions | None = None,
 ) -> list[ReplyTool]:
     state = connection.app.state
     return select_reply_tools(
-        state.web_search, owner=owner,
+        state.web_search, owner=owner, first_source=conversation.next_source,
         runner=state.sandbox_pool if is_direct_local_request(connection) else None,
         allow_python=temporary is None or temporary.python,
         allow_bash=state.bash_enabled and (temporary is None or temporary.bash),
@@ -289,8 +289,8 @@ def live_chat(state, owner: str, conversation_id: UUID, model: str | None) -> Co
             logger.exception("Could not save an OmniChat turn")
             raise PoolError("The reply could not be saved.") from exc
 
-    conversation = Conversation(model=model or state.llm_pool.model, save_turn=save_turn)
-    conversation.restore(state.chat_store.turns(owner, str(conversation_id)))
+    conversation = Conversation(state.chat_store.turns(owner, str(conversation_id)),
+                                model=model or state.llm_pool.model, save_turn=save_turn)
     state.conversations[conversation_id] = conversation
     return conversation
 
@@ -492,7 +492,7 @@ async def send_message(
             yield json.dumps({"type": "error", "message": "The selected model changed. Send the message again."}) + "\n"
             return
         async with aclosing(conversation.reply(
-            state.llm_pool, text, handlers=reply_tools(request, owner), request_id=request_id,
+            state.llm_pool, text, handlers=reply_tools(request, owner, conversation), request_id=request_id,
             controls=controls, trace_pool=direct_local and "dev" in request.query_params,
         )) as events:
             async for event in events:
@@ -546,7 +546,7 @@ async def voice_session(
         session = VoiceSession(
             socket, conversation, state.asr_pool, state.llm_pool, settings, state.tts_pool,
             language=None if language == "auto" else language or settings.language,
-            controls=controls, tools_for_reply=lambda: reply_tools(socket, owner),
+            controls=controls, tools_for_reply=lambda: reply_tools(socket, owner, conversation),
         )
         await session.run()
     except WebSocketDisconnect:
@@ -700,7 +700,7 @@ async def temporary_message(request: Request) -> Response:
                 session.touch()
                 async with aclosing(session.reply(
                     state.llm_pool, model=message.model, text=text, request_id=request_id, controls=controls,
-                    handlers=reply_tools(request, session.owner, temporary=options),
+                    handlers=reply_tools(request, session.owner, session.chat, temporary=options),
                 )) as events:
                     async for event in events:
                         yield json.dumps(event, ensure_ascii=False) + "\n"

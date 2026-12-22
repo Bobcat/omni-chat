@@ -18,6 +18,7 @@ from starlette.websockets import WebSocketDisconnect
 from app import prompts
 from app.config import load_public_origin
 from app.conversation.controller import Conversation
+from app.conversation.model import ChatTurn
 from app.conversation.store import ChatStore
 from app.main import CONVERSATION_IDLE_S, GUEST_COOKIE, MAX_MESSAGE_CHARS, app
 from app.prompts import INTERRUPTED_MARKER
@@ -297,6 +298,7 @@ class ConversationRoutesTests(unittest.TestCase):
                              {"guests", "chats", "turns"})
             db.execute("UPDATE turns SET tool_activity = ?", (json.dumps(activity),))
             db.execute("ALTER TABLE turns DROP COLUMN tool_outcomes")
+            db.execute("ALTER TABLE turns DROP COLUMN tool_rounds")
             # Keep the original foreign keys, including both composite links.
             db.executescript("""
                 CREATE UNIQUE INDEX turns_chat_identity ON turns(chat_id, id);
@@ -656,7 +658,7 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertEqual(turn["assistant"], "Antwoord met bron [1].")
         self.assertEqual(turn["model"], self.pool.model)
         self.assertEqual(turn["tool_activity"][-1]["sources"], [
-            {"title": "Testbron", "url": "https://example.com/test"},
+            {"number": 1, "title": "Testbron", "url": "https://example.com/test"},
         ])
         self.assertEqual(self.client.post(f"{path}/messages", json={"text": "Dank je."}).status_code, 200)
         self.assertEqual(self.pool.calls[-1][:2], [
@@ -748,7 +750,7 @@ class ConversationRoutesTests(unittest.TestCase):
                 self.pool, "Een gesproken vraag.", spoken=True, response_id="voice-test",
             ):
                 pass
-            session.conversation.playback.segments.extend(("Eerst dit.", "Dit hoorde ik niet."))
+            session.conversation.playback.segments.extend([(1, "Eerst dit."), (1, "Dit hoorde ik niet.")])
             session.conversation.mark_played("voice-test", 1)
             session.conversation.finish_playback("voice-test", interrupted=True)
             await session.socket.send_json({"type": "voice_ready"})
@@ -865,12 +867,12 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer)) as client:
             pool = LLMPool(client, "ordered")
             for model, ordered in (("ordered", True), ("leading-only", False)):
-                conversation = Conversation(model=model, messages=history.copy())
+                conversation = Conversation([ChatTurn("Earlier", "Understood.", model, [])], model=model)
                 events = [event async for event in conversation.reply(
                     pool, user["content"], controls={"ordered_system_messages": ordered},
                 )]
                 self.assertEqual(events[-1], {"type": "done"})
-                self.assertEqual(conversation.messages[:3], [*history, user])
+                self.assertEqual(conversation._model_history("none")[:3], [*history, user])
 
         ordered, leading = requests
         self.assertEqual(ordered["messages"][:-2], history)

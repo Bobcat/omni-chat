@@ -107,6 +107,7 @@ content into a regular chat.
 | Data | Regular chat | Temporary Chat |
 | --- | --- | --- |
 | Messages, replies and tool activity | Saved in SQLite | Session memory only, including partial replies and tool results |
+| [Tool history](model-context-and-tools.md#storage-and-mode-changes) | Keep outcomes, plus calls in Placeholder and Full and result bodies in Full, until chat deletion | Apply the same mode within the session byte limit. Discard history when the session ends |
 | Model and diagnostics | Existing model and local diagnostic controls | Local inference only. Reject remote chat models and suppress developer traces on the server, including on error |
 | Live voice | Available when configured | Unavailable until each service can enforce the retention rules for Temporary Chat |
 | Browser | Can reopen saved chats while authorized | OmniChat keeps content in tab memory, sends no-store responses and writes no content to URLs, browser storage or offline caches |

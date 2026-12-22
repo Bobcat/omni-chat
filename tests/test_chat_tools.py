@@ -114,14 +114,14 @@ class ChatToolTests(ChatFixture):
         self.assertEqual(final["instructions"], text["instructions"] + prompts.DEFAULT_TOOLS_CLOSED)
         self.assertNotIn("tools", final)
         self.assertEqual(len(self.requests), 9)
-        for voice in (self.requests[3:6], self.requests[6:]):
+        for index, voice in enumerate((self.requests[3:6], self.requests[6:])):
             for typed, spoken in zip(self.requests[:3], voice):
                 self.assertEqual(spoken.get("tools"), typed.get("tools"))
                 self.assertEqual(spoken["instructions"], typed["instructions"] + prompts.DEFAULT_VOICE_INSTRUCTIONS)
             last = voice[-1]
-            results = [m for m in last["messages"] if m["role"] == "tool"]
+            results = [m for m in last["messages"] if m["role"] == "tool"][-len(lookups + programs):]
             self.assertEqual([m["tool_call_id"] for m in results], [c["id"] for c in lookups + programs])
-            self.assertEqual(json.loads(results[0]["content"])["results"][0]["number"], 1)
+            self.assertEqual(json.loads(results[0]["content"])["results"][0]["number"], 1 + index * len(lookups))
         self.assertEqual(search.search.await_count, 3 * LIMITS.search_calls_per_reply)
         self.assertEqual(self.runner.run.await_count, 3 * LIMITS.code_calls_per_reply)
         owner = self.store.owner(self.client.cookies[GUEST_COOKIE])

@@ -24,6 +24,7 @@ from unittest.mock import Mock, patch
 import httpx
 
 from app.conversation.controller import Conversation
+from app.conversation.model import ChatTurn
 from app.conversation.tool_selection import select_reply_tools
 from app.tools.web_search import WebSearch
 from app.upstreams.llm.client import LLMPool
@@ -71,7 +72,9 @@ async def evaluate(pool, case, controls=None):
     async with httpx.AsyncClient(
         base_url="https://search.example", transport=httpx.MockTransport(search)
     ) as search_client:
-        conversation = Conversation(messages=list(case.get("history", [])))
+        history = iter(case.get("history", []))
+        conversation = Conversation([ChatTurn(user["content"], answer["content"], "", [])
+                                     for user, answer in zip(history, history, strict=True)])
         runner = None
         if case.get("local_tools"):
             message = "Unexpected local tool call in the search eval."
@@ -103,17 +106,17 @@ async def evaluate(pool, case, controls=None):
     answer_errors.extend(
         f"stated {label}" for label, pattern in case.get("reject", {}).items() if matches(pattern, answer)
     )
-    urls = [source["url"] for event in events if event.get("status") == "completed"
-            for source in event.get("sources", ())]
+    urls = {source["number"]: source["url"] for event in events if event.get("status") == "completed"
+            for source in event.get("sources", ())}
     citations = {
         int(number)
         for group in re.findall(r"\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]", answer)
         for number in group.split(",")
     }
-    if citations - set(range(1, len(urls) + 1)):
+    if citations - urls.keys():
         answer_errors.append("cited a result that was not returned")
     for url in case.get("cite", []):
-        if not any(number in citations and hit == url for number, hit in enumerate(urls, 1)):
+        if not any(number in citations and hit == url for number, hit in urls.items()):
             answer_errors.append(f"did not cite {url}")
     return searches, answer, tool_errors, answer_errors
 

@@ -324,9 +324,10 @@ class VoiceSession:
             "response_id": response_id,
             "audio": self.tts is not None,
         })
-        queue: asyncio.Queue[str | None] = asyncio.Queue()
+        queue: asyncio.Queue[tuple[int, str] | None] = asyncio.Queue()
         speech = None if self.tts is None else asyncio.create_task(self._speak(queue, response_id))
         remainder = ""
+        number = 1
         try:
             replies = self.conversation.reply(
                 self.llm, text, spoken=True, response_id=response_id if speech is not None else None,
@@ -343,17 +344,19 @@ class VoiceSession:
                         return False
                     if speech is None:
                         continue
-                    if event["type"] == "delta":
+                    if event["type"] == "model_round":
+                        number = event["round"]
+                    elif event["type"] == "delta":
                         remainder += event["text"]
                         while match := SENTENCE_BREAK.search(remainder):
                             piece = remainder[:match.end()].strip()
                             remainder = remainder[match.end():]
                             if piece:
-                                queue.put_nowait(piece)
+                                queue.put_nowait((number, piece))
             if speech is None:
                 return False
             if remainder.strip():
-                queue.put_nowait(remainder.strip())
+                queue.put_nowait((number, remainder.strip()))
             queue.put_nowait(None)
             return await speech
         finally:
@@ -362,10 +365,11 @@ class VoiceSession:
                     speech.cancel()
                 await asyncio.gather(speech, return_exceptions=True)
 
-    async def _speak(self, queue: asyncio.Queue[str | None], response_id: str) -> bool:
+    async def _speak(self, queue: asyncio.Queue[tuple[int, str] | None], response_id: str) -> bool:
         segment = 1
         try:
-            while (text := await queue.get()) is not None:
+            while (piece := await queue.get()) is not None:
+                number, text = piece
                 text = SPEECH_EMPHASIS.sub(lambda match: match.group(2) or "", text).strip()
                 if not text:
                     continue
@@ -385,7 +389,7 @@ class VoiceSession:
                             has_pcm = self.audio_started = True
                             await self._send(event.audio_chunk.pcm)
                 if has_pcm:
-                    self.conversation.playback.segments.append(text)
+                    self.conversation.playback.segments.append((number, text))
                     await self._send({
                         "type": "audio_segment_end",
                         "response_id": response_id,
