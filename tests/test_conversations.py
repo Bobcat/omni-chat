@@ -347,6 +347,8 @@ class ConversationRoutesTests(unittest.TestCase):
     def test_new_database_path_starts_empty_and_leaves_existing_chats_alone(self):
         old_chat = f"/api/conversations/{self.new_chat()}"
         self.client.post(f"{old_chat}/messages", json={"text": "Old question."})
+        old_store = app.state.chat_store
+        old_token = self.client.cookies[GUEST_COOKIE]
         original = self.db.read_bytes()
         path = self.db.parent / "fresh.sqlite3"
         with (patch.dict(os.environ, {"OMNICHAT_CHAT_DB": str(path)}),
@@ -354,6 +356,8 @@ class ConversationRoutesTests(unittest.TestCase):
             self.assertEqual(self.client.get("/api/conversations").json(), [])
             self.assertEqual(self.client.get(old_chat).status_code, 404)
             self.assertEqual(self.client.post("/api/conversations").status_code, 201)
+        self.assertNotEqual(self.client.cookies[GUEST_COOKIE], old_token)
+        self.assertIsNone(old_store.owner(self.client.cookies[GUEST_COOKIE]))
         self.assertEqual(self.db.read_bytes(), original)
 
     def test_startup_creates_private_store_and_excludes_a_second_server(self):
@@ -368,6 +372,22 @@ class ConversationRoutesTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "already owns this store"), self.browser():
                     self.fail("Startup should refuse a locked store.")
                 store.assert_not_called()
+
+    def test_startup_requires_a_private_database_directory_before_creating_the_lock(self):
+        directory = self.db.parent / "store"
+        directory.mkdir()
+        path = directory / "chats.sqlite3"
+        uid = os.geteuid()
+        for mode, euid in ((0o755, uid), (0o775, uid), (0o700, uid + 1)):
+            directory.chmod(mode)
+            with (self.subTest(mode=oct(mode), euid=euid),
+                  patch.dict(os.environ, {"OMNICHAT_CHAT_DB": str(path)}),
+                  patch("app.main.load_deepseek_key", return_value=""),
+                  patch("app.main.os.geteuid", return_value=euid)):
+                with self.assertRaisesRegex(RuntimeError, "private database directory"), self.browser():
+                    self.fail("Startup accepted an unsafe database directory.")
+                self.assertEqual(list(directory.iterdir()), [])
+                self.assertEqual(directory.stat().st_mode & 0o777, mode)
 
     def test_startup_refuses_a_symlink_or_shared_lock_before_creating_the_database(self):
         path = self.db.parent / "fresh.sqlite3"

@@ -66,12 +66,21 @@ have no code or voice tools.
 
 ## Upgrading an existing installation
 
+Check the directory containing the chat database before restarting. OmniChat
+creates a missing directory with mode `0700`. It refuses to start if the
+directory belongs to another user or grants any group or other permissions.
+It leaves existing permissions unchanged.
+
 ### If the installation used chat files
 
 Start with an empty database. Set `OMNICHAT_CHAT_DB` to a new path in a
 private directory. The old chats will disappear from Recent chats. OmniChat
 does not copy, delete or fall back to the old data. Installations without
 file data can keep their existing database.
+
+Starting a regular or temporary chat in the new database replaces the
+browser's guest cookie. Switching back to the old database will no longer
+give that browser access to its old chats.
 
 Before switching, stop the old OmniChat process. This stops uploads and
 background summaries. A pending summary could otherwise send a transcript

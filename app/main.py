@@ -145,6 +145,13 @@ async def lifespan(app: FastAPI):
         database = Path(os.environ.get("OMNICHAT_CHAT_DB") or data_home / "omni-chat/chats.sqlite3")
         database = database.expanduser().resolve()
         database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory = database.parent.lstat()
+        if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.geteuid()
+                or directory.st_mode & 0o077):
+            raise RuntimeError(
+                f"OmniChat rejected {database.parent}. "
+                "Choose a private database directory owned by the service user (mode 0700)."
+            )
         lock = os.open(database.with_name(database.name + ".lock"),
                        os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         stack.callback(os.close, lock)
