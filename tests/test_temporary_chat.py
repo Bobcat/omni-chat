@@ -11,6 +11,7 @@ import httpx
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from app import prompts
 from app.config import CONFIG_DIR, LIMITS, Limits, TemporaryChatOptions
 from app.conversation.temporary import TemporaryChats
 from app.tools.web_search import WebSearch
@@ -95,7 +96,8 @@ class TemporaryChatTests(ChatFixture):
         self.assertIn('"type": "done"', response.text)
         self.assertIn("Forecast", response.text)
         self.assertEqual(requests, [{"query": "weather lang:nl", "count": LIMITS.search_results}])
-        self.assertIn("omit personal details", self.requests[0]["instructions"])
+        self.assertEqual(self.requests[0]["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
+        self.assertIn("omit personal details", self.requests[0]["tools"][0]["function"]["description"])
         self.assert_empty_store()
 
     def test_stop_before_and_after_first_chunk_and_explicit_close(self):
@@ -238,6 +240,14 @@ class TemporaryChatTests(ChatFixture):
         [payload] = self.requests
         self.assertFalse(payload["allow_remote"])
         self.assertEqual([tool["function"]["name"] for tool in payload["tools"]], ["web_search"])
+        self.assertEqual(payload["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
+        call = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
+        self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': [call]})}\n")
+        denied = self.post("messages", key=key, headers=headers, json={
+            "request_id": str(uuid4()), "model": "local", "text": "test",
+        })
+        self.assertIn("requested an unavailable tool", denied.text)
+        self.runner.run.assert_not_awaited()
         self.assertEqual(self.post("end", key=key, headers=headers).status_code, 204)
         self.assertEqual(self.post("status", key=key, headers=headers).status_code, 404)
         self.assert_empty_store()
@@ -331,6 +341,22 @@ class TemporaryChatTests(ChatFixture):
         self.assertEqual(self.post("status").status_code, 404)
         self.assertEqual(self.post("status", key=second).status_code, 200)
         self.assertEqual(len(self.registry.sessions), 2)
+
+    def test_local_temporary_tool_permissions_are_independent(self):
+        for python, bash, enabled, expected in (
+            (False, False, True, []), (True, False, True, ["run_python"]),
+            (False, True, True, ["bash"]), (True, True, False, ["run_python"]),
+        ):
+            with self.subTest(python=python, bash=bash, enabled=enabled):
+                self.registry.options = self.registry.options.model_copy(update={"python": python, "bash": bash})
+                app.state.bash_enabled = enabled
+                self.replies.append('event: response.output_text.delta\ndata: {"delta": "answer"}\n'
+                                    'event: response.completed\ndata: {}\n')
+                self.assertIn('"type": "done"', self.send().text)
+                payload = self.requests[-1]
+                self.assertEqual([t["function"]["name"] for t in payload.get("tools", [])], expected)
+                self.assertEqual(payload["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
+        self.assert_empty_store()
 
     def test_local_execution_tools_use_the_temporary_guest_and_leave_no_history(self):
         self.registry.options = self.registry.options.model_copy(update={"python": True, "bash": True})

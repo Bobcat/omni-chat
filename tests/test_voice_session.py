@@ -8,6 +8,7 @@ import grpc
 
 from app.conversation.controller import Conversation
 from app.conversation.live_voice import VoiceSession
+from app.conversation.tool_selection import select_reply_tools
 from app.tools.web_search import WebSearch
 from app.upstreams.llm.client import PoolError
 from app.upstreams.tts.proto import tts_pb2
@@ -119,9 +120,10 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chat.messages, [])
         self.assertIsNone(chat.playback)
 
-    async def test_barge_in_cancels_parallel_searches_and_speech(self):
+    async def test_barge_in_cancels_parallel_searches_sandbox_and_speech(self):
         queries = ("weer", "wedstrijd")
         searching = {query: asyncio.Event() for query in queries}
+        admitted = asyncio.Event()
         cancelled = set()
 
         async def search(request):
@@ -131,6 +133,14 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.Event().wait()
             finally:
                 cancelled.add(query)
+
+        async def run(deadline, *, on_admitted, **kwargs):
+            on_admitted()
+            admitted.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.add("python")
 
         class Pool:
             async def stream_reply(self, messages, **kwargs):
@@ -143,7 +153,9 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
                         "query": query, "language": "nl",
                     })}}
                     for query in queries
-                ]
+                ] + [{"id": "p", "type": "function", "function": {
+                    "name": "run_python", "arguments": '{"code":"print(2)"}',
+                }}]
 
         speaking = asyncio.Event()
         stopped_speech = asyncio.Event()
@@ -162,15 +174,16 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         socket = TestSocket()
         chat = Conversation()
         web_search = WebSearch(None)
+        runner = SimpleNamespace(available=True, run=run)
         session = VoiceSession(socket, chat, None, Pool(), SimpleNamespace(
             turn_silence_ms=560, interrupt_ms=560,
-        ), Speech(), web_search=web_search)
+        ), Speech(), tools_for_reply=lambda: select_reply_tools(web_search, owner="guest", runner=runner))
         with patch.object(web_search, "search", side_effect=search):
             session.response_id = "first"
             session.reply = asyncio.create_task(session._reply("Zoek dit op.", "first"))
             try:
                 async with asyncio.timeout(2):
-                    for started in (*searching.values(), speaking):
+                    for started in (*searching.values(), admitted, speaking):
                         await started.wait()
                 chat.mark_played("first", 1)
                 await session._overlap(b"\x01\x00", True)
@@ -185,7 +198,7 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         await session._control({
             "type": "playback_stopped", "response_id": "first", "played_through": 1,
         })
-        self.assertEqual(cancelled, set(queries))
+        self.assertEqual(cancelled, {*queries, "python"})
         self.assertTrue(stopped_speech.is_set())
         self.assertEqual(chat.messages[-1]["content"], "Ik kijk even.")
         await socket.wait_for("interrupted")

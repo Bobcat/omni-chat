@@ -156,28 +156,14 @@ class WebSearch:
 class SearchTurn:
     definition = WEB_SEARCH_TOOL
 
-    def __init__(self, search: WebSearch, *, spoken: bool, follow_up: bool, budget: int, timeout: float):
+    def __init__(self, search: WebSearch):
         self.search = search
-        self.spoken = spoken
-        self.follow_up = follow_up
-        self.budget = budget
-        self.timeout = timeout
+        self.budget = LIMITS.search_calls_per_reply
         self.next_source = 1
 
     @property
     def available(self) -> bool:
         return self.budget > 0
-
-    def instructions(self, offered: bool) -> str:
-        if self.spoken:
-            citations = prompts.DEFAULT_VOICE_SEARCH_CITATIONS
-        elif self.follow_up and self.next_source == 1:
-            citations = prompts.DEFAULT_TEXT_FOLLOW_UP_CITATIONS
-        else:
-            citations = prompts.DEFAULT_TEXT_SEARCH_CITATIONS
-        if offered:
-            return prompts.DEFAULT_WEB_SEARCH_INSTRUCTIONS + citations
-        return citations + prompts.DEFAULT_SEARCH_FINISHED_INSTRUCTIONS
 
     def prepare(self, arguments: str) -> PreparedCall:
         allowed = self.available
@@ -191,7 +177,7 @@ class SearchTurn:
             if now >= deadline:
                 raise WebSearchError("The search timed out.")
             try:
-                async with asyncio.timeout_at(min(deadline, now + self.timeout)):
+                async with asyncio.timeout_at(min(deadline, now + LIMITS.search_timeout_s)):
                     return await self.search.search(request)
             except TimeoutError as exc:
                 raise WebSearchError("The search timed out.") from exc

@@ -1,6 +1,7 @@
 # Model context and tools in OmniChat
 
-Proposed design. The baseline is `1dd019d` on `main`.
+OmniChat uses **None** for earlier turns. Text and voice share tool
+selection and a base prompt. Phases 3 and 4 cover the other history modes.
 
 At the baseline, a Python-only turn without a CSV left the program and
 its output in live model history. Adding a web search to the same turn
@@ -14,7 +15,7 @@ Remove upload and file generation features for now. The
 [persistent chat filesystem](persistent-chat-filesystem.md) is a separate
 proposal. All four history modes work independently of it.
 
-## What OmniChat sent at the baseline
+## What OmniChat sent at the baseline (`1dd019d`)
 
 The [controller](../app/conversation/controller.py) started with conversation
 history, then added a system message with the clock and turn notes, followed by
@@ -187,9 +188,16 @@ line. None contains only the marker after the user message.
 
 ## One set of tools and instructions
 
-For the same authorized capabilities, offer identical definitions in text
-and voice. The full local set is `web_search`, `run_python` and `bash`.
-Use one base prompt and keep usage details in tool descriptions.
+For each turn, the [API](../app/main.py) checks the connection and applies
+any Temporary Chat restrictions. The [tool selector](../app/conversation/tool_selection.py)
+builds the same definitions for text and voice under the same permissions.
+The full local set is `web_search`, `run_python` and `bash`. Each turn gets
+fresh budgets, even on a long-lived voice connection.
+
+The [base prompt](../app/prompts.py) covers language, time and how to use
+evidence. Tool descriptions explain when and how to call each tool.
+The search description asks for short queries without personal details.
+Interruption and tool closure rules apply equally to text and voice.
 Only voice adds guidance on speech and spoken attribution.
 
 Today [search](../app/tools/web_search.py) restarts numbering at 1 per reply.
@@ -204,6 +212,20 @@ keep sandbox tools on the direct local listener. The
 [later public rollout](persistent-chat-filesystem.md#access-by-profile)
 will support local models only. Preserve the limits, local inference and
 session-only storage of [Temporary Chat](temporary-chat-and-limits.md).
+
+### Known limitation with stale citation numbers
+
+Gemma 4 26B passed the
+[`no-stale-citations-on-follow-up` evaluation](../tests/evals/search_grounding_cases.json)
+on `9ec9025`. On `2259ca7` it copied `[1]` from an earlier answer in all
+three trials, even though the follow-up had no new sources. An explicit
+instruction to ignore earlier citation numbers gave the same result in
+three more trials. We accept this regression for phase 2.
+
+**None** preserves visible text, including citation numbers. The browser
+lists only the current reply's sources. A copied number can have no matching
+source or point to a different source if the model searches again.
+We have not tested the second case.
 
 ## Implementation phases
 
@@ -255,6 +277,6 @@ generated code, blank lines and comment-only lines.
 | 0. Baseline | 4,539 | 2,718 | 1,618 | [OmniChat `5c8ff18`](https://github.com/Bobcat/omni-chat/commit/5c8ff18f28dc98e6d067d5d829dbd2623e735768) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
 | Preparation. Remove uploads and generated files | 2,889 | 2,454 | 1,618 | [OmniChat `d4e81e4`](https://github.com/Bobcat/omni-chat/commit/d4e81e4bba36e3b4bda25cb3b01f9a5d65f71cdc) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
 | 1. Strict None | 2,868 | 2,454 | 1,618 | [OmniChat `e2e6e88`](https://github.com/Bobcat/omni-chat/commit/e2e6e884eac07e2b97b77a2e6954d9bb86dabc09) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
-| 2. Shared tools and prompts | | | | |
+| 2. Shared tools and prompts | 2,799 | 2,454 | 1,618 | [OmniChat `6813f0a`](https://github.com/Bobcat/omni-chat/commit/6813f0a36dd1a6d680985918168093cc10f57562) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
 | 3. Minimal | | | | |
 | 4. Placeholder and Full | | | | |

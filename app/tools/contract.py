@@ -33,9 +33,6 @@ class ReplyTool(Protocol):
     @property
     def available(self) -> bool: ...
 
-    def instructions(self, offered: bool) -> str:
-        return ""
-
     def prepare(self, arguments: str) -> PreparedCall: ...
 
     def finish(self, result: Any) -> Completed: ...

@@ -228,17 +228,19 @@ replies untouched.
 
 ## Tool calling
 
-OmniChat offers `web_search` for typed and spoken turns when a DeepSeek key is available.
+Typed and spoken turns share the same tools and base prompt. On the direct
+local listener, enabling [Python and Bash](local-python-pilot.md) enables
+them for both. Public and forwarded connections cannot run either tool.
+Each spoken turn starts with fresh search and execution budgets. Interrupting
+the reply cancels active calls and stops playback.
+
+OmniChat offers `web_search` when a DeepSeek key is available.
 Set `DEEPSEEK_API_KEY` in its process environment, or point `web_search.env_file`
 in `config/local.json` at a dotenv file. The process value takes precedence.
-The controller runs one search per reply when the model requests it. It sends the query to the DeepSeek Search API
-and returns the results with their publication dates when available. Gemma receives the current
-server time for date and time questions. The search handler adds the language and any publication
-window requested by Gemma. For a time-bounded search, it removes sources dated before
-the window and keeps undated sources with an unknown publication date.
-The browser shows the tool status, arguments, and effective query in the reply's
-Tool activity block. It lists numbered source links below completed replies.
-Spoken answers can refer to sources by name.
+The search handler adds the requested language and publication window to
+each query. It drops sources dated before the window and keeps undated sources.
+The browser shows the queries, tool status and numbered source links.
+Spoken answers refer to sources by name.
 
 The Gemma `vllm_serve` instance uses the Gemma 4 tool parser. `llm-pool` sends tool
 calls in the terminal streaming event. The controller validates the arguments
