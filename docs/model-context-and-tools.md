@@ -198,8 +198,10 @@ saved number. Use the same numbers in results and in the UI. Allow citations
 only to sources returned in the current turn.
 
 Keep the same limits on attempts, time and tool closure in every mode.
-The server checks access at selection and execution. Keep sandbox tools
-on the direct local listener. Preserve the limits, local inference and
+The server checks access at selection and execution. During these phases,
+keep sandbox tools on the direct local listener. The
+[later public rollout](persistent-chat-filesystem.md#access-by-profile)
+will support local models only. Preserve the limits, local inference and
 session-only storage of [Temporary Chat](temporary-chat-and-limits.md).
 
 ## Implementation phases
