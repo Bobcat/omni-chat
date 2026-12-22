@@ -213,6 +213,18 @@ keep sandbox tools on the direct local listener. The
 will support local models only. Preserve the limits, local inference and
 session-only storage of [Temporary Chat](temporary-chat-and-limits.md).
 
+### Known limitation with stale citation numbers
+
+Gemma 4 26B passed the
+[`no-stale-citations-on-follow-up` evaluation](../tests/evals/search_grounding_cases.json)
+on `9ec9025`. On `2259ca7` it copied `[1]` from an earlier answer in all
+three trials, even though the follow-up had no new sources. We accept
+this regression for phase 2.
+
+**None** preserves visible text, including citation numbers. The browser
+lists only the current reply's sources. A copied number can have no matching
+source or point to a different source if the model searches again.
+
 ## Implementation phases
 
 **Preparation. Remove uploads and generated files.** Remove the workflows
