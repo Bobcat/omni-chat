@@ -194,8 +194,9 @@ builds the same definitions for text and voice under the same permissions.
 The full local set is `web_search`, `run_python` and `bash`. Each turn gets
 fresh budgets, even on a long-lived voice connection.
 
-The [base prompt](../app/prompts.py) covers language, time, privacy and how
-to use evidence. Tool descriptions explain when and how to call each tool.
+The [base prompt](../app/prompts.py) covers language, time and how to use
+evidence. Tool descriptions explain when and how to call each tool.
+The search description asks for short queries without personal details.
 Interruption and tool closure rules apply equally to text and voice.
 Only voice adds guidance on speech and spoken attribution.
 

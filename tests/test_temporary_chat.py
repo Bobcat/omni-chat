@@ -97,7 +97,7 @@ class TemporaryChatTests(ChatFixture):
         self.assertIn("Forecast", response.text)
         self.assertEqual(requests, [{"query": "weather lang:nl", "count": LIMITS.search_results}])
         self.assertEqual(self.requests[0]["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
-        self.assertIn("omit personal details", self.requests[0]["instructions"])
+        self.assertIn("omit personal details", self.requests[0]["tools"][0]["function"]["description"])
         self.assert_empty_store()
 
     def test_stop_before_and_after_first_chunk_and_explicit_close(self):

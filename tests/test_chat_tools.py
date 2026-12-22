@@ -231,6 +231,7 @@ class ChatToolTests(ChatFixture):
             response = self.client.post(f"{chat}/messages", json={"text": "Calculate twice."})
             expected_tools = ["run_python", "bash"]
             self.assertEqual([tool["function"]["name"] for tool in self.requests[0]["tools"]], expected_tools)
+            self.assertNotIn("search", self.requests[0]["instructions"].lower())
             self.assertIn('"type": "done"', response.text)
             self.assertEqual(self.runner.run.await_count, 2)
             self.assertEqual(command, self.runner.run.await_args_list[0].kwargs["code"])
