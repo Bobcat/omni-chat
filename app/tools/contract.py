@@ -24,7 +24,6 @@ class Completed:
 class PreparedCall:
     run: Callable[[float], Awaitable[Any]]
     activity: dict[str, Any] = field(default_factory=dict)
-    retain_in_model_history: bool = False
     ready: Event | None = None
 
 

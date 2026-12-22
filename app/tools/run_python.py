@@ -75,7 +75,7 @@ class RunPython(ReplyTool):
             except SandboxError as exc:
                 raise ToolError(str(exc)) from exc
 
-        return PreparedCall(run, retain_in_model_history=True, ready=ready)
+        return PreparedCall(run, ready=ready)
 
     def finish(self, result: ProgramResult) -> Completed:
         if result.stop_reason == "deadline":

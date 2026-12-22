@@ -67,6 +67,40 @@ class ChatFixture(unittest.TestCase):
 
 
 class ChatToolTests(ChatFixture):
+    def test_next_turn_sees_only_text_with_or_without_search_live_and_after_restore(self):
+        search = WebSearch(None)
+        search.search = AsyncMock(return_value=[SearchResult("A source", "https://example.test/", "Answer")])
+        app.state.web_search = search
+        python = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
+        lookup = {"id": "s", "type": "function", "function": {
+            "name": "web_search", "arguments": '{"query":"two","language":"en"}',
+        }}
+        for calls in ([python], [python, lookup]):
+            for restore in (False, True):
+                with self.subTest(calls=[call["id"] for call in calls], restore=restore):
+                    chat = self.chat()
+                    self.offer_calls(*calls)
+                    response = self.client.post(f"{chat}/messages", json={"text": "Calculate."})
+                    events = [json.loads(line) for line in response.text.splitlines()]
+                    self.assertEqual(events[-1], {"type": "done"})
+                    activity = [event for event in events if event["type"] == "tool_call"]
+                    ids = [call["id"] for call in calls]
+                    self.assertEqual([event["id"] for event in activity if event["status"] == "completed"], ids)
+                    active = self.requests[-1]["messages"][2:]
+                    self.assertEqual(active[0]["tool_calls"], calls)
+                    self.assertEqual([result["tool_call_id"] for result in active[1:]], ids)
+                    if restore:
+                        app.state.conversations.clear()
+                        self.assertEqual(self.client.get(chat).json()["turns"][0]["tool_activity"], activity)
+                    self.replies.append('event: response.output_text.delta\ndata: {"delta": "Again."}\n'
+                                        'event: response.completed\ndata: {}\n')
+                    response = self.client.post(f"{chat}/messages", json={"text": "Explain."})
+                    self.assertIn('"type": "done"', response.text)
+                    self.assertEqual(self.requests[-1]["messages"][:-2], [
+                        {"role": "user", "content": "Calculate."},
+                        {"role": "assistant", "content": "Result."},
+                    ])
+
     def test_rejected_batch_keeps_the_same_event_order_on_reopen(self):
         chat = self.chat()
         first = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
@@ -146,6 +180,12 @@ class ChatToolTests(ChatFixture):
             self.assertIn('"type": "done"', response.text)
             self.assertTrue(self.requests[-1]["allow_remote"])
             self.assertEqual([tool["function"]["name"] for tool in self.requests[-1]["tools"]], expected_tools)
+            self.assertEqual(self.requests[-1]["messages"][:-2], [
+                {"role": "user", "content": "Calculate twice."},
+                {"role": "assistant", "content": "Result."},
+                {"role": "user", "content": "Hi."},
+                {"role": "assistant", "content": "Result."},
+            ])
 
     def test_bash_sends_the_full_command_at_the_program_limit(self):
         chat = self.chat()

@@ -76,7 +76,7 @@
     "cite": ["https://forecast.example/heerenveen", "https://club.example/speelkalender"]
   },
   {
-    "name": "shopping-comparable-and-in-stock",
+    "name": "compare-in-stock-workstation-gpus",
     "prompt": "Bij welke Nederlandse webshop kan ik nu het voordeligst een RTX PRO 6000 96 GB Blackwell kopen? Ik bedoel de 600 W Workstation Edition, direct uit voorraad.",
     "searches": {
       "offers": {

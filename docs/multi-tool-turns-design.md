@@ -80,14 +80,11 @@ provider check could reject follow-ups with thinking enabled and tools present.
 
 ### Tool history after reopening a chat
 
-SQLite stores the user and assistant text, model, and tool activity. Bash and
-Python activity includes the call ID and a status such as `completed`. For a
-completed text turn, the live chat keeps structured calls and results when every
-call passed preparation and used `bash` or `run_python`. This can include
-an execution error. A search in the same turn leaves only the visible
-conversation text for later model requests. After a restore from SQLite, the controller rebuilds
-earlier model messages from the saved user and assistant text. The chat still
-shows the recorded tool activity.
+The next user turn gets the same history in a live chat and after a restore
+from SQLite. Each earlier turn contributes the user message and one assistant
+message with all visible text, including text between tool calls. Structured
+calls and results stay in the active turn. SQLite also stores the model and
+tool activity so the browser can show statuses and sources.
 
 Opening another chat in the sidebar switches the view. When the user returns
 and sends a message, the server reuses the conversation in memory if it still
@@ -95,13 +92,9 @@ exists. Switching models sends that same history to the newly selected model,
 including DeepSeek. An OmniChat restart clears that memory. Creating a new chat
 also evicts conversations that have been idle for more than 24 hours.
 
-Suppose the user asks for three sample values and their sum.
-Python runs `print(12, 19, 34, sep=", ")` and returns `12, 19, 34`. The assistant replies
-“The sum is 65.” If the user immediately asks for the middle value, the model
-can read `19` from the retained Python output. In a restored chat, the saved
-reply gives it only the sum, so it cannot recover the original middle value
-from that reply. The code and values are still available as conversation text
-if the assistant included them in its visible reply.
+Suppose Python returns `12, 19, 34` and the assistant replies “The sum is 65.”
+If the user asks for the middle value, the model sees only the sum. It can
+recover `19` from history only if the conversation text includes it.
 
 ## Tool activity, sources, and voice
 

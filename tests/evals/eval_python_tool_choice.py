@@ -9,12 +9,14 @@ No generated code is executed. A stub returns fixed calculation results.
 import os
 import re
 import unittest
+from unittest.mock import Mock
 
 import httpx
 
 from app.conversation.controller import Conversation
 from app.tools.run_python import RunPython
 from app.upstreams.llm.client import LLMPool
+from app.upstreams.sandbox.client import ProgramResult, SandboxPool
 
 
 SUM = "Gebruik Python om de som van de kwadraten van 1 t/m 1000 te berekenen."
@@ -24,21 +26,12 @@ EARLIER_ANSWER = (
     "Ter controle met de formule Σn² = n(n+1)(2n+1)/6:\n\n"
     "Beide methoden geven hetzelfde resultaat: **333.833.500**"
 )
-EARLIER_CALL = (
-    {"role": "user", "content": SUM},
-    {"role": "assistant", "content": "", "tool_calls": [{
-        "id": "earlier", "type": "function",
-        "function": {"name": "run_python", "arguments": '{"code":"print(sum(n*n for n in range(1, 1001)))"}'},
-    }]},
-)
 EARLIER = (
-    *EARLIER_CALL,
-    {"role": "tool", "tool_call_id": "earlier", "content": '{"stdout": "333833500\\n"}'},
+    {"role": "user", "content": SUM},
     {"role": "assistant", "content": EARLIER_ANSWER},
 )
 FAILED = (
-    *EARLIER_CALL,
-    {"role": "tool", "tool_call_id": "earlier", "content": '{"error": "Python timed out."}'},
+    {"role": "user", "content": SUM},
     {"role": "assistant", "content": "De tijdslimiet van Python is verstreken. De berekening is niet afgerond."},
 )
 WEATHER = "Wat is het weer in Nederland?"
@@ -46,9 +39,8 @@ CASES = (
     ("fresh calculation", (), SUM, "333833500", r"333[., ]*833[., ]*500", None),
     ("fresh weather", (), WEATHER, None, None, None),
     ("weather after completed Python", EARLIER, WEATHER, None, None, r"333[., ]*833[., ]*500"),
-    ("verify prior execution without rerunning", EARLIER,
-     "Heb je de vorige berekening echt met Python uitgevoerd? Antwoord met ja of nee. Voer niets opnieuw uit.",
-     None, r"^\s*\**ja\b", None),
+    ("recall the visible answer without rerunning", EARLIER,
+     "Welk getal gaf je als antwoord? Voer niets opnieuw uit.", None, r"333[., ]*833[., ]*500", None),
     ("new calculation using prior context", EARLIER,
      "Doe nu dezelfde berekening voor 1 t/m 10, ook met Python.", "385", r"\b385\b", None),
     ("weather after failed Python", FAILED, WEATHER, None, None, r"333[., ]*833[., ]*500"),
@@ -57,19 +49,10 @@ CASES = (
 )
 
 
-class FixtureRunner:
-    available = True
-
-    def __init__(self, stdout: str | None):
-        self.stdout = stdout
-
-    async def run(self, deadline: float, *, code: str, name: str = "Python") -> str:
-        return (self.stdout or "333833500") + "\n"
-
-
 async def turn(pool: LLMPool, conversation: Conversation, prompt: str, stdout: str | None):
-    runner = FixtureRunner(stdout)
-    return [event async for event in conversation.reply(pool, prompt, handlers=[RunPython(runner)])]
+    runner = Mock(spec=SandboxPool, available=True)
+    runner.run.return_value = ProgramResult((stdout or "333833500") + "\n")
+    return [event async for event in conversation.reply(pool, prompt, handlers=[RunPython(runner, owner="eval")])]
 
 
 async def evaluate(pool: LLMPool, case, *, exercise_first_turn: bool = False):

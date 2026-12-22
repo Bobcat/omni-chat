@@ -22,9 +22,9 @@ closes the socket, and the pool owns cleanup.
 
 Tool activity says **Waiting for sandbox…** until the pool grants
 admission. The call then shows **Running…** while the app sends the
-program and waits for the result. If a chat stays in memory, eligible
-Python and Bash results can remain in model history. SQLite saves the
-visible reply and tool activity. See
+program and waits for the result. The model sees programs and results
+only during the current turn. SQLite saves the visible reply and tool
+activity. See
 [Tool history after reopening a chat](multi-tool-turns-design.md#tool-history-after-reopening-a-chat).
 
 ## Enable locally

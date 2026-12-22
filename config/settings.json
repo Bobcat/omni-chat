@@ -59,8 +59,7 @@
     "timeout_s": 60
   },
   "web_search": {
-    "env_file": "",
-    "market": ""
+    "env_file": ""
   },
   "live": {
     "asr": {

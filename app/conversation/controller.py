@@ -57,23 +57,20 @@ class Conversation:
         for turn in turns:
             self._append_history(turn)
 
-    def _append_history(self, turn: ChatTurn, model_reply: list[dict[str, Any]] | None = None) -> None:
+    def _append_history(self, turn: ChatTurn) -> None:
         self.messages.append({"role": "user", "content": turn.user})
-        if model_reply is None:
-            self.messages.append({"role": "assistant", "content": turn.assistant})
-        else:
-            self.messages.extend(model_reply)
+        self.messages.append({"role": "assistant", "content": turn.assistant})
         if turn.interrupted:
             self._interrupted.add(len(self.messages) - 1)
 
     def _commit(
         self, user: str, assistant: str, activity: list[dict[str, Any]], *,
-        interrupted: bool = False, model_reply: list[dict[str, Any]] | None = None, request_id: str | None = None,
+        interrupted: bool = False, request_id: str | None = None,
     ) -> None:
         turn = ChatTurn(user, assistant, self.model, activity, interrupted, request_id=request_id)
         if self.save_turn is not None:
             self.save_turn(turn)
-        self._append_history(turn, model_reply)
+        self._append_history(turn)
 
     def mark_played(self, response_id: str, segment: int) -> None:
         playback = self.playback
@@ -128,8 +125,6 @@ class Conversation:
             {"role": "system", "content": context},
             user,
         ])
-        reply_start = len(messages)
-        retain_model_reply = True
         chunks = []
         tool_activity: list[dict[str, Any]] = []
         pool_trace: list[dict[str, Any]] = []
@@ -252,11 +247,6 @@ class Conversation:
                         batch.append((activity, handler, None, str(exc)))
                     else:
                         batch.append((activity, handler, prepared, None))
-                # Keep tool history for the whole turn only if every call
-                # opted in after validating its arguments.
-                retain_model_reply &= all(
-                    prepared is not None and prepared.retain_in_model_history for _, _, prepared, _ in batch
-                )
 
                 if tool_deadline is None:
                     deadline = loop.time() + REPLY_TIMEOUT_S
@@ -328,13 +318,7 @@ class Conversation:
             if not reply.strip():
                 raise PoolError("The model returned an empty reply.")
             if response_id is None:
-                model_reply = None
-                if retain_model_reply and len(messages) > reply_start:
-                    model_reply = messages[reply_start:]
-                    for message in model_reply:
-                        message.pop("reasoning_content", None)
-                    model_reply.append({"role": "assistant", "content": "".join(round_chunks)})
-                self._commit(text, reply, tool_activity, model_reply=model_reply, request_id=request_id)
+                self._commit(text, reply, tool_activity, request_id=request_id)
             terminal = {"type": "done"}
         except (asyncio.CancelledError, GeneratorExit):
             partial = "".join(chunks)

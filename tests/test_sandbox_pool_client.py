@@ -192,6 +192,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                 yield calls
             else:
                 self.assertEqual(kwargs["tools"], [RunPython.definition])
+                self.assertEqual(messages[-3]["tool_calls"], calls)
                 self.assertEqual(messages[-3]["reasoning_content"], reasoning)
                 self.assertEqual([json.loads(message["content"]) for message in messages if message["role"] == "tool"],
                                  [{"stdout": stdout} for stdout in expected])
@@ -202,12 +203,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         conversation = Conversation(save_turn=saved.append)
         history = [
             {"role": "user", "content": "Calculate both."},
-            {"role": "assistant", "content": "I'll calculate both.", "tool_calls": calls},
-            *(
-                {"role": "tool", "tool_call_id": call["id"], "content": json.dumps({"stdout": stdout})}
-                for call, stdout in zip(calls, expected)
-            ),
-            {"role": "assistant", "content": "The results are 111 and 222."},
+            {"role": "assistant", "content": "I'll calculate both.\n\nThe results are 111 and 222."},
         ]
 
         async def follow_up(messages, **kwargs):
@@ -235,13 +231,10 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved[0].assistant, "I'll calculate both.\n\nThe results are 111 and 222.")
         restored = Conversation()
         restored.restore(saved[:1])
-        self.assertEqual(restored.messages, [
-            {"role": "user", "content": "Calculate both."},
-            {"role": "assistant", "content": saved[0].assistant},
-        ])
+        self.assertEqual(restored.messages, history)
 
 
-    async def test_history_keeps_a_python_error_as_a_closed_tool_result(self):
+    async def test_python_error_reaches_only_the_active_turn(self):
         runner = SimpleNamespace(available=True, run=AsyncMock(side_effect=SandboxError("Python timed out.")))
         requests = []
 
@@ -257,9 +250,13 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         for text in ("Try the calculation.", "Change the subject."):
             events = [event async for event in conversation.reply(pool, text, handlers=[RunPython(runner, owner="guest")])]
             self.assertEqual(events[-1], {"type": "done"})
-        self.assertEqual(requests[-1][1:3], [
+        self.assertEqual(requests[1][-2:], [
             {"role": "assistant", "content": "", "tool_calls": CALL},
             {"role": "tool", "tool_call_id": CALL[0]["id"], "content": '{"error": "Python timed out."}'},
+        ])
+        self.assertEqual(requests[2][:-2], [
+            {"role": "user", "content": "Try the calculation."},
+            {"role": "assistant", "content": "A reply without a new tool call."},
         ])
         runner.run.assert_awaited_once()
 
