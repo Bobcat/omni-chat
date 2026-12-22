@@ -218,12 +218,14 @@ session-only storage of [Temporary Chat](temporary-chat-and-limits.md).
 Gemma 4 26B passed the
 [`no-stale-citations-on-follow-up` evaluation](../tests/evals/search_grounding_cases.json)
 on `9ec9025`. On `2259ca7` it copied `[1]` from an earlier answer in all
-three trials, even though the follow-up had no new sources. We accept
-this regression for phase 2.
+three trials, even though the follow-up had no new sources. An explicit
+instruction to ignore earlier citation numbers gave the same result in
+three more trials. We accept this regression for phase 2.
 
 **None** preserves visible text, including citation numbers. The browser
 lists only the current reply's sources. A copied number can have no matching
 source or point to a different source if the model searches again.
+We have not tested the second case.
 
 ## Implementation phases
 
@@ -275,6 +277,6 @@ generated code, blank lines and comment-only lines.
 | 0. Baseline | 4,539 | 2,718 | 1,618 | [OmniChat `5c8ff18`](https://github.com/Bobcat/omni-chat/commit/5c8ff18f28dc98e6d067d5d829dbd2623e735768) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
 | Preparation. Remove uploads and generated files | 2,889 | 2,454 | 1,618 | [OmniChat `d4e81e4`](https://github.com/Bobcat/omni-chat/commit/d4e81e4bba36e3b4bda25cb3b01f9a5d65f71cdc) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
 | 1. Strict None | 2,868 | 2,454 | 1,618 | [OmniChat `e2e6e88`](https://github.com/Bobcat/omni-chat/commit/e2e6e884eac07e2b97b77a2e6954d9bb86dabc09) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
-| 2. Shared tools and prompts | | | | |
+| 2. Shared tools and prompts | 2,799 | 2,454 | 1,618 | [OmniChat `6813f0a`](https://github.com/Bobcat/omni-chat/commit/6813f0a36dd1a6d680985918168093cc10f57562) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
 | 3. Minimal | | | | |
 | 4. Placeholder and Full | | | | |
