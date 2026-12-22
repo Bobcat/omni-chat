@@ -16,17 +16,17 @@ proposal. All four history modes work independently of it.
 
 ## What OmniChat sent at the baseline
 
-The [controller](../app/conversation/controller.py) starts with conversation
-history, then adds a system message with the clock and turn notes, followed by
-the new user message. The [LLM client](../app/upstreams/llm/client.py) sends
-instructions and tool definitions separately. For models that cannot preserve
-the position of system messages, it moves their text into the instructions.
+The [controller](../app/conversation/controller.py) started with conversation
+history, then added a system message with the clock and turn notes, followed by
+the new user message. The [LLM client](../app/upstreams/llm/client.py) sent
+instructions and tool definitions separately. For models that could not preserve
+the position of system messages, it moved their text into the instructions.
 
-After each batch the controller appends the assistant's text and structured
-calls, then one JSON result per call in call order. Later rounds see every
-earlier batch in the turn. Results include any output limits or errors the
-tool reported. For remote models the client can also return reasoning needed
-to continue the loop. Reasoning never carries over to the next user turn.
+After each batch the controller appended the assistant's text and structured
+calls, then one JSON result per call in call order. Later rounds saw every
+earlier batch in the turn. Results included any output limits or errors the
+tool reported. For remote models the client could also return reasoning needed
+to continue the loop. Reasoning never carried over to the next user turn.
 
 ### History at the next user message
 
@@ -34,21 +34,21 @@ to continue the loop. Reasoning never carries over to the next user turn.
 | --- | --- | --- |
 | No calls | Conversation text | Conversation text |
 | Python, Bash or both, without a selected CSV | Text, calls and results | Conversation text |
-| Python or Bash with a selected CSV, even if the program never opens it | Conversation text | Conversation text |
+| Python or Bash with a selected CSV, even if the program never opened it | Conversation text | Conversation text |
 | Web search, CSV creation or audio transcription, alone or mixed with other tools | Conversation text | Conversation text |
 
-Conversation text includes visible assistant text between calls. Every call
-must opt in to retention. A preparation error drops tool history for that turn.
-An execution error after successful preparation can remain in history.
+Conversation text included visible assistant text between calls. Every call
+had to opt in to retention. A preparation error dropped tool history for that
+turn. An execution error after successful preparation could remain in history.
 
-[SQLite](../app/conversation/store.py) records text, model, interruption,
-file links and tool activity. Activity lets the UI show sources and status.
-It cannot reconstruct the original calls and results. A browser refresh can
-reuse a live server conversation. A server restart rebuilds it from SQLite.
+[SQLite](../app/conversation/store.py) recorded text, model, interruption,
+file links and tool activity. The UI used activity to show sources and status.
+Those records lacked the full calls and results. A browser refresh could
+reuse a live server conversation. A server restart rebuilt it from SQLite.
 
-[Live voice](../app/conversation/live_voice.py) offers only web search.
-Voice and text with an MP3 get extra clock, search and citation instructions.
-Ordinary text gets the clock value without those instructions.
+[Live voice](../app/conversation/live_voice.py) offered only web search.
+Voice and text with an MP3 received extra clock, search and citation
+instructions. Ordinary text received only the clock value.
 
 ## Remove uploads and generated files
 

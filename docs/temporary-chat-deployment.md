@@ -124,6 +124,9 @@ Remove local overrides for retired file limits and tools. Compare the keys in
 `limits` and `temporary_chat` with [settings.json](../config/settings.json).
 The timeout for reading a temporary message is now `limits.message_timeout_s`.
 
+In `config/local.json`, remove every key under `web_search` except
+`env_file`. OmniChat ignores other keys in this section.
+
 Before restarting, rename `temporary_chat.cloudflare_origin` to
 `temporary_chat.public_origin` and remove any overrides for
 `limits.temporary_guard_s` and `limits.temporary_route_max_age_s`.
