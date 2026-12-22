@@ -8,12 +8,11 @@ import json
 from secrets import token_urlsafe
 from time import monotonic, time
 
-from app import prompts
 from app.config import LIMITS, TemporaryChatOptions
 from app.conversation.controller import Conversation
 from app.conversation.model import ChatTurn
-from app.conversation.tool_selection import select_reply_tools, select_text_tools
-from app.upstreams.llm.client import PoolError
+from app.tools.contract import ReplyTool
+from app.upstreams.llm.client import LLMPool, PoolError
 
 
 class SessionFull(PoolError):
@@ -73,19 +72,11 @@ class Session:
         assert turn.request_id is not None
         self.turns[turn.request_id] = replace(turn, id=len(self.turns))
 
-    async def reply(self, state, *, model: str, text: str, request_id: str, controls: dict,
-                    options: TemporaryChatOptions) -> AsyncIterator[dict]:
+    async def reply(self, pool: LLMPool, *, model: str, text: str, request_id: str, controls: dict,
+                    handlers: list[ReplyTool]) -> AsyncIterator[dict]:
         self.chat.model = model
-        tools = select_text_tools(
-            None if self.public else state.sandbox_pool, owner=self.owner,
-            allow_python=options.python, allow_bash=options.bash and state.bash_enabled,
-        )
-        handlers = select_reply_tools(state.web_search, follow_up=bool(self.chat.messages), other_tools=tools)
-
         async with aclosing(self.chat.reply(
-            state.llm_pool, text, handlers=handlers, request_id=request_id,
-            controls=controls,
-            charge=self.charge, extra_instructions=prompts.TEMPORARY_SEARCH if state.web_search else "",
+            pool, text, handlers=handlers, request_id=request_id, controls=controls, charge=self.charge,
         )) as events:
             async for event in events:
                 if self.closed:

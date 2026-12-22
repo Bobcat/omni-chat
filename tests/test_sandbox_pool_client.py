@@ -371,7 +371,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             )
             with patch.dict(app.state._state, {
                 "chat_store": store, "conversations": {}, "web_search": None,
-                "sandbox_pool": runner, "llm_pool": pool,
+                "sandbox_pool": runner, "bash_enabled": False, "llm_pool": pool,
             }):
                 reply = asyncio.create_task(app(scope, asgi_receive, asgi_send))
                 try:

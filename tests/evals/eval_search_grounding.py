@@ -24,7 +24,7 @@ from unittest.mock import Mock, patch
 import httpx
 
 from app.conversation.controller import Conversation
-from app.conversation.tool_selection import select_reply_tools, select_text_tools
+from app.conversation.tool_selection import select_reply_tools
 from app.tools.web_search import WebSearch
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import SandboxError, SandboxPool
@@ -72,15 +72,12 @@ async def evaluate(pool, case, controls=None):
         base_url="https://search.example", transport=httpx.MockTransport(search)
     ) as search_client:
         conversation = Conversation(messages=list(case.get("history", [])))
-        text_tools = []
+        runner = None
         if case.get("local_tools"):
             message = "Unexpected local tool call in the search eval."
             runner = Mock(spec=SandboxPool, available=True)
             runner.run.side_effect = SandboxError(message)
-            text_tools = select_text_tools(runner, owner="eval", allow_bash=True)
-        handlers = select_reply_tools(
-            WebSearch(search_client), follow_up=bool(conversation.messages), other_tools=text_tools,
-        )
+        handlers = select_reply_tools(WebSearch(search_client), owner="eval", runner=runner, allow_bash=True)
         with (
             patch("app.conversation.controller.datetime") as clock,
             patch("app.tools.web_search.date", wraps=date) as search_date,

@@ -11,6 +11,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 from app import prompts
+from app.config import LIMITS
 from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, app
 from app.tools.web_search import SearchResult, WebSearch
@@ -67,6 +68,79 @@ class ChatFixture(unittest.TestCase):
 
 
 class ChatToolTests(ChatFixture):
+    def voice_replies(self, chat, *, turns=1, origin=LOCAL, headers=None):
+        async def run(session):
+            for i in range(turns):
+                await session._reply("Calculate.", f"voice-{i}")
+
+        app.state.asr_pool = app.state.tts_pool = None
+        app.state.voice_settings = SimpleNamespace(
+            language=None, turn_silence_ms=560, interrupt_ms=560,
+            runner=SimpleNamespace(vad=SimpleNamespace(enabled=True, venv="test")),
+        )
+        url = origin.replace("http", "ws", 1) + chat + "/voice"
+        with patch("app.main.VoiceSession.run", run):
+            with self.client.websocket_connect(url, headers={"Origin": origin, **(headers or {})}) as socket:
+                for _ in range(turns):
+                    while (event := socket.receive_json())["type"] not in ("done", "error"):
+                        pass
+                    yield event
+
+    def test_voice_and_text_share_tools_and_reset_budgets_for_each_reply(self):
+        app.state.bash_enabled = True
+        search = app.state.web_search = WebSearch(None)
+        search.search = AsyncMock(return_value=[SearchResult("A source", "https://example.test/", "Answer")])
+        lookups = [
+            {"id": f"s{i}", "type": "function", "function": {
+                "name": "web_search", "arguments": '{"query":"two","language":"en"}',
+            }} for i in range(LIMITS.search_calls_per_reply)
+        ]
+        programs = [
+            {"id": f"p{i}", "type": "function", "function": {
+                "name": "run_python", "arguments": '{"code":"print(2)"}',
+            }} for i in range(LIMITS.code_calls_per_reply - 1)
+        ] + [{"id": "b", "type": "function", "function": {"name": "bash", "arguments": '{"command":"echo 2"}'}}]
+        for _ in range(3):
+            self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': lookups})}\n")
+            self.offer_calls(*programs)
+        self.assertIn('"type": "done"', self.client.post(f"{self.chat()}/messages", json={"text": "Calculate."}).text)
+        chat = self.chat()
+        self.assertEqual(list(self.voice_replies(chat, turns=2)), [{"type": "done"}] * 2)
+        text, after_search, final = self.requests[:3]
+        self.assertEqual([tool["function"]["name"] for tool in text["tools"]], ["web_search", "run_python", "bash"])
+        self.assertEqual(text["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
+        self.assertEqual(after_search["tools"], text["tools"][1:])
+        self.assertEqual(after_search["instructions"], text["instructions"])
+        self.assertEqual(final["instructions"], text["instructions"] + prompts.DEFAULT_TOOLS_CLOSED)
+        self.assertNotIn("tools", final)
+        self.assertEqual(len(self.requests), 9)
+        for voice in (self.requests[3:6], self.requests[6:]):
+            for typed, spoken in zip(self.requests[:3], voice):
+                self.assertEqual(spoken.get("tools"), typed.get("tools"))
+                self.assertEqual(spoken["instructions"], typed["instructions"] + prompts.DEFAULT_VOICE_INSTRUCTIONS)
+            last = voice[-1]
+            results = [m for m in last["messages"] if m["role"] == "tool"]
+            self.assertEqual([m["tool_call_id"] for m in results], [c["id"] for c in lookups + programs])
+            self.assertEqual(json.loads(results[0]["content"])["results"][0]["number"], 1)
+        self.assertEqual(search.search.await_count, 3 * LIMITS.search_calls_per_reply)
+        self.assertEqual(self.runner.run.await_count, 3 * LIMITS.code_calls_per_reply)
+        owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
+        self.assertTrue(all(call.kwargs["fairness_key"] == owner for call in self.runner.run.await_args_list))
+
+    def test_public_and_forwarded_voice_reject_sandbox_calls(self):
+        app.state.bash_enabled = True
+        app.state.web_search = WebSearch(None)
+        chat = self.chat()
+        for origin, headers in ((PUBLIC, {"Host": "chat.example.test"}), (LOCAL, {"X-Forwarded-Proto": "https"})):
+            for name, args in (("run_python", {"code": "print(2)"}), ("bash", {"command": "echo 2"})):
+                with self.subTest(origin=origin, name=name):
+                    call = {"id": "denied", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+                    self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': [call]})}\n")
+                    [error] = self.voice_replies(chat, origin=origin, headers=headers)
+                    self.assertEqual(error, {"type": "error", "message": "llm-pool requested an unavailable tool."})
+                    self.assertEqual([t["function"]["name"] for t in self.requests[-1]["tools"]], ["web_search"])
+        self.runner.run.assert_not_awaited()
+
     def test_next_turn_sees_only_text_with_or_without_search_live_and_after_restore(self):
         search = WebSearch(None)
         search.search = AsyncMock(return_value=[SearchResult("A source", "https://example.test/", "Answer")])

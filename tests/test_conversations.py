@@ -78,6 +78,8 @@ class ConversationRoutesTests(unittest.TestCase):
             "conversations": {},
             "chat_store": ChatStore(self.db),
             "web_search": TestSearch(None),
+            "sandbox_pool": None,
+            "bash_enabled": False,
             "llm_pool": self.pool,
             "asr_pool": None,
             "tts_pool": None,
@@ -139,6 +141,8 @@ class ConversationRoutesTests(unittest.TestCase):
         )))
         async def run_voice(session):
             self.assertTrue(session.controls["allow_remote"])
+            self.assertEqual([tool.definition["function"]["name"] for tool in session.tools_for_reply()],
+                             ["web_search", "run_python"])
             await session.socket.send_json({"type": "voice_ready"})
 
         runner = SimpleNamespace(available=True, run=AsyncMock(return_value=ProgramResult("7\n")))
@@ -1008,9 +1012,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         ])
         [payload] = requests
         self.assertNotIn("stream_batch_ms", payload)
-        self.assertEqual(payload["instructions"], (
-            prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.DEFAULT_VOICE_INSTRUCTIONS + prompts.DEFAULT_CLOCK_INSTRUCTIONS
-        ))
+        self.assertEqual(payload["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.DEFAULT_VOICE_INSTRUCTIONS)
 
     async def test_context_usage_requires_a_positive_integer_limit(self):
         for limit in ({}, {"engine_context_window": 0}, {"engine_context_window": "4096"}):

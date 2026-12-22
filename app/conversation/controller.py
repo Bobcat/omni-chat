@@ -106,7 +106,6 @@ class Conversation:
         trace_pool: bool = False,
         request_id: str | None = None,
         charge: Callable[[object], None] | None = None,
-        extra_instructions: str = "",
     ) -> AsyncGenerator[dict[str, Any], None]:
         if self._reply_done is not None or self.playback is not None:
             yield {"type": "error", "message": "A reply is already in progress."}
@@ -155,17 +154,6 @@ class Conversation:
                 }
                 tools_closed |= bool(seen_ids) and not offered
                 tools = [handler.definition for handler in offered.values()]
-                instructions = prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
-                if spoken:
-                    tool_instructions = "".join(
-                        handler.instructions(name in offered and handler.available)
-                        for name, handler in handlers.items()
-                    )
-                    instructions = reply_instructions(interrupted=bool(self._interrupted), additional=tool_instructions)
-                elif self._interrupted:
-                    instructions += prompts.DEFAULT_INTERRUPTION_INSTRUCTIONS
-                if tools_closed:
-                    instructions += prompts.DEFAULT_TOOLS_CLOSED
                 calls = []
                 round_chunks = []
                 round_reasoning = None
@@ -175,7 +163,9 @@ class Conversation:
                     messages,
                     model=self.model or None,
                     tools=tools,
-                    instructions=instructions + extra_instructions,
+                    instructions=reply_instructions(
+                        spoken=spoken, interrupted=bool(self._interrupted), tools_closed=tools_closed,
+                    ),
                     **(controls or {}),
                     **stream_options,
                 )

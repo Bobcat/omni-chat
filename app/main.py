@@ -33,7 +33,8 @@ from app.conversation.model import ChatTurn
 from app.conversation.model_switch import ModelSwitch, ModelSwitchError, loadable_models
 from app.conversation.store import GUEST_AGE_S, ChatStore
 from app.conversation.temporary import Session, SessionFull, TemporaryChats
-from app.conversation.tool_selection import select_reply_tools, select_text_tools
+from app.conversation.tool_selection import select_reply_tools
+from app.tools.contract import ReplyTool
 from app.tools.web_search import WebSearch
 from app.upstreams.asr.pool import ASRPool, ASRPoolError
 from app.upstreams.llm.client import LLMPool, PoolError
@@ -243,6 +244,18 @@ def is_direct_local_request(request: HTTPConnection) -> bool:
             and request.url.scheme == scheme and request.headers.getlist("host") == [host]
             and not any(key in {"forwarded", "via", "x-real-ip"} or key.startswith(("x-forwarded-", "cf-"))
                         for key in request.headers))
+
+
+def reply_tools(
+    connection: HTTPConnection, owner: str, *, temporary: TemporaryChatOptions | None = None,
+) -> list[ReplyTool]:
+    state = connection.app.state
+    return select_reply_tools(
+        state.web_search, owner=owner,
+        runner=state.sandbox_pool if is_direct_local_request(connection) else None,
+        allow_python=temporary is None or temporary.python,
+        allow_bash=state.bash_enabled and (temporary is None or temporary.bash),
+    )
 
 
 def guest_owner(connection: HTTPConnection) -> str | None:
@@ -479,15 +492,8 @@ async def send_message(
         if conversation.model != model:
             yield json.dumps({"type": "error", "message": "The selected model changed. Send the message again."}) + "\n"
             return
-        tools = select_text_tools(
-            getattr(state, "sandbox_pool", None) if direct_local else None,
-            owner=owner, allow_bash=getattr(state, "bash_enabled", False),
-        )
-        handlers = select_reply_tools(
-            getattr(state, "web_search", None), follow_up=bool(conversation.messages), other_tools=tools,
-        )
         async with aclosing(conversation.reply(
-            state.llm_pool, text, handlers=handlers, request_id=request_id,
+            state.llm_pool, text, handlers=reply_tools(request, owner), request_id=request_id,
             controls=controls, trace_pool=direct_local and "dev" in request.query_params,
         )) as events:
             async for event in events:
@@ -541,7 +547,7 @@ async def voice_session(
         session = VoiceSession(
             socket, conversation, state.asr_pool, state.llm_pool, settings, state.tts_pool,
             language=None if language == "auto" else language or settings.language,
-            controls=controls, web_search=getattr(state, "web_search", None),
+            controls=controls, tools_for_reply=lambda: reply_tools(socket, owner),
         )
         await session.run()
     except WebSocketDisconnect:
@@ -694,8 +700,8 @@ async def temporary_message(request: Request) -> Response:
                 session.turns[request_id] = None
                 session.touch()
                 async with aclosing(session.reply(
-                    state, model=message.model, text=text, request_id=request_id, controls=controls,
-                    options=options,
+                    state.llm_pool, model=message.model, text=text, request_id=request_id, controls=controls,
+                    handlers=reply_tools(request, session.owner, temporary=options),
                 )) as events:
                     async for event in events:
                         yield json.dumps(event, ensure_ascii=False) + "\n"

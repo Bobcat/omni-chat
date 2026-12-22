@@ -7,6 +7,7 @@ from unittest.mock import patch
 import httpx
 
 from app import prompts
+from app.config import LIMITS
 from app.conversation.controller import Conversation
 from app.conversation.tool_selection import select_reply_tools
 from app.tools.web_search import WebSearch, WebSearchError
@@ -28,7 +29,7 @@ def search_call(call_id, query):
 
 
 async def search_reply(conversation, pool, text, search, *, spoken=False):
-    handlers = select_reply_tools(search, spoken=spoken, follow_up=bool(conversation.messages))
+    handlers = select_reply_tools(search, owner="guest")
     return [event async for event in conversation.reply(pool, text, spoken=spoken, handlers=handlers)]
 
 
@@ -116,14 +117,15 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             {"title": "Unknown date", "url": "https://example.com/unknown"},
         ])
         self.assertEqual(replies[0]["tools"][0]["function"]["name"], "web_search")
+        instructions = prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
         if spoken:
-            self.assertIn("Keep URLs and citation numbers out of the spoken text", replies[1]["instructions"])
-            self.assertNotIn("supplied numbers", replies[1]["instructions"])
-            self.assertIn(prompts.DEFAULT_WEB_SEARCH_INSTRUCTIONS, replies[0]["instructions"])
+            instructions += prompts.DEFAULT_VOICE_INSTRUCTIONS
+            self.assertIn("Keep URLs and citation numbers out of the spoken text", instructions)
             self.assertEqual(events[4]["text"], "Zie de Python-documentatie.")
-        else:
-            for reply in replies:
-                self.assertEqual(reply["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
+        for reply in replies:
+            self.assertEqual(reply["instructions"], instructions)
+            self.assertIn("Only cite sources returned after the latest user message", instructions)
+            self.assertIn("independent lookups", reply["tools"][0]["function"]["description"])
         self.assertTrue(all(reply["parallel_tool_calls"] for reply in replies))
         self.assertEqual(replies[1]["tools"], replies[0]["tools"])
         self.assertEqual(replies[1]["messages"][-2]["tool_calls"], [tool_call])
@@ -368,7 +370,8 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         ):
             pool = LLMPool(llm_client, "gemma")
             conversation = Conversation()
-            with patch.multiple("app.conversation.tool_selection", SEARCH_MAX_CALLS=2, SEARCH_TIMEOUT_S=0.02):
+            limits = LIMITS.model_copy(update={"search_calls_per_reply": 2, "search_timeout_s": 0.02})
+            with patch("app.tools.web_search.LIMITS", limits):
                 events = await search_reply(conversation, pool, "Zoek dit op.", WebSearch(search_client))
 
         self.assertCountEqual(searches, ["slow", "fast"])
