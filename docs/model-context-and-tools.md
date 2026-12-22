@@ -160,7 +160,7 @@ Each example shows what follows that user message in the next request.
       }
     }]
   },
-  {"role": "tool", "tool_call_id": "c1", "content": "{\"stdout\":\"1000\\n\"}"},
+  {"role": "tool", "tool_call_id": "c1", "content": "{\"stdout\": \"1000\\n\"}"},
   {"role": "assistant", "content": "There are 1,000 rows."}
 ]
 ```
@@ -301,4 +301,4 @@ generated code, blank lines and comment-only lines.
 | 1. Strict None | 2,868 | 2,454 | 1,618 | [OmniChat `e2e6e88`](https://github.com/Bobcat/omni-chat/commit/e2e6e884eac07e2b97b77a2e6954d9bb86dabc09) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
 | 2. Shared tools and prompts | 2,799 | 2,454 | 1,618 | [OmniChat `6813f0a`](https://github.com/Bobcat/omni-chat/commit/6813f0a36dd1a6d680985918168093cc10f57562) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
 | 3. Minimal | 2,868 | 2,454 | 1,618 | [OmniChat `338fa04`](https://github.com/Bobcat/omni-chat/commit/338fa045671011ebf35e59573f5c8eeaf73ffa07) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
-| 4. Placeholder and Full | | | | |
+| 4. Placeholder and Full | 2,907 | 2,455 | 1,618 | [OmniChat `7856c3e`](https://github.com/Bobcat/omni-chat/commit/7856c3e80bf412a9680b4bb4a7d0255ec98c2e1b) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
