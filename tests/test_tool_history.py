@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from app import config, prompts
 from app.conversation.controller import Conversation
 from app.conversation.store import ChatStore
+from app.conversation.temporary import Session
 from app.conversation.tool_selection import select_reply_tools
 from app.main import app
 from app.tools.contract import ToolError
@@ -197,6 +198,40 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         with patch(MODE, "none"):
             self.assertEqual(self.chat._model_history()[1]["content"], prompts.INTERRUPTED_MARKER)
         await self.check_history("[Tools used: run_python (succeeded), bash (cancelled)]\n\n[Reply interrupted]")
+
+    async def test_temporary_limit_during_stop_preserves_cancellation_and_generator_close(self):
+        async def stream_reply(*args, **kwargs):
+            yield [SEARCH, PYTHON]
+
+        async def slow_search(_):
+            await asyncio.Event().wait()
+
+        search = WebSearch(None)
+        search.search = slow_search
+        completed = {"type": "tool_call", "id": "p", "name": "run_python", "round": 1, "status": "completed"}
+        # Leave space for either no activity or exactly the late result, but never its outcome.
+        for remaining in (0, len(json.dumps(completed, separators=(",", ":")))):
+            for close in (False, True):
+                with self.subTest(remaining=remaining, close=close):
+                    session = Session(self.owner)
+                    runner = SimpleNamespace(available=True, run=AsyncMock(return_value=ProgramResult("1000")))
+                    handlers = select_reply_tools(search, owner=self.owner, runner=runner)
+                    events = session.reply(SimpleNamespace(stream_reply=stream_reply), model="local",
+                                           text="Start.", request_id="r", controls={}, handlers=handlers)
+                    for _ in range(3):
+                        await anext(events)
+                    await asyncio.sleep(0)
+                    runner.run.assert_awaited_once()
+                    session.used = config.LIMITS.temporary_content_bytes - remaining
+                    if close:
+                        await events.aclose()
+                    else:
+                        pending = asyncio.create_task(anext(events))
+                        await asyncio.sleep(0)
+                        pending.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await pending
+                    self.assertFalse(session.chat.active or session.chat.messages or session.turns)
 
     async def stop_voice(self, played):
         async def stream_reply(messages, **kwargs):

@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Iterable
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 import json
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -148,6 +148,7 @@ class Conversation:
         chunks = []
         tool_activity: list[dict[str, Any]] = []
         tool_outcomes: list[ToolOutcome] = []
+        discard_on_stop = False
         pool_trace: list[dict[str, Any]] = []
         stream_options: dict[str, Any] = {"trace": pool_trace} if trace_pool else {}
         if not spoken:
@@ -323,7 +324,11 @@ class Conversation:
                         call_id = activity["id"]
                         task = tasks.get(call_id)
                         if call_id not in results and task and task.done() and not task.cancelled():
-                            finish(activity, handler)
+                            try:
+                                finish(activity, handler)
+                            except PoolError:
+                                discard_on_stop = True
+                                break
                     raise
                 finally:
                     tool_outcomes.extend(
@@ -354,9 +359,10 @@ class Conversation:
                 self._commit(text, reply, tool_activity, tool_outcomes, request_id=request_id)
             terminal = {"type": "done"}
         except (asyncio.CancelledError, GeneratorExit):
-            if response_id is None:
-                self._commit(text, "".join(chunks), tool_activity, tool_outcomes,
-                             interrupted=True, request_id=request_id)
+            if response_id is None and not discard_on_stop:
+                with suppress(PoolError):
+                    self._commit(text, "".join(chunks), tool_activity, tool_outcomes,
+                                 interrupted=True, request_id=request_id)
             raise
         except (PoolError, TimeoutError) as exc:
             if response_id is not None:
