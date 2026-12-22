@@ -67,6 +67,24 @@ class ChatFixture(unittest.TestCase):
 
 
 class ChatToolTests(ChatFixture):
+    def test_rejected_batch_keeps_the_same_event_order_on_reopen(self):
+        chat = self.chat()
+        first = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
+        self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': [first]})}\n")
+        names = ["create_csv", "unknown_tool", "run_python"]
+        self.offer_calls(*[
+            {"id": str(i), "type": "function", "function": {"name": name, "arguments": "{}"}}
+            for i, name in enumerate(names)
+        ])
+        response = self.client.post(f"{chat}/messages", json={"text": "Calculate."})
+        events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertEqual(events[-1], {"type": "done"})
+        live = [event for event in events if event["type"] == "tool_call"]
+        self.assertEqual([event["name"] for event in live if event["status"] == "failed"], names)
+        self.runner.run.assert_awaited_once()
+        app.state.conversations.clear()
+        self.assertEqual(self.client.get(chat).json()["turns"][0]["tool_activity"], live)
+
     def test_search_remains_available_after_the_execution_budget_runs_out(self):
         chat = self.chat()
         search = WebSearch(None)

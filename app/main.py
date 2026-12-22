@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import stat
 from time import monotonic
 from typing import Literal
 from uuid import UUID, uuid4
@@ -143,12 +144,18 @@ async def lifespan(app: FastAPI):
         data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
         database = Path(os.environ.get("OMNICHAT_CHAT_DB") or data_home / "omni-chat/chats.sqlite3")
         database = database.expanduser().resolve()
-        app.state.chat_store = ChatStore(database)
-        lock = stack.enter_context(database.open("rb"))
+        database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = os.open(database.with_name(database.name + ".lock"),
+                       os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        stack.callback(os.close, lock)
+        info = os.fstat(lock)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise RuntimeError("The chat store lock must be a private regular file owned by OmniChat.")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RuntimeError("Another OmniChat process already owns this store.") from exc
+        app.state.chat_store = ChatStore(database)
         app.state.temporary = None
         temporary_task = None
         if temporary.enabled and client.base_url.host not in {"127.0.0.1", "::1"}:

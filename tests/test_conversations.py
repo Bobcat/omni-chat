@@ -280,16 +280,42 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertNotIn("csv_attachments", self.client.get("/api/models").json())
 
     def test_reopen_preserves_legacy_data_without_sending_file_activity_or_notes(self):
-        chat = f"/api/conversations/{self.new_chat()}"
+        chat_id = str(self.new_chat())
+        chat = f"/api/conversations/{chat_id}"
         self.client.post(f"{chat}/messages", json={"text": "Question."})
+        other_tool = {"name": "another_tool", "status": "completed", "id": "other"}
         activity = [{"name": "transcribe_audio", "status": "accepted", "job_id": "private-job"},
-                    {"name": "create_csv", "status": "completed"}]
+                    other_tool, {"name": "create_csv", "status": "completed"}]
         with app.state.chat_store._connect() as db:
             self.assertEqual({row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")},
                              {"guests", "chats", "turns"})
             db.execute("UPDATE turns SET tool_activity = ?", (json.dumps(activity),))
-            db.execute("CREATE TABLE transcription_jobs (summary TEXT)")
-            db.execute("INSERT INTO transcription_jobs VALUES ('private summary')")
+            # Keep the original foreign keys, including both composite links.
+            db.executescript("""
+                CREATE UNIQUE INDEX turns_chat_identity ON turns(chat_id, id);
+                CREATE TABLE files (
+                    id TEXT PRIMARY KEY, chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE,
+                    origin_turn_id INTEGER, UNIQUE(chat_id, id),
+                    FOREIGN KEY(chat_id, origin_turn_id) REFERENCES turns(chat_id, id) ON DELETE CASCADE
+                );
+                CREATE TABLE turn_files (
+                    chat_id TEXT, turn_id INTEGER, file_id TEXT,
+                    FOREIGN KEY(chat_id, turn_id) REFERENCES turns(chat_id, id) ON DELETE CASCADE,
+                    FOREIGN KEY(chat_id, file_id) REFERENCES files(chat_id, id) ON DELETE CASCADE
+                );
+                CREATE TABLE audio_attachments (id TEXT PRIMARY KEY, chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE);
+                CREATE TABLE transcription_jobs (
+                    chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE,
+                    attachment_id TEXT REFERENCES audio_attachments(id) ON DELETE CASCADE,
+                    turn_id INTEGER REFERENCES turns(id) ON DELETE CASCADE, summary TEXT
+                );
+            """)
+            turn_id = db.execute("SELECT id FROM turns").fetchone()[0]
+            db.execute("INSERT INTO files VALUES ('input', ?, NULL)", (chat_id,))
+            db.execute("INSERT INTO files VALUES ('output', ?, ?)", (chat_id, turn_id))
+            db.execute("INSERT INTO turn_files VALUES (?, ?, 'input')", (chat_id, turn_id))
+            db.execute("INSERT INTO audio_attachments VALUES ('audio', ?)", (chat_id,))
+            db.execute("INSERT INTO transcription_jobs VALUES (?, 'audio', ?, 'private summary')", (chat_id, turn_id))
         root = self.db.with_suffix(".sqlite3.files")
         root.mkdir()
         (root / "existing").write_bytes(b"untouched")
@@ -302,7 +328,7 @@ class ConversationRoutesTests(unittest.TestCase):
             self.assertNotIn("jobs", saved)
             [turn] = saved["turns"]
             self.assertNotIn("file_ids", turn)
-            self.assertEqual(turn["tool_activity"], [])
+            self.assertEqual(turn["tool_activity"], activity)
             self.assertIn('"type": "done"', self.client.post(f"{chat}/messages", json={"text": "Again."}).text)
             self.assertEqual(self.pool.calls[-1][:2], [
                 {"role": "user", "content": "Question."}, {"role": "assistant", "content": "Antwoord."},
@@ -311,16 +337,51 @@ class ConversationRoutesTests(unittest.TestCase):
             with app.state.chat_store._connect() as db:
                 self.assertEqual(db.execute("SELECT summary FROM transcription_jobs").fetchone()[0], "private summary")
                 self.assertEqual(json.loads(db.execute("SELECT tool_activity FROM turns ORDER BY id").fetchone()[0]), activity)
+            self.assertEqual(self.client.delete(chat).status_code, 204)
+            with app.state.chat_store._connect() as db:
+                self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+                for table in ("turns", "files", "turn_files", "audio_attachments", "transcription_jobs"):
+                    self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0, table)
         self.assertEqual((root / "existing").read_bytes(), b"untouched")
+
+    def test_new_database_path_starts_empty_and_leaves_existing_chats_alone(self):
+        old_chat = f"/api/conversations/{self.new_chat()}"
+        self.client.post(f"{old_chat}/messages", json={"text": "Old question."})
+        original = self.db.read_bytes()
+        path = self.db.parent / "fresh.sqlite3"
+        with (patch.dict(os.environ, {"OMNICHAT_CHAT_DB": str(path)}),
+              patch("app.main.load_deepseek_key", return_value=""), self.browser()):
+            self.assertEqual(self.client.get("/api/conversations").json(), [])
+            self.assertEqual(self.client.get(old_chat).status_code, 404)
+            self.assertEqual(self.client.post("/api/conversations").status_code, 201)
+        self.assertEqual(self.db.read_bytes(), original)
 
     def test_startup_creates_private_store_and_excludes_a_second_server(self):
         path = self.db.parent / "new" / "chats.sqlite3"
         with (patch.dict(os.environ, {"OMNICHAT_CHAT_DB": str(path)}),
               patch("app.main.load_deepseek_key", return_value=""), self.browser()):
             self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
-            self.assertEqual(list(path.parent.iterdir()), [path])
-            with self.assertRaisesRegex(RuntimeError, "already owns this store"), self.browser():
-                self.fail("Startup should refuse a locked store.")
+            lock = path.with_name(path.name + ".lock")
+            self.assertEqual(set(path.parent.iterdir()), {path, lock})
+            self.assertEqual(lock.stat().st_mode & 0o777, 0o600)
+            with patch("app.main.ChatStore") as store:
+                with self.assertRaisesRegex(RuntimeError, "already owns this store"), self.browser():
+                    self.fail("Startup should refuse a locked store.")
+                store.assert_not_called()
+
+    def test_startup_refuses_a_symlink_or_shared_lock_before_creating_the_database(self):
+        path = self.db.parent / "fresh.sqlite3"
+        lock = path.with_name(path.name + ".lock")
+        with patch.dict(os.environ, {"OMNICHAT_CHAT_DB": str(path)}), patch("app.main.load_deepseek_key", return_value=""):
+            lock.symlink_to(self.db)
+            with self.assertRaises(OSError), self.browser():
+                self.fail("Startup followed a lock symlink.")
+            lock.unlink()
+            lock.touch()
+            lock.chmod(0o644)
+            with self.assertRaisesRegex(RuntimeError, "private regular file"), self.browser():
+                self.fail("Startup accepted a shared lock.")
+            self.assertFalse(path.exists())
 
     def test_search_stays_available_on_pilot_or_public_instance(self):
         for pilot, origin in (("1", ""), ("", "https://chat.example.com")):
@@ -641,6 +702,7 @@ class ConversationRoutesTests(unittest.TestCase):
         path = f"/api/conversations/{chat_id}"
         self.client.post(f"{path}/messages", json={"text": "Oude chat."})
         with sqlite3.connect(self.db) as db:
+            db.execute("ALTER TABLE chats ADD COLUMN legacy_flag INTEGER NOT NULL DEFAULT 0")
             db.execute("ALTER TABLE chats DROP COLUMN model")
             db.execute("ALTER TABLE turns DROP COLUMN request_id")
         self.conversations.clear()

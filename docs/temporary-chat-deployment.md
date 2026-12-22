@@ -66,17 +66,50 @@ have no code or voice tools.
 
 ## Upgrading an existing installation
 
-When upgrading from a version with file support, stop new uploads and pause
-background summaries before switching versions. Check pending and running jobs,
-including completed transcripts awaiting a summary. A queued summary can go
-to the remote model that accepted the job. Stop the old process before starting
-the new one. The new process locks the database itself.
+### If the installation used chat files
 
-Keep the old database, files and worker data together. Startup leaves them
-in place. Users can reopen the conversation text but cannot retrieve files
-or job results through the app. Deleting a chat can still cascade to related
-rows in an old database. The old files remain on disk. Plan migration or
-deletion separately.
+Start with an empty database. Set `OMNICHAT_CHAT_DB` to a new path in a
+private directory. The old chats will disappear from Recent chats. OmniChat
+does not copy, delete or fall back to the old data. Installations without
+file data can keep their existing database.
+
+Before switching, stop the old OmniChat process. This stops uploads and
+background summaries. A pending summary could otherwise send a transcript
+to the remote model that accepted the job. The old and new processes use
+different locks. The new one locks `<database>.lock` before opening SQLite.
+
+If the old database has a `transcription_jobs` table, check outstanding
+work with this read-only query.
+
+```sql
+SELECT state, COUNT(*)
+FROM transcription_jobs
+WHERE state IN ('pending', 'submitted')
+   OR (state = 'completed' AND summary IS NULL AND summary_failed = 0)
+GROUP BY state;
+```
+
+Check the ASR worker queue named by `OMNICHAT_TRANSCRIPTION_QUEUE`.
+Withdraw unclaimed OmniChat jobs in `inbox` or let them finish. Wait for
+the worker to release running jobs. Check its `done` and `error` copies too.
+Leave other applications' jobs alone.
+
+Before reopening access, account for the old database, `<database>.files/`,
+`<database>.audio/`, any older `audio-attachments/` directory and the worker
+copies. Arrange their retention or removal in the same maintenance window.
+Switching databases leaves these bytes on disk. The 30-day CSV expiry has
+stopped. Deleting a chat in the new app cannot reclaim old files.
+
+Reusing a file-era database would show old tool activity and queued replies
+without current job status. Markdown links from CSV content that previously
+appeared as plain text would become clickable. Following one can send data
+in its URL to a third party.
+
+Remove `OMNICHAT_CSV_ATTACHMENTS`, `OMNICHAT_PYTHON_CSV` and
+`OMNICHAT_TRANSCRIPTION_QUEUE` from the OmniChat service configuration.
+Ask users to reload open tabs so the old upload button disappears.
+
+### Configuration and restart
 
 Remove local overrides for retired file limits and tools. Compare the keys in
 `limits` and `temporary_chat` with [settings.json](../config/settings.json).

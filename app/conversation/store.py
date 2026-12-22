@@ -18,7 +18,6 @@ GUEST_AGE_S = LIMITS.guest_days * 86400
 class ChatStore:
     def __init__(self, path: Path):
         self.path = path
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with self._connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS guests (
@@ -124,8 +123,7 @@ class ChatStore:
             return [
                 ChatTurn(
                     row["user_text"], row["assistant_text"], row["model"],
-                    [event for event in json.loads(row["tool_activity"])
-                     if event.get("name") in {"web_search", "run_python", "bash"}],
+                    json.loads(row["tool_activity"]),
                     bool(row["interrupted"]), row["id"], row["request_id"],
                 )
                 for row in db.execute("""
