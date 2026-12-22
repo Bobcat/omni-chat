@@ -1,6 +1,5 @@
 import asyncio
 from contextlib import aclosing, asynccontextmanager
-from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -174,6 +173,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         async def respond(reader, writer):
             request = await receive(reader)
             self.assertEqual(request["profile"], "python")
+            self.assertEqual(request["input_size"], 0)
             self.assertNotIn("program", request)
             self.assertEqual(request["storage"], "volatile-v1")
             with self.assertRaises(TimeoutError):
@@ -373,7 +373,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                 loaded_chat_models=AsyncMock(return_value={"test-model": {"ordered_system_messages": True}}),
             )
             with patch.dict(app.state._state, {
-                "chat_store": store, "conversations": {}, "web_search": None, "transcription": None,
+                "chat_store": store, "conversations": {}, "web_search": None,
                 "sandbox_pool": runner, "llm_pool": pool,
             }):
                 reply = asyncio.create_task(app(scope, asgi_receive, asgi_send))
@@ -405,21 +405,13 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.upstreams.sandbox.client.pwd.getpwnam", side_effect=KeyError):
             self.assertIsNone(SandboxPool.configured())
 
-    async def test_fixed_inspections_and_code_share_one_socket_and_guest(self):
-        requests = []
-        payload = b"sample,1\n"
-        outputs = {
-            "csv": {"status": "ok", "rows": 1, "columns": 2},
-            "mp3": {"status": "ok", "duration_ms": 2400},
-            "bash": program_reply("part", "error", 41),
-        }
-
+    async def test_bash_sends_only_code_after_admission(self):
         async def respond(reader, writer):
             request = await receive(reader)
-            requests.append(request)
+            self.assertEqual(request["profile"], "bash")
             self.assertEqual(request["fairness_key"], "owner")
             self.assertEqual(request["access"], "local")
-            self.assertEqual(request["input_size"], len(payload))
+            self.assertEqual(request["input_size"], 0)
             self.assertLessEqual(request["timeout_ms"], 2000)
             with self.assertRaises(TimeoutError):
                 await asyncio.wait_for(reader.read(1), .01)
@@ -427,26 +419,18 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request["storage"], "volatile-v1")
             writer.write(frame({"run_id": request["run_id"], "status": "admitted", "storage": "volatile-v1"}))
             await writer.drain()
-            program = "echo café".encode() if request["profile"] == "bash" else b""
+            program = "echo café".encode()
             self.assertEqual(request["program_size"], len(program))
             self.assertEqual(await reader.readexactly(len(program)), program)
-            self.assertEqual(await reader.readexactly(len(payload)), payload)
-            writer.write(frame({"run_id": request["run_id"], **outputs[request["profile"]]}))
+            writer.write(frame({"run_id": request["run_id"], **program_reply("part", "error", 41)}))
             await writer.drain()
 
         async with self.listen(respond) as sandbox:
             deadline = asyncio.get_running_loop().time() + 2
-            key = {"fairness_key": "owner"}
-            self.assertEqual(await sandbox.inspect_csv(deadline, BytesIO(payload), len(payload), **key),
-                             {"records": 1, "columns": 2})
-            self.assertEqual(await sandbox.inspect_mp3(deadline, BytesIO(payload), len(payload), **key), 2400)
-            result = await sandbox.run(deadline, code="echo café", profile="bash",
-                                       csv_input=(BytesIO(payload), len(payload)), **key)
+            result = await sandbox.run(deadline, code="echo café", profile="bash", fairness_key="owner")
             self.assertEqual(result, ProgramResult("part", "error", 41))
-        self.assertEqual([request["profile"] for request in requests], ["csv", "mp3", "bash"])
-        self.assertEqual(len({request["run_id"] for request in requests}), 3)
 
-    async def test_queue_refusal_is_distinct_and_never_sends_csv_bytes(self):
+    async def test_queue_refusal_is_distinct_and_never_sends_code(self):
         for reason in ("queue_full", "queue_timeout", "restart"):
             admitted = asyncio.Event()
 
@@ -460,17 +444,15 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                 async with self.listen(respond) as sandbox:
                     with self.assertRaises(SandboxError) as error:
                         await sandbox.run(asyncio.get_running_loop().time() + 2, code=CODE,
-                                          csv_input=(BytesIO(b"secret"), 6), fairness_key="guest",
-                                          on_admitted=admitted.set)
+                                          fairness_key="guest", on_admitted=admitted.set)
                     self.assertEqual(error.exception.reason, reason)
                     self.assertFalse(admitted.is_set())
 
     async def test_missing_or_incompatible_storage_never_receives_content(self):
-        for profile in ("python", "bash", "csv", "mp3"):
+        for profile in ("python", "bash"):
             for extra in ({}, {"storage": "disk"}, {"storage": "volatile-v2"},
                           {"storage": "volatile-v1", "run_id": "wrong"},
                           {"storage": "volatile-v1", "unverified": True}):
-                source = BytesIO(b"secret")
                 admitted = Mock()
 
                 async def respond(reader, writer):
@@ -487,15 +469,8 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                     async with self.listen(respond) as sandbox:
                         deadline = asyncio.get_running_loop().time() + 2
                         with self.assertRaises(SandboxError):
-                            if profile in ("python", "bash"):
-                                await sandbox.run(deadline, profile=profile, code="secret", fairness_key="guest",
-                                                  csv_input=(source, 6) if profile == "bash" else None,
-                                                  on_admitted=admitted)
-                            elif profile == "csv":
-                                await sandbox.inspect_csv(deadline, source, 6, fairness_key="guest")
-                            else:
-                                await sandbox.inspect_mp3(deadline, source, 6, fairness_key="guest")
-                    self.assertEqual(source.tell(), 0)
+                            await sandbox.run(deadline, profile=profile, code="secret", fairness_key="guest",
+                                              on_admitted=admitted)
                     admitted.assert_not_called()
 
     async def test_duplicate_storage_in_admission_is_rejected(self):

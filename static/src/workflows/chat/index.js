@@ -1,6 +1,6 @@
 import {
-  createConversation, fileDownload, getConversation as readConversation, listModels, loadModel, openVoiceSocket,
-  selectConversationModel, streamMessage, temporaryStatus, uploadAudio, uploadCSV,
+  createConversation, getConversation as readConversation, listModels, loadModel, openVoiceSocket,
+  selectConversationModel, streamMessage, temporaryStatus,
 } from "../../api-client.js";
 import { temporaryChat } from "./temporary.js";
 import { openAudioCapture } from "./audio-capture.js";
@@ -13,7 +13,6 @@ import {
   appendReplySources, finishReplyActivity, hasReplyActivity, interruptToolCalls,
   startReplyActivity, updateReplyActivity, updateToolCall,
 } from "./tool-activity.js";
-import { transcriptionCards } from "./transcription.js";
 
 function appendMessageCopy(message, value) {
   if (!value.trim()) return;
@@ -76,11 +75,6 @@ export function mountChat(root, onHistoryChange) {
   const form = root.querySelector("#message-form");
   const input = form.querySelector("#message");
   const action = form.querySelector("#composer-action");
-  const attachFile = form.querySelector("#attach-file");
-  const fileInput = form.querySelector("#attachment-file");
-  const attachmentSelection = form.querySelector("#attachment-selection");
-  const audioEnabled = attachFile.dataset.audioUpload === "1";
-  const tasks = transcriptionCards(updateReply);
   const status = root.querySelector("#chat-status");
   const desktop = matchMedia("(pointer: fine)");
   const mobile = matchMedia("(max-width: 600px), (pointer: coarse)");
@@ -115,9 +109,7 @@ export function mountChat(root, onHistoryChange) {
   let modelChangeError = "";
   let modelListError = "";
   let chatVersion = 0;
-  let attachment = null;
   let contextUsage = null;
-  let csvEnabled = false;
   let temporaryOptions = null;
   let started = false;
   let ended = false;
@@ -136,7 +128,6 @@ export function mountChat(root, onHistoryChange) {
       if (!temporaryOptions?.models.includes(selectedModel ?? defaultModel)) {
         selectedModel = temporaryOptions?.models[0] ?? null;
       }
-      if (attachment && (attachment.kind !== "csv" || !temporaryOptions?.csv_upload)) selectAttachment(null);
       setStatus("");
       onHistoryChange(null);
     }
@@ -145,12 +136,12 @@ export function mountChat(root, onHistoryChange) {
   } });
 
   function hasChatContent() {
-    return Boolean(messages.childElementCount || attachment || input.value || sending || started);
+    return Boolean(messages.childElementCount || input.value || sending || started);
   }
 
   async function navigate(saved = null) {
     if (temporary.pending || (temporary.session && !await temporary.leave(hasChatContent()))) return;
-    if (saved) replaceConversation(saved.id, saved.turns, saved.model, saved.jobs, saved.files);
+    if (saved) replaceConversation(saved.id, saved.turns, saved.model);
     else replaceConversation(null, [], null);
   }
 
@@ -158,10 +149,6 @@ export function mountChat(root, onHistoryChange) {
     if (temporary.session) void navigate();
     else if (!started && !ended && !sending && !voice && modelChangeVersion === null && temporaryOptions?.models.length) void temporary.start();
   });
-
-  function canUploadCSV() {
-    return csvEnabled && (!temporary.session || temporaryOptions?.csv_upload);
-  }
 
   async function recoverTemporary(session, requestId, request) {
     while (sending === request && session === temporary.session) {
@@ -201,48 +188,6 @@ export function mountChat(root, onHistoryChange) {
     contextMeter.querySelector("span").textContent = label;
   }
 
-  function selectAttachment(selection) {
-    attachment = selection;
-    attachmentSelection.hidden = !attachment;
-    attachmentSelection.querySelector("span").textContent = attachment?.name ?? attachment?.file?.name ?? "";
-  }
-
-  attachFile.addEventListener("click", () => fileInput.click());
-  fileInput.addEventListener("change", () => {
-    const file = fileInput.files[0];
-    fileInput.value = "";
-    if (!file || sending || voice || temporary.pending || ended) return;
-    const name = file.name.toLowerCase();
-    if (canUploadCSV() && name.endsWith(".csv")) selectAttachment({ kind: "csv", file });
-    else if (!temporary.session && audioEnabled && name.endsWith(".mp3")) selectAttachment({ kind: "audio", file });
-    else {
-      setStatus("This file type is unavailable for this chat.", true);
-      return;
-    }
-    started = true;
-    setStatus("");
-    updateAction();
-  });
-  attachmentSelection.querySelector("button").addEventListener("click", () => {
-    selectAttachment(null);
-    updateAction();
-  });
-
-  function appendFileLink(message, file) {
-    if (!file) return;
-    const link = document.createElement(temporary.session ? "button" : "a");
-    link.className = "message-file";
-    if (temporary.session) {
-      link.type = "button";
-      link.addEventListener("click", () => void temporary.download(file));
-    } else {
-      link.href = fileDownload(conversationId, file.id);
-      link.download = "";
-    }
-    link.textContent = file.name;
-    message.append(link);
-  }
-
   function activeVoiceReply() {
     const playback = voice?.playbackReply;
     return voiceReply ?? (playback?.finishing ? null : playback);
@@ -253,7 +198,7 @@ export function mountChat(root, onHistoryChange) {
       started || ended, messages.childElementCount > 0);
     const activeReply = activeVoiceReply();
     const mode = sending || activeReply ? "stop"
-      : (attachment || input.value.trim() || temporary.session) ? "send"
+      : (input.value.trim() || temporary.session) ? "send"
       : voice ? "stop-listening" : "voice";
     const label = mode === "stop" ? "Stop reply" : mode === "send" ? "Send message"
       : mode === "stop-listening" ? "Stop listening" : "Start voice chat";
@@ -267,12 +212,6 @@ export function mountChat(root, onHistoryChange) {
       disabled: Boolean(voice && (!voice.ready || voice.closing)),
     });
     picker.setDisabled(Boolean(ended || temporary.pending || sending || voice || (!availableModels.length && !unloadedModels.length)));
-    const types = [
-      canUploadCSV() ? ".csv,text/csv" : "", audioEnabled && !temporary.session ? ".mp3,audio/mpeg" : "",
-    ];
-    fileInput.accept = types.filter(Boolean).join(",");
-    attachFile.hidden = !fileInput.accept;
-    attachFile.disabled = Boolean(ended || temporary.pending || sending || voice);
   }
 
   function renderModels() {
@@ -300,7 +239,6 @@ export function mountChat(root, onHistoryChange) {
       unloadedModels = models.unloaded_models ?? [];
       loadableModels = models.loadable_models ?? [];
       lockedModel = models.locked_model ?? null;
-      csvEnabled = models.csv_attachments === true;
       temporaryOptions = models.temporary_chat ?? null;
       modelListError = "";
     }).catch(() => {
@@ -310,7 +248,6 @@ export function mountChat(root, onHistoryChange) {
       unloadedModels = [];
       loadableModels = [];
       lockedModel = null;
-      csvEnabled = false;
       temporaryOptions = null;
       modelListError = "Model list unavailable. Reload to try again.";
     }).finally(() => {
@@ -681,25 +618,16 @@ export function mountChat(root, onHistoryChange) {
     const text = draft.trim();
     const session = temporary.session;
     if (temporary.pending || ended) return;
-    const selection = attachment;
-    const csv = selection?.kind === "csv";
-    if (!text || sending || modelChangeVersion === chatVersion || activeVoiceReply() || voice?.closing || (selection && voice)) {
+    if (!text || sending || modelChangeVersion === chatVersion || activeVoiceReply() || voice?.closing) {
       return;
     }
-    if (csv && !canUploadCSV()) {
-      setStatus("CSV attachments are unavailable. Remove the file to send text alone.", true);
-      return;
-    }
-
-    if (session && selection && !csv) return;
     started = true;
     const request = new AbortController();
     sending = request;
-    selectAttachment(null);
     input.value = "";
     input.readOnly = true;
     status.classList.remove("error");
-    status.textContent = selection ? "Uploading file…" : "";
+    status.textContent = "";
     const user = appendMessage(messages, "user", text);
     const reply = appendMessage(messages, "assistant", "");
     updateAction();
@@ -710,12 +638,9 @@ export function mountChat(root, onHistoryChange) {
     let id = null;
     let requestId = null;
     let toolEvents = 0;
-    let accepted = false;
-    let output = null;
-    let allowReplyLinks = true;
     let renderFrame = null;
     const renderAnswer = () => updateReply(() => {
-      reply.content.replaceChildren(renderAssistantMarkdown(answer, { allowLinks: allowReplyLinks }));
+      reply.content.replaceChildren(renderAssistantMarkdown(answer));
     });
     const renderReply = () => {
       renderFrame = null;
@@ -727,32 +652,13 @@ export function mountChat(root, onHistoryChange) {
       request.signal.throwIfAborted();
       if (!session) id = await getConversation();
       request.signal.throwIfAborted();
-      if (selection && !selection.id) {
-        const upload = csv ? uploadCSV : uploadAudio;
-        Object.assign(selection, await upload(id, selection.file, request.signal, session));
-      }
-      request.signal.throwIfAborted();
-      if (csv) {
-        updateReply(() => appendFileLink(user.message, selection));
-      }
-      setStatus("");
       updateReply(() => startReplyActivity(reply, updateReply));
-      const audioId = csv ? null : selection?.id;
-      const csvId = csv ? selection.id : null;
       requestId = crypto.randomUUID();
-      for await (const event of streamMessage(id, text, requestId, request.signal, audioId, replyControls(), dev && !session, csvId,
+      for await (const event of streamMessage(id, text, requestId, request.signal, replyControls(), dev && !session,
         session, selectedModel ?? defaultModel)) {
         request.signal.throwIfAborted();
-        if (event.type === "tool_call") toolEvents += 1;
-        if (allowReplyLinks && (event.type === "csv_files" || event.type === "reply_file"
-          || (event.type === "tool_call" && event.name === "create_csv" && event.status === "completed"))) {
-          allowReplyLinks = false;
-          renderAnswer();
-        }
-        if (event.type === "tool_call" && event.job_id) {
-          accepted = true;
-          tasks.watch(id, { id: event.job_id, name: selection?.file.name, state: "pending" }, reply);
-        } else if (event.type === "tool_call" && event.name !== "transcribe_audio") {
+        if (event.type === "tool_call") {
+          toolEvents += 1;
           updateReply(() => updateToolCall(reply, event));
         } else if (event.type === "model_round" || event.type === "reasoning_delta") {
           updateReplyActivity(reply, event);
@@ -761,8 +667,6 @@ export function mountChat(root, onHistoryChange) {
         } else if (event.type === "context_usage") {
           contextUsage = event;
           renderContextUsage();
-        } else if (event.type === "reply_file") {
-          output = event.file;
         } else if (event.type === "delta") {
           updateReplyActivity(reply, event);
           answer += event.text;
@@ -777,7 +681,6 @@ export function mountChat(root, onHistoryChange) {
       updateReply(() => {
         finishReplyActivity(reply);
         appendReplySources(reply);
-        if (output) appendFileLink(reply.message, output);
         appendMessageCopy(reply.message, answer);
       });
       if (!session) onHistoryChange(id);
@@ -799,26 +702,11 @@ export function mountChat(root, onHistoryChange) {
       if (session && requestId && disconnected) {
         saved = await recoverTemporary(session, requestId, request);
         if (sending !== request) return;
-      } else if (!session && !accepted && requestId && (disconnected || (!csv && selection?.id))) {
-        const ready = !disconnected || await onHistoryChange(id, { afterReply: true });
+      } else if (!session && requestId && disconnected) {
+        const ready = await onHistoryChange(id, { afterReply: true });
         if (sending !== request) return;
         if (ready) saved = await readConversation(id, AbortSignal.timeout(3000)).catch(() => null);
         if (sending !== request) return;
-        const job = !csv && selection?.id && saved?.jobs?.find(({ attachment_id }) => attachment_id === selection.id);
-        if (job) {
-          accepted = true;
-          tasks.watch(id, job, reply);
-        }
-      }
-      if (accepted && sending === request) {
-        renderAnswer();
-        finishReplyActivity(reply);
-        appendReplySources(reply);
-        appendMessageCopy(reply.message, answer);
-        onHistoryChange(id);
-        setStatus(request.signal.aborted ? "Reply stopped. Audio transcription is still running." : error.message,
-          !request.signal.aborted);
-        return;
       }
       if (disconnected && requestId) {
         if (!saved) {
@@ -831,16 +719,14 @@ export function mountChat(root, onHistoryChange) {
         const turn = saved.turns.find((entry) => entry.request_id === requestId);
         if (turn) {
           answer = turn.assistant;
-          if (saved.files?.some((file) => file.format === "csv")) allowReplyLinks = false;
           renderAnswer();
           updateReply(() => {
             for (const event of turn.tool_activity.slice(toolEvents)) {
-              if (event.name !== "transcribe_audio") updateToolCall(reply, event);
+              updateToolCall(reply, event);
             }
             if (turn.interrupted) interruptToolCalls(reply);
             finishReplyActivity(reply, turn.interrupted ? "Interrupted" : "");
             appendReplySources(reply);
-            appendFileLink(reply.message, saved.files?.find((file) => file.origin_turn_id === turn.id));
             appendMessageCopy(reply.message, answer);
           });
           setStatus(voice?.ready ? "Listening…" : "");
@@ -851,7 +737,6 @@ export function mountChat(root, onHistoryChange) {
         user.message.remove();
         reply.message.remove();
         input.value = draft;
-        selectAttachment(selection);
         if (request.signal.aborted) setStatus(voice?.ready ? "Listening…" : "");
         else setStatus(error.message, true);
         return;
@@ -885,7 +770,6 @@ export function mountChat(root, onHistoryChange) {
         reply.message.remove();
       }
       input.value = draft;
-      selectAttachment(selection);
       if (!hasReplyActivity(reply)) setStatus(error.message, true);
       void refreshModels();
     } finally {
@@ -902,7 +786,7 @@ export function mountChat(root, onHistoryChange) {
     }
   });
 
-  function replaceConversation(id, turns, model, jobs = [], files = []) {
+  function replaceConversation(id, turns, model) {
     chatVersion += 1;
     started = id !== null;
     ended = false;
@@ -915,43 +799,27 @@ export function mountChat(root, onHistoryChange) {
     sending = null;
     conversation = id === null ? null : Promise.resolve(id);
     conversationId = id;
-    const csvFiles = files.filter(({ format }) => format === "csv");
-    const allowLinks = !csvFiles.length;
-    const sentFiles = new Set(turns.flatMap((turn) => turn.file_ids ?? []));
-    const pendingFile = csvFiles.findLast(({ id, kind }) => kind === "upload" && !sentFiles.has(id));
     selectedModel = model;
     modelChangeError = "";
     contextUsage = null;
     input.value = "";
-    selectAttachment(pendingFile ? { ...pendingFile, kind: "csv" } : null);
-    tasks.clear();
     input.readOnly = false;
     stopVoice();
     renderModels();
     void refreshModels();
     messages.replaceChildren();
     for (const turn of turns) {
-      const user = appendMessage(messages, "user", turn.user);
-      for (const fileId of turn.file_ids ?? []) {
-        appendFileLink(user.message, csvFiles.find(({ id }) => id === fileId));
-      }
-      const turnJobs = jobs.filter((job) => job.turn_id === turn.id);
-      if (!turn.assistant && !turn.tool_activity.length && !turnJobs.length) continue;
+      appendMessage(messages, "user", turn.user);
+      if (!turn.assistant && !turn.tool_activity.length) continue;
       const reply = appendMessage(messages, "assistant", "");
       reply.content.classList.add("message-markdown");
-      reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant, { allowLinks }));
-      for (const event of turn.tool_activity) {
-        if (event.name !== "transcribe_audio") updateToolCall(reply, event);
-      }
+      reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant));
+      for (const event of turn.tool_activity) updateToolCall(reply, event);
       if (turn.interrupted) {
         interruptToolCalls(reply);
         markReply(reply, "Interrupted");
       }
       appendReplySources(reply);
-      for (const file of csvFiles) {
-        if (file.kind === "output" && file.origin_turn_id === turn.id) appendFileLink(reply.message, file);
-      }
-      for (const job of turnJobs) tasks.watch(id, job, reply);
       appendMessageCopy(reply.message, turn.assistant);
     }
     log.scrollTop = log.scrollHeight;

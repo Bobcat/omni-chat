@@ -16,8 +16,6 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app import prompts
-from app.attachments.service import Attachments
-from app.attachments.storage import AttachmentStorage
 from app.config import load_public_origin
 from app.conversation.controller import Conversation
 from app.conversation.store import ChatStore
@@ -121,7 +119,7 @@ class ConversationRoutesTests(unittest.TestCase):
             payload = json.loads(request.content)
             calls.append(payload)
             if payload["messages"][-1]["content"] == "First turn.":
-                completion = {"reasoning_text": "Read the file.", "tool_calls": [{
+                completion = {"reasoning_text": "Calculate.", "tool_calls": [{
                     "id": "py_1", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(7)"}'},
                 }]}
                 return httpx.Response(200, text=f"event: response.completed\ndata: {json.dumps(completion)}\n\n")
@@ -139,22 +137,13 @@ class ConversationRoutesTests(unittest.TestCase):
         public = self.enterContext(closing(TestClient(
             app, base_url=public_origin, headers={"Origin": public_origin}, client=("127.0.0.1", 52900),
         )))
-        data = b"label,value\nlocal-csv-sentinel,7\n"
-        async def run(deadline, *, code, csv_input, **options):
-            source, size = csv_input
-            self.assertEqual(source.read(), data)
-            self.assertEqual(size, len(data))
-            return ProgramResult("7\n")
-
         async def run_voice(session):
             self.assertTrue(session.controls["allow_remote"])
             await session.socket.send_json({"type": "voice_ready"})
 
-        storage = self.enterContext(AttachmentStorage(self.db).locked())
-        runner = SimpleNamespace(available=True, inspect_csv=AsyncMock(return_value={"records": 2, "columns": 2}), run=AsyncMock(side_effect=run))
+        runner = SimpleNamespace(available=True, run=AsyncMock(return_value=ProgramResult("7\n")))
         with patch.dict(app.state._state, {
-            "llm_pool": pool, "public_origin": public_origin, "transcription": None, "csv_enabled": True,
-            "python_csv": True, "attachments": Attachments(app.state.chat_store, storage), "sandbox_pool": runner,
+            "llm_pool": pool, "public_origin": public_origin, "sandbox_pool": runner,
         }):
             self.assertEqual(local.get("/api/models").json()["models"], ["chat", "api-model"])
             self.assertEqual(public.get("/api/models").json()["models"], ["chat"])
@@ -176,16 +165,12 @@ class ConversationRoutesTests(unittest.TestCase):
             self.assertEqual(public.get(path).status_code, 200)
             self.assertEqual(public.post(f"{path}/messages", json={"text": "Hello."}).status_code, 409)
             self.assertEqual(local.post(f"{path}/messages", headers=forwarded, json={"text": "Hello."}).status_code, 409)
-            uploaded = local.post(f"{path}/files", headers={"X-Upload-Name": "example.csv"}, content=data)
-            self.assertEqual(uploaded.status_code, 201, uploaded.text)
-            file_id = uploaded.json()["id"]
-            self.assertEqual(local.post(f"{path}/messages", json={"text": "Use this file", "file_ids": [chat_id]}).status_code, 404)
             with patch("app.main.VoiceSession.run", new=run_voice):
                 with local.websocket_connect(f"ws://127.0.0.1:8016{path}/voice") as socket:
                     self.assertEqual(socket.receive_json()["type"], "voice_ready")
 
             self.assertIn('"type": "done"', local.post(f"{path}/messages", json={
-                "text": "First turn.", "file_ids": [file_id], "reasoning_effort": "high",
+                "text": "First turn.", "reasoning_effort": "high",
             }).text)
             self.conversations.clear()
             saved = local.get(path).json()
@@ -202,15 +187,15 @@ class ConversationRoutesTests(unittest.TestCase):
         for call in (first, follow_up):
             self.assertTrue(call["allow_remote"])
             self.assertEqual([tool["function"]["name"] for tool in call["tools"]],
-                             ["web_search", "run_python", "create_csv"])
+                             ["web_search", "run_python"])
             self.assertEqual(call["messages"][-2]["role"], "system")
         local_history = [
             {"role": "user", "content": "Local turn."}, {"role": "assistant", "content": "Test answer."},
         ]
         self.assertEqual(first["messages"][:-2], local_history)
-        self.assertEqual(after_python["messages"][-2]["reasoning_content"], "Read the file.")
+        self.assertEqual(after_python["messages"][-2]["reasoning_content"], "Calculate.")
         self.assertEqual(json.loads(after_python["messages"][-1]["content"]), {"stdout": "7\n"})
-        self.assertNotIn("local-csv-sentinel", json.dumps(calls))
+        runner.run.assert_awaited_once()
         self.assertEqual(follow_up["messages"][:-2], local_history + [
             {"role": "user", "content": "First turn."}, {"role": "assistant", "content": "Test answer."},
         ])
@@ -279,7 +264,146 @@ class ConversationRoutesTests(unittest.TestCase):
         valid = self.client.post(messages, json={"text": "x" * MAX_MESSAGE_CHARS})
         self.assertEqual(valid.status_code, 200)
 
-    def test_search_stays_available_but_transcription_is_disabled_on_pilot_or_public_instance(self):
+    def test_file_routes_and_request_fields_are_gone(self):
+        chat = f"/api/conversations/{self.new_chat()}"
+        key = str(uuid4())
+        for method, route in (("GET", "files"), ("POST", "files"), ("POST", "attachments"),
+                              ("GET", f"files/{key}/download"), ("GET", f"jobs/{key}"), ("GET", f"jobs/{key}/download")):
+            with self.subTest(method=method, route=route):
+                self.assertEqual(self.client.request(method, f"{chat}/{route}").status_code, 404)
+        for field in ({"file_ids": [key]}, {"attachment_id": key}):
+            self.assertEqual(self.client.post(f"{chat}/messages", json={"text": "Hi.", **field}).status_code, 422)
+        self.assertFalse(self.pool.calls)
+        page = self.client.get("/").text
+        self.assertNotIn('type="file"', page)
+        self.assertNotIn('id="attach-file"', page)
+        self.assertNotIn("csv_attachments", self.client.get("/api/models").json())
+
+    def test_reopen_preserves_legacy_data_without_sending_file_activity_or_notes(self):
+        chat_id = str(self.new_chat())
+        chat = f"/api/conversations/{chat_id}"
+        self.client.post(f"{chat}/messages", json={"text": "Question."})
+        other_tool = {"name": "another_tool", "status": "completed", "id": "other"}
+        activity = [{"name": "transcribe_audio", "status": "accepted", "job_id": "private-job"},
+                    other_tool, {"name": "create_csv", "status": "completed"}]
+        with app.state.chat_store._connect() as db:
+            self.assertEqual({row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")},
+                             {"guests", "chats", "turns"})
+            db.execute("UPDATE turns SET tool_activity = ?", (json.dumps(activity),))
+            # Keep the original foreign keys, including both composite links.
+            db.executescript("""
+                CREATE UNIQUE INDEX turns_chat_identity ON turns(chat_id, id);
+                CREATE TABLE files (
+                    id TEXT PRIMARY KEY, chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE,
+                    origin_turn_id INTEGER, UNIQUE(chat_id, id),
+                    FOREIGN KEY(chat_id, origin_turn_id) REFERENCES turns(chat_id, id) ON DELETE CASCADE
+                );
+                CREATE TABLE turn_files (
+                    chat_id TEXT, turn_id INTEGER, file_id TEXT,
+                    FOREIGN KEY(chat_id, turn_id) REFERENCES turns(chat_id, id) ON DELETE CASCADE,
+                    FOREIGN KEY(chat_id, file_id) REFERENCES files(chat_id, id) ON DELETE CASCADE
+                );
+                CREATE TABLE audio_attachments (id TEXT PRIMARY KEY, chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE);
+                CREATE TABLE transcription_jobs (
+                    chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE,
+                    attachment_id TEXT REFERENCES audio_attachments(id) ON DELETE CASCADE,
+                    turn_id INTEGER REFERENCES turns(id) ON DELETE CASCADE, summary TEXT
+                );
+            """)
+            turn_id = db.execute("SELECT id FROM turns").fetchone()[0]
+            db.execute("INSERT INTO files VALUES ('input', ?, NULL)", (chat_id,))
+            db.execute("INSERT INTO files VALUES ('output', ?, ?)", (chat_id, turn_id))
+            db.execute("INSERT INTO turn_files VALUES (?, ?, 'input')", (chat_id, turn_id))
+            db.execute("INSERT INTO audio_attachments VALUES ('audio', ?)", (chat_id,))
+            db.execute("INSERT INTO transcription_jobs VALUES (?, 'audio', ?, 'private summary')", (chat_id, turn_id))
+        root = self.db.with_suffix(".sqlite3.files")
+        root.mkdir()
+        (root / "existing").write_bytes(b"untouched")
+        self.conversations.clear()
+        with (patch.dict(os.environ, {"OMNICHAT_CHAT_DB": str(self.db)}),
+              patch("app.main.load_deepseek_key", return_value=""), self.browser()):
+            app.state.llm_pool = self.pool
+            saved = self.client.get(chat).json()
+            self.assertNotIn("files", saved)
+            self.assertNotIn("jobs", saved)
+            [turn] = saved["turns"]
+            self.assertNotIn("file_ids", turn)
+            self.assertEqual(turn["tool_activity"], activity)
+            self.assertIn('"type": "done"', self.client.post(f"{chat}/messages", json={"text": "Again."}).text)
+            self.assertEqual(self.pool.calls[-1][:2], [
+                {"role": "user", "content": "Question."}, {"role": "assistant", "content": "Antwoord."},
+            ])
+            self.assertNotRegex(json.dumps(self.pool.calls[-1]), "private|attachment|/input.csv|transcribe_audio|create_csv")
+            with app.state.chat_store._connect() as db:
+                self.assertEqual(db.execute("SELECT summary FROM transcription_jobs").fetchone()[0], "private summary")
+                self.assertEqual(json.loads(db.execute("SELECT tool_activity FROM turns ORDER BY id").fetchone()[0]), activity)
+            self.assertEqual(self.client.delete(chat).status_code, 204)
+            with app.state.chat_store._connect() as db:
+                self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+                for table in ("turns", "files", "turn_files", "audio_attachments", "transcription_jobs"):
+                    self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0, table)
+        self.assertEqual((root / "existing").read_bytes(), b"untouched")
+
+    def test_new_database_path_starts_empty_and_leaves_existing_chats_alone(self):
+        old_chat = f"/api/conversations/{self.new_chat()}"
+        self.client.post(f"{old_chat}/messages", json={"text": "Old question."})
+        old_store = app.state.chat_store
+        old_token = self.client.cookies[GUEST_COOKIE]
+        original = self.db.read_bytes()
+        path = self.db.parent / "fresh.sqlite3"
+        with (patch.dict(os.environ, {"OMNICHAT_CHAT_DB": str(path)}),
+              patch("app.main.load_deepseek_key", return_value=""), self.browser()):
+            self.assertEqual(self.client.get("/api/conversations").json(), [])
+            self.assertEqual(self.client.get(old_chat).status_code, 404)
+            self.assertEqual(self.client.post("/api/conversations").status_code, 201)
+        self.assertNotEqual(self.client.cookies[GUEST_COOKIE], old_token)
+        self.assertIsNone(old_store.owner(self.client.cookies[GUEST_COOKIE]))
+        self.assertEqual(self.db.read_bytes(), original)
+
+    def test_startup_creates_private_store_and_excludes_a_second_server(self):
+        path = self.db.parent / "new" / "chats.sqlite3"
+        with (patch.dict(os.environ, {"OMNICHAT_CHAT_DB": str(path)}),
+              patch("app.main.load_deepseek_key", return_value=""), self.browser()):
+            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+            lock = path.with_name(path.name + ".lock")
+            self.assertEqual(set(path.parent.iterdir()), {path, lock})
+            self.assertEqual(lock.stat().st_mode & 0o777, 0o600)
+            with patch("app.main.ChatStore") as store:
+                with self.assertRaisesRegex(RuntimeError, "already owns this store"), self.browser():
+                    self.fail("Startup should refuse a locked store.")
+                store.assert_not_called()
+
+    def test_startup_requires_a_private_database_directory_before_creating_the_lock(self):
+        directory = self.db.parent / "store"
+        directory.mkdir()
+        path = directory / "chats.sqlite3"
+        uid = os.geteuid()
+        for mode, euid in ((0o755, uid), (0o775, uid), (0o700, uid + 1)):
+            directory.chmod(mode)
+            with (self.subTest(mode=oct(mode), euid=euid),
+                  patch.dict(os.environ, {"OMNICHAT_CHAT_DB": str(path)}),
+                  patch("app.main.load_deepseek_key", return_value=""),
+                  patch("app.main.os.geteuid", return_value=euid)):
+                with self.assertRaisesRegex(RuntimeError, "private database directory"), self.browser():
+                    self.fail("Startup accepted an unsafe database directory.")
+                self.assertEqual(list(directory.iterdir()), [])
+                self.assertEqual(directory.stat().st_mode & 0o777, mode)
+
+    def test_startup_refuses_a_symlink_or_shared_lock_before_creating_the_database(self):
+        path = self.db.parent / "fresh.sqlite3"
+        lock = path.with_name(path.name + ".lock")
+        with patch.dict(os.environ, {"OMNICHAT_CHAT_DB": str(path)}), patch("app.main.load_deepseek_key", return_value=""):
+            lock.symlink_to(self.db)
+            with self.assertRaises(OSError), self.browser():
+                self.fail("Startup followed a lock symlink.")
+            lock.unlink()
+            lock.touch()
+            lock.chmod(0o644)
+            with self.assertRaisesRegex(RuntimeError, "private regular file"), self.browser():
+                self.fail("Startup accepted a shared lock.")
+            self.assertFalse(path.exists())
+
+    def test_search_stays_available_on_pilot_or_public_instance(self):
         for pilot, origin in (("1", ""), ("", "https://chat.example.com")):
             with (
                 self.subTest(pilot=pilot, origin=origin),
@@ -287,15 +411,11 @@ class ConversationRoutesTests(unittest.TestCase):
                     "OMNICHAT_RUN_PYTHON": pilot,
                     "OMNICHAT_PUBLIC_ORIGIN": origin,
                     "OMNICHAT_CHAT_DB": str(self.db),
-                    "OMNICHAT_TRANSCRIPTION_QUEUE": str(self.db.parent / "queue"),
                 }),
                 patch("app.main.load_deepseek_key", return_value="not-a-key"),
-                patch("app.main.Transcriptions") as transcriptions,
                 self.browser(),
             ):
                 self.assertIsInstance(app.state.web_search, WebSearch)
-                self.assertIsNone(app.state.transcription)
-                transcriptions.assert_not_called()
 
     def test_reasoning_is_streamed_on_both_routes_and_pool_traces_stay_local(self):
         requests, responses = [], []
@@ -602,6 +722,7 @@ class ConversationRoutesTests(unittest.TestCase):
         path = f"/api/conversations/{chat_id}"
         self.client.post(f"{path}/messages", json={"text": "Oude chat."})
         with sqlite3.connect(self.db) as db:
+            db.execute("ALTER TABLE chats ADD COLUMN legacy_flag INTEGER NOT NULL DEFAULT 0")
             db.execute("ALTER TABLE chats DROP COLUMN model")
             db.execute("ALTER TABLE turns DROP COLUMN request_id")
         self.conversations.clear()

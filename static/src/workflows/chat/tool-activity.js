@@ -10,7 +10,6 @@ const runningLabels = {
   web_search: "Searching the web…",
   run_python: "Running Python…",
   bash: "Running Bash…",
-  create_csv: "Creating a CSV…",
 };
 
 function replyActivity(reply) {
@@ -270,8 +269,7 @@ export function updateToolCall(reply, event) {
 export function interruptToolCalls(reply) {
   if (!reply.activity) return;
   for (const [id, call] of reply.activity.calls) {
-    if (call.status === "started" || call.status === "waiting"
-        || (call.name === "create_csv" && call.status === "completed")) {
+    if (call.status === "started" || call.status === "waiting") {
       updateToolCall(reply, { id, status: "interrupted" });
     }
   }

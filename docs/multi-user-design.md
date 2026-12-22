@@ -1,14 +1,11 @@
 # Chat ownership and artifacts in OmniChat
 
-Status: proposed
+The [persistent chat filesystem](persistent-chat-filesystem.md) supersedes the proposed file storage and publication rules below. The current app has no file access.
 
 Two guests should be able to create a file with the same name at the same
 time. Each should see only their own result, even after reopening the chat.
 The [Sandbox Pool design](https://github.com/Bobcat/sandbox-pool/blob/main/docs/design.md) isolates execution.
 OmniChat owns access, persistence and capacity limits.
-
-The [attachment design](attachments-design.md) maps these rules onto the
-chat's file catalog, upload handling and turn links.
 
 ## Public and local access
 
@@ -21,7 +18,7 @@ to the full trace only on the configured local listener.
 | --- | --- |
 | `chat.omniscripta.com` | Guest chat history, selection of loaded models and live voice when configured. |
 | `chat.omniscripta.com/?dev` | The same public features and storage. Full model traces stay local. |
-| `127.0.0.1:8016` | The public chat features plus `run_python`, CSV input and output, and model loading when configured. |
+| `127.0.0.1:8016` | The public chat features plus `run_python`, `bash`, and model loading when configured. |
 | `127.0.0.1:8016/?dev` | The same local features, with the llm-pool request and response for new text turns visible in the UI. |
 
 Public chat history stores messages, replies and tool activity in SQLite.

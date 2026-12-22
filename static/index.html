@@ -108,7 +108,7 @@
             <use href="#temporary-bubble"/>
           </svg>
           <h1>Temporary Chat</h1>
-          <p>This chat won’t appear in your history and your messages and files won’t be saved.</p>
+          <p>This chat won’t appear in your history and your messages won’t be saved.</p>
           <button type="button" aria-haspopup="dialog" aria-controls="privacy-notice">Learn more</button>
         </section>
         <div id="messages" class="column messages"></div>
@@ -124,15 +124,9 @@
           <button type="button" class="temporary-retry" hidden>Check reply</button>
           <button type="button" class="temporary-new" hidden>Start a new chat</button>
           <form id="message-form" autocomplete="off">
-            <div id="attachment-selection" class="attachment-selection" hidden>
-              <span></span>
-              <button type="button" aria-label="Remove attachment" title="Remove attachment">×</button>
-            </div>
             <label for="message" class="visually-hidden">Message</label>
             <textarea id="message" name="message" rows="1" placeholder="Message OmniChat" maxlength="{{MESSAGE_CHARS}}" required></textarea>
             <div class="composer-controls">
-              <input id="attachment-file" type="file" hidden>
-              <button id="attach-file" type="button" data-audio-upload="0" hidden aria-label="Attach file" title="Attach file">+</button>
               <details id="context-meter" class="context-meter" hidden>
                 <summary aria-label="Context window usage">
                   <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
@@ -254,7 +248,6 @@
         Access ends when you close or reload this tab<span id="privacy-idle"></span>.</p>
       <p class="privacy-detail">OmniChat keeps the conversation in memory until the session ends.
         If the server misses the signal that you closed the tab, the inactivity timer still applies.
-        <span class="local-downloads">Files you download stay on your device.</span>
         Technical records such as request times may remain.</p>
       <h3>Voice chat</h3>
       <p>OmniChat deletes the audio after processing.</p>

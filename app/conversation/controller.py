@@ -11,7 +11,7 @@ from app import prompts
 from app.config import LIMITS
 from app.conversation.instructions import reply_instructions
 from app.conversation.model import ChatTurn
-from app.tools.contract import Deferred, MalformedToolArguments, ReplyTool, ToolError
+from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
 from app.upstreams.llm.client import LLMPool, PoolError
 
 
@@ -68,13 +68,11 @@ class Conversation:
 
     def _commit(
         self, user: str, assistant: str, activity: list[dict[str, Any]], *,
-        interrupted: bool = False, model_reply: list[dict[str, Any]] | None = None, file_ids: tuple[str, ...] = (),
-        save_turn: Callable[[ChatTurn], None] | None = None,
+        interrupted: bool = False, model_reply: list[dict[str, Any]] | None = None, request_id: str | None = None,
     ) -> None:
-        turn = ChatTurn(user, assistant, self.model, activity, interrupted, file_ids=file_ids)
-        persist = save_turn or self.save_turn
-        if persist is not None:
-            persist(turn)
+        turn = ChatTurn(user, assistant, self.model, activity, interrupted, request_id=request_id)
+        if self.save_turn is not None:
+            self.save_turn(turn)
         self._append_history(turn, model_reply)
 
     def mark_played(self, response_id: str, segment: int) -> None:
@@ -107,13 +105,9 @@ class Conversation:
         spoken: bool = False,
         response_id: str | None = None,
         handlers: Iterable[ReplyTool] = (),
-        turn_notes: str = "",
-        finish_deferred: Callable[[ChatTurn], ChatTurn | None] | None = None,
         controls: dict[str, str | bool] | None = None,
         trace_pool: bool = False,
-        file_ids: tuple[str, ...] = (),
-        save_turn: Callable[[ChatTurn], None] | None = None,
-        close_tools: Callable[[], bool] | None = None,
+        request_id: str | None = None,
         charge: Callable[[object], None] | None = None,
         extra_instructions: str = "",
     ) -> AsyncGenerator[dict[str, Any], None]:
@@ -130,8 +124,6 @@ class Conversation:
         ]
         clock = datetime.now().astimezone().isoformat(timespec="seconds")
         context = prompts.DEFAULT_TURN_CLOCK_TEMPLATE.format(clock=clock)
-        if turn_notes:
-            context += f"\n{turn_notes}"
         messages.extend([
             {"role": "system", "content": context},
             user,
@@ -151,15 +143,6 @@ class Conversation:
             tool_activity.append(event)
             return event
 
-        def finish_accepted() -> bool:
-            if finish_deferred is None:
-                return False
-            accepted = finish_deferred(ChatTurn(text, "".join(chunks), self.model, tool_activity))
-            if accepted is None:
-                return False
-            self._append_history(accepted)
-            return True
-
         if response_id is not None:
             self.playback = SpokenReply(response_id, user, tool_activity, text_chunks=chunks)
         handlers = {handler.definition["function"]["name"]: handler for handler in handlers}
@@ -171,7 +154,6 @@ class Conversation:
             round_number = 0
             while True:
                 tools_closed |= tool_deadline is not None and loop.time() >= tool_deadline
-                tools_closed |= close_tools is not None and close_tools()
                 offered = {} if tools_closed else {
                     name: handler for name, handler in handlers.items()
                     if not seen_ids or handler.available
@@ -179,14 +161,12 @@ class Conversation:
                 tools_closed |= bool(seen_ids) and not offered
                 tools = [handler.definition for handler in offered.values()]
                 instructions = prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
-                if spoken or finish_deferred is not None:
+                if spoken:
                     tool_instructions = "".join(
                         handler.instructions(name in offered and handler.available)
                         for name, handler in handlers.items()
                     )
-                    instructions = reply_instructions(
-                        spoken=spoken, interrupted=bool(self._interrupted), additional=tool_instructions,
-                    )
+                    instructions = reply_instructions(interrupted=bool(self._interrupted), additional=tool_instructions)
                 elif self._interrupted:
                     instructions += prompts.DEFAULT_INTERRUPTION_INSTRUCTIONS
                 if tools_closed:
@@ -324,12 +304,8 @@ class Conversation:
                                 event = {**event, "diagnostic": exc.diagnostic}
                             yield event
                         else:
-                            if isinstance(result, Deferred):
-                                results[call_id] = {"job_id": result.job_id, "state": result.state}
-                                yield remember_tool({**activity, "status": "accepted", "job_id": result.job_id})
-                            else:
-                                results[call_id] = result.payload
-                                yield remember_tool({**activity, "status": "completed", **result.activity})
+                            results[call_id] = result.payload
+                            yield remember_tool({**activity, "status": "completed", **result.activity})
                 finally:
                     if tasks:
                         for task in tasks.values():
@@ -349,26 +325,23 @@ class Conversation:
                 } for call in calls)
 
             reply = "".join(chunks)
-            accepted = finish_accepted()
-            if not reply.strip() and not accepted:
+            if not reply.strip():
                 raise PoolError("The model returned an empty reply.")
-            if response_id is None and not accepted:
+            if response_id is None:
                 model_reply = None
                 if retain_model_reply and len(messages) > reply_start:
                     model_reply = messages[reply_start:]
                     for message in model_reply:
                         message.pop("reasoning_content", None)
                     model_reply.append({"role": "assistant", "content": "".join(round_chunks)})
-                self._commit(text, reply, tool_activity, model_reply=model_reply, file_ids=file_ids, save_turn=save_turn)
+                self._commit(text, reply, tool_activity, model_reply=model_reply, request_id=request_id)
             terminal = {"type": "done"}
         except (asyncio.CancelledError, GeneratorExit):
             partial = "".join(chunks)
-            accepted = finish_accepted()
-            if not accepted and response_id is None and partial.strip():
-                self._commit(text, partial, tool_activity, interrupted=True, file_ids=file_ids, save_turn=save_turn)
+            if response_id is None and partial.strip():
+                self._commit(text, partial, tool_activity, interrupted=True, request_id=request_id)
             raise
         except (PoolError, TimeoutError) as exc:
-            finish_accepted()
             if response_id is not None:
                 self.playback = None
             message = "The reply took too long." if isinstance(exc, TimeoutError) else str(exc)

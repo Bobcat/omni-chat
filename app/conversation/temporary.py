@@ -7,11 +7,8 @@ from dataclasses import asdict, replace
 import json
 from secrets import token_urlsafe
 from time import monotonic, time
-from uuid import UUID, uuid4
 
 from app import prompts
-from app.attachments.memory import SessionFiles
-from app.attachments.service import Attachments
 from app.config import LIMITS, TemporaryChatOptions
 from app.conversation.controller import Conversation
 from app.conversation.model import ChatTurn
@@ -24,18 +21,15 @@ class SessionFull(PoolError):
 
 
 class Session:
-    def __init__(self, owner: str, shared: Attachments, *, public: bool = False):
+    def __init__(self, owner: str, *, public: bool = False):
         self.owner = owner
         self.public = public
-        self.id = str(uuid4())
         self.started = time()
         self.touch()
-        self.chat = Conversation()
-        self.files = SessionFiles(owner, self.id, shared)
+        self.chat = Conversation(save_turn=self.save_turn)
         self.turns: dict[str, ChatTurn | None] = {}
         self.used = 0
-        self.operations: set[asyncio.Task] = set()
-        self.writing = False
+        self.writer: asyncio.Task | None = None
         self.closed = False
 
     def touch(self) -> None:
@@ -49,84 +43,54 @@ class Session:
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         amount = len(text.encode("utf-8"))
         if self.used + amount > LIMITS.temporary_content_bytes:
-            raise SessionFull(f"Temporary Chat reached its {LIMITS.temporary_content_bytes:,} byte limit. "
-                              "Download any files you need before starting a new chat.")
+            raise SessionFull(f"Temporary Chat reached its {LIMITS.temporary_content_bytes:,} byte limit.")
         self.used += amount
 
+    @property
+    def writing(self) -> bool:
+        return self.writer is not None
+
     @contextmanager
-    def operation(self, *, write: bool):
-        if self.closed or (write and self.writing):
+    def operation(self):
+        if self.closed or self.writing:
             raise RuntimeError("Temporary chat is unavailable.")
-        task = asyncio.current_task()
-        self.operations.add(task)
-        if write:
-            self.writing = True
+        self.writer = asyncio.current_task()
         try:
             yield
         finally:
-            self.operations.discard(task)
-            if write:
-                self.writing = False
+            self.writer = None
 
     def close(self) -> None:
         self.closed = True
-        for task in self.operations:
-            if task is not asyncio.current_task():
-                task.cancel()
-        self.files.close()
+        if self.writer is not None and self.writer is not asyncio.current_task():
+            self.writer.cancel()
         self.turns.clear()
         self.chat.messages.clear()
 
+    def save_turn(self, turn: ChatTurn) -> None:
+        if self.closed:
+            raise asyncio.CancelledError
+        assert turn.request_id is not None
+        self.turns[turn.request_id] = replace(turn, id=len(self.turns))
+
     async def reply(self, state, *, model: str, text: str, request_id: str, controls: dict,
-                    csv_file: UUID | None, csv_input: bool, csv_output: bool,
                     options: TemporaryChatOptions) -> AsyncIterator[dict]:
-        notes = []
-        if csv_input and csv_file is None:
-            uploads = [f for f in self.files.records.values() if f["kind"] == "upload"]
-            if len(uploads) == 1:
-                csv_file = UUID(uploads[0]["id"])
-            elif len(uploads) > 1:
-                notes.append(prompts.DEFAULT_CSV_SELECTION_REQUIRED)
-        if csv_file is not None:
-            notes.append(prompts.DEFAULT_CSV_ATTACHMENT)
         self.chat.model = model
-        tools, creator = select_text_tools(
-            state.sandbox_pool, self.files, owner=self.owner, chat_id=self.id,
-            allow_python=not self.public and options.python,
-            allow_bash=not self.public and options.bash and state.bash_enabled,
-            allow_csv_output=csv_output, csv_file=csv_file, audio_id=None,
-            accept_transcription=None, voice_connected=lambda: False,
+        tools = select_text_tools(
+            None if self.public else state.sandbox_pool, owner=self.owner,
+            allow_python=options.python, allow_bash=options.bash and state.bash_enabled,
         )
         handlers = select_reply_tools(state.web_search, follow_up=bool(self.chat.messages), other_tools=tools)
-        output = None
 
-        def save(turn: ChatTurn) -> None:
-            nonlocal output
-            if self.closed:
-                raise asyncio.CancelledError
-            turn_id = len(self.turns)
-            self.turns[request_id] = replace(turn, id=turn_id, request_id=request_id)
-            if creator and creator.output and not turn.interrupted:
-                output = self.files.publish(creator.output.name, creator.output.data, turn_id=turn_id)
-
-        try:
-            if self.files.records:
-                yield {"type": "csv_files"}
-            async with aclosing(self.chat.reply(
-                state.llm_pool, text, handlers=handlers, turn_notes="\n".join(notes),
-                controls=controls, save_turn=save, file_ids=(str(csv_file),) if csv_file else (),
-                close_tools=(lambda: creator.output is not None) if creator else None,
-                charge=self.charge, extra_instructions=prompts.TEMPORARY_SEARCH if state.web_search else "",
-            )) as events:
-                async for event in events:
-                    if self.closed:
-                        return
-                    if event["type"] == "done" and output is not None:
-                        yield {"type": "reply_file", "file": output}
-                    yield event
-        finally:
-            if creator:
-                creator.close()
+        async with aclosing(self.chat.reply(
+            state.llm_pool, text, handlers=handlers, request_id=request_id,
+            controls=controls,
+            charge=self.charge, extra_instructions=prompts.TEMPORARY_SEARCH if state.web_search else "",
+        )) as events:
+            async for event in events:
+                if self.closed:
+                    return
+                yield event
 
     def outcome(self, request_id: str) -> dict:
         # A status check can overtake a cancelled POST. Seal confirmed absences
@@ -136,15 +100,12 @@ class Session:
                 self.charge(request_id)
                 self.turns[request_id] = None
         turn = self.turns.get(request_id)
-        files = [record for record in self.files.records.values()
-                 if turn and record["origin_turn_id"] == turn.id]
-        return {"turns": [asdict(turn)] if turn else [], "files": files}
+        return {"turns": [asdict(turn)] if turn else []}
 
 
 class TemporaryChats:
-    def __init__(self, options: TemporaryChatOptions, shared: Attachments):
+    def __init__(self, options: TemporaryChatOptions):
         self.options = options
-        self.shared = shared
         self.sessions: dict[str, Session] = {}
 
     def capacity_error(self, public: bool) -> str | None:
@@ -186,16 +147,16 @@ class TemporaryChats:
         owned = {key: s for key, s in self.sessions.items() if s.owner == owner}
         if replace_key is not None:
             candidate = next((key for key, s in owned.items()
-                              if s.public == public and s.replacement == replace_key and not s.operations), None)
+                              if s.public == public and s.replacement == replace_key and not s.writing), None)
             if candidate is None or len(owned) < LIMITS.temporary_sessions_per_guest:
                 return {"error": "The selected session changed. Try again."}
             self.end(candidate)
         elif len(owned) >= LIMITS.temporary_sessions_per_guest:
             return {"error": f"You have {LIMITS.temporary_sessions_per_guest} temporary chats open.",
                     "choices": [{"replacement": s.replacement, "started": s.started, "last": s.last}
-                                for s in owned.values() if s.public == public and not s.operations]}
+                                for s in owned.values() if s.public == public and not s.writing]}
         elif error := self.capacity_error(public):
             return {"error": error}
         key = token_urlsafe(32)
-        self.sessions[key] = Session(owner, self.shared, public=public)
+        self.sessions[key] = Session(owner, public=public)
         return {"key": key, "idle_s": LIMITS.temporary_idle_s}

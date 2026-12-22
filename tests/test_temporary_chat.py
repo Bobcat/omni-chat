@@ -16,14 +16,14 @@ from app.config import CONFIG_DIR, LIMITS, Limits, TemporaryChatOptions
 from app.conversation.temporary import TemporaryChats
 from app.tools.web_search import WebSearch
 from app.main import GUEST_COOKIE, app
-from test_csv_attachments import CSVFixture, INPUT, LOCAL, OUTPUT, PUBLIC
+from test_chat_tools import ChatFixture, LOCAL, PUBLIC
 
 
-class TemporaryChatTests(CSVFixture):
+class TemporaryChatTests(ChatFixture):
     def setUp(self):
         super().setUp()
-        options = TemporaryChatOptions(enabled=True, python=False, bash=False, csv_upload=False, create_csv=False)
-        self.registry = TemporaryChats(options, self.attachments)
+        options = TemporaryChatOptions(enabled=True, python=False, bash=False)
+        self.registry = TemporaryChats(options)
         self.addCleanup(self.registry.close)
         app.state.temporary = self.registry
         self.key = self.start()
@@ -48,9 +48,8 @@ class TemporaryChatTests(CSVFixture):
     def assert_empty_store(self):
         self.assertEqual(self.client.get("/api/conversations").json(), [])
         with self.store._connect() as db:
-            for table in ("chats", "turns", "files", "turn_files", "audio_attachments", "transcription_jobs"):
+            for table in ("chats", "turns"):
                 self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
-        self.assertEqual([p.name for p in self.attachments.storage.root.iterdir()], [".lock"])
         self.assertEqual(app.state.conversations, {})
 
     def test_text_uses_local_inference_and_search_without_saved_history(self):
@@ -90,7 +89,7 @@ class TemporaryChatTests(CSVFixture):
         client = httpx.AsyncClient(base_url="https://search.test", transport=httpx.MockTransport(search))
         self.addCleanup(asyncio.run, client.aclose())
         app.state.web_search = WebSearch(client)
-        self.offer_csv({"id": "search", "type": "function", "function": {
+        self.offer_calls({"id": "search", "type": "function", "function": {
             "name": "web_search", "arguments": json.dumps({"query": "weather", "language": "nl"}),
         }})
         response = self.send(text="secret details from the chat")
@@ -143,7 +142,7 @@ class TemporaryChatTests(CSVFixture):
         asyncio.run(stop("partial answer"))
         self.assertEqual(len(session.chat.messages), 2)
         asyncio.run(stop("late answer", close=True))
-        self.assertFalse(session.chat.messages or session.turns or session.operations)
+        self.assertFalse(session.chat.messages or session.turns or session.writing)
         self.assert_empty_store()
 
     def test_confirmed_absence_rejects_a_late_post(self):
@@ -152,15 +151,16 @@ class TemporaryChatTests(CSVFixture):
         self.assertIn("already complete", self.send(request_id=reply_id).text)
         self.assertFalse(self.requests)
 
-    def test_rejects_remote_trace_audio_and_disabled_uploads_before_processing(self):
+    def test_rejects_remote_trace_and_file_fields_before_processing(self):
         self.assertEqual(self.send(model="remote").status_code, 403)
         self.assertEqual(self.send(attachment_id=str(uuid4())).status_code, 422)
         self.assertEqual(self.send(trace_pool=True).status_code, 422)
         self.assertEqual(self.post("messages?dev", json={}).status_code, 404)
-        self.assertEqual(self.post("files", content=INPUT).status_code, 403)
+        self.assertEqual(self.send(file_ids=[str(uuid4())]).status_code, 422)
+        for route in ("files", "download"):
+            self.assertEqual(self.client.post("/api/temporary/" + route, headers={"X-Temporary-Key": self.key}).status_code, 404)
         self.assertEqual(self.post("messages", content=b"secret").status_code, 422)
         self.assertEqual(self.requests, [])
-        self.runner.inspect_csv.assert_not_awaited()
         self.assert_empty_store()
 
     def test_rejects_wrong_owner_key_proxy_origin_and_regular_routes(self):
@@ -213,21 +213,18 @@ class TemporaryChatTests(CSVFixture):
     def test_public_temporary_is_text_only_and_bound_to_its_route(self):
         self.registry.options = self.registry.options.model_copy(update={
             "public_origin": PUBLIC, "verified_models": ["local"],
-            "csv_upload": True, "create_csv": True, "python": True, "bash": True,
+            "python": True, "bash": True,
         })
         app.state.bash_enabled = True
         app.state.web_search = SimpleNamespace(market="NL")
         headers = {"Host": "chat.example.test", "Origin": PUBLIC, "X-Forwarded-Proto": "https",
                    "X-Temporary-Disclosure": "accepted"}
         info = self.client.get("/api/models", headers=headers).json()["temporary_chat"]
-        self.assertFalse(info["csv_upload"])
+        self.assertEqual(set(info), {"models", "idle_s"})
         self.assertEqual(info["models"], ["local"])
         key = self.client.post("/api/temporary/start", headers=headers).json()["key"]
         self.assertEqual(self.post("status", key=key).status_code, 404)
         self.assertEqual(self.post("status", headers=headers).status_code, 404)
-        self.assertEqual(self.post("files", key=key, headers=headers, content=INPUT).status_code, 403)
-        self.runner.inspect_csv.assert_not_awaited()
-        self.assertEqual(self.post("download", key=key, headers=headers).status_code, 404)
         for model in ("remote", "other"):
             response = self.post("messages", key=key, headers=headers, json={
                 "request_id": str(uuid4()), "model": model, "text": "test",
@@ -299,7 +296,6 @@ class TemporaryChatTests(CSVFixture):
             self.assertEqual(self.client.post(path, headers=headers).status_code, 404)
             self.assertEqual(client.post(path).status_code, 201)
             self.assertEqual(client.post(path, headers=headers).status_code, 201)
-            self.assertNotIn("csv_attachments", client.get("/api/models", headers=headers).json())
 
     def test_privacy_notice_opens_only_on_the_public_host(self):
         headers = self.enable_public()
@@ -312,7 +308,6 @@ class TemporaryChatTests(CSVFixture):
         for name in ("cf-ray", "cf-connecting-ip", "cf-visitor", "via", "x-real-ip"):
             headers = {name: "test"}
             info = self.client.get("/api/models", headers=headers).json()
-            self.assertNotIn("csv_attachments", info)
             self.assertNotIn("temporary_chat", info)
 
     def test_only_confirmed_idle_session_can_be_replaced(self):
@@ -327,74 +322,28 @@ class TemporaryChatTests(CSVFixture):
         self.assertEqual(self.client.post(path, headers=headers).status_code, 409)
         headers["X-Replace-Session"] = first.replacement
 
-        async def transferring():
-            with first.operation(write=False):
+        async def replying():
+            with first.operation():
                 self.assertEqual(self.client.post(path, headers=headers).status_code, 409)
                 self.assertEqual(len(self.client.post(path).json()["choices"]), 1)
 
-        asyncio.run(transferring())
+        asyncio.run(replying())
         self.assertEqual(self.client.post(path, headers=headers).status_code, 201)
         self.assertEqual(self.post("status").status_code, 404)
         self.assertEqual(self.post("status", key=second).status_code, 200)
         self.assertEqual(len(self.registry.sessions), 2)
 
-    def test_files_survive_repeated_download_and_capacity_failure_until_expiry(self):
-        self.registry.options = self.registry.options.model_copy(update={"csv_upload": True, "python": True,
-                                                                         "create_csv": True})
-        headers = {"X-Upload-Name": "s%C3%A9cret.csv"}
-        uploaded = self.post("files", headers=headers, content=INPUT)
-        self.assertEqual(uploaded.status_code, 201, uploaded.text)
-        self.assertEqual(uploaded.json()["name"], "sécret.csv")
-        file_id = uploaded.json()["id"]
-        files = {file_id: INPUT}
-        with patch.object(self.runner, "inspect_csv", side_effect=self.verify_output):
-            for _ in range(10):
-                self.offer_csv()
-                response = self.send(file_ids=[file_id])
-                events = [json.loads(line) for line in response.text.splitlines()]
-                self.assertEqual(events[-1], {"type": "done"}, events)
-                result = next(event["file"] for event in events if event["type"] == "reply_file")
-                files[result["id"]] = OUTPUT
-        self.assertEqual(len(files), 11)
-        self.assert_empty_store()
-        with patch("app.conversation.temporary.LIMITS", LIMITS.model_copy(update={"temporary_content_bytes": 1})):
-            self.assertIn("byte limit", self.send().text)
-        other = self.start()
-        for identity, data in files.items():
-            headers = {"X-File-Id": identity}
-            self.assertEqual(self.post("download", key=other, headers=headers).status_code, 404)
-            for _ in range(2):
-                self.assertEqual(self.post("download", headers=headers).content, data)
-        self.assertEqual(self.post("messages", key=other, json={
-            "model": "local", "request_id": str(uuid4()), "text": "x", "file_ids": [file_id],
-        }).status_code, 404)
-        session = self.registry.sessions[self.key]
-        session.expires = 0
-        self.assertEqual(self.post("download", headers=headers).status_code, 404)
-        self.assertFalse(self.attachments.temporary_files or session.files.data or session.chat.messages)
-        self.assert_empty_store()
-
-    def test_twentieth_output_and_guest_byte_budget_across_sessions(self):
-        self.registry.options = self.registry.options.model_copy(update={"create_csv": True})
-        with patch.object(self.runner, "inspect_csv", side_effect=self.verify_output):
-            for _ in range(20):
-                self.offer_csv()
-                self.assertIn("reply_file", self.send().text)
-            self.offer_csv()
-            response = self.send()
-            self.assertIn("20 generated files", response.text)
-            self.assertNotIn("reply_file", response.text)
-            self.assertEqual(self.runner.run.await_count, 20)
-            old_key = self.key
-            self.key = self.start()
-            limits = LIMITS.model_copy(update={"output_guest_bytes": 20 * len(OUTPUT) + LIMITS.csv_output_bytes - 1})
-            with patch("app.attachments.service.LIMITS", limits):
-                self.offer_csv()
-                self.assertIn("byte limit for your chats", self.send().text)
-                self.assertEqual(self.post("end", key=old_key).status_code, 204)
-                self.offer_csv()
-                self.assertIn("reply_file", self.send().text)
-        self.assertEqual(len(self.attachments.temporary_files), 1)
+    def test_local_execution_tools_use_the_temporary_guest_and_leave_no_history(self):
+        self.registry.options = self.registry.options.model_copy(update={"python": True, "bash": True})
+        app.state.bash_enabled = True
+        self.offer_calls(
+            {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}},
+            {"id": "b", "type": "function", "function": {"name": "bash", "arguments": '{"command":"echo 2"}'}},
+        )
+        self.assertIn('"type": "done"', self.send().text)
+        self.assertEqual([tool["function"]["name"] for tool in self.requests[0]["tools"]], ["run_python", "bash"])
+        owner = self.registry.sessions[self.key].owner
+        self.assertEqual([call.kwargs["fairness_key"] for call in self.runner.run.await_args_list], [owner, owner])
         self.assert_empty_store()
 
     def test_stream_over_limit_does_not_commit_half_a_turn(self):
@@ -407,23 +356,13 @@ class TemporaryChatTests(CSVFixture):
         self.assertFalse(self.registry.sessions[self.key].chat.messages)
         self.assert_empty_store()
 
-    def test_shared_guest_allowance_and_release(self):
-        self.registry.options = self.registry.options.model_copy(update={"csv_upload": True, "python": True})
-        saved = self.chat()
-        with patch("app.attachments.service.LIMITS", LIMITS.model_copy(update={"csv_uploads_per_guest": 1})):
-            self.assertEqual(self.post("files", headers={"X-Upload-Name": "one.csv"}, content=INPUT).status_code, 201)
-            upload = lambda: self.client.post(saved + "/files", headers={"X-Upload-Name": "two.csv"}, content=INPUT)
-            self.assertEqual(upload().status_code, 429)
-            self.post("end")
-            self.assertEqual(upload().status_code, 201)
-
     def test_end_revokes_before_cancelling_inflight_work(self):
         async def exercise():
             started = asyncio.Event()
             session = self.registry.sessions[self.key]
 
             async def write():
-                with session.operation(write=True):
+                with session.operation():
                     started.set()
                     await asyncio.Event().wait()
 
@@ -433,9 +372,9 @@ class TemporaryChatTests(CSVFixture):
             self.assertIsNone(self.registry.find(session.owner, self.key))
             with self.assertRaises(asyncio.CancelledError):
                 await task
-            with self.assertRaises(PermissionError):
-                session.files.publish("late.csv", INPUT)
-            self.assertFalse(session.operations or session.writing)
+            with self.assertRaises(asyncio.CancelledError):
+                session.charge("late reply")
+            self.assertFalse(session.writing)
 
         asyncio.run(exercise())
 
@@ -452,7 +391,7 @@ class LimitTests(unittest.TestCase):
             with (self.subTest(enabled=enabled, pool=pool), TemporaryDirectory() as root,
                   patch.dict(app.state._state), patch.dict(os.environ, {
                       "OMNICHAT_CHAT_DB": root + "/chats.sqlite3", "OMNICHAT_LLM_POOL_URL": pool,
-                      "OMNICHAT_PUBLIC_ORIGIN": "", "OMNICHAT_TRANSCRIPTION_QUEUE": "",
+                      "OMNICHAT_PUBLIC_ORIGIN": "",
                   }), patch("app.main.load_deepseek_key", return_value=""),
                   patch("app.main.load_settings", return_value=settings),
                   TestClient(app, base_url=LOCAL, headers={"Origin": LOCAL}, client=("127.0.0.1", 52000)) as client):
@@ -464,9 +403,7 @@ class LimitTests(unittest.TestCase):
         self.assertFalse(any(defaults["temporary_chat"].values()))
         for updates in ({"temporary_public_sessions_total": LIMITS.temporary_sessions_total},
                         {"message_chars": True}, {"temporary_idle_s": 0}, {"code_bytes": 4097},
-                        {"voice_frame_bytes": 1000}, {"voice_frame_bytes": 2561}, {"csv_output_bytes": 16384},
-                        {"csv_output_rows": 10000}, {"code_bytes": 512, "csv_output_bytes": 512},
-                        {"csv_output_bytes": 100}, {"mp3_unclaimed_s": 0}, {"mp3_sweep_s": 0},
-                        {"mp3_duration_ms": 7200001}, {"unknown": 2}, {"final_reply_reserve_s": 60}):
+                        {"voice_frame_bytes": 1000}, {"voice_frame_bytes": 2561}, {"message_timeout_s": 0},
+                        {"unknown": 2}, {"final_reply_reserve_s": 60}):
             with self.subTest(updates=updates), self.assertRaises(ValidationError):
                 Limits.model_validate({**LIMITS.model_dump(), **updates})

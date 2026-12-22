@@ -28,12 +28,11 @@ markdown.renderer.rules.image = (tokens, index, options, environment, renderer) 
   return `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
 };
 
-export function renderAssistantMarkdown(text, { allowLinks = true } = {}) {
+export function renderAssistantMarkdown(text) {
   const environment = { formulas: [] };
   const fragment = window.DOMPurify.sanitize(markdown.render(text, environment), {
     ALLOWED_TAGS: CHAT_MARKDOWN_TAGS,
-    ALLOWED_ATTR: [...(allowLinks ? CHAT_MARKDOWN_ATTRIBUTES : ["start"]), "data-chat-math"],
-    FORBID_TAGS: allowLinks ? [] : ["a"],
+    ALLOWED_ATTR: [...CHAT_MARKDOWN_ATTRIBUTES, "data-chat-math"],
     ALLOW_ARIA_ATTR: false,
     ALLOW_DATA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,

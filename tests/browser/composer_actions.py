@@ -76,7 +76,6 @@ const searchActivity = [
   {type: 'tool_call', id: 'search-test', name: 'web_search', status: 'completed',
     sources: [{title: 'Records source', url: 'https://sources.example.invalid/records'}]},
 ];
-const csvOutput = {id: 'csv-test', name: 'test.csv', format: 'csv', kind: 'output', origin_turn_id: 1};
 let currentModel = 'test-gemma';
 let coldLoaded = false;
 const savedTurns = [];
@@ -136,8 +135,7 @@ window.fetch = (input, options) => {
   if (path === '/api/conversations/saved-local') {
     return Promise.resolve(Response.json({
       id: 'saved-local', model: 'test-gemma',
-      turns: [{id: 1, user: 'Saved search and export', assistant: window.localMarkdown, tool_activity: searchActivity}],
-      files: [csvOutput],
+      turns: [{id: 1, user: 'Saved search', assistant: window.localMarkdown, tool_activity: searchActivity}],
     }));
   }
   if (path === '/api/conversations/composer-test' && window.mathReply) {
@@ -153,7 +151,6 @@ window.fetch = (input, options) => {
   if (path === '/api/conversations/saved-copy/messages' && JSON.parse(options.body).text === 'Count the records again') {
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
-      push({type: 'csv_files'});
       push({type: 'delta', text: window.localMarkdown});
       window.completeLocalReply = () => {
         push({type: 'done'});
@@ -194,19 +191,17 @@ window.fetch = (input, options) => {
         };
         return;
       }
-      if (window.lastMessage.text === 'Search and export') {
+      if (window.lastMessage.text === 'Search') {
         searchActivity.forEach(push);
-        push({type: 'tool_call', id: 'csv-call', name: 'create_csv', status: 'completed'});
         push({type: 'delta', text: window.localMarkdown});
-        window.completeCSVExport = () => {
-          push({type: 'reply_file', file: csvOutput});
+        window.completeSearch = () => {
           push({type: 'done'});
           controller.close();
         };
         return;
       }
       if (['Test a failed tool', 'Test context limit'].includes(window.lastMessage.text)) {
-        push({type: 'delta', text: 'Some of the file could be read.'});
+        push({type: 'delta', text: 'The first calculation worked.'});
         push({type: 'tool_call', id: 'python-test', name: 'run_python', status: 'failed'});
         push({type: 'pool_trace', exchanges: [{request: '{}', http_status: 200, response_lines: []}]});
         push(window.lastMessage.text === 'Test context limit'
@@ -242,18 +237,19 @@ window.fetch = (input, options) => {
 """
 
 
-def check_export_sources(reply):
-    expect(reply.locator("a.message-file")).to_have_attribute("download", "")
+def check_search_sources(reply):
     sources = reply.get_by_role("list", name="Sources", exact=True)
     expect(sources.get_by_role("link", name="Records source")).to_have_attribute(
         "href", "https://sources.example.invalid/records",
     )
     expect(reply.locator(".message-text")).to_contain_text("[1]")
-    expect(reply.locator(".message-text a, .message-text img")).to_have_count(0)
+    expect(reply.locator(".message-text a")).to_have_count(3)
+    expect(reply.locator(".message-text img")).to_have_count(0)
 
 
 def check_composer(browser, url, mobile):
     page = browser.new_page(
+        locale="en-US",
         viewport={"width": 360 if mobile else 1440, "height": 850},
         is_mobile=mobile, has_touch=mobile,
         permissions=["microphone", "clipboard-read", "clipboard-write"],
@@ -284,6 +280,7 @@ def check_composer(browser, url, mobile):
     )
     page.goto(url, wait_until="domcontentloaded")
     expect(page.locator(".composer-actions .composer-button")).to_have_count(1)
+    expect(page.locator('#attach-file, #attachment-selection, input[type="file"]')).to_have_count(0)
     action = page.locator("#composer-action")
     draft = page.locator("#message")
     model = page.locator("#chat-model")
@@ -598,15 +595,15 @@ def check_composer(browser, url, mobile):
         expect(assistant_copy).to_have_accessible_name("Copied")
         assert page.evaluate("navigator.clipboard.readText()") == "Saved **reply**."
         page.locator("#new-chat").click()
-        draft.fill("Search and export")
+        draft.fill("Search")
         action.click()
         expect(assistant.locator(".message-text")).to_contain_text("Details Preview")
-        expect(assistant.locator(".message-text a, .message-text img")).to_have_count(0)
-        page.evaluate("window.completeCSVExport()")
-        check_export_sources(assistant)
+        expect(assistant.locator(".message-text a")).to_have_count(3)
+        page.evaluate("window.completeSearch()")
+        check_search_sources(assistant)
         page.get_by_role("button", name="Saved local", exact=True).click()
-        expect(page.get_by_text("Saved search and export", exact=True)).to_be_visible()
-        check_export_sources(assistant)
+        expect(page.get_by_text("Saved search", exact=True)).to_be_visible()
+        check_search_sources(assistant)
         expect(assistant.locator("strong")).to_have_text("Records")
         expect(assistant.locator(".message-text li")).to_have_text(["23 rows", "17 columns"])
         expect(assistant.locator(".message-text")).to_contain_text("Details Preview")
@@ -617,7 +614,7 @@ def check_composer(browser, url, mobile):
         streaming = assistant.last
         expect(streaming.locator("strong")).to_have_text("Records")
         expect(streaming.locator("li")).to_have_text(["23 rows", "17 columns"])
-        expect(streaming.locator(".message-text a, .message-text img")).to_have_count(0)
+        expect(streaming.locator(".message-text a")).to_have_count(3)
         expect(streaming.get_by_role("list", name="Sources", exact=True)).to_have_count(0)
         page.evaluate("window.completeLocalReply()")
         expect(action).to_have_accessible_name("Start voice chat")
@@ -802,17 +799,16 @@ def check_reply_activity(browser, url, mobile):
         action.click()
         expect(summary).to_contain_text("Working…")
         page.evaluate("""() => {
-            window.saveReply('CSV prepared.', true, [
-                {type: 'tool_call', id: 'export', name: 'create_csv', status: 'completed'},
+            window.saveReply('Calculating.', true, [
+                {type: 'tool_call', id: 'calculate', name: 'run_python', status: 'started'},
             ]);
             window.dropReply();
         }""")
         expect(summary).to_contain_text("Interrupted")
-        expect(page.get_by_text("CSV prepared.", exact=True)).to_be_visible()
+        expect(page.get_by_text("Calculating.", exact=True)).to_be_visible()
         expect(draft).to_have_value("")
         summary.click()
         expect(activity.locator("tbody tr")).to_contain_text("Interrupted")
-        expect(page.locator(".message-file")).to_have_count(0)
 
         draft.fill("Test reasoning")
         action.click()
@@ -841,7 +837,7 @@ def check_failed_tool_reply(browser, url):
             page.locator("#message").fill("Test a failed tool")
             page.locator("#composer-action").click()
             reply = page.locator(".message.assistant").last
-            expect(reply.locator(".message-text")).to_have_text("Some of the file could be read.")
+            expect(reply.locator(".message-text")).to_have_text("The first calculation worked.")
             expect(reply.locator(".reply-notice")).to_contain_text("OmniChat couldn’t finish this reply.")
             expect(page.locator("#chat-status")).to_be_empty()
             expect(page.locator("#message")).to_have_value("Test a failed tool")

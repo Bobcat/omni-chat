@@ -258,7 +258,7 @@ generated code, blank lines and comment-only lines.
 | Phase | Backend LOC | Frontend LOC | Sandbox LOC | Commit hashes |
 | --- | ---: | ---: | ---: | --- |
 | 0. Baseline | 4,539 | 2,718 | 1,618 | [OmniChat `5c8ff18`](https://github.com/Bobcat/omni-chat/commit/5c8ff18f28dc98e6d067d5d829dbd2623e735768) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
-| Preparation. Remove uploads and generated files | | | | |
+| Preparation. Remove uploads and generated files | 2,889 | 2,454 | 1,618 | [OmniChat `d4e81e4`](https://github.com/Bobcat/omni-chat/commit/d4e81e4bba36e3b4bda25cb3b01f9a5d65f71cdc) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
 | 1. Strict None and shopping market removal | | | | |
 | 2. Shared tools and prompts | | | | |
 | 3. Minimal | | | | |
