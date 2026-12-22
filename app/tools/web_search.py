@@ -75,9 +75,8 @@ def _reject_json_constant(value: str) -> None:
 
 
 class WebSearch:
-    def __init__(self, client: httpx.AsyncClient, *, market: str = ""):
+    def __init__(self, client: httpx.AsyncClient):
         self.client = client
-        self.market = market
 
     @staticmethod
     def prepare(arguments: str) -> SearchRequest:
@@ -176,10 +175,9 @@ class SearchTurn:
             citations = prompts.DEFAULT_TEXT_FOLLOW_UP_CITATIONS
         else:
             citations = prompts.DEFAULT_TEXT_SEARCH_CITATIONS
-        market = prompts.DEFAULT_SHOPPING_MARKET_TEMPLATE.format(market=self.search.market) if self.search.market else ""
         if offered:
-            return prompts.DEFAULT_WEB_SEARCH_INSTRUCTIONS + citations + market
-        return citations + market + prompts.DEFAULT_SEARCH_FINISHED_INSTRUCTIONS
+            return prompts.DEFAULT_WEB_SEARCH_INSTRUCTIONS + citations
+        return citations + prompts.DEFAULT_SEARCH_FINISHED_INSTRUCTIONS
 
     def prepare(self, arguments: str) -> PreparedCall:
         allowed = self.available

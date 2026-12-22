@@ -139,7 +139,7 @@ async def lifespan(app: FastAPI):
                 headers={"Authorization": f"Bearer {search_key}"},
                 timeout=LIMITS.search_timeout_s,
             ))
-            app.state.web_search = WebSearch(search_client, market=settings["web_search"]["market"])
+            app.state.web_search = WebSearch(search_client)
         app.state.conversations = {}
         data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
         database = Path(os.environ.get("OMNICHAT_CHAT_DB") or data_home / "omni-chat/chats.sqlite3")

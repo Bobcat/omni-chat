@@ -88,7 +88,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client,
         ):
             conversation = Conversation(messages=list(history))
-            search = WebSearch(search_client, market="the Netherlands")
+            search = WebSearch(search_client)
             with patch("app.conversation.controller.datetime") as clock:
                 clock.now.return_value = fixed_clock
                 events = await search_reply(conversation, LLMPool(llm_client, "gemma"), "Zoek dit op.", search, spoken=spoken)
@@ -119,7 +119,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         if spoken:
             self.assertIn("Keep URLs and citation numbers out of the spoken text", replies[1]["instructions"])
             self.assertNotIn("supplied numbers", replies[1]["instructions"])
-            self.assertIn("The default shopping market is the Netherlands.", replies[0]["instructions"])
+            self.assertIn(prompts.DEFAULT_WEB_SEARCH_INSTRUCTIONS, replies[0]["instructions"])
             self.assertEqual(events[4]["text"], "Zie de Python-documentatie.")
         else:
             for reply in replies:

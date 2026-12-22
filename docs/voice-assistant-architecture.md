@@ -236,7 +236,6 @@ and returns the results with their publication dates when available. Gemma recei
 server time for date and time questions. The search handler adds the language and any publication
 window requested by Gemma. For a time-bounded search, it removes sources dated before
 the window and keeps undated sources with an unknown publication date.
-Set `web_search.market` in `config/local.json` to give shopping queries a default country.
 The browser shows the tool status, arguments, and effective query in the reply's
 Tool activity block. It lists numbered source links below completed replies.
 Spoken answers can refer to sources by name.

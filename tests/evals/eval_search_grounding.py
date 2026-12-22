@@ -8,9 +8,8 @@ three times each.
 OMNICHAT_EVAL_TRIALS sets the trial count. OMNICHAT_LLM_POOL_URL and
 OMNICHAT_MODEL select the running model. Use OMNICHAT_EVAL_THINKING or
 OMNICHAT_EVAL_REASONING_EFFORT to set an advertised thinking control.
-Search hits are synthetic. Cases with `local_tools` also offer the local
-file and execution tools. The eval scores using those tools as an error
-and runs no generated code.
+Search hits are synthetic. Cases with `local_tools` also offer Python and
+Bash. The eval scores using those tools as an error and runs no generated code.
 """
 
 from datetime import date, datetime
@@ -80,8 +79,7 @@ async def evaluate(pool, case, controls=None):
             runner.run.side_effect = SandboxError(message)
             text_tools = select_text_tools(runner, owner="eval", allow_bash=True)
         handlers = select_reply_tools(
-            WebSearch(search_client, market="the Netherlands"), follow_up=bool(conversation.messages),
-            other_tools=text_tools,
+            WebSearch(search_client), follow_up=bool(conversation.messages), other_tools=text_tools,
         )
         with (
             patch("app.conversation.controller.datetime") as clock,

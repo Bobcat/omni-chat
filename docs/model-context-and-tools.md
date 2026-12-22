@@ -2,10 +2,9 @@
 
 Proposed design. The baseline is `1dd019d` on `main`.
 
-A user asks OmniChat to calculate a total and then asks how it got the answer.
-With Python alone and no CSV, the next request includes the program and
-its output. Add a web search to the same turn and both disappear from the
-next request. Restart OmniChat and both disappear in either case.
+At the baseline, a Python-only turn without a CSV left the program and
+its output in live model history. Adding a web search to the same turn
+or restarting OmniChat removed both from the next request.
 
 Use one history mode for all earlier turns. Start with **None**. Keep the
 **full exchange within the current turn** in every mode. A turn starts with
@@ -15,7 +14,7 @@ Remove upload and file generation features for now. The
 [persistent chat filesystem](persistent-chat-filesystem.md) is a separate
 proposal. All four history modes work independently of it.
 
-## What OmniChat sends today
+## What OmniChat sent at the baseline
 
 The [controller](../app/conversation/controller.py) starts with conversation
 history, then adds a system message with the clock and turn notes, followed by
@@ -31,7 +30,7 @@ to continue the loop. Reasoning never carries over to the next user turn.
 
 ### History at the next user message
 
-| Calls in one completed turn | Live model history today | After restoring a saved chat |
+| Calls in one completed turn | Live model history at the baseline | After restoring a saved chat |
 | --- | --- | --- |
 | No calls | Conversation text | Conversation text |
 | Python, Bash or both, without a selected CSV | Text, calls and results | Conversation text |
@@ -47,9 +46,8 @@ file links and tool activity. Activity lets the UI show sources and status.
 It cannot reconstruct the original calls and results. A browser refresh can
 reuse a live server conversation. A server restart rebuilds it from SQLite.
 
-[Live voice](../app/conversation/live_voice.py) currently offers only web
-search. Voice and text with an MP3 get extra clock, search and citation
-instructions, including a default shopping country when configured.
+[Live voice](../app/conversation/live_voice.py) offers only web search.
+Voice and text with an MP3 get extra clock, search and citation instructions.
 Ordinary text gets the clock value without those instructions.
 
 ## Remove uploads and generated files
@@ -216,13 +214,10 @@ Verify that the **+** button is absent, old routes are unavailable and no file
 tools or notes reach the model. Reopen an existing chat. Exercise text,
 live voice, Temporary Chat, search, Python and Bash without file services.
 
-1. **Strict None and shopping market removal.** Remove
-   `retain_in_model_history` and the controller's per-turn retention branch.
+1. **Strict None.** Keep only visible conversation text from earlier turns.
    Compare Python alone and Python plus search, live and after restore.
    Only the running loop should contain structured calls and results.
-   Remove the market setting from prompts, configuration, local overrides,
-   constructors, tests, evaluations and setup instructions. Verify that no
-   references remain.
+   Remove the default country from search instructions and configuration.
 2. **Shared tools and prompts.** Use one selection policy and one base prompt.
    Compare the first requests for text and voice under the same permissions.
    Check exhausted budgets and denials on public and temporary routes.
@@ -259,7 +254,7 @@ generated code, blank lines and comment-only lines.
 | --- | ---: | ---: | ---: | --- |
 | 0. Baseline | 4,539 | 2,718 | 1,618 | [OmniChat `5c8ff18`](https://github.com/Bobcat/omni-chat/commit/5c8ff18f28dc98e6d067d5d829dbd2623e735768) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
 | Preparation. Remove uploads and generated files | 2,889 | 2,454 | 1,618 | [OmniChat `d4e81e4`](https://github.com/Bobcat/omni-chat/commit/d4e81e4bba36e3b4bda25cb3b01f9a5d65f71cdc) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
-| 1. Strict None and shopping market removal | | | | |
+| 1. Strict None | | | | |
 | 2. Shared tools and prompts | | | | |
 | 3. Minimal | | | | |
 | 4. Placeholder and Full | | | | |

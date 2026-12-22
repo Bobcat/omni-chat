@@ -3,7 +3,6 @@ from contextlib import closing
 import json
 import os
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -54,7 +53,7 @@ class TemporaryChatTests(ChatFixture):
 
     def test_text_uses_local_inference_and_search_without_saved_history(self):
         self.assertEqual(self.client.get("/api/models").json()["temporary_chat"]["models"], ["local"])
-        app.state.web_search = SimpleNamespace(market="NL")
+        app.state.web_search = WebSearch(None)
         request_id = str(uuid4())
         self.replies.append('event: response.output_text.delta\ndata: {"delta": "answer"}\n'
                             'event: response.completed\ndata: {}\n')
@@ -216,7 +215,7 @@ class TemporaryChatTests(ChatFixture):
             "python": True, "bash": True,
         })
         app.state.bash_enabled = True
-        app.state.web_search = SimpleNamespace(market="NL")
+        app.state.web_search = WebSearch(None)
         headers = {"Host": "chat.example.test", "Origin": PUBLIC, "X-Forwarded-Proto": "https",
                    "X-Temporary-Disclosure": "accepted"}
         info = self.client.get("/api/models", headers=headers).json()["temporary_chat"]
@@ -344,6 +343,10 @@ class TemporaryChatTests(ChatFixture):
         self.assertEqual([tool["function"]["name"] for tool in self.requests[0]["tools"]], ["run_python", "bash"])
         owner = self.registry.sessions[self.key].owner
         self.assertEqual([call.kwargs["fairness_key"] for call in self.runner.run.await_args_list], [owner, owner])
+        self.assertEqual(self.registry.sessions[self.key].chat.messages, [
+            {"role": "user", "content": "secret"},
+            {"role": "assistant", "content": "Result."},
+        ])
         self.assert_empty_store()
 
     def test_stream_over_limit_does_not_commit_half_a_turn(self):
