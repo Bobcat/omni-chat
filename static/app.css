@@ -243,8 +243,7 @@ dialog.dialog-card {
 #privacy-notice:not(.detailed) .privacy-detail,
 #privacy-notice.detailed #privacy-more,
 #privacy-notice.read-only .privacy-actions > :not(#privacy-close),
-#privacy-notice:not(.read-only) #privacy-close,
-body[data-public-chat="1"] .local-downloads {
+#privacy-notice:not(.read-only) #privacy-close {
   display: none;
 }
 
@@ -969,78 +968,6 @@ button:disabled {
   display: flex;
   align-items: center;
 }
-
-#attach-file {
-  margin-inline-end: auto;
-  background: transparent;
-  border: 0;
-  border-radius: .45rem;
-  color: inherit;
-  font: inherit;
-  font-size: 1.15rem;
-  min-width: 2rem;
-  min-height: var(--composer-control-height);
-}
-
-#attach-file:hover:enabled {
-  background: rgb(127 127 127 / .1);
-}
-
-.attachment-selection:not([hidden]) {
-  display: inline-flex;
-  align-items: center;
-  gap: .4rem;
-  margin: .55rem .75rem 0;
-  max-width: calc(100% - 1.5rem);
-  width: fit-content;
-  padding-inline-start: .55rem;
-  border-radius: .5rem;
-  background: var(--hover);
-  font-size: .82rem;
-}
-
-.attachment-selection span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.attachment-selection button {
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  flex: none;
-  min-width: 24px;
-  min-height: 24px;
-}
-
-.message-file {
-  display: block;
-  width: fit-content;
-  max-width: 100%;
-  margin-top: .3rem;
-  padding: .2rem .55rem;
-  border-radius: .5rem;
-  background: var(--hover);
-  font-size: .82rem;
-  overflow-wrap: anywhere;
-}
-
-.transcription-card {
-  display: grid;
-  gap: .35rem;
-  width: min(100%, 27rem);
-  margin-top: .5rem;
-  padding: .65rem .8rem;
-  border: 1px solid rgb(127 127 127 / .25);
-  border-radius: .65rem;
-  font-size: .85rem;
-  overflow-wrap: anywhere;
-}
-
-.transcription-card p { margin: 0; white-space: pre-wrap; }
-.transcription-card progress { width: 100%; }
 
 .composer-controls {
   --composer-control-height: 28px;

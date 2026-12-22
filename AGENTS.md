@@ -3,10 +3,10 @@
 ## Sandbox safety
 
 Run all executables invoked by tools inside a sandbox. Isolate untrusted code
-and file parsing even when the program and arguments are fixed, as with
-`ffprobe` inspecting an upload. Do not parse untrusted files in the OmniChat
-process. If the required isolation is unavailable, leave the operation
-disabled. Never run it directly on the OmniChat host as a fallback.
+and file parsing even when the program and arguments are fixed. Do not parse
+untrusted files in the OmniChat process. If the required isolation is
+unavailable, leave the operation disabled. Never run it directly on the
+OmniChat host as a fallback.
 
 ## Backend architecture
 
@@ -14,25 +14,19 @@ disabled. Never run it directly on the OmniChat host as a fallback.
   OmniChat talks to it through `app/upstreams/sandbox/` over an
   authenticated Unix socket. Do not import the service package into OmniChat.
 - `app/main.py` wires routes and services. Keep origin and ownership checks
-  at the API boundary. Check ownership before exposing a file to a turn or
-  publishing an output to a chat.
+  at the API boundary.
 - `app/conversation/model.py` holds stored chat types. The controller runs
   the turn with the `ReplyTool` contract. `tool_selection.py` assembles the
   handlers available to text and voice turns.
 - `app/upstreams/` handles transport and upstream protocol details.
   Compose model instructions in the conversation layer and keep the prompt
   text in `app/prompts.py`.
-- `app/attachments/` owns CSV inspection, storage and publication.
-  `app/conversation/transcription.py` coordinates MP3 inspection and transcription.
-  Keep sandbox and file errors in their own layers. Translate them into
-  the existing tool results and HTTP responses at their call sites.
-- File tools use the attachment service. The service uses the conversation
-  model and store for file records and turn links.
-- Restrict sandbox tools and CSV and MP3 uploads to the direct local
-  listener. Python and Bash can read one authorized CSV as `/input.csv`.
-- Use the server-side guest ID as the queue key. Send file bytes only
-  after admission. Close the socket on cancellation so the pool can
-  release the slot.
+- Restrict Python and Bash to the direct local listener. Each call starts
+  in a fresh sandbox. Send only the program and return text and execution
+  status. Keep scratch files inside that call.
+- Use the server-side guest ID as the queue key. Send the program only
+  after the authenticated pool confirms admission and volatile storage.
+  Close the socket on cancellation so the pool can release the slot.
 
 The static import checks in `tests/test_architecture.py` enforce these
 dependency directions. Declare the dependencies of a new backend package

@@ -29,14 +29,14 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
             controls = {"thinking_modes": ["default"], "reasoning_efforts": []}
             models = ["local"] if public else ["cloud", "local"]
             return route.fulfill(json={
-                "models": models, "default_model": models[0], "csv_attachments": not public,
+                "models": models, "default_model": models[0],
                 "model_display": {}, "model_controls": {name: controls for name in models},
-                "temporary_chat": {"models": ["local"], "csv_upload": not public, "idle_s": 900 if public else 1800},
+                "temporary_chat": {"models": ["local"], "idle_s": 900 if public else 1800},
             })
         if path == "/api/conversations" and request.method == "GET":
             return route.fulfill(json=[{"id": "saved", "title": "Saved chat"}])
         if path == "/api/conversations/saved":
-            return route.fulfill(json={"id": "saved", "model": "local", "turns": [], "files": []})
+            return route.fulfill(json={"id": "saved", "model": "local", "turns": []})
         if path == "/api/temporary/start":
             assert request.headers.get("x-temporary-disclosure") == ("accepted" if public else None)
             return route.fulfill(status=201, json={"key": "tab-credential", "idle_s": 1800})
@@ -48,25 +48,16 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
                 if unconfirmed:
                     unconfirmed = False
                     return route.fulfill(status=503, json={"detail": "Connection lost"})
-                return route.fulfill(json={"busy": False, "turns": [], "files": []})
+                return route.fulfill(json={"busy": False, "turns": []})
             return route.fulfill(json={"busy": False, "idle_s": 1800})
         if path == "/api/temporary/end":
             return route.fulfill(status=204)
-        if path == "/api/temporary/files":
-            assert request.headers["x-upload-name"] == "private%20name.csv"
-            return route.fulfill(status=201, json={"name": "private name.csv", "id": "upload", "format": "csv"})
-        if path == "/api/temporary/download":
-            assert request.headers["x-file-id"] == "result"
-            return route.fulfill(body="a,b\n1,2\n", content_type="application/octet-stream")
         assert path == "/api/temporary/messages"
         assert request.post_data_json["model"] == "local"
         if lost:
             lost = False
             return route.fulfill(body="", content_type="application/x-ndjson")
-        events = [{"type": "delta", "text": "Test answer"}]
-        if not public:
-            events.append({"type": "reply_file", "file": {"id": "result", "name": "out.csv"}})
-        events.append({"type": "done"})
+        events = [{"type": "delta", "text": "Test answer"}, {"type": "done"}]
         return route.fulfill(body="".join(json.dumps(event) + "\n" for event in events),
                              content_type="application/x-ndjson")
 
@@ -120,7 +111,7 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
     welcome = page.locator("#temporary-welcome")
     expect(welcome).to_be_in_viewport()
     expect(welcome.locator("p")).to_have_text(
-        "This chat won’t appear in your history and your messages and files won’t be saved.")
+        "This chat won’t appear in your history and your messages won’t be saved.")
     expect(welcome.locator("h1")).to_have_css("font-size", "20px")
     expect(welcome.locator("svg")).to_have_css("width", "32px")
     expect(welcome.locator("use")).to_have_attribute("href", "#temporary-bubble")
@@ -139,7 +130,6 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
     learn.click()
     privacy = page.get_by_role("dialog", name="Privacy & data")
     expect(privacy).to_be_visible()
-    expect(privacy.locator(".local-downloads")).to_be_visible()
     expect(privacy.get_by_text("Your connection")).to_have_count(0)
     expect(privacy.locator("#privacy-dismiss")).to_be_hidden()
     expect(privacy.locator("#privacy-continue")).to_be_hidden()
@@ -185,9 +175,7 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
     page.keyboard.press("Enter")
     expect(dialog).to_be_hidden()
     expect(message).to_have_value("private draft")
-    page.locator("#attachment-file").set_input_files({
-        "name": "private name.csv", "mimeType": "text/csv", "buffer": b"a,b\n1,2\n",
-    })
+    expect(page.locator('#attach-file, input[type="file"]')).to_have_count(0)
     page.locator("#composer-action").click()
     expect(page.get_by_text("Test answer")).to_be_visible()
     expect(disclaimer).to_have_text("OmniChat is AI and can make mistakes.")
@@ -201,10 +189,6 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
     assert warns_on_reload()
     expect(page.locator("#temporary-welcome")).to_be_hidden()
     expect(toggle).to_have_attribute("aria-pressed", "true")
-    with page.expect_download() as downloaded:
-        page.get_by_text("out.csv").click()
-    assert downloaded.value.suggested_filename == "out.csv"
-    assert downloaded.value.path().read_bytes() == b"a,b\n1,2\n"
     assert not any("private" in entry or "tab-credential" in entry for entry in
                    page.evaluate("[JSON.stringify(localStorage),JSON.stringify(sessionStorage),location.href]"))
     lost = unconfirmed = True
@@ -214,7 +198,7 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
     assert message.evaluate("element => element.readOnly")
     page.locator(".temporary-retry").click()
     expect(message).to_have_value("reply interrupted")
-    expect(page.get_by_text("out.csv")).to_be_visible()
+    expect(page.get_by_text("Test answer")).to_be_visible()
     toggle.click()
     expect(dialog).to_contain_text("End Temporary Chat?")
     expect(dialog.get_by_text("Cancel")).to_be_focused()
@@ -244,12 +228,7 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
     assert message.evaluate("element => element.readOnly")
     page.locator(".temporary-new").click()
     expect(toggle).to_be_visible()
-    page.locator("#attachment-file").set_input_files({
-        "name": "regular.csv", "mimeType": "text/csv", "buffer": b"a,b\n1,2\n",
-    })
-    expect(toggle).to_be_hidden()
-    page.get_by_role("button", name="Remove attachment").click()
-    expect(toggle).to_be_hidden()
+    expect(page.locator('#attach-file, input[type="file"]')).to_have_count(0)
     assert calls.count(("POST", "/api/temporary/end")) == 2
     assert calls.count(("POST", "/api/temporary/messages")) == 2
     assert ("POST", "/api/conversations") not in calls
@@ -313,7 +292,6 @@ def exercise_public(page, url, mobile, calls):
             page.locator("#temporary-welcome button").click()
             expect(privacy).to_be_visible()
             expect(details).to_be_visible()
-            expect(privacy.locator(".local-downloads")).to_be_hidden()
             expect(privacy.locator("#privacy-close")).to_be_visible()
             expect(privacy.locator("#privacy-continue")).to_be_hidden()
             expect(privacy.locator("#privacy-dismiss")).to_be_hidden()

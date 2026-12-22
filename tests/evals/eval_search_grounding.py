@@ -24,8 +24,6 @@ from unittest.mock import Mock, patch
 
 import httpx
 
-from app.attachments import AttachmentError
-from app.attachments.service import Attachments
 from app.conversation.controller import Conversation
 from app.conversation.tool_selection import select_reply_tools, select_text_tools
 from app.tools.web_search import WebSearch
@@ -80,12 +78,7 @@ async def evaluate(pool, case, controls=None):
             message = "Unexpected local tool call in the search eval."
             runner = Mock(spec=SandboxPool, available=True)
             runner.run.side_effect = SandboxError(message)
-            attachments = Mock(spec=Attachments)
-            attachments.reserve_csv.side_effect = AttachmentError(message)
-            text_tools, _ = select_text_tools(
-                runner, attachments, owner="eval", chat_id="eval", allow_csv_output=True,
-                csv_file=None, audio_id=None, accept_transcription=None, voice_connected=lambda: False, allow_bash=True,
-            )
+            text_tools = select_text_tools(runner, owner="eval", allow_bash=True)
         handlers = select_reply_tools(
             WebSearch(search_client, market="the Netherlands"), follow_up=bool(conversation.messages),
             other_tools=text_tools,

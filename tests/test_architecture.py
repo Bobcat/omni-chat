@@ -8,12 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 LAYERS = ("app.main", "app.api", "app.conversation", "app.tools", "app.upstreams")
-FILE_SERVICES = ("app.attachments", "app.transcription", "app.conversation.transcription")
-APP_GROUPS = (*LAYERS, *FILE_SERVICES, "app.config", "app.prompts")
-FILE_DEPENDENCIES = (
-    "app.config", "app.prompts", "app.conversation.model", "app.conversation.store",
-    "app.conversation.instructions", "app.upstreams",
-)
+APP_GROUPS = (*LAYERS, "app.config", "app.prompts")
 
 
 def within(name, package):
@@ -39,9 +34,6 @@ def forbidden(source, target):
         return True
     if within(source, "app.upstreams"):
         return not any(within(target, allowed) for allowed in ("app.upstreams", "app.config"))
-    for package in FILE_SERVICES:
-        if within(source, package):
-            return not any(within(target, allowed) for allowed in (package, *FILE_DEPENDENCIES))
     if source == "app.conversation.store" and target == "app.conversation.controller":
         return True
     if source == "app.conversation.controller":
@@ -71,33 +63,21 @@ class ArchitectureTests(unittest.TestCase):
             ("app.upstreams.llm.client", "from app import prompts", True),
             ("app.upstreams.asr.pool", "from app.config import SAMPLE_RATE_HZ", False),
             ("app.upstreams.sandbox.client", "from ...tools.contract import ToolError", True),
-            ("app.attachments.service", "from app import main", True),
-            ("app.attachments.service", "from ..conversation import controller", True),
-            ("app.attachments.service", "from ..conversation.model import ChatTurn", False),
-            ("app.attachments.service", "from ..conversation import live_voice", True),
-            ("app.attachments.service", "from ..conversation import realtime_turn_engine", True),
-            ("app.attachments.service", "from ..conversation import store", False),
-            ("app.attachments.inspection", "from ..tools.contract import ToolError", True),
             ("app.conversation.store", "from .controller import ChatTurn", True),
-            ("app.conversation.transcription", "from app.tools.contract import ToolError", True),
-            ("app.conversation.transcription", "from . import live_voice", True),
-            ("app.conversation.transcription", "from .instructions import reply_instructions", False),
-            ("app.transcription.service", "from ..conversation import controller", True),
-            ("app.transcription.service", "from ..tools.contract import ToolError", True),
             ("app.conversation.controller", "from ..tools import web_search", True),
             ("app.conversation.controller", "from . import tool_selection", True),
             ("app.conversation.controller", "from ..tools.contract import ReplyTool", False),
-            ("app.tools.create_csv", "from app.conversation import tool_selection", True),
+            ("app.tools.run_python", "from app.conversation import tool_selection", True),
             ("app.config", "from app.conversation import controller", True),
             ("app.prompts", "from app.tools import web_search", True),
-            ("app.newpkg.x", "from app.tools import create_csv", True),
-            ("app.tools.create_csv", "from app.newpkg import x", True),
+            ("app.newpkg.x", "from app.tools import run_python", True),
+            ("app.tools.run_python", "from app.newpkg import x", True),
             ("app.upstreams.sandbox.client", "from sandbox_pool import ipc", True),
         ]
         modules = {
             "app.prompts", "app.main", "app.conversation.controller", "app.conversation.live_voice",
             "app.conversation.realtime_turn_engine", "app.conversation.store", "app.conversation.tool_selection",
-            "app.tools.create_csv", "app.tools.web_search", "app.newpkg.x",
+            "app.tools.run_python", "app.tools.web_search", "app.newpkg.x",
         }
         for source, code, rejected in cases:
             with self.subTest(source=source, code=code):

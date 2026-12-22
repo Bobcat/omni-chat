@@ -53,51 +53,13 @@ export async function selectConversationModel(id, model) {
   await request(`/api/conversations/${id}/model`, { method: "PUT", body: { model } });
 }
 
-async function uploadFile(conversationId, route, file, signal, session = null) {
-  const path = session ? "/api/temporary/files" : `/api/conversations/${conversationId}/${route}`;
-  const headers = { "X-Upload-Name": encodeURIComponent(file.name) };
-  if (session) headers["X-Temporary-Key"] = session.key;
-  const response = await fetch(path, {
-    method: "POST", headers, body: file, signal,
-  });
-  if (!response.ok) {
-    const error = await response.json().catch(() => null);
-    throw Object.assign(new Error(error?.detail || "Upload failed."), { status: response.status });
-  }
-  return response.json();
-}
-
-export function uploadAudio(conversationId, file, signal) {
-  return uploadFile(conversationId, "attachments", file, signal);
-}
-
-export function uploadCSV(conversationId, file, signal, session = null) {
-  return uploadFile(conversationId, "files", file, signal, session);
-}
-
-export function fileDownload(conversationId, fileId) {
-  return `/api/conversations/${conversationId}/files/${fileId}/download`;
-}
-
-export async function getTranscription(conversationId, jobId, signal) {
-  const response = await request(`/api/conversations/${conversationId}/jobs/${jobId}`, { signal });
-  return response.json();
-}
-
-export function transcriptDownload(conversationId, jobId) {
-  return `/api/conversations/${conversationId}/jobs/${jobId}/download`;
-}
-
-export async function* streamMessage(conversationId, text, requestId, signal, attachmentId = null, controls = {}, dev = false, fileId = null, session = null, model = null) {
+export async function* streamMessage(conversationId, text, requestId, signal, controls = {}, dev = false, session = null, model = null) {
   const query = dev ? "?dev" : "";
   const path = session ? "/api/temporary/messages" : `/api/conversations/${conversationId}/messages${query}`;
   const response = await request(path, {
     headers: session ? { "X-Temporary-Key": session.key } : {},
     method: "POST", signal,
-    body: {
-      text, request_id: requestId, ...controls, ...(session ? { model } : {}), ...(attachmentId ? { attachment_id: attachmentId } : {}),
-      ...(fileId ? { file_ids: [fileId] } : {}),
-    },
+    body: { text, request_id: requestId, ...controls, ...(session ? { model } : {}) },
   });
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffered = "";
@@ -120,7 +82,7 @@ export async function* streamMessage(conversationId, text, requestId, signal, at
         if (event.type === "error") {
           throw Object.assign(new Error(event.message), { code: event.code });
         }
-        if (["delta", "model_round", "reasoning_delta", "tool_call", "context_usage", "reply_file", "csv_files"].includes(event.type)
+        if (["delta", "model_round", "reasoning_delta", "tool_call", "context_usage"].includes(event.type)
             || (dev && event.type === "pool_trace")) {
           yield event;
         }
@@ -168,11 +130,4 @@ export async function temporaryStatus(session, requestId) {
     headers: { "X-Temporary-Key": session.key, ...(requestId ? { "X-Reply-Id": requestId } : {}) },
   });
   return response.json();
-}
-
-export async function downloadTemporary(session, file, signal) {
-  const response = await request("/api/temporary/download", {
-    method: "POST", signal, headers: { "X-Temporary-Key": session.key, "X-File-Id": file.id },
-  });
-  return response.blob();
 }

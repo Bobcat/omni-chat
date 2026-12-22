@@ -1,8 +1,6 @@
 import asyncio
-from collections.abc import Callable
 from dataclasses import dataclass
 import json
-from typing import BinaryIO
 
 from app import prompts
 from app.config import LIMITS
@@ -36,12 +34,11 @@ class RunPython(ReplyTool):
     }
 
     def __init__(
-        self, runner: SandboxPool, *, owner: str, open_csv: Callable[[], tuple[dict, BinaryIO] | None] | None = None,
+        self, runner: SandboxPool, *, owner: str,
         serial: asyncio.Lock | None = None, budget: ExecutionBudget | None = None,
     ):
         self.runner = runner
         self.owner = owner
-        self.open_csv = open_csv
         self._budget = budget if budget is not None else ExecutionBudget()
         self._serial = serial if serial is not None else asyncio.Lock()
 
@@ -69,25 +66,16 @@ class RunPython(ReplyTool):
 
         async def run(deadline: float) -> ProgramResult:
             try:
-                options = {"code": code, "profile": self._profile, "fairness_key": self.owner,
-                           "on_admitted": ready.set}
                 async with asyncio.timeout_at(deadline), self._serial:
-                    if self.open_csv is None:
-                        return await self.runner.run(deadline, **options)
-                    opened = self.open_csv()
-                    if opened is None:
-                        raise ToolError("The selected CSV is unavailable.")
-                    record, source = opened
-                    with source:
-                        if record["format"] != "csv":
-                            raise ToolError("The selected file is not a CSV.")
-                        return await self.runner.run(deadline, csv_input=(source, record["size_bytes"]), **options)
+                    return await self.runner.run(
+                        deadline, code=code, profile=self._profile, fairness_key=self.owner, on_admitted=ready.set,
+                    )
             except TimeoutError:
                 raise ToolError(f"{self._name} did not complete before the reply deadline.") from None
             except SandboxError as exc:
                 raise ToolError(str(exc)) from exc
 
-        return PreparedCall(run, retain_in_model_history=self.open_csv is None, ready=ready)
+        return PreparedCall(run, retain_in_model_history=True, ready=ready)
 
     def finish(self, result: ProgramResult) -> Completed:
         if result.stop_reason == "deadline":

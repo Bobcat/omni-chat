@@ -83,10 +83,9 @@ provider check could reject follow-ups with thinking enabled and tools present.
 SQLite stores the user and assistant text, model, and tool activity. Bash and
 Python activity includes the call ID and a status such as `completed`. For a
 completed text turn, the live chat keeps structured calls and results when every
-call passed preparation and used `bash` or `run_python` without an attached CSV.
-This can include an execution error. A search, CSV read, CSV export or
-transcription in the same turn leaves only the visible conversation text for
-later model requests. After a restore from SQLite, the controller rebuilds
+call passed preparation and used `bash` or `run_python`. This can include
+an execution error. A search in the same turn leaves only the visible
+conversation text for later model requests. After a restore from SQLite, the controller rebuilds
 earlier model messages from the saved user and assistant text. The chat still
 shows the recorded tool activity.
 
@@ -96,7 +95,7 @@ exists. Switching models sends that same history to the newly selected model,
 including DeepSeek. An OmniChat restart clears that memory. Creating a new chat
 also evicts conversations that have been idle for more than 24 hours.
 
-Suppose the user asks for three sample values and their sum without a CSV.
+Suppose the user asks for three sample values and their sum.
 Python runs `print(12, 19, 34, sep=", ")` and returns `12, 19, 34`. The assistant replies
 “The sum is 65.” If the user immediately asks for the middle value, the model
 can read `19` from the retained Python output. In a restored chat, the saved

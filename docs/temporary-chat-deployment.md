@@ -62,9 +62,25 @@ The opening notice links to **Learn more**. The same explanation of how
 OmniChat handles data is available from **Privacy & data** in the sidebar.
 The app checks the origin, confirmation, guest cookie and separate tab key.
 The proxy handles TLS and any site access controls. Public temporary chats
-have no file, code or voice tools.
+have no code or voice tools.
 
 ## Upgrading an existing installation
+
+When upgrading from a version with file support, stop new uploads and pause
+background summaries before switching versions. Check pending and running jobs,
+including completed transcripts awaiting a summary. A queued summary can go
+to the remote model that accepted the job. Stop the old process before starting
+the new one. The new process locks the database itself.
+
+Keep the old database, files and worker data together. Startup leaves them
+in place. Users can reopen the conversation text but cannot retrieve files
+or job results through the app. Deleting a chat can still cascade to related
+rows in an old database. The old files remain on disk. Plan migration or
+deletion separately.
+
+Remove local overrides for retired file limits and tools. Compare the keys in
+`limits` and `temporary_chat` with [settings.json](../config/settings.json).
+The timeout for reading a temporary message is now `limits.message_timeout_s`.
 
 Before restarting, rename `temporary_chat.cloudflare_origin` to
 `temporary_chat.public_origin` and remove any overrides for
@@ -79,7 +95,7 @@ the local and public checks. Plan for a short interruption when switching
 the listener. Restarting OmniChat ends every temporary session.
 
 Check the local and public pages. Through the public proxy,
-`GET /api/models` must omit `csv_attachments`, model switching controls
+`GET /api/models` must omit model switching controls
 and remote models, even with an `Origin` header set to the local URL.
 End a test chat, confirm the old key fails and check that the chat never
 appears in history. See

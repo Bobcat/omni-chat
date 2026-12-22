@@ -8,7 +8,7 @@ from pathlib import Path
 import pwd
 import re
 import secrets
-from typing import BinaryIO, Self
+from typing import Self
 
 from app.config import LIMITS
 
@@ -19,9 +19,6 @@ _SOCKET = Path("/run/sandbox-pool/pool.sock")
 _MAX_TIMEOUT_MS = 300_000
 _STORAGE = "volatile-v1"
 MAX_CODE_BYTES = LIMITS.code_bytes
-MAX_CSV_BYTES = LIMITS.csv_upload_bytes
-MAX_AUDIO_BYTES = LIMITS.mp3_upload_bytes
-MAX_AUDIO_MS = LIMITS.mp3_duration_ms
 MAX_STDOUT_BYTES = 16 * 1024
 MAX_STDERR_BYTES = 4 * 1024
 _MAX_REPLY_BYTES = 6 * (MAX_STDOUT_BYTES + MAX_STDERR_BYTES) + 2048
@@ -126,53 +123,13 @@ class SandboxPool:
 
     async def run(
         self, deadline: float, *, fairness_key: str, code: str, profile: str = "python",
-        csv_input: tuple[BinaryIO, int] | None = None, on_admitted: Callable[[], None] | None = None,
+        on_admitted: Callable[[], None] | None = None,
     ) -> ProgramResult:
         if profile not in ("python", "bash"):
             raise ValueError("Expected a code profile")
         name = "Python" if profile == "python" else "Bash"
         if not isinstance(code, str) or not valid_code(code):
             raise SandboxError(f"Invalid {name} code for this profile.")
-        if csv_input is not None and not 0 < csv_input[1] <= MAX_CSV_BYTES:
-            raise SandboxError("The selected CSV has an invalid size.")
-        result = await self._exchange(deadline, fairness_key, profile, name, program=code,
-                                      attachment=csv_input, on_admitted=on_admitted)
-        try:
-            return _program_result(result)
-        except ValueError:
-            raise SandboxError(f"Sandbox Pool did not return a valid {name} result.") from None
-
-    async def inspect_csv(self, deadline: float, source: BinaryIO, size: int, *, fairness_key: str) -> dict | None:
-        if not 0 < size <= MAX_CSV_BYTES:
-            raise ValueError("Invalid CSV input size")
-        result = await self._exchange(deadline, fairness_key, "csv", "CSV inspection", attachment=(source, size))
-        if result == {"status": "invalid_csv"}:
-            return None
-        if (result.keys() == {"status", "rows", "columns"} and result["status"] == "ok"
-                and type(result["rows"]) is int and 1 <= result["rows"] <= 10_000
-                and type(result["columns"]) is int and 1 <= result["columns"] <= 128):
-            return {"records": result["rows"], "columns": result["columns"]}
-        raise SandboxError("Sandbox Pool did not return a valid CSV inspection result.")
-
-    async def inspect_mp3(self, deadline: float, source: BinaryIO, size: int, *, fairness_key: str) -> int:
-        if not 0 < size <= MAX_AUDIO_BYTES:
-            raise ValueError("The attachment is not a readable MP3 file.")
-        result = await self._exchange(deadline, fairness_key, "mp3", "MP3 inspection", attachment=(source, size))
-        if result == {"status": "invalid_mp3"}:
-            raise ValueError("The attachment is not a readable MP3 file.")
-        if result == {"status": "too_long"} or (result.get("status") == "ok" and type(result.get("duration_ms")) is int
-                                                and result["duration_ms"] > MAX_AUDIO_MS):
-            raise ValueError(f"MP3 recordings can be up to {MAX_AUDIO_MS / 3600000:g} hours long.")
-        if (result.keys() == {"status", "duration_ms"} and result["status"] == "ok"
-                and type(result["duration_ms"]) is int and 0 < result["duration_ms"] <= MAX_AUDIO_MS):
-            return result["duration_ms"]
-        raise SandboxError("Sandbox Pool did not return a valid MP3 inspection result.")
-
-    async def _exchange(
-        self, deadline: float, fairness_key: str, profile: str, name: str, *,
-        program: str | None = None, attachment: tuple[BinaryIO, int] | None = None,
-        on_admitted: Callable[[], None] | None = None,
-    ) -> dict:
         if not self.available:
             raise SandboxError("Sandbox Pool is unavailable. Try again.", reason="unavailable")
         if not _FAIRNESS_KEY.fullmatch(fairness_key):
@@ -180,10 +137,9 @@ class SandboxPool:
         loop = asyncio.get_running_loop()
         run_id = secrets.token_hex(16)
         admitted = False
-        source_bytes = program.encode("utf-8") if program is not None else b""
+        source_bytes = code.encode("utf-8")
         header = {"run_id": run_id, "profile": profile, "access": "local", "fairness_key": fairness_key,
-                  "storage": _STORAGE, "program_size": len(source_bytes),
-                  "input_size": attachment[1] if attachment is not None else 0}
+                  "storage": _STORAGE, "program_size": len(source_bytes), "input_size": 0}
         try:
             async with asyncio.timeout_at(deadline), ipc.connect(self.path, self.service_uid) as peer:
                 header["timeout_ms"] = min(_MAX_TIMEOUT_MS, max(0, int((deadline - loop.time()) * 1000)))
@@ -195,24 +151,10 @@ class SandboxPool:
                 admitted = True
                 if on_admitted is not None:
                     on_admitted()
-                if source_bytes:
-                    await loop.sock_sendall(peer, source_bytes)
-                if attachment is not None:
-                    source, remaining = attachment
-                    while remaining:
-                        chunk = source.read(min(remaining, 64 * 1024))
-                        if not chunk or len(chunk) > remaining:
-                            raise ValueError("Incomplete sandbox input")
-                        try:
-                            await loop.sock_sendall(peer, chunk)
-                        except (BrokenPipeError, ConnectionResetError):
-                            break  # A typed refusal can already be waiting in the reply pipe.
-                        remaining -= len(chunk)
+                await loop.sock_sendall(peer, source_bytes)
                 result = await self._receive(peer, run_id)
                 _raise_failure(result, name)
-                if not isinstance(result.get("status"), str):
-                    raise ValueError("Invalid sandbox result status")
-                return result
+                return _program_result(result)
         except TimeoutError:
             message = _FAILURES["deadline"] if admitted else _REFUSALS["expired"]
             raise SandboxError(message.format(name=name), reason="deadline" if admitted else "expired") from None

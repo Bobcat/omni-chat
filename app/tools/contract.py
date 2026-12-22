@@ -21,12 +21,6 @@ class Completed:
 
 
 @dataclass(frozen=True)
-class Deferred:
-    job_id: str
-    state: str
-
-
-@dataclass(frozen=True)
 class PreparedCall:
     run: Callable[[float], Awaitable[Any]]
     activity: dict[str, Any] = field(default_factory=dict)
@@ -45,4 +39,4 @@ class ReplyTool(Protocol):
 
     def prepare(self, arguments: str) -> PreparedCall: ...
 
-    def finish(self, result: Any) -> Completed | Deferred: ...
+    def finish(self, result: Any) -> Completed: ...
