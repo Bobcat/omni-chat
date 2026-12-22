@@ -365,7 +365,8 @@ class TemporaryChatTests(ChatFixture):
             {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}},
             {"id": "b", "type": "function", "function": {"name": "bash", "arguments": '{"command":"echo 2"}'}},
         )
-        self.assertIn('"type": "done"', self.send().text)
+        request_id = str(uuid4())
+        self.assertIn('"type": "done"', self.send(request_id=request_id).text)
         self.assertEqual([tool["function"]["name"] for tool in self.requests[0]["tools"]], ["run_python", "bash"])
         owner = self.registry.sessions[self.key].owner
         self.assertEqual([call.kwargs["fairness_key"] for call in self.runner.run.await_args_list], [owner, owner])
@@ -373,6 +374,19 @@ class TemporaryChatTests(ChatFixture):
             {"role": "user", "content": "secret"},
             {"role": "assistant", "content": "Result."},
         ])
+        [turn] = self.post("status", headers={"X-Reply-Id": request_id}).json()["turns"]
+        self.assertNotIn("tool_outcomes", turn)
+        self.assertEqual(turn["assistant"], "Result.")
+        self.replies.append('event: response.output_text.delta\ndata: {"delta": "OK"}\nevent: response.completed\ndata: {}\n')
+        with patch("app.conversation.controller.TOOL_HISTORY_MODE", "minimal"):
+            self.assertIn('"type": "done"', self.send(text="Explain.").text)
+            self.assertFalse(self.requests[-1]["allow_remote"])
+            self.assertEqual(self.requests[-1]["messages"][1], {
+                "role": "assistant", "content": "[Tools used: run_python (succeeded), bash (succeeded)]\n\nResult.",
+            })
+            session = self.registry.sessions[self.key]
+            self.assertEqual(self.post("end").status_code, 204)
+            self.assertFalse(session.chat._model_history() or session.turns)
         self.assert_empty_store()
 
     def test_stream_over_limit_does_not_commit_half_a_turn(self):

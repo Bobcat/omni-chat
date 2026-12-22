@@ -101,16 +101,19 @@ class TemporaryChatOptions(BaseModel):
     verified_models: list[str] | None = None
 
 
-def _process_settings() -> tuple[Limits, int]:
+def _process_settings() -> tuple[Limits, int, str]:
     settings = load_settings()
     port = settings["loopback_port"]
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("loopback_port must be a TCP port from 1 to 65535.")
-    return Limits.model_validate(settings["limits"]), port
+    mode = settings["tool_history_mode"]
+    if mode not in ("none", "minimal"):
+        raise ValueError("tool_history_mode must be 'none' or 'minimal'.")
+    return Limits.model_validate(settings["limits"]), port, mode
 
 
 # Tool schemas and their validators must use the same settings for the process lifetime.
-LIMITS, LOOPBACK_PORT = _process_settings()
+LIMITS, LOOPBACK_PORT, TOOL_HISTORY_MODE = _process_settings()
 
 
 class VoiceSettings:

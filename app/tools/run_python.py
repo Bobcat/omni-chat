@@ -81,7 +81,7 @@ class RunPython(ReplyTool):
         if result.stop_reason == "deadline":
             raise ToolError(f"{self._name} timed out.")
         if result.stop_reason == "cancelled":
-            raise ToolError(f"{self._name} was cancelled.")
+            raise ToolError(f"{self._name} was cancelled.", cancelled=True)
         if self._profile == "python" and result.exit_code not in (0, None):
             prefix = "SANDBOX_PYTHON_ERROR "
             diagnostic = next((line[len(prefix):] for line in reversed(result.stderr.splitlines())
@@ -98,4 +98,8 @@ class RunPython(ReplyTool):
         if result.stdout_truncated or result.stderr_truncated or result.stop_reason == "output_limit":
             activity = {"truncated": True, "stopped": result.stop_reason == "output_limit"}
             payload.update(activity, stdout_truncated=result.stdout_truncated, stderr_truncated=result.stderr_truncated)
+        if result.stop_reason == "output_limit":
+            return Completed(payload, activity, outcome="failed")
+        if self._profile == "bash" and result.exit_code:
+            return Completed(payload, activity, outcome=f"exit {result.exit_code}")
         return Completed(payload, activity)

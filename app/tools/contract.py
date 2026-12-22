@@ -5,9 +5,10 @@ from typing import Any, Protocol
 
 
 class ToolError(RuntimeError):
-    def __init__(self, message: str, *, diagnostic: str | None = None):
+    def __init__(self, message: str, *, diagnostic: str | None = None, cancelled: bool = False):
         super().__init__(message)
         self.diagnostic = diagnostic
+        self.outcome = "cancelled" if cancelled else "failed"
 
 
 class MalformedToolArguments(ToolError):
@@ -18,6 +19,7 @@ class MalformedToolArguments(ToolError):
 class Completed:
     payload: dict[str, Any]
     activity: dict[str, Any] = field(default_factory=dict)
+    outcome: str = "succeeded"
 
 
 @dataclass(frozen=True)

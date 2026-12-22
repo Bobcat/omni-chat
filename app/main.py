@@ -1,6 +1,5 @@
 import asyncio
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
-from dataclasses import asdict
 import fcntl
 from hashlib import blake2s
 import logging
@@ -428,7 +427,7 @@ async def get_conversation(conversation_id: UUID, request: Request, response: Re
     return {
         **chat,
         "model": chat["model"] or state.llm_pool.model,
-        "turns": [asdict(turn) for turn in state.chat_store.turns(owner, chat_id)],
+        "turns": [turn.for_browser() for turn in state.chat_store.turns(owner, chat_id)],
     }
 
 

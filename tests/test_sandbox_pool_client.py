@@ -164,6 +164,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(is_direct_local_request(Request({**scope, **override})))
 
 
+    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
     async def test_pilot_results_reach_model_in_call_order_without_exposing_code_in_activity(self):
         requested = []
         calls = [python_call("print(111)"), python_call("print(222)", "next")]
@@ -234,6 +235,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored.messages, history)
 
 
+    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
     async def test_python_error_reaches_only_the_active_turn(self):
         runner = SimpleNamespace(available=True, run=AsyncMock(side_effect=SandboxError("Python timed out.")))
         requests = []

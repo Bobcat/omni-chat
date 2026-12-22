@@ -182,8 +182,9 @@ playing.
 
 On a confirmed interruption, the player reports that segment for the stopped response.
 The controller keeps the response record until it has applied this report. It then commits
-the text through the last fully played segment to conversation history and marks the reply
-as interrupted. When playback finishes normally, the controller commits the complete
+the text through the last fully played segment and any completed tool outcomes.
+It marks the reply as interrupted. If nothing played and no tool returned a result,
+it skips the turn. When playback finishes normally, the controller commits the complete
 spoken reply. An interrupted chat bubble shows the committed text with an Interrupted
 label. A partly played segment may be repeated on continuation. If synthesis fails, the
 controller keeps the reply as text. An interruption during this fallback keeps the text

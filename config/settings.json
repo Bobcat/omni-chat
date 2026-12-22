@@ -1,5 +1,6 @@
 {
   "loopback_port": 8016,
+  "tool_history_mode": "none",
   "limits": {
     "message_chars": 16000,
     "chat_title_chars": 80,

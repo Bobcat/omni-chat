@@ -1,15 +1,18 @@
 # Model context and tools in OmniChat
 
-OmniChat uses **None** for earlier turns. Text and voice share tool
-selection and a base prompt. Phases 3 and 4 cover the other history modes.
+OmniChat supports **None** and **Minimal** for earlier turns. Text and voice
+share tool selection and a base prompt. Phase 4 covers Placeholder and Full.
 
 At the baseline, a Python-only turn without a CSV left the program and
 its output in live model history. Adding a web search to the same turn
 or restarting OmniChat removed both from the next request.
 
-Use one history mode for all earlier turns. Start with **None**. Keep the
-**full exchange within the current turn** in every mode. A turn starts with
-one user message. A round is one model request within that turn.
+One server setting controls all earlier turns. The default is `"none"`.
+To enable Minimal, set `"tool_history_mode": "minimal"` in `config/local.json`
+and restart OmniChat. The server rejects other values at startup.
+
+Every mode keeps the **full exchange within the current turn**. A turn
+starts with one user message. A round is one model request within that turn.
 
 Remove upload and file generation features for now. The
 [persistent chat filesystem](persistent-chat-filesystem.md) is a separate
@@ -102,6 +105,12 @@ reasoning, diagnostic traces or UI activity events in the history. Full can
 include diagnostics that were part of an actual tool result. Preserve the
 original call order even when tools finish out of order.
 
+In both modes, saved chats store each call's name and outcome in SQLite.
+Temporary Chat counts them against the session's memory limit. The controller
+adds the Minimal prefix only when building model input. Switching back to
+None hides the prefix. Turns saved before phase 3 stay text-only in both
+modes because they lack recorded outcomes.
+
 ### Local and remote models
 
 Apply the selected history mode identically to local and remote models.
@@ -164,7 +173,10 @@ use the same outcomes. Use `succeeded` or `failed` for ordinary results,
 `exit N` for a completed Bash command with nonzero exit status and
 `cancelled` for an explicit cancellation result.
 Record the outcome as a structured field when each call finishes. Never
-infer it from error text.
+infer it from error text. A sandbox stop at the output limit counts as
+`failed`. Truncating output after a normal exit leaves the exit status
+intact. For rejected calls, use `unknown_tool` for names outside the turn's
+tool set so the model cannot insert arbitrary text into the prefix.
 
 ### Interrupted turns
 
@@ -257,10 +269,9 @@ live voice, Temporary Chat, search, Python and Bash without file services.
    Search, restart and search again. Verify that numbering resumes above the
    highest saved number and earlier sources cannot be cited as current results.
 
-### Decisions before phases 3 and 4
+### Decision before phase 4
 
-Decide where to select the mode before introducing Minimal. Before storing
-raw tool data, set its retention period for saved chats. Placeholder can
+Before storing raw tool data, set its retention period for saved chats. Placeholder can
 expose whole programs or data in arguments. Full also exposes results.
 Changing the mode cannot recover discarded data. Never reconstruct missing
 calls from UI events.

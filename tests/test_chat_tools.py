@@ -141,6 +141,7 @@ class ChatToolTests(ChatFixture):
                     self.assertEqual([t["function"]["name"] for t in self.requests[-1]["tools"]], ["web_search"])
         self.runner.run.assert_not_awaited()
 
+    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
     def test_next_turn_sees_only_text_with_or_without_search_live_and_after_restore(self):
         search = WebSearch(None)
         search.search = AsyncMock(return_value=[SearchResult("A source", "https://example.test/", "Answer")])
@@ -215,6 +216,7 @@ class ChatToolTests(ChatFixture):
         self.assertEqual(results, [c["id"] for c in calls] + ["search"])
         self.assertNotRegex(json.dumps(self.requests), r"attachment|/input\.csv|transcrib|create_csv")
 
+    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "minimal")
     def test_bash_and_python_share_the_runner_and_stay_local(self):
         chat = self.chat()
         command = "echo 2"
@@ -248,6 +250,8 @@ class ChatToolTests(ChatFixture):
                 response = exposed.post(f"{chat}/messages", json={"text": "Hi."})
             self.assertIn('"type": "done"', response.text)
             self.assertNotIn("tools", self.requests[-1])
+            summary = "[Tools used: bash (succeeded), run_python (succeeded)]\n\nResult."
+            self.assertEqual(self.requests[-1]["messages"][1]["content"], summary)
 
             self.assertEqual(self.client.put(f"{chat}/model", json={"model": "remote"}).status_code, 204)
             self.replies.append(answer)
@@ -257,7 +261,7 @@ class ChatToolTests(ChatFixture):
             self.assertEqual([tool["function"]["name"] for tool in self.requests[-1]["tools"]], expected_tools)
             self.assertEqual(self.requests[-1]["messages"][:-2], [
                 {"role": "user", "content": "Calculate twice."},
-                {"role": "assistant", "content": "Result."},
+                {"role": "assistant", "content": summary},
                 {"role": "user", "content": "Hi."},
                 {"role": "assistant", "content": "Result."},
             ])

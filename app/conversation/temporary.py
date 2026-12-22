@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import aclosing, contextmanager
-from dataclasses import asdict, replace
+from dataclasses import replace
 import json
 from secrets import token_urlsafe
 from time import monotonic, time
@@ -64,12 +64,14 @@ class Session:
         if self.writer is not None and self.writer is not asyncio.current_task():
             self.writer.cancel()
         self.turns.clear()
-        self.chat.messages.clear()
+        self.chat.clear_history()
 
     def save_turn(self, turn: ChatTurn) -> None:
         if self.closed:
             raise asyncio.CancelledError
         assert turn.request_id is not None
+        if turn.tool_outcomes:
+            self.charge(turn.tool_outcomes)
         self.turns[turn.request_id] = replace(turn, id=len(self.turns))
 
     async def reply(self, pool: LLMPool, *, model: str, text: str, request_id: str, controls: dict,
@@ -91,7 +93,7 @@ class Session:
                 self.charge(request_id)
                 self.turns[request_id] = None
         turn = self.turns.get(request_id)
-        return {"turns": [asdict(turn)] if turn else []}
+        return {"turns": [turn.for_browser()] if turn else []}
 
 
 class TemporaryChats:
