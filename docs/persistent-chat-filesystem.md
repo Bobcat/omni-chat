@@ -113,9 +113,9 @@ in **None**. The provider has no direct access to the storage directory.
 The proposed transfer uses the existing authenticated Sandbox Pool socket.
 Keep the server-side guest ID as the queue key. After admission, copy the
 authorized files into isolated storage for the call. Mount uploads read-only.
-Keep permanent storage outside the sandbox. On success, apply validated
-changes under `/output/`, including renames and deletions. A failed or
-cancelled call leaves the previous files intact.
+Keep permanent storage outside the sandbox. Apply the same
+[persistence rules](#when-to-save-changes) to writes, renames and
+deletions under `/output/`.
 
 Enforce storage and transfer limits. Inspect untrusted files inside
 isolation. Reject paths that escape the allowed directory, symlinks and
@@ -140,3 +140,75 @@ to handle concurrent writes.
    ```markdown
    [Download the totals](attachment:/output/totalen.csv)
    ```
+
+## Sandbox utilities and file persistence
+
+### Bash commands
+
+Extend the Bash image in Sandbox Pool independently of filesystem support.
+Once the utilities are available, update OmniChat's `bash` tool description.
+The model can use them through the existing tool. Bash already supports
+globbing, including recursive matches with `shopt -s globstar`.
+
+| Purpose | Utilities |
+| --- | --- |
+| Already available | `awk`, `cat`, `grep`, `head`, `sed`, `tail`, `wc` |
+| Inspect files and directories | `ls`, `find`, `stat`, `du` |
+| Manage files and directories | `cp`, `mv`, `rm`, `mkdir`, `rmdir`, `touch` |
+| Compare files | `diff`, `cmp` |
+| Process data | `sort`, `uniq`, `cut`, `tr`, `paste`, `jq` |
+| Work with paths | `basename`, `dirname`, `realpath` |
+| Pipe output and build commands | `tee`, `xargs` |
+| Work with time | `date`, `sleep` |
+
+### Image size
+
+Include the 24 additional utilities and `jq`. Defer `file`. Adding it with
+its libraries and magic database would exceed the **32 MiB** limit.
+Sandbox Pool builds the image for each call.
+
+| Bash image | Estimated size |
+| --- | ---: |
+| Current | 16.31 MiB |
+| Current plus 24 utilities | 23.22 MiB |
+| Current plus 24 utilities and `jq` | 24.16 MiB |
+| Current plus 24 utilities and `file` | 31.80 MiB |
+| Current plus 24 utilities, `jq` and `file` | 32.74 MiB |
+
+These estimates sum the pinned image files, Ubuntu 24.04 binaries and
+their additional shared libraries. The `file` estimates include `magic.mgc`.
+On this system, `sort` requires `libcrypto.so.3`, which adds about 5 MiB.
+Verify the size of the built image before deployment.
+
+### Modification times
+
+Preserve each file's modification time (`mtime`) when copying it into the
+sandbox and saving it back. A fresh call should see the same ordering
+with `ls -lt`. Keep deliberate timestamp changes made with `touch`.
+Do not add per-file metadata about the model, turn or tool call.
+
+### When to save changes
+
+Use the execution status from Sandbox Pool for both Bash and Python.
+The harness never interprets individual commands or their exit codes to
+decide which files to keep.
+
+| Result | Changes under `/output/` |
+| --- | --- |
+| `exited` with any exit code from 0 to 255 | Save the changes if validation and quota checks pass. |
+| `stopped` due to cancellation, timeout or output limit | Discard the changes. |
+| Sandbox failure, including a memory kill | Discard the changes. |
+| File validation or quota check fails | Discard the changes. |
+
+For example, the following script writes a sorted file and then compares
+it with its input.
+
+```bash
+sort /input/origineel.csv > /output/gesorteerd.csv
+diff /input/origineel.csv /output/gesorteerd.csv
+```
+
+If the files differ, `diff` returns 1 and the sorted file survives. `cmp`
+uses the same exit code for differences. An uncaught Python exception can
+also leave a partially written file. Report the exception to the model
+even when the changes persist.

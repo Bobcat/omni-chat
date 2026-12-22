@@ -103,13 +103,16 @@ reasoning, diagnostic traces or UI activity events in the history. Full can
 include diagnostics that were part of an actual tool result. Preserve the
 original call order even when tools finish out of order.
 
-### Remote models
+### Local and remote models
 
-A direct local connection to OmniChat can still use a remote model.
-Cap earlier turns at **Minimal** for a remote model. **None** stays None.
-Apply the limit on every turn, including the first after a model switch.
-Stored turns remain intact. The provider still sees conversation text and
-the active tool loop. Temporary Chat stays local.
+Apply the selected history mode identically to local and remote models.
+Switching models preserves the mode and the stored turns. This applies
+from the first request after a switch, including for turns completed locally.
+
+A remote provider receives conversation text and the active tool loop in
+every mode. For earlier turns, Placeholder and Full can send complete
+programs and other arguments. Full also sends the original tool results.
+The public profile and Temporary Chat remain limited to local models.
 
 ### The same turn in four modes
 
@@ -231,7 +234,9 @@ live voice, Temporary Chat, search, Python and Bash without file services.
 4. **Placeholder and Full.** Store the required tool messages separately
    from conversation text. Delete them with the chat. Keep temporary data
    in bounded session memory. Verify all four examples and the interrupted
-   batch before and after restore. Switch to a remote model and back.
+   batch before and after restore. For each mode, switch from a local model
+   to a remote model and back. Verify that the same stored turns produce
+   the same history on each switch.
    Search, restart and search again. Verify that numbering resumes above the
    highest saved number and earlier sources cannot be cited as current results.
 
