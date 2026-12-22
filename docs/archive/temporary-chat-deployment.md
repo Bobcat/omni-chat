@@ -13,7 +13,7 @@ OmniChat rejects remote chat models in temporary sessions. Web search can
 send queries to DeepSeek Search when configured.
 
 Bind the app to IPv4 loopback. The server port must match `loopback_port`
-in [settings.json](../config/settings.json) or its local override.
+in [settings.json](../../config/settings.json) or its local override.
 Changing this setting does not change the port that Uvicorn binds.
 
 ```bash
@@ -121,7 +121,7 @@ Ask users to reload open tabs so the old upload button disappears.
 ### Configuration and restart
 
 Remove local overrides for retired file limits and tools. Compare the keys in
-`limits` and `temporary_chat` with [settings.json](../config/settings.json).
+`limits` and `temporary_chat` with [settings.json](../../config/settings.json).
 The timeout for reading a temporary message is now `limits.message_timeout_s`.
 
 In `config/local.json`, remove every key under `web_search` except

@@ -96,7 +96,7 @@ outside chat context](https://platform.claude.com/cookbook/tool-use-context-engi
   the original thread.
 - **Add chat-specific instructions.** Keep them explicit and separate
   from memory.
-- **Keep files with their chat.** See the [persistent chat filesystem proposal](persistent-chat-filesystem.md).
+- **Keep files with their chat.** See the [persistent chat filesystem proposal](../persistent-chat-filesystem.md).
 - **Measure Python tool latency before adding persistent kernels.** Keep a
   fresh sandbox per call and use the standard library for small calculations.
   If we add a pinned analysis profile, benchmark a small calculation and a

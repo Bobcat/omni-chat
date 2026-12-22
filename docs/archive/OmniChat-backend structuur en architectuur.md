@@ -1,6 +1,6 @@
 # OmniChat-backendstructuur en architectuur
 
-De [werkafspraken](../AGENTS.md) beschrijven de grenzen tussen de backendpakketten.
+De [werkafspraken](../../AGENTS.md) beschrijven de grenzen tussen de backendpakketten.
 
 | Bevinding | Huidige stand |
 | --- | --- |
@@ -14,5 +14,5 @@ De [werkafspraken](../AGENTS.md) beschrijven de grenzen tussen de backendpakkett
 
 `run_python` en `bash` werken per aanroep in een nieuwe sandbox. Tijdelijke bestanden verdwijnen na afloop.
 
-[`AGENTS.md`](../AGENTS.md), [`CLAUDE.md`](../CLAUDE.md) en
-[`tests/test_architecture.py`](../tests/test_architecture.py) staan onder versiebeheer.
+[`AGENTS.md`](../../AGENTS.md), [`CLAUDE.md`](../../CLAUDE.md) en
+[`tests/test_architecture.py`](../../tests/test_architecture.py) staan onder versiebeheer.

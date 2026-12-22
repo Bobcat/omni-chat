@@ -15,14 +15,14 @@ Every mode keeps the **full exchange within the current turn**. A turn
 starts with one user message. A round is one model request within that turn.
 
 Remove upload and file generation features for now. The
-[persistent chat filesystem](persistent-chat-filesystem.md) is a separate
+[persistent chat filesystem](../persistent-chat-filesystem.md) is a separate
 proposal. All four history modes work independently of it.
 
 ## What OmniChat sent at the baseline (`1dd019d`)
 
-The [controller](../app/conversation/controller.py) started with conversation
+The [controller](../../app/conversation/controller.py) started with conversation
 history, then added a system message with the clock and turn notes, followed by
-the new user message. The [LLM client](../app/upstreams/llm/client.py) sent
+the new user message. The [LLM client](../../app/upstreams/llm/client.py) sent
 instructions and tool definitions separately. For models that could not preserve
 the position of system messages, it moved their text into the instructions.
 
@@ -45,12 +45,12 @@ Conversation text included visible assistant text between calls. Every call
 had to opt in to retention. A preparation error dropped tool history for that
 turn. An execution error after successful preparation could remain in history.
 
-[SQLite](../app/conversation/store.py) recorded text, model, interruption,
+[SQLite](../../app/conversation/store.py) recorded text, model, interruption,
 file links and tool activity. The UI used activity to show sources and status.
 Those records lacked the full calls and results. A browser refresh could
 reuse a live server conversation. A server restart rebuilt it from SQLite.
 
-[Live voice](../app/conversation/live_voice.py) offered only web search.
+[Live voice](../../app/conversation/live_voice.py) offered only web search.
 Voice and text with an MP3 received extra clock, search and citation
 instructions. Ordinary text received only the clock value.
 
@@ -59,7 +59,7 @@ instructions. Ordinary text received only the clock value.
 Remove file support from saved chats and Temporary Chat before comparing
 history modes. This includes both CSV and MP3 uploads.
 
-- **Browser.** Remove the **+** upload button from the [composer](../static/index.html),
+- **Browser.** Remove the **+** upload button from the [composer](../../static/index.html),
   the hidden file picker and the attachment preview. Remove upload handling,
   file cards, transcript polling and download links from streaming replies
   and restored chats. Keep the microphone and live voice.
@@ -111,11 +111,11 @@ The mode in effect when a turn runs determines what OmniChat saves. All
 four modes keep the conversation text, browser activity and ordered tool
 outcomes. Placeholder and Full also keep the round boundaries and the
 original call IDs, names and arguments. Only Full saves the result bodies.
-The [controller](../app/conversation/controller.py) splits the visible
+The [controller](../../app/conversation/controller.py) splits the visible
 answer at those boundaries. For voice, it uses the text actually played
 in each round. The browser continues to show one answer.
 
-[SQLite](../app/conversation/store.py) keeps these fields with the turn
+[SQLite](../../app/conversation/store.py) keeps these fields with the turn
 until the chat is deleted. There is no separate expiry. Temporary Chat
 counts tool data against its session budget and discards it on close or
 expiry. The chat and recovery APIs omit the stored exchanges. The local
@@ -217,19 +217,19 @@ line. None contains only the marker after the user message.
 
 ## One set of tools and instructions
 
-For each turn, the [API](../app/main.py) checks the connection and applies
-any Temporary Chat restrictions. The [tool selector](../app/conversation/tool_selection.py)
+For each turn, the [API](../../app/main.py) checks the connection and applies
+any Temporary Chat restrictions. The [tool selector](../../app/conversation/tool_selection.py)
 builds the same definitions for text and voice under the same permissions.
 The full local set is `web_search`, `run_python` and `bash`. Each turn gets
 fresh budgets, even on a long-lived voice connection.
 
-The [base prompt](../app/prompts.py) covers language, time and how to use
+The [base prompt](../../app/prompts.py) covers language, time and how to use
 evidence. Tool descriptions explain when and how to call each tool.
 The search description asks for short queries without personal details.
 Interruption and tool closure rules apply equally to text and voice.
 Only voice adds guidance on speech and spoken attribution.
 
-[Search](../app/tools/web_search.py) numbers sources across the chat.
+[Search](../../app/tools/web_search.py) numbers sources across the chat.
 Each result and its browser entry share the same number, title and URL.
 New searches start above the highest saved number, including after a
 restart. For older replies without explicit numbers, the position in
@@ -238,14 +238,14 @@ that reply's list gives the number the browser displayed.
 Keep the same limits on attempts, time and tool closure in every mode.
 The server checks access at selection and execution. During these phases,
 keep sandbox tools on the direct local listener. The
-[later public rollout](persistent-chat-filesystem.md#access-by-profile)
+[later public rollout](../persistent-chat-filesystem.md#access-by-profile)
 will support local models only. Preserve the limits, local inference and
 session-only storage of [Temporary Chat](temporary-chat-and-limits.md).
 
 ### Known limitation with stale citation numbers
 
 Gemma 4 26B passed the
-[`no-stale-citations-on-follow-up` evaluation](../tests/evals/search_grounding_cases.json)
+[`no-stale-citations-on-follow-up` evaluation](../../tests/evals/search_grounding_cases.json)
 on `9ec9025`. On `2259ca7` it copied `[1]` from an earlier answer in all
 three trials, even though the follow-up had no new sources. An explicit
 instruction to ignore earlier citation numbers gave the same result in
@@ -261,7 +261,7 @@ With chat-wide numbering, a copied `[1]` cannot point to a new source numbered
 
 **Preparation. Remove uploads and generated files.** Remove the workflows
 above and their obsolete settings, flags, tests and setup instructions.
-Update the file rules in [AGENTS.md](../AGENTS.md).
+Update the file rules in [AGENTS.md](../../AGENTS.md).
 Verify that the **+** button is absent, old routes are unavailable and no file
 tools or notes reach the model. Reopen an existing chat. Exercise text,
 live voice, Temporary Chat, search, Python and Bash without file services.

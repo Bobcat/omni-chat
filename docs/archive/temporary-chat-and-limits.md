@@ -23,7 +23,7 @@ own retention policies.
 **Close** button. It covers session expiry, external searches and technical
 records.
 
-The [session registry](../app/conversation/temporary.py) lives in one
+The [session registry](../../app/conversation/temporary.py) lives in one
 OmniChat process. The guest cookie identifies the owner across tabs.
 SQLite stores a guest ID, a hash of the cookie token and its expiry, even
 if the guest only starts temporary chats. It stores no temporary session
@@ -54,7 +54,7 @@ See [Temporary Chat setup](temporary-chat-deployment.md).
 query with language and date filters to DeepSeek Search. The query can reveal
 details from the conversation. Ask the model to omit personal details.
 This instruction cannot guarantee redaction. Send only the
-[search request](../app/tools/web_search.py). Disclose the external processing.
+[search request](../../app/tools/web_search.py). Disclose the external processing.
 The provider controls its own retention. Keep search terms, sources and results
 out of persistent local storage.
 
@@ -124,7 +124,7 @@ Enforce this at tool selection and dispatch. Never run tools outside the sandbox
 
 Temporary Chat and each sandbox capability in this mode default to off.
 Operators enable them explicitly after verification. For every sandbox
-job, the [client](../app/upstreams/sandbox/client.py) sends a metadata
+job, the [client](../../app/upstreams/sandbox/client.py) sends a metadata
 header and waits for the authenticated pool to confirm `volatile-v1` for
 that job on the same connection. Only then does it send program
 bytes. Missing or incompatible declarations stop the transfer, including
@@ -173,9 +173,9 @@ is missing. Never spill plaintext to disk or switch to regular storage.
 
 ## Configuration
 
-Set policy in [config/settings.json](../config/settings.json). Override
+Set policy in [config/settings.json](../../config/settings.json). Override
 individual keys in `config/local.json` and restart OmniChat. The
-[configuration model](../app/config.py) rejects unknown limit names,
+[configuration model](../../app/config.py) rejects unknown limit names,
 nonpositive values, invalid combinations and values above Sandbox Pool
 protocol ceilings. Keep the two services on the same protocol version.
 
@@ -203,9 +203,9 @@ The three switches in `temporary_chat` default to false.
 
 | Resource | Default |
 | --- | --- |
-| [Text](../app/main.py) | 16,000 characters per message. Temporary Chat allows 30 seconds to receive a message. |
-| [Python and Bash](../app/tools/run_python.py) | 4 KiB per program and eight calls shared per reply |
-| [Web search](../app/conversation/tool_selection.py) | Four calls per reply, eight seconds per search, 96 query characters before filters, five results per search |
+| [Text](../../app/main.py) | 16,000 characters per message. Temporary Chat allows 30 seconds to receive a message. |
+| [Python and Bash](../../app/tools/run_python.py) | 4 KiB per program and eight calls shared per reply |
+| [Web search](../../app/conversation/tool_selection.py) | Four calls per reply, eight seconds per search, 96 query characters before filters, five results per search |
 
 ## Shared capacity
 
@@ -232,7 +232,7 @@ as they arrive. Stop the turn at the byte limit.
 Keep speech disabled in Temporary Chat until the entire path passes the checks below.
 
 1. **Text and search.** Verify that temporary chats and turns never enter the
-   [saved chat store](../app/conversation/store.py). Inspect a fake search
+   [saved chat store](../../app/conversation/store.py). Inspect a fake search
    provider's requests. Reject remote chat, debug traces and mismatched public
    origins. Test with a marked 16,000-character message and reply. Check
    the public notice before starting. Separate browser-managed traces
@@ -250,7 +250,7 @@ Keep speech disabled in Temporary Chat until the entire path passes the checks b
    On the candidate build, trace marked Python and Bash programs through
    execution, cancellation, a forced crash and restart. Fail on any
    persistent plaintext write, even if later removed.
-4. **Speech.** Trace microphone chunks through [ASR Pool](../app/upstreams/asr/pool.py).
+4. **Speech.** Trace microphone chunks through [ASR Pool](../../app/upstreams/asr/pool.py).
    Include transcripts, derived audio and TTS. Test rejection before admission,
    timeout, cancellation, crash, restart and idle cleanup in every service.
 5. **Chat mode.** On desktop and mobile, start with a message and a voice

@@ -10,7 +10,7 @@ same paths, permissions, upload notices and download syntax. Switching
 models preserves the files.
 
 The persistent directories are independent of messages, turns, tool calls
-and the selected [history mode](model-context-and-tools.md). Only `/tmp/`
+and the selected [history mode](archive/model-context-and-tools.md). Only `/tmp/`
 resets after each call.
 
 ## Access by profile

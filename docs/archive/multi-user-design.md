@@ -1,6 +1,6 @@
 # Chat ownership and artifacts in OmniChat
 
-The [persistent chat filesystem](persistent-chat-filesystem.md) supersedes the proposed file storage and publication rules below. The current app has no file access.
+The [persistent chat filesystem](../persistent-chat-filesystem.md) supersedes the proposed file storage and publication rules below. The current app has no file access.
 
 Two guests should be able to create a file with the same name at the same
 time. Each should see only their own result, even after reopening the chat.
@@ -25,7 +25,7 @@ Public chat history stores messages, replies and tool activity in SQLite.
 Live voice sends WAV chunks to asr-pool, which writes them to its work
 directory. Deleting a chat leaves those chunks in the speech service.
 The public Privacy & data dialog explains this distinction.
-[Chat storage](../app/conversation/store.py) · [Voice client](../app/upstreams/asr/pool.py)
+[Chat storage](../../app/conversation/store.py) · [Voice client](../../app/upstreams/asr/pool.py)
 
 ### Options for later
 

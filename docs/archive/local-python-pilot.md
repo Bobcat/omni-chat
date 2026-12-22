@@ -22,10 +22,9 @@ closes the socket, and the pool owns cleanup.
 
 Tool activity says **Waiting for sandbox…** until the pool grants
 admission. The call then shows **Running…** while the app sends the
-program and waits for the result. The model sees programs and results
-only during the current turn. SQLite saves the visible reply and tool
-activity. See
-[Tool history after reopening a chat](multi-tool-turns-design.md#tool-history-after-reopening-a-chat).
+program and waits for the result. By default, the model sees programs and
+results only during the current turn. The [`tool_history_mode` setting](../../config/settings.json)
+controls what later turns include.
 
 ## Enable locally
 
