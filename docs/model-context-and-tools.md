@@ -1,4 +1,4 @@
-# Model context, tools and files in OmniChat
+# Model context and tools in OmniChat
 
 Proposed design. The baseline is `1dd019d` on `main`.
 
@@ -10,6 +10,10 @@ next request. Restart OmniChat and both disappear in either case.
 Use one history mode for all earlier turns. Start with **None**. Keep the
 **full exchange within the current turn** in every mode. A turn starts with
 one user message. A round is one model request within that turn.
+
+Remove upload and file generation features for now. The
+[persistent chat filesystem](persistent-chat-filesystem.md) is a separate
+proposal. All four history modes work independently of it.
 
 ## What OmniChat sends today
 
@@ -43,33 +47,34 @@ file links and tool activity. Activity lets the UI show sources and status.
 It cannot reconstruct the original calls and results. A browser refresh can
 reuse a live server conversation. A server restart rebuilds it from SQLite.
 
-### Other differences between turns
+[Live voice](../app/conversation/live_voice.py) currently offers only web
+search. Voice and text with an MP3 get extra clock, search and citation
+instructions, including a default shopping country when configured.
+Ordinary text gets the clock value without those instructions.
 
-- [Text chat](../app/main.py) and [Temporary Chat](../app/conversation/temporary.py)
-  select a sole CSV upload when input is enabled. Several uploads require
-  an explicit file ID. The API accepts an existing CSV, including a generated
-  one. The browser offers downloads but no picker for past files.
-  Python and Bash receive the selected file as `/input.csv`.
-- [Live voice](../app/conversation/live_voice.py) offers only web search.
-  Voice and text with an MP3 get extra clock, search and citation instructions.
-  If configured, they also get a default country for shopping searches.
-  Ordinary text gets the clock value without those instructions.
-  Enabling transcription can expose its tool on the first round even without
-  an MP3. The startup checks keep the Python pilot and MP3 transcription
-  mutually exclusive.
-- A [transcription](../app/conversation/transcription.py) returns a job ID
-  and state. The background worker uses the model from the turn that
-  accepted the job. If that model is remote, the provider receives the
-  full transcript, in sections for long recordings. Switching models later
-  does not change where the worker sends it.
-  The summary appears on the original reply. Each eligible local text turn
-  gets system notes for the last three jobs, including up to 1,000 characters
-  of each available summary.
-- [`create_csv`](../app/tools/create_csv.py) takes all cells as arguments.
-  OmniChat generates a Python program, validates its output and closes the
-  tools for the final answer. The [browser](../static/src/workflows/chat/index.js)
-  automatically adds a download after publication and on reload. Today
-  `run_python` returns text and execution status. Its scratch files disappear.
+## Remove uploads and generated files
+
+Remove file support from saved chats and Temporary Chat before comparing
+history modes. This includes both CSV and MP3 uploads.
+
+- **Browser.** Remove the **+** upload button from the [composer](../static/index.html),
+  the hidden file picker and the attachment preview. Remove upload handling,
+  file cards, transcript polling and download links from streaming replies
+  and restored chats. Keep the microphone and live voice.
+- **API and storage.** Remove file and attachment fields, upload, listing,
+  job and download endpoints, and the associated storage and session code.
+  Remove CSV selection, `/input.csv` and attachment transfers to Sandbox
+  Pool. Python and Bash still run in isolation and return text and execution
+  status. Scratch files disappear at the end of each call.
+- **Tools and prompts.** Remove `create_csv`, its special tool-loop closure
+  and `transcribe_audio`. Remove the MP3 job queue integration, background
+  summaries and job notes. Drop the planned summary notification.
+
+Stop new submissions and pause background summarization before retiring
+the routes. The current worker can send a queued transcript to the remote
+model that accepted the job. Account for outstanding jobs before deployment.
+Preserve chat text and existing files during removal. Handle any data
+migration or deletion separately.
 
 ## Target history
 
@@ -100,32 +105,11 @@ original call order even when tools finish out of order.
 
 ### Remote models
 
-A direct local connection to OmniChat can still use a remote model. Apply
-these limits when building each turn, including the first after a switch.
-
-- Cap earlier turns at **Minimal** for a remote model. **None** stays None.
-  This excludes stored programs, arguments and result bodies from tool
-  history. Switching models leaves the stored turns intact.
-- For remote models, expose only stable aliases such as `/by-id/file-1.csv`
-  in both upload lists and in the sandbox. Omit sizes and original names
-  from remote file metadata. Do not mount the named input directory.
-- Check access to files and summaries for the new target. Switching models
-  grants no additional access. Temporary Chat stays local.
-
-Use a local model for background summaries, independent of the chat model.
-Default to `locked_model` when configured. At startup, disable summarization
-if no model is configured or the selected model appears in `remote_chat_models`.
-Verify local inference and set `allow_remote` to `false` for every section
-and the final summary, including for previously queued jobs.
-
-On a temporary outage or timeout, keep the summary pending and retry locally
-with increasing delays. Set a fixed deadline on the first failure and save
-it with the job so a restart cannot extend it. When the deadline expires,
-mark the summary unavailable. Never retry remotely.
-
-These limits do not redact conversation text, including authorized summaries,
-or the active tool loop. A name mentioned in a reply or file contents printed
-by Python can still reach the provider.
+A direct local connection to OmniChat can still use a remote model.
+Cap earlier turns at **Minimal** for a remote model. **None** stays None.
+Apply the limit on every turn, including the first after a model switch.
+Stored turns remain intact. The provider still sees conversation text and
+the active tool loop. Temporary Chat stays local.
 
 ### The same turn in four modes
 
@@ -175,15 +159,14 @@ message changes.
 If Bash failed first, Minimal starts with
 `[Tools used: bash (failed), run_python (succeeded)]`. Placeholder and Minimal
 use the same outcomes. Use `succeeded` or `failed` for ordinary results,
-`accepted` for a queued transcription, `exit N` for a completed Bash command
-with nonzero exit status and `cancelled` for an explicit cancellation result.
+`exit N` for a completed Bash command with nonzero exit status and
+`cancelled` for an explicit cancellation result.
 Record the outcome as a structured field when each call finishes. Never
 infer it from error text.
 
 ### Interrupted turns
 
-Skip turns that abort before commit, including timeouts. Keep a transcription
-turn already committed on acceptance.
+Skip turns that abort before commit, including timeouts.
 
 If the user stops, commit an interrupted turn when it has visible text or
 at least one tool result. Skip it if it has neither. For speech, count only
@@ -203,12 +186,9 @@ line. None contains only the marker after the user message.
 
 ## One set of tools and instructions
 
-For the same authorized capabilities, offer identical definitions in text,
-text with attachments and voice. Once audio decoding runs in isolation,
-the full local set can include `web_search`, `run_python`, `bash` and
-`transcribe_audio` together. A missing input gets a clear tool error.
-Use the same base prompt and search instructions with or without an MP3.
-Keep usage details in tool descriptions.
+For the same authorized capabilities, offer identical definitions in text
+and voice. The full local set is `web_search`, `run_python` and `bash`.
+Use one base prompt and keep usage details in tool descriptions.
 Only voice adds guidance on speech and spoken attribution.
 
 Today [search](../app/tools/web_search.py) restarts numbering at 1 per reply.
@@ -219,188 +199,47 @@ only to sources returned in the current turn.
 
 Keep the same limits on attempts, time and tool closure in every mode.
 The server checks access at selection and execution. Keep sandbox tools
-and uploads on the direct local listener. Preserve the limits, local inference
-and session-only storage of [Temporary Chat](temporary-chat-and-limits.md).
-Until audio isolation is in place, keep the MP3 and Python configurations
-separate. Voice must enforce the same ownership, job and file checks as
-text before it can offer those tools.
-
-## Files and notifications
-
-Build a fresh system message for each user turn. Include the clock, the
-authorized uploads, which ones arrived with this message and any pending
-notification. List an empty set explicitly. This future local example assumes
-isolated audio decoding and support for all four formats.
-
-```text
-Available uploaded files (read-only):
-Each row names one file. List just one directory to avoid counting files twice.
-- /input/januari.csv (CSV, 142 KB) = /by-id/file-1.csv
-- /input/februari.csv (CSV, 183 KB) = /by-id/file-2.csv
-- /input/vergadering.mp3 (MP3, 12.4 MB) = /by-id/file-3.mp3
-- /input/jaarverslag.pdf (PDF, 2.1 MB) = /by-id/file-4.pdf
-
-Newly uploaded with this message:
-- /input/februari.csv
-
-Write generated files to /output/.
-```
-
-List metadata only. Include a sandbox path only for an accessible mount.
-PDF and image support require their own isolated validation. Treat filenames
-as untrusted data. Encode them unambiguously and keep instructions separate.
-
-At upload, assign a stable path under `/by-id/` for every model. Expose it
-as a read-only regular file or bind mount. Never make it a symlink to the
-original name. Only local models get a second read-only path under `/input/`
-with the validated basename. Both paths refer to the same file. Transfer
-and count it once. A script can still open `/by-id/file-1.csv` after a
-switch back to a local model. Generated outputs are never mounted as inputs.
-
-Store both paths in the chat's [authorized file records](attachments-design.md).
-Reserve them for the life of the chat. If `report.csv` expires, a new upload
-gets `/input/report (2).csv` and a fresh alias. Never renumber surviving files
-or let an old path resolve to another file.
-
-Keep private storage keyed by file ID. Resolve only the paths exposed for
-this turn, including for `transcribe_audio(file="/input/vergadering.mp3")`.
-Recheck access on every call. Never accept a host path.
-
-### Background transcription
-
-Use the same eligibility checks for summaries and notices in text and voice.
-Require chat ownership, the direct local listener and enabled transcription.
-Reading a summary grants no permission to start a new job.
-
-At turn start, read the completed summary from its job and append it once
-to the original assistant reply in the rendered history.
-Use the same job and turn link after restore. The summary is conversation
-text even in None. Show it once in the UI. If a job finishes mid-loop,
-build new messages on the next turn. Never mutate the running turn's snapshot.
-
-In the first eligible turn that includes the summary, ask the model to
-mention that it is ready. Suggest scrolling up only after intervening turns.
-Leave job IDs, status lists and the transcript out of the notice.
-Record the delivering turn's ID on the job in the same transaction as the
-uninterrupted reply that received the notice. For voice, wait for confirmed
-playback. A job reservation or saved partial reply never counts as delivery.
-After failure, cancellation or interruption, retry on the next eligible turn.
-
-### Python output and downloads
-
-Python writes a result to `/output/`. Sandbox Pool returns bounded files
-alongside execution results. Inspect untrusted output inside isolation.
-Preserve file quotas, CSV validation and spreadsheet formula protections.
-Reserve quota while staging output. Give each validated file an opaque
-reference unique within the chat and return it in the `run_python` result.
-
-```json
-{
-  "stdout": "",
-  "files": [{"name": "totals.csv", "ref": "f_7Qm2gbYd", "size_bytes": 4281}]
-}
-```
-
-The model chooses which downloads to offer, their labels and their placement.
-
-```markdown
-[Download the monthly totals](attachment:f_7Qm2gbYd)
-```
-
-Commit a successful reply and its linked files together. Until then,
-streamed links stay inert. A failed, cancelled or interrupted reply publishes
-nothing, even when saved with a complete link. Discard all unpublished files
-and release their quota. At startup, sweep any uncommitted files and
-reservations left by a crash. Check ownership at publication and again on
-download.
-
-Resolve links only against the originating reply's committed files.
-A reference copied into a later reply stays inert, as do expired or invented
-references. The browser adds no links of its own, even after reload. Keep
-existing link restrictions. Never turn arbitrary paths or URLs into downloads.
-
-For voice, speak the link label and keep the markup in the displayed reply.
-Map each speech segment to its span in that reply. Commit the display text
-through the last segment confirmed as played. This preserves the complete
-link when playback finishes. An interrupted reply still publishes nothing.
+on the direct local listener. Preserve the limits, local inference and
+session-only storage of [Temporary Chat](temporary-chat-and-limits.md).
 
 ## Implementation phases
 
-1. **Strict None and removal of the shopping market setting.** Render committed
-   conversation text for live and restored chats. Remove `retain_in_model_history`
-   and the controller's per-turn retention branch. Replace job notes with
-   summaries in the original assistant replies in the same release. Ask
-   about action items in text and voice after a job finishes mid-turn and
-   after restore. Verify denial for other owners and the public listener.
-   Check Python alone and Python plus search.
+**Preparation. Remove uploads and generated files.** Remove the workflows
+above and their obsolete settings, flags, tests and setup instructions.
+Update the file rules in [AGENTS.md](../AGENTS.md).
+Verify that the **+** button is absent, old routes are unavailable and no file
+tools or notes reach the model. Reopen an existing chat. Exercise text,
+live voice, Temporary Chat, search, Python and Bash without file services.
+
+1. **Strict None and shopping market removal.** Remove
+   `retain_in_model_history` and the controller's per-turn retention branch.
+   Compare Python alone and Python plus search, live and after restore.
    Only the running loop should contain structured calls and results.
    Remove the market setting from prompts, configuration, local overrides,
    constructors, tests, evaluations and setup instructions. Verify that no
    references remain.
-
-   Restrict background summaries to local inference. Queue a long recording
-   with a remote chat model, then switch models. Check that every section
-   and the final summary use local inference, including after a restart.
-   Test recovery before the retry deadline, expiry across a restart and a
-   remote model configured by mistake. Verify zero remote requests from
-   the worker.
 2. **Shared tools and prompts.** Use one selection policy and one base prompt.
-   Compare the first request for text, text with MP3 and voice under the
-   same permissions. Check missing inputs, exhausted budgets and denials
-   on public and temporary routes.
-3. **One-time notification.** Add the notice and record delivery on the job.
-   Complete a job after two intervening turns. Test cancellation before
-   commit and a saved reply containing only the interruption marker.
-   Verify that the next eligible turn gets the notice in both cases.
-   After delivery, reopen the chat and verify one copy of the summary and
-   no repeat notice.
-4. **Named input files.** Deploy file-list support in Sandbox Pool first.
-   Then update the [client](../app/upstreams/sandbox/client.py) and the
-   single-CSV rule in [AGENTS.md](../AGENTS.md). Replace automatic and explicit
-   CSV selection and `/input.csv` with the upload list and read-only mounts.
-   If the service lacks support, disable file tools and send no bytes.
-   Never fall back to the old path.
+   Compare the first requests for text and voice under the same permissions.
+   Check exhausted budgets and denials on public and temporary routes.
+3. **Minimal.** Store ordered tool names and structured outcomes. Verify
+   repeated calls, failures and interruptions live and after restore.
+   Test a `failed` result whose error text contains “cancelled” and a
+   `cancelled` result with different wording. Compare Minimal with None
+   after a calculation where the assistant gave only the number.
+4. **Placeholder and Full.** Store the required tool messages separately
+   from conversation text. Delete them with the chat. Keep temporary data
+   in bounded session memory. Verify all four examples and the interrupted
+   batch before and after restore. Switch to a remote model and back.
+   Search, restart and search again. Verify that numbering resumes above the
+   highest saved number and earlier sources cannot be cited as current results.
 
-   Derive the CSV limit per Python or Bash run from `csv_uploads_per_guest`
-   × `csv_upload_bytes` (**10 MiB** with the current settings). Check Sandbox
-   Pool capacity at startup and again at each admission. If the pool was
-   unavailable at startup, enable input only after a successful check.
-   Enforce the limit on both sides before transfer. Reject an oversized set
-   as a whole. Revisit the bound before mounting other formats. Send bytes
-   only after authenticated admission. Keep the server-side guest ID as the
-   queue key. Close the socket on cancellation.
+### Decisions before phases 3 and 4
 
-   Test duplicates, expiry and re-upload, cross-chat denial, incompatible
-   service limits after reconnection and exclusion of generated files.
-   Switch from local to remote. Verify that neither `ls -la /by-id` nor
-   `readlink /by-id/file-1.csv` reveals the original name. Switch back and
-   rerun a script that uses the alias. Verify it reads the same file.
-5. **Generic file output.** Deliver the output protocol and model-written
-   links together. Remove `create_csv`, its special tool-loop closure and
-   automatic output links for new files. Test two exports and a copied old
-   link, forged and omitted links, cancellation and Temporary Chat expiry.
-   Stop after a complete link streams. Verify that the link stays inert on
-   reload and that a restart during staging releases the reserved quota.
-   Play a voice reply with a link to the end and check the download. Stop
-   playback after the label but before the reply ends and verify no file
-   is published.
-6. **Minimal, Placeholder and Full.** Store outcomes and the required tool
-   messages separately from conversation text. Delete them with the chat.
-   Keep temporary data in bounded session memory. Verify the four examples
-   and the interrupted batch live and after restore. Test repeated tools,
-   failures and a switch to a remote model. Test a `failed` result whose
-   error text contains “cancelled” and a `cancelled` result with different
-   wording. Search, restart and search again. Verify that numbering resumes
-   above the highest saved number and earlier sources cannot be cited as
-   current results.
-
-### Decisions before phase 6
-
-Decide where to select the mode and how long to retain raw tool data in
-saved chats. Placeholder can expose whole programs or data in arguments.
-Full can also expose file contents in results. Apply the remote limit even
-when the chat retains richer history. Changing the mode cannot recover
-discarded data. Never reconstruct missing calls from UI events.
+Decide where to select the mode before introducing Minimal. Before storing
+raw tool data, set its retention period for saved chats. Placeholder can
+expose whole programs or data in arguments. Full also exposes results.
+Changing the mode cannot recover discarded data. Never reconstruct missing
+calls from UI events.
 
 ## Lines of code by phase
 
@@ -412,9 +251,8 @@ generated code, blank lines and comment-only lines.
 | Phase | Backend LOC | Frontend LOC | Sandbox LOC | Commit hashes |
 | --- | ---: | ---: | ---: | --- |
 | 0. Baseline | 4,539 | 2,718 | 1,618 | [OmniChat `5c8ff18`](https://github.com/Bobcat/omni-chat/commit/5c8ff18f28dc98e6d067d5d829dbd2623e735768) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
+| Preparation. Remove uploads and generated files | | | | |
 | 1. Strict None and shopping market removal | | | | |
 | 2. Shared tools and prompts | | | | |
-| 3. One-time notification | | | | |
-| 4. Named input files | | | | |
-| 5. Generic file output | | | | |
-| 6. Minimal, Placeholder and Full | | | | |
+| 3. Minimal | | | | |
+| 4. Placeholder and Full | | | | |
