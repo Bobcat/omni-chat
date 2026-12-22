@@ -101,6 +101,7 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         return UUID(response.json()["id"])
 
+    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
     def test_api_model_uses_same_chat_and_local_tools(self):
         local_origin = "http://127.0.0.1:8016"
         public_origin = "https://chat.example.com"
@@ -283,6 +284,7 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertNotIn('id="attach-file"', page)
         self.assertNotIn("csv_attachments", self.client.get("/api/models").json())
 
+    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "minimal")
     def test_reopen_preserves_legacy_data_without_sending_file_activity_or_notes(self):
         chat_id = str(self.new_chat())
         chat = f"/api/conversations/{chat_id}"
@@ -294,6 +296,7 @@ class ConversationRoutesTests(unittest.TestCase):
             self.assertEqual({row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")},
                              {"guests", "chats", "turns"})
             db.execute("UPDATE turns SET tool_activity = ?", (json.dumps(activity),))
+            db.execute("ALTER TABLE turns DROP COLUMN tool_outcomes")
             # Keep the original foreign keys, including both composite links.
             db.executescript("""
                 CREATE UNIQUE INDEX turns_chat_identity ON turns(chat_id, id);
@@ -636,6 +639,7 @@ class ConversationRoutesTests(unittest.TestCase):
             with self.client.websocket_connect(f"{VOICE_ORIGIN}{path}/voice", headers=headers):
                 self.fail("A foreign origin got a voice connection.")
 
+    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
     def test_restart_reopens_history_and_sources_and_allows_continuation(self):
         path = f"/api/conversations/{self.new_chat()}"
         reply = self.client.post(f"{path}/messages", json={"text": "Zoek dit op."})

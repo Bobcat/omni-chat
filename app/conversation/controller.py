@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Iterable
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 import json
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -8,9 +8,9 @@ from time import monotonic
 from typing import Any
 
 from app import prompts
-from app.config import LIMITS
+from app.config import LIMITS, TOOL_HISTORY_MODE
 from app.conversation.instructions import reply_instructions
-from app.conversation.model import ChatTurn
+from app.conversation.model import ChatTurn, ToolOutcome
 from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
 from app.upstreams.llm.client import LLMPool, PoolError
 
@@ -24,6 +24,7 @@ class SpokenReply:
     response_id: str
     user: dict[str, str]
     tool_activity: list[dict[str, Any]]
+    tool_outcomes: list[ToolOutcome]
     segments: list[str] = field(default_factory=list)
     played_through: int = 0
     audio_finished: bool = False
@@ -40,6 +41,7 @@ class Conversation:
     last_activity: float = field(default_factory=monotonic, init=False)
     voice_connections: int = field(default=0, init=False)
     _interrupted: set[int] = field(default_factory=set, init=False)
+    _outcomes: dict[int, list[ToolOutcome]] = field(default_factory=dict, init=False)
     _reply_done: asyncio.Event | None = field(default=None, init=False)
 
     @property
@@ -57,17 +59,39 @@ class Conversation:
         for turn in turns:
             self._append_history(turn)
 
+    def clear_history(self) -> None:
+        self.messages.clear()
+        self._interrupted.clear()
+        self._outcomes.clear()
+
     def _append_history(self, turn: ChatTurn) -> None:
         self.messages.append({"role": "user", "content": turn.user})
         self.messages.append({"role": "assistant", "content": turn.assistant})
+        if turn.tool_outcomes:
+            self._outcomes[len(self.messages) - 1] = turn.tool_outcomes
         if turn.interrupted:
             self._interrupted.add(len(self.messages) - 1)
 
+    def _model_history(self) -> list[dict[str, Any]]:
+        messages = self.messages.copy()
+        for index in self._interrupted:
+            text = messages[index]["content"].rstrip()
+            messages[index] = {"role": "assistant", "content": f"{text}\n\n{prompts.INTERRUPTED_MARKER}".strip()}
+        if TOOL_HISTORY_MODE == "minimal":
+            for index, outcomes in self._outcomes.items():
+                summary = ", ".join(f"{item['name']} ({item['outcome']})" for item in outcomes)
+                text = messages[index]["content"]
+                messages[index] = {"role": "assistant", "content": f"[Tools used: {summary}]\n\n{text}"}
+        return messages
+
     def _commit(
-        self, user: str, assistant: str, activity: list[dict[str, Any]], *,
+        self, user: str, assistant: str, activity: list[dict[str, Any]], outcomes: list[ToolOutcome], *,
         interrupted: bool = False, request_id: str | None = None,
     ) -> None:
-        turn = ChatTurn(user, assistant, self.model, activity, interrupted, request_id=request_id)
+        if interrupted and not assistant.strip() and not outcomes:
+            return
+        turn = ChatTurn(user, assistant, self.model, activity, interrupted,
+                        request_id=request_id, tool_outcomes=outcomes)
         if self.save_turn is not None:
             self.save_turn(turn)
         self._append_history(turn)
@@ -91,7 +115,8 @@ class Conversation:
         else:
             text = " ".join(playback.segments[:playback.played_through])
         self.playback = None
-        self._commit(playback.user["content"], text, playback.tool_activity, interrupted=interrupted)
+        self._commit(playback.user["content"], text, playback.tool_activity, playback.tool_outcomes,
+                     interrupted=interrupted)
         return text
 
     async def reply(
@@ -113,11 +138,7 @@ class Conversation:
 
         self._reply_done = asyncio.Event()
         user = {"role": "user", "content": text}
-        messages: list[dict[str, Any]] = [
-            {**message, "content": f"{message['content']}\n\n{prompts.INTERRUPTED_MARKER}".strip()}
-            if index in self._interrupted else message
-            for index, message in enumerate(self.messages)
-        ]
+        messages = self._model_history()
         clock = datetime.now().astimezone().isoformat(timespec="seconds")
         context = prompts.DEFAULT_TURN_CLOCK_TEMPLATE.format(clock=clock)
         messages.extend([
@@ -126,6 +147,8 @@ class Conversation:
         ])
         chunks = []
         tool_activity: list[dict[str, Any]] = []
+        tool_outcomes: list[ToolOutcome] = []
+        discard_on_stop = False
         pool_trace: list[dict[str, Any]] = []
         stream_options: dict[str, Any] = {"trace": pool_trace} if trace_pool else {}
         if not spoken:
@@ -138,7 +161,7 @@ class Conversation:
             return event
 
         if response_id is not None:
-            self.playback = SpokenReply(response_id, user, tool_activity, text_chunks=chunks)
+            self.playback = SpokenReply(response_id, user, tool_activity, tool_outcomes, text_chunks=chunks)
         handlers = {handler.definition["function"]["name"]: handler for handler in handlers}
         try:
             loop = asyncio.get_running_loop()
@@ -225,7 +248,7 @@ class Conversation:
                     seen_ids.add(call_id)
                     activity = {"type": "tool_call", "id": call_id, "name": name, "round": round_number}
                     if reject_batch:
-                        batch.append((activity, None, None, "No tools are available for the rest of this reply."))
+                        batch.append((activity, None, None, ToolError("No tools are available for the rest of this reply.")))
                         continue
                     handler = offered[name]
                     try:
@@ -234,7 +257,7 @@ class Conversation:
                         yield remember_tool({**activity, "status": "failed", "error": str(exc)})
                         raise PoolError(str(exc)) from exc
                     except ToolError as exc:
-                        batch.append((activity, handler, None, str(exc)))
+                        batch.append((activity, handler, None, exc))
                     else:
                         batch.append((activity, handler, prepared, None))
 
@@ -244,12 +267,32 @@ class Conversation:
 
                 tasks = {}
                 results = {}
+                outcomes = {}
+
+                def finish(activity, handler):
+                    call_id = activity["id"]
+                    try:
+                        result = handler.finish(tasks[call_id].result())
+                    except ToolError as exc:
+                        outcomes[call_id] = exc.outcome
+                        results[call_id] = {"error": str(exc)}
+                        if exc.diagnostic is not None:
+                            results[call_id]["diagnostic"] = exc.diagnostic
+                        event = remember_tool({**activity, "status": "failed", "error": str(exc)})
+                        if trace_pool and exc.diagnostic is not None:
+                            event = {**event, "diagnostic": exc.diagnostic}
+                        return event
+                    outcomes[call_id] = result.outcome
+                    results[call_id] = result.payload
+                    return remember_tool({**activity, "status": "completed", **result.activity})
+
                 try:
                     for activity, _, prepared, error in batch:
                         call_id = activity["id"]
                         if prepared is None:
-                            results[call_id] = {"error": error}
-                            yield remember_tool({**activity, "status": "failed", "error": error})
+                            outcomes[call_id] = error.outcome
+                            results[call_id] = {"error": str(error)}
+                            yield remember_tool({**activity, "status": "failed", "error": str(error)})
                         else:
                             tasks[call_id] = asyncio.create_task(prepared.run(tool_deadline))
                             yield remember_tool({
@@ -272,21 +315,26 @@ class Conversation:
                                 await asyncio.gather(admitted, return_exceptions=True)
                             if prepared.ready.is_set():
                                 yield remember_tool({**activity, "status": "started"})
-                        try:
-                            result = handler.finish(await tasks[call_id])
-                        except ToolError as exc:
-                            error = str(exc)
-                            results[call_id] = {"error": error}
-                            if exc.diagnostic is not None:
-                                results[call_id]["diagnostic"] = exc.diagnostic
-                            event = remember_tool({**activity, "status": "failed", "error": error})
-                            if trace_pool and exc.diagnostic is not None:
-                                event = {**event, "diagnostic": exc.diagnostic}
-                            yield event
-                        else:
-                            results[call_id] = result.payload
-                            yield remember_tool({**activity, "status": "completed", **result.activity})
+                        if not tasks[call_id].done():
+                            await asyncio.wait((tasks[call_id],))
+                        yield finish(activity, handler)
+                except (asyncio.CancelledError, GeneratorExit):
+                    # A later task can already have a result while we wait for the first.
+                    for activity, handler, _, _ in batch:
+                        call_id = activity["id"]
+                        task = tasks.get(call_id)
+                        if call_id not in results and task and task.done() and not task.cancelled():
+                            try:
+                                finish(activity, handler)
+                            except PoolError:
+                                discard_on_stop = True
+                                break
+                    raise
                 finally:
+                    tool_outcomes.extend(
+                        ToolOutcome(name=name if name in handlers else "unknown_tool", outcome=outcomes[call_id])
+                        for call_id, name, _ in parsed_calls if call_id in outcomes
+                    )
                     if tasks:
                         for task in tasks.values():
                             if not task.done():
@@ -308,12 +356,13 @@ class Conversation:
             if not reply.strip():
                 raise PoolError("The model returned an empty reply.")
             if response_id is None:
-                self._commit(text, reply, tool_activity, request_id=request_id)
+                self._commit(text, reply, tool_activity, tool_outcomes, request_id=request_id)
             terminal = {"type": "done"}
         except (asyncio.CancelledError, GeneratorExit):
-            partial = "".join(chunks)
-            if response_id is None and partial.strip():
-                self._commit(text, partial, tool_activity, interrupted=True, request_id=request_id)
+            if response_id is None and not discard_on_stop:
+                with suppress(PoolError):
+                    self._commit(text, "".join(chunks), tool_activity, tool_outcomes,
+                                 interrupted=True, request_id=request_id)
             raise
         except (PoolError, TimeoutError) as exc:
             if response_id is not None:

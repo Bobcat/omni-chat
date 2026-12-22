@@ -99,4 +99,4 @@ class PlaybackHistoryTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(self.chat.playback.response_id, "next")
         self.assertEqual(self.chat.playback.played_through, 0)
-        self.assertEqual(self.chat.messages[1]["content"], "")
+        self.assertEqual(self.chat.messages, [])
