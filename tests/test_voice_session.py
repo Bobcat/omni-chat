@@ -88,10 +88,8 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         committed = await socket.wait_for("playback_committed")
         self.assertFalse(committed["interrupted"])
         self.assertEqual(committed["text"], "Eerst dit. Daarna dat.")
-        self.assertEqual(chat.messages, [
-            {"role": "user", "content": "Leg het uit."},
-            {"role": "assistant", "content": "Eerst dit. Daarna dat."},
-        ])
+        [turn] = chat.turns
+        self.assertEqual((turn.user, turn.assistant), ("Leg het uit.", "Eerst dit. Daarna dat."))
 
     async def test_interrupted_text_is_kept_after_tts_failure(self):
         socket, pool, chat = await self.start_reply()
@@ -106,10 +104,8 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         committed = await socket.wait_for("playback_committed")
         self.assertTrue(committed["interrupted"])
         self.assertEqual(committed["text"], "Eerst dit. ")
-        self.assertEqual(chat.messages, [
-            {"role": "user", "content": "Leg het uit."},
-            {"role": "assistant", "content": "Eerst dit. "},
-        ])
+        [turn] = chat.turns
+        self.assertEqual((turn.user, turn.assistant), ("Leg het uit.", "Eerst dit. "))
 
     async def test_failed_spoken_reply_is_not_committed(self):
         socket, pool, chat = await self.start_reply(fail=True)
@@ -117,7 +113,7 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         error = await socket.wait_for("error")
         self.assertEqual(error["message"], "Model offline.")
         await socket.wait_for("playback_committed")
-        self.assertEqual(chat.messages, [])
+        self.assertEqual(chat.turns, [])
         self.assertIsNone(chat.playback)
 
     async def test_barge_in_cancels_parallel_searches_sandbox_and_speech(self):
@@ -200,7 +196,7 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(cancelled, {*queries, "python"})
         self.assertTrue(stopped_speech.is_set())
-        self.assertEqual(chat.messages[-1]["content"], "Ik kijk even.")
+        self.assertEqual(chat.turns[-1].assistant, "Ik kijk even.")
         await socket.wait_for("interrupted")
         await socket.wait_for("playback_committed")
         self.assertTrue(socket.outgoing.empty())

@@ -197,8 +197,9 @@ function appendSources(parent, sources, label, tag = "ol") {
   const list = document.createElement(tag);
   list.className = "message-sources";
   list.setAttribute("aria-label", label);
-  for (const { title, url } of sources) {
+  for (const { number, title, url } of sources) {
     const item = document.createElement("li");
+    if (tag === "ol" && Number.isInteger(number)) item.value = number;
     const link = document.createElement("a");
     link.href = url;
     link.target = "_blank";

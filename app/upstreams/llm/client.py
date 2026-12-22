@@ -170,8 +170,8 @@ class LLMPool:
         # A model can emit a tool frame as text even after its tools are withdrawn.
         # Only structured tool_calls are executable, and raw frames are not chat text.
         text_filter = None
-        if any(item["role"] == "tool" for item in messages):
-            text_filter = _ToolTextFilter(answer_only=not tools and messages[-1]["role"] == "tool")
+        if messages and messages[-1]["role"] == "tool":
+            text_filter = _ToolTextFilter(answer_only=not tools)
         has_answer_text = False
         try:
             async with self.client.stream("POST", "/v1/responses", json=payload) as response:

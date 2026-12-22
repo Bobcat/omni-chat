@@ -64,7 +64,7 @@ class Session:
         if self.writer is not None and self.writer is not asyncio.current_task():
             self.writer.cancel()
         self.turns.clear()
-        self.chat.clear_history()
+        self.chat.turns.clear()
 
     def save_turn(self, turn: ChatTurn) -> None:
         if self.closed:

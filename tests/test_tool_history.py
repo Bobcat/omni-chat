@@ -11,9 +11,9 @@ from app.conversation.controller import Conversation
 from app.conversation.store import ChatStore
 from app.conversation.temporary import Session
 from app.conversation.tool_selection import select_reply_tools
-from app.main import app
+from app.main import GUEST_COOKIE, app
 from app.tools.contract import ToolError
-from app.tools.web_search import WebSearch
+from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
 from test_chat_tools import ChatFixture
 
@@ -46,12 +46,145 @@ class ToolHistoryTests(ChatFixture):
         (directory / "settings.json").write_bytes((config.CONFIG_DIR / "settings.json").read_bytes())
         with patch.object(config, "CONFIG_DIR", directory):
             self.assertEqual(config._process_settings()[-1], "none")
-            (directory / "local.json").write_text('{"tool_history_mode": "minimal"}')
-            self.assertEqual(config._process_settings()[-1], "minimal")
-            for mode in ("full", "placeholder", None, True, "minmal"):
+            for mode in ("none", "minimal", "placeholder", "full"):
+                (directory / "local.json").write_text(json.dumps({"tool_history_mode": mode}))
+                self.assertEqual(config._process_settings()[-1], mode)
+            for mode in (None, True, "minmal"):
                 (directory / "local.json").write_text(json.dumps({"tool_history_mode": mode}))
                 with self.assertRaisesRegex(ValueError, "tool_history_mode"):
                     config._process_settings()
+
+    def test_exact_history_and_storage_across_modes_and_model_switches(self):
+        for mode in ("none", "minimal", "placeholder", "full"):
+            with self.subTest(mode=mode), patch(MODE, mode):
+                chat = self.chat()
+                self.runner.run.return_value = ProgramResult("1000\n")
+                self.replies.append(response(tool_calls=[PYTHON]))
+                active = self.ask(chat, "100 × 10?", "1000")
+                pair = [
+                    {"role": "assistant", "content": "", "tool_calls": [PYTHON]},
+                    {"role": "tool", "tool_call_id": "p", "content": '{"stdout": "1000\\n"}'},
+                ]
+                self.assertEqual(active[-2:], pair)
+                with self.store._connect() as db:
+                    raw = db.execute("SELECT tool_rounds FROM turns ORDER BY id DESC LIMIT 1").fetchone()[0]
+                self.assertEqual("print(100 * 10)" in raw, mode in ("placeholder", "full"))
+                self.assertEqual("stdout" in raw, mode == "full")
+                turn = self.client.get(chat).json()["turns"][0]
+                self.assertEqual(turn["assistant"], "1000")
+                self.assertNotRegex(json.dumps(turn), "tool_rounds|tool_outcomes|stdout|print")
+                expected = [{"role": "user", "content": "100 × 10?"}]
+                if mode == "placeholder":
+                    pair[1]["content"] = "[Tool succeeded. Result omitted.]"
+                if mode in ("placeholder", "full"):
+                    expected.extend(pair)
+                prefix = "[Tools used: run_python (succeeded)]\n\n" if mode == "minimal" else ""
+                expected.append({"role": "assistant", "content": prefix + "1000"})
+                for model in ("local", "remote", "local"):
+                    self.assertEqual(self.client.put(f"{chat}/model", json={"model": model}).status_code, 204)
+                    self.assertEqual(self.ask(chat, "Again.", "OK")[:-2], expected)
+                    self.assertEqual(self.requests[-1]["allow_remote"], model == "remote")
+                    expected.extend([{"role": "user", "content": "Again."}, {"role": "assistant", "content": "OK"}])
+                    if model == "remote":
+                        app.state.conversations.clear()
+                        app.state.chat_store = ChatStore(self.store.path)
+                self.assertEqual(self.client.delete(chat).status_code, 204)
+                with self.store._connect() as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM turns").fetchone()[0], 0)
+
+    def test_multiple_rounds_keep_exact_pairs_without_reasoning_and_respect_mode_changes(self):
+        chat = self.chat()
+        app.state.bash_enabled = True
+        self.runner.run.side_effect = [
+            ProgramResult("private", exit_code=7),
+            ProgramResult("", "SANDBOX_PYTHON_ERROR private detail\n", 1),
+            ProgramResult("", exit_code=None, stop_reason="cancelled"),
+        ]
+        self.assertEqual(self.client.put(f"{chat}/model", json={"model": "remote"}).status_code, 204)
+        second = {**PYTHON, "id": "p2"}
+        self.replies.extend([
+            response("Checking.\n\nOne.", tool_calls=[BASH, PYTHON], reasoning_text="internal thoughts"),
+            response("Retrying.", tool_calls=[second]),
+        ])
+        with patch(MODE, "full"):
+            active = self.ask(chat, "Check.", "Done.")
+        self.assertEqual(active[2]["reasoning_content"], "internal thoughts")
+        self.assertIn("private detail", active[4]["content"])
+        exchanges = [{k: v for k, v in msg.items() if k != "reasoning_content"} for msg in active[2:]]
+        self.assertEqual([msg["content"] for msg in exchanges if msg["role"] == "assistant"],
+                         ["Checking.\n\nOne.", "Retrying."])
+        with self.store._connect() as db:
+            self.assertNotIn("internal thoughts", db.execute("SELECT tool_rounds FROM turns").fetchone()[0])
+        for mode in ("placeholder", "none", "minimal", "full"):
+            app.state.conversations.clear()
+            with patch(MODE, mode):
+                history = self.ask(chat, "Next.", "OK")
+            if mode in ("none", "minimal"):
+                prefix = ("[Tools used: bash (exit 7), run_python (failed), run_python (cancelled)]\n\n"
+                          if mode == "minimal" else "")
+                self.assertEqual(history[1], {"role": "assistant",
+                                              "content": prefix + "Checking.\n\nOne.\n\nRetrying.\n\nDone."})
+            else:
+                expected = [dict(msg) for msg in exchanges]
+                if mode == "placeholder":
+                    for index, status in ((1, "exit 7"), (2, "failed"), (4, "cancelled")):
+                        expected[index]["content"] = f"[Tool {status}. Result omitted.]"
+                self.assertEqual(history[1:6], expected)
+                self.assertEqual(history[6], {"role": "assistant", "content": "Done."})
+
+    def test_full_cannot_recover_results_or_calls_that_were_never_saved(self):
+        chat = self.chat()
+        for mode in ("minimal", "placeholder"):
+            with patch(MODE, mode):
+                self.replies.append(response(tool_calls=[PYTHON]))
+                self.ask(chat, mode, "OK")
+        app.state.conversations.clear()
+        with patch(MODE, "full"):
+            self.assertEqual(self.ask(chat, "Why?", "OK")[:-2], [
+                {"role": "user", "content": "minimal"}, {"role": "assistant", "content": "OK"},
+                {"role": "user", "content": "placeholder"},
+                {"role": "assistant", "content": "", "tool_calls": [PYTHON]},
+                {"role": "tool", "tool_call_id": "p", "content": "[Tool succeeded. Result omitted.]"},
+                {"role": "assistant", "content": "OK"},
+            ])
+
+    def test_source_numbers_continue_across_restore_but_each_reply_lists_only_its_sources(self):
+        search = app.state.web_search = WebSearch(None)
+        for mode in ("none", "minimal", "placeholder", "full"):
+            with self.subTest(mode=mode), patch(MODE, mode):
+                chat = self.chat()
+                for number in (1, 2, 3):
+                    if number == 3:
+                        app.state.conversations.clear()
+                        app.state.chat_store = ChatStore(self.store.path)
+                    url = f"https://example.test/{number}"
+                    search.search = AsyncMock(return_value=[SearchResult("News", url, "Excerpt")])
+                    self.replies.append(response(tool_calls=[{**SEARCH, "id": f"s{number}"}]))
+                    active = self.ask(chat, "Search.", f"News [{number}]")
+                    [hit] = json.loads(active[-1]["content"])["results"]
+                    self.assertEqual((hit["number"], hit["url"]), (number, url))
+                    saved = self.client.get(chat).json()["turns"][-1]
+                    self.assertEqual(saved["tool_activity"][-1]["sources"],
+                                     [{"number": number, "title": "News", "url": url}])
+                self.ask(chat, "Follow up.", "Copied [1], array[1].")
+                saved = self.client.get(chat).json()["turns"][-1]
+                self.assertEqual(saved["tool_activity"], [])
+                self.assertEqual(saved["assistant"], "Copied [1], array[1].")
+
+    def test_existing_source_numbers_and_old_list_positions_are_reserved_after_restart(self):
+        chat = self.chat()
+        self.ask(chat, "First.", "Previously [2].")
+        self.ask(chat, "Next.", "Previously [7].")
+        source = {"title": "Earlier", "url": "https://old.test/"}
+        with self.store._connect() as db:
+            db.execute("UPDATE turns SET tool_activity = ?", (json.dumps([{"sources": [source, source]}]),))
+        owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
+        chat_id = chat.rsplit("/", 1)[1]
+        self.assertEqual(Conversation(self.store.turns(owner, chat_id)).next_source, 3)
+        with self.store._connect() as db:
+            numbered = [{"sources": [{**source, "number": 7}]}]
+            db.execute("UPDATE turns SET tool_activity = ? WHERE user_text = 'Next.'", (json.dumps(numbered),))
+        self.assertEqual(Conversation(self.store.turns(owner, chat_id)).next_source, 8)
 
     def test_number_only_answer_live_restored_and_after_switching_models(self):
         self.runner.run.return_value = ProgramResult("1000\n")
@@ -147,9 +280,9 @@ class ToolHistoryTests(ChatFixture):
                          "[Tools used: run_python (succeeded), web_search (failed), unknown_tool (failed)]\n\nOK")
 
 
-@patch(MODE, "minimal")
 class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(patch(MODE, "minimal"))
         self.store = ChatStore(Path(self.enterContext(TemporaryDirectory())) / "chats.db")
         self.owner, _ = self.store.create_chat(None, "chat", "local")
         self.chat = Conversation(save_turn=lambda turn: self.store.save_turn(self.owner, "chat", turn))
@@ -158,8 +291,7 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         ]))
 
     async def check_history(self, text):
-        restored = Conversation()
-        restored.restore(self.store.turns(self.owner, "chat"))
+        restored = Conversation(self.store.turns(self.owner, "chat"))
         for chat in (self.chat, restored):
             async def stream_reply(messages, **kwargs):
                 self.assertEqual(messages[:-2], [
@@ -171,6 +303,22 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(events[-1], {"type": "done"})
 
     async def test_stop_with_later_results_and_first_call_still_waiting(self):
+        with patch(MODE, "full"):
+            await self.stop_mixed_batch()
+        stored = self.store.turns(self.owner, "chat")
+        for chat in (self.chat, Conversation(stored)):
+            for mode in ("full", "placeholder"):
+                history = chat._model_history(mode)
+                self.assertEqual(history[1], {"role": "assistant", "content": "", "tool_calls": [PYTHON, BASH]})
+                self.assertEqual([msg["tool_call_id"] for msg in history[2:4]], ["p", "b"])
+                self.assertEqual([msg["content"] for msg in history[2:4]], (
+                    ['{"stdout": "private"}', '{"error": "Bash was cancelled."}'] if mode == "full" else
+                    ["[Tool succeeded. Result omitted.]", "[Tool cancelled. Result omitted.]"]
+                ))
+                self.assertEqual(history[4:], [{"role": "assistant", "content": "[Reply interrupted]"}])
+        await self.check_history("[Tools used: run_python (succeeded), bash (cancelled)]\n\n[Reply interrupted]")
+
+    async def stop_mixed_batch(self):
         async def stream_reply(*args, **kwargs):
             yield [SEARCH, PYTHON, BASH]
 
@@ -195,9 +343,7 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         [turn] = self.store.turns(self.owner, "chat")
         self.assertTrue(turn.interrupted)
         self.assertEqual(turn.assistant, "")
-        with patch(MODE, "none"):
-            self.assertEqual(self.chat._model_history()[1]["content"], prompts.INTERRUPTED_MARKER)
-        await self.check_history("[Tools used: run_python (succeeded), bash (cancelled)]\n\n[Reply interrupted]")
+        self.assertEqual(self.chat._model_history("none")[1]["content"], prompts.INTERRUPTED_MARKER)
 
     async def test_temporary_limit_during_stop_preserves_cancellation_and_generator_close(self):
         async def stream_reply(*args, **kwargs):
@@ -210,7 +356,8 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         search.search = slow_search
         completed = {"type": "tool_call", "id": "p", "name": "run_python", "round": 1, "status": "completed"}
         # Leave space for either no activity or exactly the late result, but never its outcome.
-        for remaining in (0, len(json.dumps(completed, separators=(",", ":")))):
+        result_bytes = len(json.dumps({"stdout": "1000"}))
+        for remaining in (0, result_bytes, result_bytes + len(json.dumps(completed, separators=(",", ":")))):
             for close in (False, True):
                 with self.subTest(remaining=remaining, close=close):
                     session = Session(self.owner)
@@ -231,7 +378,7 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
                         pending.cancel()
                         with self.assertRaises(asyncio.CancelledError):
                             await pending
-                    self.assertFalse(session.chat.active or session.chat.messages or session.turns)
+                    self.assertFalse(session.chat.active or session.chat.turns or session.turns)
 
     async def stop_voice(self, played):
         async def stream_reply(messages, **kwargs):
@@ -244,7 +391,7 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         async for _ in self.chat.reply(SimpleNamespace(stream_reply=stream_reply), "Start.",
                                        spoken=True, response_id="voice", handlers=handlers):
             pass
-        self.chat.playback.segments.extend(["Spoken.", "Unplayed."])
+        self.chat.playback.segments.extend([(2, "Spoken."), (2, "Unplayed.")])
         self.chat.mark_played("voice", played)
         self.chat.finish_playback("voice", interrupted=True)
 
@@ -256,6 +403,31 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         await self.stop_voice(1)
         await self.check_history("[Tools used: run_python (succeeded)]\n\nSpoken.\n\n[Reply interrupted]")
 
+    @patch(MODE, "full")
+    async def test_voice_rounds_use_confirmed_speech_instead_of_generated_text(self):
+        async def stream_reply(messages, **kwargs):
+            if messages[-1]["role"] == "user":
+                yield "**Checking.** Unplayed."
+                yield [PYTHON]
+            else:
+                yield "Unplayed answer."
+
+        handlers = select_reply_tools(None, owner=self.owner, runner=self.runner)
+        async for _ in self.chat.reply(SimpleNamespace(stream_reply=stream_reply), "Start.",
+                                       spoken=True, response_id="voice", handlers=handlers):
+            pass
+        self.chat.playback.segments.extend([(1, "Checking."), (1, "Unplayed."), (2, "Unplayed answer.")])
+        self.chat.mark_played("voice", 1)
+        self.chat.finish_playback("voice", interrupted=True)
+        stored = self.store.turns(self.owner, "chat")
+        self.assertNotIn("Unplayed", repr(stored))
+        for chat in (self.chat, Conversation(stored)):
+            self.assertEqual(chat._model_history("full")[1:], [
+                {"role": "assistant", "content": "Checking.", "tool_calls": [PYTHON]},
+                {"role": "tool", "tool_call_id": "p", "content": '{"stdout": "private"}'},
+                {"role": "assistant", "content": "[Reply interrupted]"},
+            ])
+
     async def test_timeout_after_a_completed_call_does_not_commit(self):
         async def stream_reply(messages, **kwargs):
             if messages[-1]["role"] == "user":
@@ -266,4 +438,4 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         handlers = select_reply_tools(None, owner=self.owner, runner=self.runner)
         events = [e async for e in self.chat.reply(SimpleNamespace(stream_reply=stream_reply), "Start.", handlers=handlers)]
         self.assertEqual(events[-1]["type"], "error")
-        self.assertFalse(self.chat.messages or self.store.turns(self.owner, "chat"))
+        self.assertFalse(self.chat.turns or self.store.turns(self.owner, "chat"))

@@ -19,6 +19,7 @@ DEFAULT_VOICE_INSTRUCTIONS = (
 )
 
 INTERRUPTED_MARKER = "[Reply interrupted]"
+TOOL_PLACEHOLDER = "[Tool {status}. Result omitted.]"
 DEFAULT_INTERRUPTION_INSTRUCTIONS = (
     f" {INTERRUPTED_MARKER} marks a reply that ended early. "
     "Answer a new question or follow a new request, even if the user also told you to stop "

@@ -18,7 +18,7 @@ document.addEventListener('securitypolicyviolation', ({ effectiveDirective }) =>
 
 
 LOCAL_MARKDOWN = (
-    "**Records** [1]\n\n- 23 rows\n- 17 columns\n\n"
+    "**Records** [7]\n\n- 23 rows\n- 17 columns\n\n"
     "[Details](https://example.invalid) ![Preview](https://example.invalid/chart.png)\n\n"
     "https://bare.example.invalid/records"
 )
@@ -74,7 +74,7 @@ MOCK_MESSAGES = """
 const searchActivity = [
   {type: 'tool_call', id: 'search-test', name: 'web_search', status: 'started', arguments: {query: 'Records'}},
   {type: 'tool_call', id: 'search-test', name: 'web_search', status: 'completed',
-    sources: [{title: 'Records source', url: 'https://sources.example.invalid/records'}]},
+    sources: [{number: 7, title: 'Records source', url: 'https://sources.example.invalid/records'}]},
 ];
 let currentModel = 'test-gemma';
 let coldLoaded = false;
@@ -242,7 +242,8 @@ def check_search_sources(reply):
     expect(sources.get_by_role("link", name="Records source")).to_have_attribute(
         "href", "https://sources.example.invalid/records",
     )
-    expect(reply.locator(".message-text")).to_contain_text("[1]")
+    expect(sources.locator("li")).to_have_attribute("value", "7")
+    expect(reply.locator(".message-text")).to_contain_text("[7]")
     expect(reply.locator(".message-text a")).to_have_count(3)
     expect(reply.locator(".message-text img")).to_have_count(0)
 

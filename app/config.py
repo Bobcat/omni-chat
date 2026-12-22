@@ -107,8 +107,8 @@ def _process_settings() -> tuple[Limits, int, str]:
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("loopback_port must be a TCP port from 1 to 65535.")
     mode = settings["tool_history_mode"]
-    if mode not in ("none", "minimal"):
-        raise ValueError("tool_history_mode must be 'none' or 'minimal'.")
+    if mode not in ("none", "minimal", "placeholder", "full"):
+        raise ValueError("tool_history_mode must be 'none', 'minimal', 'placeholder' or 'full'.")
     return Limits.model_validate(settings["limits"]), port, mode
 
 

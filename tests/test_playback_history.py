@@ -37,7 +37,7 @@ class PlaybackHistoryTests(unittest.IsolatedAsyncioTestCase):
             self.pool, "Leg het uit.", spoken=True, response_id="first"
         )]
         self.assertEqual(events[-1], {"type": "done"})
-        self.chat.playback.segments.extend(("Eerst dit.", "Daarna dat."))
+        self.chat.playback.segments.extend([(1, "Eerst dit."), (1, "Daarna dat.")])
         self.chat.playback.audio_finished = True
 
     async def test_barge_in_after_generation_uses_only_played_segments(self):
@@ -46,7 +46,7 @@ class PlaybackHistoryTests(unittest.IsolatedAsyncioTestCase):
         })
         await self.session._interrupt()
         self.assertEqual(self.session.stopping_response_id, "first")
-        self.assertEqual(self.chat.messages, [])
+        self.assertEqual(self.chat.turns, [])
         blocked = [event async for event in self.chat.reply(self.pool, "Te vroeg")]
         self.assertEqual(blocked[0]["type"], "error")
         await self.session._control({
@@ -54,7 +54,7 @@ class PlaybackHistoryTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertIsNone(self.session.stopping_response_id)
         self.assertEqual(self.socket.events[-1]["text"], "Eerst dit.")
-        self.assertEqual(self.chat.messages[-1]["content"], "Eerst dit.")
+        self.assertEqual(self.chat.turns[-1].assistant, "Eerst dit.")
 
         async for _ in self.chat.reply(self.pool, "Even wachten."):
             pass
@@ -69,7 +69,7 @@ class PlaybackHistoryTests(unittest.IsolatedAsyncioTestCase):
             "type": "playback_ended", "response_id": "first", "played_through": 2,
         })
         self.assertIsNone(self.session.response_id)
-        self.assertEqual(self.chat.messages[-1]["content"], "Eerst dit. Daarna dat.")
+        self.assertEqual(self.chat.turns[-1].assistant, "Eerst dit. Daarna dat.")
         self.assertFalse(self.socket.events[-1]["interrupted"])
         async for _ in self.chat.reply(self.pool, "Dank je."):
             pass
@@ -83,7 +83,7 @@ class PlaybackHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([event["type"] for event in self.socket.events], [
             "interrupted", "playback_committed",
         ])
-        self.assertEqual(self.chat.messages[1]["content"], "Eerst dit.")
+        self.assertEqual(self.chat.turns[-1].assistant, "Eerst dit.")
         self.assertIsNone(self.session.stopping_response_id)
 
     async def test_stale_report_cannot_commit_a_new_reply(self):
@@ -99,4 +99,4 @@ class PlaybackHistoryTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(self.chat.playback.response_id, "next")
         self.assertEqual(self.chat.playback.played_through, 0)
-        self.assertEqual(self.chat.messages, [])
+        self.assertEqual(self.chat.turns, [])

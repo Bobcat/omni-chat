@@ -9,6 +9,7 @@ import httpx
 from app import prompts
 from app.config import LIMITS
 from app.conversation.controller import Conversation
+from app.conversation.model import ChatTurn
 from app.conversation.tool_selection import select_reply_tools
 from app.tools.web_search import WebSearch, WebSearchError
 from app.upstreams.llm.client import LLMPool
@@ -88,7 +89,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             httpx.AsyncClient(base_url="https://api.deepseek.com", transport=httpx.MockTransport(deepseek)) as search_client,
             httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client,
         ):
-            conversation = Conversation(messages=list(history))
+            conversation = Conversation([ChatTurn(history[0]["content"], history[1]["content"], "gemma", [])])
             search = WebSearch(search_client)
             with patch("app.conversation.controller.datetime") as clock:
                 clock.now.return_value = fixed_clock
@@ -112,9 +113,9 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[2]["id"], "call_1")
         self.assertEqual(events[2]["status"], "completed")
         self.assertEqual(events[2]["sources"], [
-            {"title": "pathlib", "url": "https://docs.python.org/3/library/pathlib.html"},
-            {"title": "Undated page", "url": "https://example.com/undated"},
-            {"title": "Unknown date", "url": "https://example.com/unknown"},
+            {"number": 1, "title": "pathlib", "url": "https://docs.python.org/3/library/pathlib.html"},
+            {"number": 2, "title": "Undated page", "url": "https://example.com/undated"},
+            {"number": 3, "title": "Unknown date", "url": "https://example.com/unknown"},
         ])
         self.assertEqual(replies[0]["tools"][0]["function"]["name"], "web_search")
         instructions = prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
@@ -145,9 +146,9 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                 "content": f"Current server date and time at the start of this turn: {clock_text}.",
             })
             self.assertEqual(reply["messages"][len(history) + 1], {"role": "user", "content": "Zoek dit op."})
-        self.assertEqual(conversation.messages[:len(history)], history)
-        self.assertEqual([message["role"] for message in conversation.messages[len(history):]], ["user", "assistant"])
-        self.assertEqual(conversation.messages[len(history)]["content"], "Zoek dit op.")
+        self.assertEqual(conversation._model_history("none")[:len(history)], history)
+        self.assertEqual(len(conversation.turns), 2)
+        self.assertEqual(conversation.turns[-1].user, "Zoek dit op.")
 
     async def test_invalid_query_does_not_reach_deepseek(self):
         def unexpected_request(request):
@@ -338,7 +339,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             for message in history if message["role"] == "tool"
             for result in json.loads(message["content"])["results"]
         ], [(1, "weer"), (2, "wedstrijd"), (3, "stadion")])
-        self.assertEqual(conversation.messages[-1]["content"], (
+        self.assertEqual(conversation.turns[-1].assistant, (
             "Ik kijk het na.\n\nHet regent [1]. De wedstrijd is thuis [2][3]."
         ))
 
@@ -429,10 +430,10 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual("".join(e["text"] for e in events if e["type"] == "delta"), answer)
                 if answer:
                     self.assertEqual(events[-1], {"type": "done"})
-                    self.assertEqual(chat.messages[-1], {"role": "assistant", "content": answer})
+                    self.assertEqual(chat.turns[-1].assistant, answer)
                 else:
                     self.assertEqual(events[-1]["type"], "error")
-                    self.assertEqual(chat.messages, [])
+                    self.assertEqual(chat.turns, [])
 
     async def test_duplicate_tool_ids_reject_batch_before_search(self):
         def llm_pool(request):
@@ -455,7 +456,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             {"type": "model_round", "round": 1},
             {"type": "error", "message": "llm-pool repeated a tool call ID."},
         ])
-        self.assertEqual(conversation.messages, [])
+        self.assertEqual(conversation.turns, [])
 
     async def test_direct_answer_does_not_use_tool_deadline(self):
         for search in (None, WebSearch(None)):
