@@ -462,7 +462,7 @@ guarantees.
 | Phase | Backend LOC | Frontend LOC | Sandbox LOC | Commit hashes |
 | --- | ---: | ---: | ---: | --- |
 | 0. Baseline | 2,907 | 2,455 | 1,618 | [OmniChat `3bfd56b`](https://github.com/Bobcat/omni-chat/commit/3bfd56bffb36aa44de5dc659fc7226688efff6f4) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
-| Preparation. Remove obsolete Sandbox Pool profiles | | | | |
+| Preparation. Remove obsolete Sandbox Pool profiles | 2,906 | 2,455 | 1,511 | [OmniChat `2908ba0`](https://github.com/Bobcat/omni-chat/commit/2908ba092b663790933666a2e7a8f5305dc80478) · [Sandbox Pool `215dd40`](https://github.com/Bobcat/sandbox-pool/commit/215dd406ae63cb0033986d78c20e14500b464857) |
 | 1. Bash commands | | | | |
 | 2. Sandbox filesystem | | | | |
 | 3a. Per-chat storage | | | | |
