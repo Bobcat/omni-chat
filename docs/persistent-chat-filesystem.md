@@ -95,7 +95,14 @@ the message field and let the user remove them individually. Selecting
 files keeps them in the browser and creates no chat on the server.
 
 On **Send**, create the chat if needed and upload the remaining files.
-Make them available under `/input/` before the model receives the message.
+Stream one file per request as the raw body. Enforce the size limit as
+bytes arrive. Stage uploads in a private area of the chat directory,
+outside `/input/` and `/output/`. In Temporary Chat, keep uploads in
+session memory throughout the transfer.
+
+Send the message to the model once all uploads are available in `/input/`.
+If one fails, keep the draft and retry only the outstanding files. Include
+all files from that draft in the upload notice, including earlier successes.
 
 ## What the model sees
 
@@ -109,7 +116,7 @@ When file access is enabled, include this fixed block in the system prompt
 /output/  Read and write files here to keep them across calls and turns.
 /tmp/     Cleared after each tool call.
 
-To offer a download, write [Download](attachment:/output/filename).
+To offer a download, write [Download](<attachment:/output/filename>).
 ```
 
 ### System message for the current turn
@@ -130,17 +137,20 @@ the next turn. If the model cannot preserve system message order, the
 [LLM client](../app/upstreams/llm/client.py) appends their text to
 `instructions` and removes them from `messages` for that request.
 
-The model can inspect the directories itself. An upload that arrives while
-a tool is running becomes available to the next call. The running call
-keeps its original view.
+The model can inspect the directories itself. A running tool keeps its
+original view. Calls started after an upload commits see the new file.
 
 ## Downloads
 
 The model decides which files to offer and writes the links. The harness
 never picks a file, ranks candidates or adds a download link.
 The frontend recognizes download links under `attachment:/output/` only.
-On every download, the server checks chat ownership and restricts the
-path to that chat's `/output/` directory.
+Angle brackets let Markdown handle spaces in names. Before sanitizing
+the HTML, translate matching Markdown links into chat download URLs.
+Decode each path component once, validate it and encode it for the API.
+Keep the sanitizer's URL restrictions. The server checks ownership on
+every download and resolves the once-decoded path inside that chat's
+`/output/` directory.
 
 Saving a file is independent of the assistant reply. Once a tool call has
 saved its changes, a missing link, interrupted reply or stopped voice
@@ -148,10 +158,14 @@ playback leaves those changes intact.
 
 ## Paths and replacement
 
-Keep the uploaded filename. Reject names that contain a directory path.
-Warn the user before replacing an existing file. Replace it only after
-the new upload passes the [filesystem checks](#filesystem-checks).
-A tool can likewise overwrite a path in `/output/`.
+Reject uploads with a directory path. Normalize the filename to Unicode
+NFC before validation and conflict checks. Use that spelling in `/input/`
+and the upload notice.
+If the name exists in `/input/`, return HTTP 409 unless the user has
+confirmed replacement. Show the conflict and retry only with permission.
+Replace the file only after the [filesystem checks](#filesystem-checks) pass.
+
+Keep the exact names tools write in `/output/`. Tools can overwrite files.
 There are no automatic suffixes, aliases or hidden versions.
 
 A link refers to the current contents of its path. Overwriting the file
@@ -178,17 +192,34 @@ If the required isolation is unavailable, leave file access disabled.
 
 ### Concurrent tool calls
 
-`bash` and `run_python` share one lock per chat. Acquire it before copying
-files into the sandbox. Release it once the call's changes have been saved
-or discarded. This prevents one call from overwriting another's changes.
-Other chats and tools such as `web_search` can run in parallel.
+Use one lock per chat for `bash`, `run_python`, upload commits and chat
+deletion. For chats with file access, it replaces the
+[per-reply lock](../app/conversation/tool_selection.py). Acquire it before
+requesting sandbox admission. Keep it until the save or discard finishes,
+even if the caller cancels during a save.
+Stage uploads outside the lock. Under the lock, recheck ownership, name
+conflicts and quotas before publishing an upload. Deleting a chat must
+prevent pending work from recreating it. Other chats and tools such as
+`web_search` can run in parallel.
 
 ## Limits to decide
 
 - Maximum size of a single file
-- Maximum number of files per chat
+- Maximum number of entries per chat, counting files and directories
+- Maximum directory depth and maximum path length in UTF-8 bytes
 - Maximum total storage per chat and per user
 - Maximum amount of data transferred per sandbox call
+
+Set the transfer budget before phase 2. Reject any upload or save that
+would make `/input/` and `/output/` together too large for the next call.
+Budget for sending both trees, returning the new output tree and storing
+the pool's control files. Give `/output/` its own bounded writable mount.
+Include scratch space in the capacity test. The current guest `/tmp/`
+holds 256 KiB.
+
+For phase 6, set a separate memory limit per Temporary Chat for files,
+including uploads and saves in progress. Keep `temporary_content_bytes`
+for conversation content.
 
 ## Security
 
@@ -207,6 +238,13 @@ transform a file. Parse file contents only inside the sandbox.
 - Keep chat files outside the web root. Give each tool call access only
   to the current chat's files.
 - Enforce the [storage and transfer limits](#limits-to-decide).
+- Validate each file and directory name separately. In phase 2, allow
+  1–255 UTF-8 bytes of printable characters (Python's `str.isprintable()`).
+  The only allowed space is U+0020. Reject `.` and `..` as whole names.
+  Exclude path and URL delimiters (`/`, `\`, `%`, `#`, `?`), Markdown
+  delimiters and escapes (`<`, `>`, `|`, `;` and the backtick) and shell
+  wildcards (`*`, `[`, `]`). Names such as `Q&A.pdf` and `sales+returns.csv`
+  are valid. Treat names in the upload notice as untrusted data.
 - Accept only regular files and directories. Reject symlinks in any path
   component, special files and paths that escape the allowed directory.
 - A path can change between a check and a later open. Enforce the path
@@ -220,10 +258,17 @@ and [SEI CERT FIO32-C](https://wiki.sei.cmu.edu/confluence/pages/viewpage.action
 
 ### Downloads and residual risk
 
-Serve files as `application/octet-stream` with `X-Content-Type-Options: nosniff`.
-Use [`Content-Disposition: attachment`](https://www.rfc-editor.org/rfc/rfc6266.html)
-with a safely encoded filename. The sandbox protects the server during
-execution. A downloaded file can still harm the user who opens it, for
+Serve files as `application/octet-stream` with `X-Content-Type-Options: nosniff`,
+`Cache-Control: no-store` and [`Content-Disposition: attachment`](https://www.rfc-editor.org/rfc/rfc6266.html)
+with a safely encoded filename.
+
+A replacement can have the same size and modification time. To prevent a
+resumed download from mixing two versions, stream the whole file from one
+open descriptor. Ignore `Range` and `If-Range`, send `Accept-Ranges: none`
+and omit `ETag` and `Last-Modified`.
+
+The sandbox protects the server during execution. A downloaded file can
+still harm the user who opens it, for
 example through a [spreadsheet formula](https://owasp.org/www-community/attacks/CSV_Injection).
 OmniChat leaves formulas intact.
 
@@ -267,7 +312,7 @@ remain unmet.
 4. The model writes the following reply.
 
    ```markdown
-   [Download the totals](attachment:/output/totalen.csv)
+   [Download the totals](<attachment:/output/totalen.csv>)
    ```
 
 ## Sandbox utilities and file persistence
@@ -329,6 +374,11 @@ decide which files to keep.
 | Sandbox failure, including a memory kill | Discard the changes. |
 | Any filesystem check fails | Discard the changes. |
 
+Keep the program's exit status and errors intact. Add a `files` field to
+the tool result only when OmniChat discards changes (`"discarded: <reason>"`)
+or cannot confirm the save (`"unknown"`). Omit the field on a successful
+save, even if the program exited with an error.
+
 For example, the following script writes a sorted file and then compares
 it with its input.
 
@@ -343,6 +393,11 @@ also leave a partially written file. Report the exception to the model
 even when the changes persist.
 
 ## Implementation phases
+
+Update and deploy Sandbox Pool and the OmniChat client together whenever
+the socket protocol changes. This applies if Preparation removes
+`input_size` and when phase 2 adds file transfers. Test both tools
+through the client in each phase.
 
 **Preparation. Remove obsolete Sandbox Pool profiles.** Check that no
 client still uses the `csv` or `mp3` inspection profiles or the fixed
@@ -360,9 +415,13 @@ Verify that Python and Bash still run with all isolation checks in place.
    call. Test the [filesystem checks](#filesystem-checks) at transfer time.
 3. **Persistent chat files.** Start with regular chats on OmniChat's
    local listener. Use separate commits for 3a and 3b.
-   - **3a. Per-chat storage.** Apply the [per-chat lock](#concurrent-tool-calls)
-     and [persistence rules](#when-to-save-changes). Verify that files survive
+   - **3a. Per-chat storage.** Add the three directory descriptions to the
+     system prompt. Apply the [per-chat lock](#concurrent-tool-calls) and
+     [persistence rules](#when-to-save-changes). Verify that files survive
      reopening the chat and switching models. Delete them with the chat.
+     Check how models handle a partial write before a Python exception,
+     a saved file after `diff` exits with 1, an output-limit stop and a
+     rejected replacement that leaves the old file in place.
    - **3b. Atomic saves.** Write and sync the complete new output tree in a
      private sibling directory. Swap it with `output/` in one operation
      using [`RENAME_EXCHANGE`](https://man7.org/linux/man-pages/man2/rename.2.html).
@@ -375,17 +434,18 @@ Verify that Python and Bash still run with all isolation checks in place.
    Have Python write a CSV from sample data in the script. Reopen the chat
    in **None**, ask for a link and verify the downloaded bytes.
 5. **Uploads.** Add the [file picker](#uploads) to OmniChat. Verify that
-   no chat or upload starts before **Send**. Preserve filenames and warn
-   before replacement. Check that tools can read the original bytes and
+   no chat or upload starts before **Send**. Test [name conflicts](#paths-and-replacement)
+   after NFC normalization. Check that tools can read the original bytes and
    that the [upload notice](#system-message-for-the-current-turn)
    appears only in the current turn. Test the
    [two-upload example](#example-of-a-download-in-a-later-turn).
 6. **Temporary Chat.** Keep files in session memory in OmniChat. Verify
    that files never reach persistent storage and disappear when the
    session ends.
-7. **Public profile.** Enable file access for public chats in OmniChat
-   and admit their jobs in Sandbox Pool. Verify isolation between guests.
-   Allow only local models through the public URL.
+7. **Public profile.** First decide how long to retain expired guests'
+   files and whether to scan for malware. Enable file access for public
+   chats in OmniChat and admit their jobs in Sandbox Pool. Verify isolation
+   between guests. Allow only local models through the public URL.
 
 ## Lines of code by phase
 
