@@ -22,10 +22,15 @@ OmniChat host as a fallback.
   Compose model instructions in the conversation layer and keep the prompt
   text in `app/prompts.py`.
 - Restrict Python and Bash to the direct local listener. Each call starts
-  in a fresh sandbox. Send only the program and return text and execution
-  status. Keep scratch files inside that call.
-- Use the server-side guest ID as the queue key. Send the program only
-  after the authenticated pool confirms admission and volatile storage.
+  in a fresh sandbox with read-only `/input/`, writable `/output/` and
+  per-call scratch space in `/tmp/`. For regular chats, check ownership
+  before transfer and publication. Hold the chat lock from snapshot
+  through save or discard. Keep Temporary Chat files off disk.
+- Use the server-side guest ID as the queue key. Send the program and
+  authorized files only after the authenticated pool confirms admission
+  and volatile storage. The pool returns text, status and, on a valid
+  exit, a complete output tree. An empty tree clears previous outputs.
+  A missing tree leaves them intact.
   Close the socket on cancellation so the pool can release the slot.
 
 The static import checks in `tests/test_architecture.py` enforce these

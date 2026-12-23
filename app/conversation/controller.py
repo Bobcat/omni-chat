@@ -175,6 +175,7 @@ class Conversation:
         if response_id is not None:
             self.playback = SpokenReply(response_id, user, tool_activity, tool_outcomes, tool_rounds, text_chunks=chunks)
         handlers = {handler.definition["function"]["name"]: handler for handler in handlers}
+        file_access = any(handler.file_access for handler in handlers.values())
         try:
             loop = asyncio.get_running_loop()
             deadline = tool_deadline = None
@@ -200,6 +201,7 @@ class Conversation:
                     tools=tools,
                     instructions=reply_instructions(
                         spoken=spoken, interrupted=interrupted, tools_closed=tools_closed,
+                        file_access=file_access,
                     ),
                     **(controls or {}),
                     **stream_options,
@@ -296,6 +298,8 @@ class Conversation:
                         payload = {"error": str(exc)}
                         if exc.diagnostic is not None:
                             payload["diagnostic"] = exc.diagnostic
+                        if exc.files is not None:
+                            payload["files"] = exc.files
                         record(call_id, payload, exc.outcome)
                         event = remember_tool({**activity, "status": "failed", "error": str(exc)})
                         if trace_pool and exc.diagnostic is not None:
@@ -337,15 +341,21 @@ class Conversation:
                         yield finish(activity, handler)
                 except (asyncio.CancelledError, GeneratorExit):
                     # A later task can already have a result while we wait for the first.
-                    for activity, handler, _, _ in batch:
+                    for activity, handler, prepared, _ in batch:
                         call_id = activity["id"]
                         task = tasks.get(call_id)
-                        if call_id not in results and task and task.done() and not task.cancelled():
+                        if call_id in results or task is None:
+                            continue
+                        if task.done() and not task.cancelled():
                             try:
                                 finish(activity, handler)
                             except PoolError:
                                 discard_on_stop = True
                                 break
+                        elif prepared.save_started is not None and prepared.save_started.is_set():
+                            error = "Tool call was cancelled."
+                            record(call_id, {"error": error, "files": "unknown"}, "cancelled")
+                            remember_tool({**activity, "status": "failed", "error": error})
                     raise
                 finally:
                     pairs = [call for call in parsed_calls if call[0] in results]

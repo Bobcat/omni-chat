@@ -108,7 +108,7 @@ class ChatToolTests(ChatFixture):
         self.assertEqual(list(self.voice_replies(chat, turns=2)), [{"type": "done"}] * 2)
         text, after_search, final = self.requests[:3]
         self.assertEqual([tool["function"]["name"] for tool in text["tools"]], ["web_search", "run_python", "bash"])
-        self.assertEqual(text["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
+        self.assertEqual(text["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.CHAT_FILE_INSTRUCTIONS)
         self.assertEqual(after_search["tools"], text["tools"][1:])
         self.assertEqual(after_search["instructions"], text["instructions"])
         self.assertEqual(final["instructions"], text["instructions"] + prompts.DEFAULT_TOOLS_CLOSED)
@@ -139,6 +139,7 @@ class ChatToolTests(ChatFixture):
                     [error] = self.voice_replies(chat, origin=origin, headers=headers)
                     self.assertEqual(error, {"type": "error", "message": "llm-pool requested an unavailable tool."})
                     self.assertEqual([t["function"]["name"] for t in self.requests[-1]["tools"]], ["web_search"])
+                    self.assertNotIn(prompts.CHAT_FILE_INSTRUCTIONS, self.requests[-1]["instructions"])
         self.runner.run.assert_not_awaited()
 
     @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
@@ -242,7 +243,8 @@ class ChatToolTests(ChatFixture):
             owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
             for call in self.runner.run.await_args_list:
                 self.assertEqual(call.kwargs["fairness_key"], owner)
-                self.assertEqual(set(call.kwargs), {"code", "profile", "fairness_key", "on_admitted"})
+                self.assertEqual(set(call.kwargs), {"code", "profile", "fairness_key", "on_admitted", "files"})
+                self.assertEqual(call.kwargs["files"], ())
 
             cookie = self.client.headers["Cookie"]
             self.replies.append(answer)
@@ -250,6 +252,7 @@ class ChatToolTests(ChatFixture):
                 response = exposed.post(f"{chat}/messages", json={"text": "Hi."})
             self.assertIn('"type": "done"', response.text)
             self.assertNotIn("tools", self.requests[-1])
+            self.assertNotIn(prompts.CHAT_FILE_INSTRUCTIONS, self.requests[-1]["instructions"])
             summary = "[Tools used: bash (succeeded), run_python (succeeded)]\n\nResult."
             self.assertEqual(self.requests[-1]["messages"][1]["content"], summary)
 

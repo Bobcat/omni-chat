@@ -7,7 +7,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LAYERS = ("app.main", "app.api", "app.conversation", "app.tools", "app.upstreams")
+LAYERS = ("app.main", "app.api", "app.conversation", "app.tools", "app.files", "app.upstreams")
 APP_GROUPS = (*LAYERS, "app.config", "app.prompts")
 
 
@@ -68,6 +68,8 @@ class ArchitectureTests(unittest.TestCase):
             ("app.conversation.controller", "from . import tool_selection", True),
             ("app.conversation.controller", "from ..tools.contract import ReplyTool", False),
             ("app.tools.run_python", "from app.conversation import tool_selection", True),
+            ("app.files", "from app.conversation.store import ChatStore", True),
+            ("app.files", "from app.upstreams.sandbox.files import Entry", False),
             ("app.config", "from app.conversation import controller", True),
             ("app.prompts", "from app.tools import web_search", True),
             ("app.newpkg.x", "from app.tools import run_python", True),

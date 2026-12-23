@@ -144,6 +144,9 @@ async def lifespan(app: FastAPI):
         data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
         database = Path(os.environ.get("OMNICHAT_CHAT_DB") or data_home / "omni-chat/chats.sqlite3")
         database = database.expanduser().resolve()
+        static = STATIC_DIR.resolve()
+        if database.is_relative_to(static) or static.is_relative_to(database.parent / "files"):
+            raise RuntimeError("The chat store and its files must stay outside the static directory.")
         database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         directory = database.parent.lstat()
         if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.geteuid()
@@ -246,12 +249,15 @@ def is_direct_local_request(request: HTTPConnection) -> bool:
 
 
 def reply_tools(
-    connection: HTTPConnection, owner: str, conversation: Conversation, *, temporary: TemporaryChatOptions | None = None,
+    connection: HTTPConnection, owner: str, conversation: Conversation, *, chat_id: str | None = None,
+    temporary: TemporaryChatOptions | None = None,
 ) -> list[ReplyTool]:
     state = connection.app.state
+    runner = state.sandbox_pool if is_direct_local_request(connection) else None
+    files = state.chat_store.files_for(owner, chat_id) if runner and chat_id and temporary is None else None
     return select_reply_tools(
         state.web_search, owner=owner, first_source=conversation.next_source,
-        runner=state.sandbox_pool if is_direct_local_request(connection) else None,
+        runner=runner, files=files,
         allow_python=temporary is None or temporary.python,
         allow_bash=state.bash_enabled and (temporary is None or temporary.bash),
     )
@@ -451,14 +457,24 @@ async def select_model(conversation_id: UUID, choice: ModelChoice, request: Requ
 @app.delete("/api/conversations/{conversation_id}", status_code=204)
 async def delete_conversation(conversation_id: UUID, request: Request) -> Response:
     require_same_origin(request)
-    owner, _ = require_chat(request, conversation_id)
+    owner, chat = require_chat(request, conversation_id)
     state = request.app.state
-    conversation = state.conversations.get(conversation_id)
-    if conversation is not None and conversation.active:
-        raise HTTPException(409, "Stop the active reply or voice session before deleting this chat.")
-    if not state.chat_store.delete_chat(owner, str(conversation_id)):
-        raise HTTPException(404, "Chat not found.")
-    state.conversations.pop(conversation_id, None)
+
+    def require_idle() -> None:
+        conversation = state.conversations.get(conversation_id)
+        if conversation is not None and conversation.active:
+            raise HTTPException(409, "Stop the active reply or voice session before deleting this chat.")
+
+    require_idle()
+    async with state.chat_store.files_for(owner, chat["id"]).lock:
+        require_idle()
+        try:
+            if not state.chat_store.delete_chat(owner, chat["id"]):
+                raise HTTPException(404, "Chat not found.")
+        except OSError:
+            state.conversations.pop(conversation_id, None)
+            raise HTTPException(503, "Chat deleted. File cleanup will resume on restart.") from None
+        state.conversations.pop(conversation_id, None)
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
@@ -492,7 +508,8 @@ async def send_message(
             yield json.dumps({"type": "error", "message": "The selected model changed. Send the message again."}) + "\n"
             return
         async with aclosing(conversation.reply(
-            state.llm_pool, text, handlers=reply_tools(request, owner, conversation), request_id=request_id,
+            state.llm_pool, text, handlers=reply_tools(request, owner, conversation, chat_id=chat["id"]),
+            request_id=request_id,
             controls=controls, trace_pool=direct_local and "dev" in request.query_params,
         )) as events:
             async for event in events:
@@ -546,7 +563,7 @@ async def voice_session(
         session = VoiceSession(
             socket, conversation, state.asr_pool, state.llm_pool, settings, state.tts_pool,
             language=None if language == "auto" else language or settings.language,
-            controls=controls, tools_for_reply=lambda: reply_tools(socket, owner, conversation),
+            controls=controls, tools_for_reply=lambda: reply_tools(socket, owner, conversation, chat_id=chat["id"]),
         )
         await session.run()
     except WebSocketDisconnect:

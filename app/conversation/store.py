@@ -1,15 +1,19 @@
+import asyncio
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import logging
 from pathlib import Path
 from secrets import token_urlsafe
 import sqlite3
 from time import time
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from app.config import LIMITS
 from app.conversation.model import ChatTurn
+from app.files import ChatFiles, remove_chat_files
 
 
 GUEST_AGE_S = LIMITS.guest_days * 86400
@@ -18,6 +22,7 @@ GUEST_AGE_S = LIMITS.guest_days * 86400
 class ChatStore:
     def __init__(self, path: Path):
         self.path = path
+        self._file_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         with self._connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS guests (
@@ -43,6 +48,7 @@ class ChatStore:
                     interrupted INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS turns_chat ON turns(chat_id, id);
+                CREATE TABLE IF NOT EXISTS pending_file_deletions (chat_id TEXT PRIMARY KEY);
             """)
             columns = {column["name"] for column in db.execute("PRAGMA table_info(chats)")}
             if "model" not in columns:
@@ -54,6 +60,26 @@ class ChatStore:
                 db.execute("ALTER TABLE turns ADD COLUMN tool_outcomes TEXT NOT NULL DEFAULT '[]'")
             if "tool_rounds" not in columns:
                 db.execute("ALTER TABLE turns ADD COLUMN tool_rounds TEXT NOT NULL DEFAULT '[]'")
+            pending = db.execute("SELECT chat_id FROM pending_file_deletions").fetchall()
+        for row in pending:
+            try:
+                self._finish_deletion(row["chat_id"])
+            except OSError:
+                logging.getLogger(__name__).warning("Chat file cleanup failed. Will retry on restart.")
+
+    def files_for(self, owner_id: str, chat_id: str) -> ChatFiles:
+        def owned() -> bool:
+            try:
+                with self._connect() as db:
+                    return db.execute("""
+                        SELECT 1 FROM chats JOIN guests ON guests.id = chats.owner_id
+                        WHERE chats.owner_id = ? AND chats.id = ? AND guests.expires_at > ?
+                    """, (owner_id, chat_id, int(time()))).fetchone() is not None
+            except sqlite3.Error:
+                return False
+
+        lock = self._file_locks.setdefault(chat_id, asyncio.Lock())
+        return ChatFiles(self.path, chat_id, lock, owned)
 
     @contextmanager
     def _connect(self):
@@ -159,4 +185,13 @@ class ChatStore:
     def delete_chat(self, owner_id: str, chat_id: str) -> bool:
         with self._connect() as db:
             result = db.execute("DELETE FROM chats WHERE owner_id = ? AND id = ?", (owner_id, chat_id))
-            return bool(result.rowcount)
+            if not result.rowcount:
+                return False
+            db.execute("INSERT INTO pending_file_deletions VALUES (?)", (chat_id,))
+        self._finish_deletion(chat_id)
+        return True
+
+    def _finish_deletion(self, chat_id: str) -> None:
+        remove_chat_files(self.path, chat_id)
+        with self._connect() as db:
+            db.execute("DELETE FROM pending_file_deletions WHERE chat_id = ?", (chat_id,))
