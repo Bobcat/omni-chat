@@ -29,8 +29,7 @@ export async function createConversation(model) {
   const response = await request("/api/conversations", {
     method: "POST", body: model ? { model } : undefined,
   });
-  const { id } = await response.json();
-  return id;
+  return response.json();
 }
 
 export async function listConversations(afterReply) {

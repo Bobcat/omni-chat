@@ -85,15 +85,15 @@ window.fetch = (input, options) => {
   const path = new URL(input, location.href).pathname;
   if (path === '/api/models') {
     return Promise.resolve(Response.json({
-      default_model: 'test-gemma',
+      default_model: window.preferredModel ?? 'test-gemma',
       models: ['test-gemma', 'test-qwen', 'test-plain', ...(coldLoaded ? ['test-cold'] : [])],
       locked_model: 'test-gemma',
       unloaded_models: coldLoaded ? ['test-view-only'] : ['test-cold', 'test-view-only'],
       loadable_models: coldLoaded ? [] : ['test-cold'],
       model_display: {'test-qwen': {display_name: 'Test Qwen', short_description: 'Reasoning and tool use'}},
       model_controls: {
-        'test-gemma': {thinking_modes: ['default', 'enabled', 'disabled'], reasoning_efforts: []},
-        'test-qwen': {thinking_modes: ['default'], reasoning_efforts: ['none', 'low', 'high', 'xhigh']},
+        'test-gemma': {reasoning_default: 'disabled', thinking_modes: ['default', 'enabled', 'disabled'], reasoning_efforts: []},
+        'test-qwen': {reasoning_default: 'xhigh', thinking_modes: ['default'], reasoning_efforts: ['none', 'low', 'high', 'xhigh']},
         'test-plain': {thinking_modes: ['default'], reasoning_efforts: []},
       },
     }));
@@ -110,7 +110,7 @@ window.fetch = (input, options) => {
   }
   if (path === '/api/conversations') {
     if (options.method === 'POST') {
-      currentModel = JSON.parse(options.body ?? '{}').model ?? 'test-gemma';
+      currentModel = JSON.parse(options.body ?? '{}').model ?? window.preferredModel ?? 'test-gemma';
       savedTurns.length = 0;
     }
     if (new URL(input, location.href).searchParams.has('after_reply')) {
@@ -120,7 +120,7 @@ window.fetch = (input, options) => {
     const saved = [{id: 'saved-copy', title: 'Saved copy'}, {id: 'saved-local', title: 'Saved local'}];
     if (window.mathSent) saved.unshift({id: 'composer-test', title: 'Show formulas'});
     return Promise.resolve(Response.json(options.method === 'POST'
-      ? {id: 'composer-test'} : saved.filter(chat => !window.deletedChats.includes(chat.id))));
+      ? {id: 'composer-test', model: currentModel} : saved.filter(chat => !window.deletedChats.includes(chat.id))));
   }
   if (options?.method === 'DELETE') {
     window.deletedChats.push(path.split('/').pop());
@@ -322,14 +322,15 @@ def check_composer(browser, url, mobile):
         expect(model).to_be_focused()
     model.click()
     menu.get_by_role("button", name="Test Qwen").click()
-    expect(model).to_have_text("Test Qwen · Default")
+    expect(model).to_have_text("Test Qwen · Extra high")
     expect(menu).to_be_hidden()
     expect(model).to_be_focused()
     expect(model).to_have_attribute("aria-expanded", "false")
     model.click()
     expect(menu.get_by_role("button", name="Test Qwen")).to_have_attribute("aria-pressed", "true")
-    expect(effort.locator("button > span:first-child")).to_have_text(["Default", "Off", "Low", "High", "Extra high"])
+    expect(effort.locator("button > span:first-child")).to_have_text(["Off", "Low", "High", "Extra high"])
     assert page.locator(".composer-controls").evaluate("(row) => row.scrollWidth <= row.clientWidth")
+    expect(effort.get_by_role("button", name="Extra high")).to_have_attribute("aria-pressed", "true")
     high = effort.get_by_role("button", name="High", exact=True)
     high.focus()
     page.keyboard.press("Enter")
@@ -555,10 +556,11 @@ def check_composer(browser, url, mobile):
     expect(language).to_have_js_property("hidden", mobile)
     model.click()
     menu.get_by_role("button", name="test-gemma (locked)").click()
-    expect(model).to_have_text("test-gemma · Default")
+    expect(model).to_have_text("test-gemma · Off")
     expect(menu).to_be_hidden()
     model.click()
-    expect(menu.get_by_role("button", name="Default")).to_have_attribute("aria-pressed", "true")
+    expect(menu.get_by_role("button", name="Default")).to_have_count(0)
+    expect(menu.get_by_role("button", name="Off", exact=True)).to_have_attribute("aria-pressed", "true")
     menu.get_by_role("button", name="On", exact=True).click()
     expect(menu).to_be_hidden()
     expect(model).to_have_text("test-gemma · On")
@@ -664,6 +666,28 @@ def check_delete_chat(browser, url, mobile):
     page.close()
 
 
+def check_new_chat_model(browser, url):
+    page = browser.new_page(viewport={"width": 1440, "height": 850})
+    page.add_init_script(MOCK_MESSAGES)
+    page.goto(url, wait_until="domcontentloaded")
+    model = page.locator("#chat-model")
+    expect(model).to_have_text("test-gemma · Off")
+    # The loaded models can change between opening the page and sending.
+    page.evaluate("window.preferredModel = 'test-qwen'")
+    page.locator("#message").fill("First message")
+    page.locator("#composer-action").click()
+    expect(page.get_by_text("Partial reply", exact=True)).to_be_visible()
+    expect(model).to_have_text("Test Qwen · Extra high")
+    assert page.evaluate("window.lastMessage.reasoning_effort") == "xhigh"
+    page.evaluate("window.completeReply()")
+    expect(page.locator("#composer-action")).to_have_accessible_name("Start voice chat")
+    page.evaluate("window.preferredModel = 'test-gemma'; window.dispatchEvent(new Event('focus'))")
+    expect(model).to_have_text("Test Qwen · Extra high")
+    page.locator("#new-chat").click()
+    expect(model).to_have_text("test-gemma · Off")
+    page.close()
+
+
 def check_model_load_navigation(browser, url):
     page = browser.new_page(viewport={"width": 1440, "height": 850})
     page.add_init_script(f"window.localMarkdown = {json.dumps(LOCAL_MARKDOWN)};\n{MOCK_MESSAGES}")
@@ -684,13 +708,14 @@ def check_model_load_navigation(browser, url):
     expect(action).to_be_enabled()
     action.click()
     expect(page.get_by_text("Partial reply", exact=True)).to_be_visible()
+    assert page.evaluate("window.lastMessage.thinking") == "disabled"
     page.evaluate("window.completeReply()")
     expect(action).to_have_accessible_name("Start voice chat")
 
     page.evaluate("window.completeLoad(true)")
     model.click()
     expect(menu.get_by_role("button", name="test-cold")).to_have_attribute("aria-pressed", "false")
-    expect(model).to_have_text("test-gemma · Default")
+    expect(model).to_have_text("test-gemma · Off")
     page.close()
 
 
@@ -1106,6 +1131,7 @@ if __name__ == "__main__":
             print(f"{'Mobile' if mobile else 'Desktop'}: streamed and saved LaTeX")
             check_reply_activity(chromium, args.url, mobile)
             print(f"{'Mobile' if mobile else 'Desktop'}: reasoning, tools and stop")
+        check_new_chat_model(chromium, args.url)
         check_model_load_navigation(chromium, args.url)
         print("Desktop: another chat can send while a model is loading")
         check_failed_tool_reply(chromium, args.url)

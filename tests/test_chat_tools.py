@@ -35,7 +35,7 @@ class ChatFixture(unittest.TestCase):
         self.addCleanup(asyncio.run, pool.client.aclose())
         self.enterContext(patch.dict(app.state._state, {
             "chat_store": self.store, "conversations": {}, "public_origin": PUBLIC, "sandbox_pool": self.runner,
-            "web_search": None, "llm_pool": pool, "bash_enabled": False,
+            "web_search": None, "llm_pool": pool, "new_chat_models": ["local"], "bash_enabled": False,
         }))
         self.client = self.enterContext(closing(TestClient(
             app, base_url=LOCAL, headers={"Origin": LOCAL}, client=("127.0.0.1", 52000),

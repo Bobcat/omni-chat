@@ -22,7 +22,6 @@ class ModelLoadRejected(PoolError):
     """The pool refused a load or the request could not be sent."""
 
 
-_QWEN_4 = "qwen4-35b-a3b-nvfp4"
 _CONTEXT_LIMIT_MESSAGE = "This request exceeds the model’s context limit. Try sending less text or starting a new chat."
 
 
@@ -38,12 +37,13 @@ def _is_context_limit_error(raw: str | bytes, key: str) -> bool:
 class LLMPool:
     def __init__(
         self, client: httpx.AsyncClient, model: str, *, remote_chat_models: Iterable[str] = (),
-        thinking_by_default_models: Iterable[str] = (_QWEN_4,),
+        reasoning_defaults: dict[str, str] | None = None, use_recommended_decoding: bool = True,
     ):
         self.client = client
         self.model = model
         self.remote_chat_models = frozenset(remote_chat_models)
-        self.thinking_by_default_models = frozenset(thinking_by_default_models)
+        self.reasoning_defaults = reasoning_defaults or {}
+        self.use_recommended_decoding = use_recommended_decoding
 
     def is_remote_chat_model(self, model: str) -> bool:
         return model in self.remote_chat_models
@@ -64,17 +64,19 @@ class LLMPool:
                     if (not include_remote or not self.is_remote_chat_model(name) or entry["is_loaded"] is not True
                             or capabilities.get("ordered_system_messages") is not True):
                         continue
-                models[name] = {**entry, "remote": remote}
+                default = self.reasoning_defaults.get(name, capabilities.get("reasoning_default"))
+                models[name] = {**entry, "remote": remote, "reasoning_default": default}
             return models
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
             raise PoolError("The model list is unavailable.") from exc
 
     @staticmethod
-    def loaded_controls(models: dict[str, dict]) -> dict[str, dict[str, list[str]]]:
+    def loaded_controls(models: dict[str, dict]) -> dict[str, dict]:
         return {
             name: {
                 "thinking_modes": entry["capabilities"]["thinking_modes"],
                 "reasoning_efforts": entry["capabilities"]["reasoning_efforts"],
+                "reasoning_default": entry.get("reasoning_default"),
             }
             for name, entry in models.items() if entry["is_loaded"] is True
         }
@@ -127,17 +129,17 @@ class LLMPool:
         model = model or self.model
         if allow_remote and not self.is_remote_chat_model(model):
             raise PoolError("This API model is unavailable for chat.")
-        thinking_requested = (
-            thinking == "enabled"
-            or reasoning_effort not in (None, "none")
-            or (model in self.thinking_by_default_models and thinking is None and reasoning_effort is None)
-        )
+        level = reasoning_effort or thinking
+        thinking_requested = level not in (None, "none", "disabled")
         payload = {
             "model": model,
             "messages": messages,
             "instructions": instructions,
             # vLLM counts reasoning against the same limit as the answer.
-            "decoding": {"max_tokens": 4096 if thinking_requested else 1024},
+            "decoding": {
+                "use_recommended": self.use_recommended_decoding,
+                "max_tokens": 4096 if thinking_requested else 1024,
+            },
             "stream": True,
             "allow_remote": allow_remote,
             "fairness_key": "omni-chat",
@@ -147,12 +149,6 @@ class LLMPool:
             if system_text:
                 payload["instructions"] += "\n\n" + "\n\n".join(system_text)
                 payload["messages"] = [message for message in messages if message["role"] != "system"]
-        if model == _QWEN_4:
-            # https://huggingface.co/Qwen/Qwen4-35B-A3B#api-usage
-            if reasoning_effort == "none":
-                payload["decoding"].update(temperature=0.7, top_p=0.8, top_k=20, presence_penalty=1.5)
-            else:
-                payload["decoding"].update(temperature=1.0, top_p=0.95, top_k=20)
         if with_context_usage:
             payload["stream_batch_ms"] = 40
         if thinking is not None:

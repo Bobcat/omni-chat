@@ -71,7 +71,7 @@ class PublicFileTests(ChatFixture):
             self.assertEqual(self.client.put(self.url + "/input/a", headers=headers, content=b"x").status_code, 403)
         self.assertEqual(self.client.put(self.url + "/model", json={"model": "remote"}).status_code, 409)
         self.assertEqual(self.client.post("/api/conversations", json={"model": "remote"}).status_code, 409)
-        with patch.object(app.state.llm_pool, "model", "remote"):
+        with patch.dict(app.state._state, {"new_chat_models": ["remote"]}):
             self.assertEqual(self.client.post("/api/conversations").status_code, 409)
             self.assertIsNone(self.client.get("/api/models").json()["default_model"])
         self.assertEqual(self.client.put(self.url + "/input/a", content=b"one").status_code, 200)

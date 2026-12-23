@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app import prompts
-from app.config import load_public_origin
+from app.config import CONFIG_DIR, load_public_origin
 from app.conversation.controller import Conversation
 from app.conversation.model import ChatTurn
 from app.conversation.store import ChatStore
@@ -82,6 +82,7 @@ class ConversationRoutesTests(unittest.TestCase):
             "sandbox_pool": None,
             "bash_enabled": False,
             "llm_pool": self.pool,
+            "new_chat_models": [self.pool.model],
             "asr_pool": None,
             "tts_pool": None,
             "voice_settings": SimpleNamespace(
@@ -149,7 +150,7 @@ class ConversationRoutesTests(unittest.TestCase):
 
         runner = SimpleNamespace(available=True, run=AsyncMock(return_value=ProgramResult("7\n")))
         with patch.dict(app.state._state, {
-            "llm_pool": pool, "public_origin": public_origin, "sandbox_pool": runner,
+            "llm_pool": pool, "new_chat_models": ["chat"], "public_origin": public_origin, "sandbox_pool": runner,
         }):
             self.assertEqual(local.get("/api/models").json()["models"], ["chat", "api-model"])
             self.assertEqual(public.get("/api/models").json()["models"], ["chat"])
@@ -362,6 +363,8 @@ class ConversationRoutesTests(unittest.TestCase):
         path = self.db.parent / "fresh.sqlite3"
         with (patch.dict(os.environ, {"OMNICHAT_CHAT_DB": str(path)}),
               patch("app.main.load_deepseek_key", return_value=""), self.browser()):
+            app.state.llm_pool = self.pool
+            app.state.new_chat_models = [self.pool.model]
             self.assertEqual(self.client.get("/api/conversations").json(), [])
             self.assertEqual(self.client.get(old_chat).status_code, 404)
             self.assertEqual(self.client.post("/api/conversations").status_code, 201)
@@ -680,10 +683,28 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/conversations").json(), [])
         self.assertEqual(self.client.get(path).status_code, 404)
 
+    def test_new_chat_takes_first_loaded_preference_and_keeps_it(self):
+        app.state.new_chat_models = ["test-inkling", "test-qwen", "test-gemma"]
+        self.assertEqual(self.client.get("/api/models").json()["default_model"], "test-qwen")
+        first = self.client.post("/api/conversations").json()
+        self.assertEqual(first["model"], "test-qwen")
+        self.pool.models["test-inkling"] = self.pool.models["test-qwen"]
+        self.assertEqual(self.client.get("/api/models").json()["default_model"], "test-inkling")
+        self.assertEqual(self.client.post("/api/conversations").json()["model"], "test-inkling")
+        explicit = self.client.post("/api/conversations", json={"model": "test-gemma"})
+        self.assertEqual(explicit.json()["model"], "test-gemma")
+        self.conversations.clear()
+        self.assertEqual(self.client.get("/api/conversations/" + first["id"]).json()["model"], "test-qwen")
+        del self.pool.models["test-inkling"], self.pool.models["test-qwen"]
+        self.assertEqual(self.client.post("/api/conversations").json()["model"], "test-gemma")
+        app.state.new_chat_models = ["absent"]
+        self.assertIsNone(self.client.get("/api/models").json()["default_model"])
+        self.assertEqual(self.client.post("/api/conversations").status_code, 409)
+
     def test_select_model_for_new_and_existing_chat_and_restore_it(self):
         self.assertEqual(self.client.get("/api/models").json(), {
             "default_model": "test-gemma", "models": ["test-gemma", "test-qwen"],
-            "model_controls": self.pool.models,
+            "model_controls": {name: {**values, "reasoning_default": None} for name, values in self.pool.models.items()},
             "unloaded_models": [],
             "model_display": {},
         })
@@ -711,7 +732,18 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertEqual(self.client.put(f"{path}/model", json={"model": "test-qwen"}).status_code, 409)
         self.assertEqual(self.client.get(path).json()["model"], "test-gemma")
 
+    def test_missing_controls_use_the_advertised_default_on_every_round(self):
+        for model, default, field in (("test-qwen", "xhigh", "reasoning_effort"), ("test-gemma", "disabled", "thinking")):
+            with self.subTest(model=model):
+                self.pool.models[model]["reasoning_default"] = default
+                created = self.client.post("/api/conversations", json={"model": model})
+                path = f"/api/conversations/{created.json()['id']}/messages"
+                response = self.client.post(path, json={"text": "Zoek dit op."})
+                self.assertIn('"type": "done"', response.text)
+                self.assertEqual(self.pool.requested_controls[-2:], [{field: default}] * 2)
+
     def test_reasoning_effort_is_validated_and_applies_to_every_round(self):
+        self.pool.models["test-qwen"]["reasoning_default"] = "high"
         created = self.client.post("/api/conversations", json={"model": "test-qwen"})
         path = f"/api/conversations/{created.json()['id']}/messages"
         for invalid in ({"reasoning_effort": "medium"}, {"thinking": "disabled", "reasoning_effort": "none"}):
@@ -915,7 +947,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         ])
 
     async def test_only_loaded_local_text_tool_chat_profiles_are_advertised(self):
-        controls = {"thinking_modes": ["default"], "reasoning_efforts": ["none", "high"]}
+        controls = {"thinking_modes": ["default"], "reasoning_efforts": ["none", "high"], "reasoning_default": "high"}
         capabilities = {
             "modalities": ["text", "image"], "multi_turn": True, "tool_calling": True,
             "ordered_system_messages": True, **controls,
@@ -936,48 +968,43 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"models": entries})
 
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(admin)) as client:
-            pool = LLMPool(client, "chat", remote_chat_models=["remote"])
-            local = {**controls, "ordered_system_messages": True, "remote": False}
+            pool = LLMPool(client, "chat", remote_chat_models=["remote"], reasoning_defaults={"remote": "none"})
+            local = {**controls, "ordered_system_messages": True, "remote": False, "reasoning_default": "high"}
             self.assertEqual(await pool.loaded_chat_models(), {"chat": local})
             self.assertEqual(await pool.loaded_chat_models(include_remote=True), {
-                "chat": local, "remote": {**local, "remote": True},
+                "chat": local, "remote": {**local, "remote": True, "reasoning_default": "none"},
             })
 
-    async def test_sampling_matches_model_and_selected_reasoning_mode(self):
+    async def test_sampling_is_delegated_to_pool_and_output_limit_follows_thinking(self):
         calls = []
 
         def infer(request):
             calls.append(json.loads(request.content))
             return httpx.Response(200, text="event: response.completed\ndata: {}\n\n")
 
-        gemma = "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
-        qwen = "qwen4-35b-a3b-nvfp4"
-        inkling = "inkling-2-mini-vllm-serve"
+        config = json.loads((CONFIG_DIR / "settings.json").read_text())["llm_pool"]
+        self.assertIs(config["use_recommended_decoding"], True)
+        self.assertEqual(config["reasoning_defaults"], {"deepseek-flash": "none"})
         variants = (
-            (gemma, {}, {"max_tokens": 1024}),
-            (gemma, {"thinking": "disabled"}, {"max_tokens": 1024}),
-            (gemma, {"thinking": "enabled"}, {"max_tokens": 4096}),
-            (qwen, {}, {"max_tokens": 4096, "temperature": 1.0, "top_p": 0.95, "top_k": 20}),
-            (qwen, {"reasoning_effort": "none"}, {
-                "max_tokens": 1024, "temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5,
-            }),
-            (qwen, {"reasoning_effort": "xhigh"}, {"max_tokens": 4096, "temperature": 1.0, "top_p": 0.95, "top_k": 20}),
-            (inkling, {}, {"max_tokens": 4096}),
-            (inkling, {"reasoning_effort": "minimal"}, {"max_tokens": 4096}),
-            ("other", {}, {"max_tokens": 1024}),
+            ({}, 1024),
+            ({"reasoning_effort": "xhigh"}, 4096),
+            ({"reasoning_effort": "none"}, 1024),
+            ({"reasoning_effort": "minimal"}, 4096),
+            ({"thinking": "disabled"}, 1024),
+            ({"thinking": "enabled"}, 4096),
         )
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer)) as client:
-            pool = LLMPool(client, gemma, thinking_by_default_models=[qwen, inkling])
-            for model, kwargs, expected_decoding in variants:
-                async for _ in pool.stream_reply(
-                    [{"role": "user", "content": "Hi"}], instructions="Fixture instructions.", model=model, **kwargs,
-                ):
-                    pass
-                with self.subTest(model=model, controls=kwargs):
-                    payload = calls[-1]
-                    self.assertEqual(payload["instructions"], "Fixture instructions.")
-                    self.assertEqual(payload["decoding"], expected_decoding)
-                    self.assertEqual({key: payload[key] for key in ("thinking", "reasoning_effort") if key in payload}, kwargs)
+            for recommended in (True, False):
+                pool = LLMPool(client, "qwen4-35b-a3b-nvfp4", use_recommended_decoding=recommended)
+                for kwargs, limit in variants:
+                    with self.subTest(recommended=recommended, controls=kwargs):
+                        async for _ in pool.stream_reply(
+                            [{"role": "user", "content": "Hi"}], instructions="Fixture instructions.", **kwargs,
+                        ):
+                            pass
+                        payload = calls[-1]
+                        self.assertEqual(payload["decoding"], {"use_recommended": recommended, "max_tokens": limit})
+                        self.assertEqual({k: payload[k] for k in ("thinking", "reasoning_effort") if k in payload}, kwargs)
 
     async def test_output_limit_without_answer_explains_why(self):
         response = (

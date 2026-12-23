@@ -127,9 +127,7 @@ export function mountChat(root, onHistoryChange) {
       setStatus("Temporary Chat ended.");
       newChat.hidden = false;
     } else if (reason === "started") {
-      if (!temporaryOptions?.models.includes(selectedModel ?? defaultModel)) {
-        selectedModel = temporaryOptions?.models[0] ?? null;
-      }
+      if (!temporaryOptions?.models.includes(selectedModel)) selectedModel = temporaryOptions?.default_model ?? null;
       setStatus("");
       onHistoryChange(null);
     }
@@ -175,8 +173,12 @@ export function mountChat(root, onHistoryChange) {
     return null;
   }
 
+  function currentModel() {
+    return selectedModel ?? (temporary.session ? temporaryOptions?.default_model : defaultModel);
+  }
+
   function renderContextUsage() {
-    const shown = contextUsage && contextUsage.model === (selectedModel ?? defaultModel);
+    const shown = contextUsage && contextUsage.model === currentModel();
     contextMeter.hidden = !shown;
     if (!shown) {
       contextMeter.open = false;
@@ -221,7 +223,7 @@ export function mountChat(root, onHistoryChange) {
   function renderModels() {
     const loading = loadingModel ? `Loading ${modelLabel(loadingModel, modelDisplay)}…` : "";
     const notice = modelChangeError || modelListError;
-    picker.render({ current: selectedModel ?? defaultModel, loaded: temporary.session ? temporaryOptions?.models ?? [] : availableModels,
+    picker.render({ current: currentModel(), loaded: temporary.session ? temporaryOptions?.models ?? [] : availableModels,
       controls: modelControls, display: modelDisplay, unloaded: temporary.session ? [] : unloadedModels,
       loadable: temporary.session ? [] : loadableModels, locked: temporary.session ? null : lockedModel,
       busy: modelChangeVersion !== null, notice: loading || notice, error: Boolean(modelChangeError) });
@@ -262,7 +264,7 @@ export function mountChat(root, onHistoryChange) {
   }
 
   async function changeModel(next, needsLoad) {
-    if (modelChangeVersion !== null || (!needsLoad && next === (selectedModel ?? defaultModel))) return;
+    if (modelChangeVersion !== null || (!needsLoad && next === selectedModel)) return;
     modelChangeError = "";
     if (conversationId === null && !needsLoad) {
       selectedModel = next;
@@ -295,10 +297,13 @@ export function mountChat(root, onHistoryChange) {
 
   function getConversation() {
     if (conversation) return conversation;
-    const pending = createConversation(selectedModel).then((id) => {
+    const pending = createConversation(selectedModel).then(async ({ id, model }) => {
       if (conversation === pending) {
         conversationId = id;
+        selectedModel = model;
         onHistoryChange(id);
+        if (availableModels.includes(model)) renderModels();
+        else await refreshModels();
       }
       return id;
     }).catch((error) => {
@@ -661,6 +666,7 @@ export function mountChat(root, onHistoryChange) {
       await settleVoicePlayback(voice);
       request.signal.throwIfAborted();
       if (!session) id = await getConversation();
+      else if (!currentModel()) throw new Error("Select a loaded model.");
       request.signal.throwIfAborted();
       const names = uploads.selected ? await uploads.send({ id, session }, request.signal) : [];
       request.signal.throwIfAborted();
@@ -672,7 +678,7 @@ export function mountChat(root, onHistoryChange) {
       updateReply(() => startReplyActivity(reply, updateReply));
       requestId = crypto.randomUUID();
       for await (const event of streamMessage(id, text, requestId, request.signal, replyControls(), dev && !session,
-        session, selectedModel ?? defaultModel, names)) {
+        session, currentModel(), names)) {
         request.signal.throwIfAborted();
         if (event.type === "tool_call") {
           toolEvents += 1;

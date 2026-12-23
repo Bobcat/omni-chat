@@ -142,6 +142,7 @@ class ModelSwitchTests(unittest.IsolatedAsyncioTestCase):
         self.models["cold"]["display"] = {"display_name": "Optional model", "short_description": "Load on demand"}
         with patch.dict(app.state._state, {
             "llm_pool": self.pool, "model_switch": self.switch, "public_origin": PUBLIC,
+            "new_chat_models": ["cold", "small", "locked"],
         }):
             transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 49152))
             async with httpx.AsyncClient(transport=transport) as client:
@@ -150,6 +151,7 @@ class ModelSwitchTests(unittest.IsolatedAsyncioTestCase):
                     (LOCAL, {"Origin": LOCAL, "X-Forwarded-Host": "chat.example.com"}),
                 ):
                     result = await client.get(base + "/api/models", headers=headers)
+                    self.assertEqual(result.json()["default_model"], "small")
                     self.assertEqual(result.json()["unloaded_models"], ["cold"])
                     self.assertNotIn("loadable_models", result.json())
                     self.assertNotIn("locked_model", result.json())
@@ -169,4 +171,5 @@ class ModelSwitchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.actions, [])
                 result = await client.post(LOCAL + "/api/models/load", headers={"Origin": LOCAL}, json={"model": "cold"})
                 self.assertEqual(result.status_code, 204)
+                self.assertEqual((await client.get(LOCAL + "/api/models")).json()["default_model"], "cold")
                 self.assertEqual(self.actions, [("large", "unload", None), ("cold", "load", None)])

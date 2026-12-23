@@ -128,8 +128,10 @@ export function modelPicker(form, onSelectModel) {
     const efforts = controls?.reasoning_efforts ?? [];
     field = efforts.length ? "reasoning_effort" : "thinking";
     const values = efforts.length ? efforts : (controls?.thinking_modes ?? []).filter((mode) => mode !== "default");
-    if (!values.includes(effort)) effort = "";
-    const effortLabel = effort ? REASONING_LABELS.get(effort) ?? effort : "Default";
+    if (!values.includes(effort)) {
+      effort = values.includes(controls?.reasoning_default) ? controls.reasoning_default : values[0];
+    }
+    const effortLabel = REASONING_LABELS.get(effort) ?? effort;
     const name = current ? modelLabel(current, state.display) : "Model";
     label.textContent = current && !state.loaded.includes(current) ? `${name} (unavailable)`
       : values.length ? `${name} · ${effortLabel}` : name;
@@ -147,8 +149,8 @@ export function modelPicker(form, onSelectModel) {
     }
     if (values.length) {
       const effortGroup = group(efforts.length ? "Reasoning effort" : "Thinking");
-      for (const value of ["", ...values]) {
-        const label = value ? REASONING_LABELS.get(value) ?? value : "Default";
+      for (const value of values) {
+        const label = REASONING_LABELS.get(value) ?? value;
         effortGroup.append(row(`effort:${value}`, label, value === effort, () => {
           effort = value;
           render(state);

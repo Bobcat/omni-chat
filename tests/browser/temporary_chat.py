@@ -32,7 +32,7 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
             return route.fulfill(json={
                 "models": models, "default_model": models[0],
                 "model_display": {}, "model_controls": {name: controls for name in models},
-                "temporary_chat": {"models": ["local"], "idle_s": 1800},
+                "temporary_chat": {"models": ["local"], "default_model": "local", "idle_s": 1800},
             })
         if path == "/api/conversations" and request.method == "GET":
             return route.fulfill(json=[{"id": "saved", "title": "Saved chat"}])
