@@ -470,7 +470,7 @@ guarantees.
 | 0. Baseline | 2,907 | 2,455 | 1,618 | [OmniChat `3bfd56b`](https://github.com/Bobcat/omni-chat/commit/3bfd56bffb36aa44de5dc659fc7226688efff6f4) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
 | Preparation. Remove obsolete Sandbox Pool profiles | 2,906 | 2,455 | 1,511 | [OmniChat `2908ba0`](https://github.com/Bobcat/omni-chat/commit/2908ba092b663790933666a2e7a8f5305dc80478) · [Sandbox Pool `215dd40`](https://github.com/Bobcat/sandbox-pool/commit/215dd406ae63cb0033986d78c20e14500b464857) |
 | 1. Bash commands | 2,910 | 2,455 | 1,540 | [OmniChat `274e63d`](https://github.com/Bobcat/omni-chat/commit/274e63d22f1c5c1559f83aa1373701e9d529b8da) · [Sandbox Pool `87ad13f`](https://github.com/Bobcat/sandbox-pool/commit/87ad13f6ed438fa0d5ffb577c12e489fcf9c5de8) |
-| 2. Sandbox filesystem | | | | |
+| 2. Sandbox filesystem | 2,998 | 2,455 | 1,796 | [OmniChat `e075992`](https://github.com/Bobcat/omni-chat/commit/e0759927efdf7dfcc44acecdca7781fde20bd7b8) · [Sandbox Pool `6f3e507`](https://github.com/Bobcat/sandbox-pool/commit/6f3e507d99a7ffb876dea60b027554bc9d947181) |
 | 3a. Per-chat storage | | | | |
 | 3b. Atomic saves | | | | |
 | 4. Downloads | | | | |
