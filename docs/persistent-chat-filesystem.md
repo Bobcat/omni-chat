@@ -631,4 +631,4 @@ guarantees.
 | 4. Downloads | 3,364 | 2,486 | 1,796 | [OmniChat `e8a17ae`](https://github.com/Bobcat/omni-chat/commit/e8a17ae1048a67bfe2cefa1e55eb7a3989228998) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
 | 5. Uploads | 3,495 | 2,579 | 1,796 | [OmniChat `133381a`](https://github.com/Bobcat/omni-chat/commit/133381acb3ebf51a8744869674c970622fd3a83c) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
 | 6. Temporary Chat | 3,629 | 2,627 | 1,796 | [OmniChat `3f243c3`](https://github.com/Bobcat/omni-chat/commit/3f243c3748ce184dc333f14f2134d2189c7139d8) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
-| 7. Public profile | | | | |
+| 7. Public profile | 3,798 | 2,620 | 1,801 | [OmniChat `afc880c`](https://github.com/Bobcat/omni-chat/commit/afc880c16b00ec2e16711052b4ad4b1c6ad18af5) · [Sandbox Pool `8986829`](https://github.com/Bobcat/sandbox-pool/commit/89868293892a46695758def9332ea7517ff3d966) |
