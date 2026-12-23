@@ -181,7 +181,7 @@ When a remote model is selected, its provider receives the paths of new
 uploads. Tool results can also expose filenames and file contents, even
 in **None**. The provider has no direct access to the storage directory.
 
-The proposed transfer uses the existing authenticated Sandbox Pool socket.
+The transfer uses the existing authenticated Sandbox Pool socket.
 Keep the server-side guest ID as the queue key. After admission, copy the
 authorized files into isolated storage for the call. Mount uploads read-only.
 Keep permanent storage outside the sandbox. Apply the same
@@ -202,21 +202,26 @@ conflicts and quotas before publishing an upload. Deleting a chat must
 prevent pending work from recreating it. Other chats and tools such as
 `web_search` can run in parallel.
 
-## Limits to decide
+## Storage and transfer limits
 
-- Maximum size of a single file
-- Maximum number of entries per chat, counting files and directories
-- Maximum directory depth and maximum path length in UTF-8 bytes
-- Maximum total storage per chat and per user
-- Maximum amount of data transferred per sandbox call
+Each call can receive **64 MiB** of file contents across `/input/` and
+`/output/` combined. A single file can use the entire allowance. Count up
+to 256 files and directories across both trees, excluding the two roots.
+Allow up to 16 components below either root and 1,024 UTF-8 bytes per
+relative path, including the `input/` or `output/` prefix.
 
-Set the transfer budget before phase 2. Reject any upload or save that
-would make `/input/` and `/output/` together too large for the next call.
-Budget for sending both trees, returning the new output tree and storing
-the pool's control files. Give `/output/` its own bounded writable mount.
-Include scratch space in the capacity test. The current guest `/tmp/`
-holds 256 KiB.
+Check the limits twice. At admission, budget for both trees on the way in
+and a full replacement of `/output/` on the way back. After execution,
+count the unchanged inputs and the new outputs together. Reject the
+whole replacement if the next call could not receive it. An empty
+replacement means the tool deleted all outputs. Apply the same limits
+when accepting uploads.
 
+The pool reserves space for both transfers and 16 MiB for control files
+within its 160 MiB staging area. The guest has separate bounded mounts
+for the two trees and 256 KiB of scratch space in `/tmp/`.
+
+The total storage limit per user remains open.
 For phase 6, set a separate memory limit per Temporary Chat for files,
 including uploads and saves in progress. Keep `temporary_content_bytes`
 for conversation content.
@@ -237,7 +242,7 @@ transform a file. Parse file contents only inside the sandbox.
 
 - Keep chat files outside the web root. Give each tool call access only
   to the current chat's files.
-- Enforce the [storage and transfer limits](#limits-to-decide).
+- Enforce the [storage and transfer limits](#storage-and-transfer-limits).
 - Validate each file and directory name separately. In phase 2, allow
   1–255 UTF-8 bytes of printable characters (Python's `str.isprintable()`).
   The only allowed space is U+0020. Reject `.` and `..` as whole names.
@@ -246,7 +251,8 @@ transform a file. Parse file contents only inside the sandbox.
   wildcards (`*`, `[`, `]`). Names such as `Q&A.pdf` and `sales+returns.csv`
   are valid. Treat names in the upload notice as untrusted data.
 - Accept only regular files and directories. Reject symlinks in any path
-  component, special files and paths that escape the allowed directory.
+  component, hard-linked files, special files and paths that escape the
+  allowed directory.
 - A path can change between a check and a later open. Enforce the path
   restrictions at open time. On Linux, use a directory descriptor with
   [`openat2`](https://man7.org/linux/man-pages/man2/openat2.2.html),
@@ -283,7 +289,7 @@ and [storage isolation](https://cheatsheetseries.owasp.org/cheatsheets/Multi_Ten
 | Check ownership on every operation | Yes | Yes | A chat ID alone grants no access. |
 | Store files outside the web root | Yes | Yes | Prevent direct access through the static file server. |
 | Validate filenames and paths | Yes | Yes | Keep each operation inside its allowed directory. |
-| Limit file size and storage use | Yes | Yes | Bound resource use across chats. [Values are open](#limits-to-decide). |
+| Limit file size and storage use | Yes | Yes | Apply the [storage and transfer limits](#storage-and-transfer-limits) to both trees together. |
 | Generate storage names on the server | No | No | Users and tools refer to files by their chosen names. |
 | Allow only listed extensions | No | No | The filesystem accepts unknown formats. |
 | Check that contents match the extension | No | No | Users can inspect and repair malformed files. |
@@ -395,9 +401,9 @@ even when the changes persist.
 ## Implementation phases
 
 Update and deploy Sandbox Pool and the OmniChat client together whenever
-the socket protocol changes. This applies if Preparation removes
-`input_size` and when phase 2 adds file transfers. Test both tools
-through the client in each phase.
+the socket protocol changes. Phase 2 requires `files_size` on every
+request, including calls with no files. Test both tools through the
+client in each phase.
 
 **Preparation. Remove obsolete Sandbox Pool profiles.** Check that no
 client still uses the `csv` or `mp3` inspection profiles or the fixed
@@ -464,7 +470,7 @@ guarantees.
 | 0. Baseline | 2,907 | 2,455 | 1,618 | [OmniChat `3bfd56b`](https://github.com/Bobcat/omni-chat/commit/3bfd56bffb36aa44de5dc659fc7226688efff6f4) · [Sandbox Pool `f45cae9`](https://github.com/Bobcat/sandbox-pool/commit/f45cae91fcdb1d3261eeae9ceffa015f2070535f) |
 | Preparation. Remove obsolete Sandbox Pool profiles | 2,906 | 2,455 | 1,511 | [OmniChat `2908ba0`](https://github.com/Bobcat/omni-chat/commit/2908ba092b663790933666a2e7a8f5305dc80478) · [Sandbox Pool `215dd40`](https://github.com/Bobcat/sandbox-pool/commit/215dd406ae63cb0033986d78c20e14500b464857) |
 | 1. Bash commands | 2,910 | 2,455 | 1,540 | [OmniChat `274e63d`](https://github.com/Bobcat/omni-chat/commit/274e63d22f1c5c1559f83aa1373701e9d529b8da) · [Sandbox Pool `87ad13f`](https://github.com/Bobcat/sandbox-pool/commit/87ad13f6ed438fa0d5ffb577c12e489fcf9c5de8) |
-| 2. Sandbox filesystem | | | | |
+| 2. Sandbox filesystem | 2,998 | 2,455 | 1,796 | [OmniChat `e075992`](https://github.com/Bobcat/omni-chat/commit/e0759927efdf7dfcc44acecdca7781fde20bd7b8) · [Sandbox Pool `6f3e507`](https://github.com/Bobcat/sandbox-pool/commit/6f3e507d99a7ffb876dea60b027554bc9d947181) |
 | 3a. Per-chat storage | | | | |
 | 3b. Atomic saves | | | | |
 | 4. Downloads | | | | |
