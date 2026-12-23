@@ -281,7 +281,7 @@ def check_composer(browser, url, mobile):
     )
     page.goto(url, wait_until="domcontentloaded")
     expect(page.locator(".composer-actions .composer-button")).to_have_count(1)
-    expect(page.locator('#attach-file, #attachment-selection, input[type="file"]')).to_have_count(0)
+    expect(page.locator("#upload-picker")).to_be_hidden()
     action = page.locator("#composer-action")
     draft = page.locator("#message")
     model = page.locator("#chat-model")
@@ -536,7 +536,7 @@ def check_composer(browser, url, mobile):
 
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-2", "text": "Spoken again", "audio": True}))
     expect(action).to_have_accessible_name("Stop reply")
-    page.evaluate("document.body.dataset.downloads = '1'")
+    page.evaluate("document.body.dataset.files = '1'")
     socket.send(json.dumps({"type": "delta", "text": "[Download](<attachment:/output/voice.txt>)"}))
     socket.send(json.dumps({"type": "done"}))
     expect(action).to_have_accessible_name("Stop reply")
@@ -930,6 +930,86 @@ def check_math(browser, url, mobile):
     page.close()
 
 
+def check_uploads(browser, url, mobile):
+    page = browser.new_page(viewport={"width": 360 if mobile else 1440, "height": 850},
+                            is_mobile=mobile, has_touch=mobile)
+    page.add_init_script(MOCK_MESSAGES + """
+        const chatFetch = window.fetch;
+        window.writes = [];
+        window.fetch = async (path, options) => {
+          if (options?.method === 'PUT' && path.includes('/input/')) {
+            writes.push([path, await options.body.text(), options.headers['Content-Type']]);
+            if (path.endsWith('two.csv')) {
+              if (writes.length === 4) return new Promise((resolve, reject) => {
+                options.signal.addEventListener('abort', () => reject(options.signal.reason), {once: true});
+                document.body.dataset.uploading = 'two.csv';
+              });
+              const status = writes.length === 3 ? 503 : 409;
+              return Response.json({detail: 'Try again.'}, {status});
+            }
+            return Response.json({name: decodeURIComponent(path.split('/').pop().split('?')[0]).normalize('NFC')});
+          }
+          if (options?.method === 'POST') writes.push(path);
+          return chatFetch(path, options);
+        };
+    """)
+    try:
+        page.goto(url, wait_until="domcontentloaded")
+        page.evaluate("document.body.dataset.files = '1'")
+        draft = page.locator("#message")
+        draft.fill("Total per product")
+        with page.expect_file_chooser() as picker:
+            page.get_by_role("button", name="Add files").click()
+        assert picker.value.is_multiple()
+        picker.value.set_files([
+            {"name": name, "mimeType": "text/plain", "buffer": data}
+            for name, data in [("cafe\u0301 + A.csv", b"first"), ("two.csv", b"second"), ("remove.txt", b"skip")]
+        ])
+        rows = page.locator("#uploads li")
+        expect(rows).to_have_count(3)
+        rows.last.get_by_role("button").click()
+        expect(rows).to_have_count(2)
+        assert page.evaluate("writes") == []
+        assert page.locator("#message-form").evaluate("(el) => el.scrollWidth <= el.clientWidth")
+        send = page.locator("#composer-action")
+        send.click()
+        expect(page.locator("#chat-status")).to_have_text("“two.csv” — Try again.")
+        expect(draft).to_have_value("Total per product")
+        expect(page.locator("#uploads li[data-saved]")).to_have_count(1)
+        expect(page.locator(".message.user")).to_have_count(0)
+        send.click()
+        expect(page.locator("body")).to_have_attribute("data-uploading", "two.csv")
+        page.get_by_role("button", name="Stop reply").click()
+        expect(draft).to_be_editable()
+        expect(draft).to_have_value("Total per product")
+        expect(rows).to_have_count(2)
+        expect(page.locator("#uploads li[data-saved]")).to_have_count(1)
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        send.click()
+        expect(page.locator("#chat-status")).to_contain_text("existing file was kept")
+        expect(draft).to_have_value("Total per product")
+        page.once("dialog", lambda dialog: dialog.accept())
+        send.click()
+        expect(page.get_by_text("Partial reply")).to_be_visible()
+        assert page.evaluate("window.lastMessage.uploads") == ["café + A.csv", "two.csv"]
+        calls = page.evaluate("writes")
+        assert calls[0] == "/api/conversations" and calls[-1] == "/api/conversations/composer-test/messages"
+        assert len(calls) == 8 and [c[1] for c in calls[1:-1]] == ["first"] + ["second"] * 5
+        assert all(c[2] == "application/octet-stream" for c in calls[1:-1])
+        assert calls[-2][0].endswith("/input/two.csv?replace=true")
+        assert all("replace" not in c[0] for c in calls[1:-2])
+        page.evaluate("window.completeReply()")
+        expect(rows).to_have_count(0)
+        draft.fill("Follow-up")
+        send.click()
+        expect(page.locator(".message.assistant")).to_have_count(2)
+        expect(page.get_by_text("Partial reply", exact=True)).to_be_visible()
+        assert page.evaluate("window.lastMessage.text") == "Follow-up"
+        assert "uploads" not in page.evaluate("window.lastMessage")
+    finally:
+        page.close()
+
+
 def check_download_links(browser, url):
     page = browser.new_page()
     markdown = (
@@ -945,7 +1025,7 @@ def check_download_links(browser, url):
     page.add_init_script(f"window.localMarkdown = {json.dumps(markdown)};\n{MOCK_MESSAGES}")
     try:
         page.goto(url, wait_until="domcontentloaded")
-        page.evaluate("document.body.dataset.downloads = '1'")
+        page.evaluate("document.body.dataset.files = '1'")
         page.locator("#message").fill("Search")
         page.locator("#composer-action").click()
         links = page.locator(".message-markdown a[href]")
@@ -966,7 +1046,7 @@ def check_download_links(browser, url):
             const { renderAssistantMarkdown } = await import(new URL('workflows/chat/markdown.js', path));
             const text = '[Download](attachment:/output/a)';
             if (renderAssistantMarkdown(text, null).querySelector('a[href]')) throw Error('Temporary chat link');
-            document.body.dataset.downloads = '0';
+            document.body.dataset.files = '0';
             if (renderAssistantMarkdown(text, 'saved-local').querySelector('a[href]')) throw Error('Disabled link');
         }""")
     finally:
@@ -1012,6 +1092,8 @@ if __name__ == "__main__":
             args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
         )
         for mobile in (False, True):
+            check_uploads(chromium, args.url, mobile)
+            print(f"{'Mobile' if mobile else 'Desktop'}: uploads, retry and replacement")
             check_composer(chromium, args.url, mobile)
             check_delete_chat(chromium, args.url, mobile)
             print(f"{'Mobile' if mobile else 'Desktop'}: composer controls and message copy")

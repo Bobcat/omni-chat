@@ -155,6 +155,7 @@ class TemporaryChatTests(ChatFixture):
     def test_rejects_remote_trace_and_file_fields_before_processing(self):
         self.assertEqual(self.send(model="remote").status_code, 403)
         self.assertEqual(self.send(attachment_id=str(uuid4())).status_code, 422)
+        self.assertEqual(self.send(uploads=["private.txt"]).status_code, 422)
         self.assertEqual(self.send(trace_pool=True).status_code, 422)
         self.assertEqual(self.post("messages?dev", json={}).status_code, 404)
         self.assertEqual(self.send(file_ids=[str(uuid4())]).status_code, 422)

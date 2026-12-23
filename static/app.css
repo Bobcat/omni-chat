@@ -885,6 +885,41 @@ dialog.dialog-card {
   border-color: var(--focus-line);
 }
 
+#add-files {
+  flex: none;
+  width: var(--composer-control-height);
+  margin-inline-end: auto;
+  padding: 0;
+  color: var(--ink);
+}
+
+#uploads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  max-height: 22dvh;
+  overflow: auto;
+  padding: .3rem;
+  margin: 0;
+  list-style: none;
+}
+
+#uploads:empty { display: none; }
+#uploads li {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  padding-inline-start: .7rem;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  background: var(--hover);
+  font-size: .85rem;
+}
+
+#uploads bdi { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#uploads button { flex: none; min-height: 2rem; width: 2rem; color: var(--muted); font-size: 1.15rem; }
+#uploads li[data-saved]::before { content: "✓"; margin-inline-end: .4rem; color: var(--accent); }
+
 #message {
   width: 100%;
   min-height: 44px;

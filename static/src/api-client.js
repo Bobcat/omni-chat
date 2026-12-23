@@ -1,9 +1,10 @@
 async function request(path, { method = "GET", body, signal, headers = {}, keepalive = false } = {}) {
+  const file = body instanceof Blob;
   const response = await fetch(path, {
     method,
-    headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
+    headers: body === undefined ? headers : { ...headers, "Content-Type": file ? "application/octet-stream" : "application/json" },
     keepalive,
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: file ? body : JSON.stringify(body),
     signal,
   });
   if (!response.ok) {
@@ -53,17 +54,28 @@ export function outputDownloadUrl(id, parts) {
   return `/api/conversations/${encodeURIComponent(id)}/output/${parts.map(encodeURIComponent).join("/")}`;
 }
 
+export async function uploadFile(id, file, signal, replace = false) {
+  const path = `/api/conversations/${id}/input/${encodeURIComponent(file.name)}`;
+  try {
+    const response = await request(path + (replace ? "?replace=true" : ""), { method: "PUT", body: file, signal });
+    return (await response.json()).name;
+  } catch (error) {
+    if (error.status) error.message = `“${file.name}” — ${error.message}`;
+    throw error;
+  }
+}
+
 export async function selectConversationModel(id, model) {
   await request(`/api/conversations/${id}/model`, { method: "PUT", body: { model } });
 }
 
-export async function* streamMessage(conversationId, text, requestId, signal, controls = {}, dev = false, session = null, model = null) {
+export async function* streamMessage(conversationId, text, requestId, signal, controls = {}, dev = false, session = null, model = null, uploads = []) {
   const query = dev ? "?dev" : "";
   const path = session ? "/api/temporary/messages" : `/api/conversations/${conversationId}/messages${query}`;
   const response = await request(path, {
     headers: session ? { "X-Temporary-Key": session.key } : {},
     method: "POST", signal,
-    body: { text, request_id: requestId, ...controls, ...(session ? { model } : {}) },
+    body: { text, request_id: requestId, ...controls, ...(session ? { model } : uploads.length ? { uploads } : {}) },
   });
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffered = "";

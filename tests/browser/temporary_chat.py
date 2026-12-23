@@ -175,7 +175,7 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
     page.keyboard.press("Enter")
     expect(dialog).to_be_hidden()
     expect(message).to_have_value("private draft")
-    expect(page.locator('#attach-file, input[type="file"]')).to_have_count(0)
+    expect(page.locator("#add-files")).to_be_hidden()
     page.locator("#composer-action").click()
     expect(page.get_by_text("Test answer")).to_be_visible()
     expect(disclaimer).to_have_text("OmniChat is AI and can make mistakes.")
@@ -228,7 +228,7 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
     assert message.evaluate("element => element.readOnly")
     page.locator(".temporary-new").click()
     expect(toggle).to_be_visible()
-    expect(page.locator('#attach-file, input[type="file"]')).to_have_count(0)
+    expect(page.locator("#uploads li")).to_have_count(0)
     assert calls.count(("POST", "/api/temporary/end")) == 2
     assert calls.count(("POST", "/api/temporary/messages")) == 2
     assert ("POST", "/api/conversations") not in calls

@@ -270,7 +270,7 @@ class ConversationRoutesTests(unittest.TestCase):
         valid = self.client.post(messages, json={"text": "x" * MAX_MESSAGE_CHARS})
         self.assertEqual(valid.status_code, 200)
 
-    def test_file_routes_and_request_fields_are_gone(self):
+    def test_legacy_file_routes_and_request_fields_are_gone(self):
         chat = f"/api/conversations/{self.new_chat()}"
         key = str(uuid4())
         for method, route in (("GET", "files"), ("POST", "files"), ("POST", "attachments"),
@@ -281,7 +281,7 @@ class ConversationRoutesTests(unittest.TestCase):
             self.assertEqual(self.client.post(f"{chat}/messages", json={"text": "Hi.", **field}).status_code, 422)
         self.assertFalse(self.pool.calls)
         page = self.client.get("/").text
-        self.assertNotIn('type="file"', page)
+        self.assertIn('id="upload-picker" type="file" multiple hidden', page)
         self.assertNotIn('id="attach-file"', page)
         self.assertNotIn("csv_attachments", self.client.get("/api/models").json())
 

@@ -55,7 +55,7 @@ by both owner ID and chat ID. Use the UUID from the matching row to select
 the directory. A missing row denies access. This keeps the two copies of
 `totalen.csv` separate even when one guest owns both chats.
 
-OmniChat creates the directories on the first sandbox call. Reopening a
+OmniChat creates the directories on the first upload or sandbox call. Reopening a
 chat loads its history without starting a sandbox. The next tool call
 finds the same directory even after a server restart. Temporary Chat
 has no directory here.
@@ -96,15 +96,22 @@ The **+** button opens the file picker. Show the selected files above
 the message field and let the user remove them individually. Selecting
 files keeps them in the browser and creates no chat on the server.
 
-On **Send**, create the chat if needed and upload the remaining files.
-Stream one file per request as the raw body. Enforce the size limit as
+**Send** requires message text. Create the chat if needed and upload
+the remaining files, one at a time. Stream each file as the raw body of
+`PUT /api/conversations/{chat_id}/input/{name}`. Enforce the size limit as
 bytes arrive. Stage uploads in a private area of the chat directory,
 outside `/input/` and `/output/`. In Temporary Chat, keep uploads in
 session memory throughout the transfer.
 
-Send the message to the model once all uploads are available in `/input/`.
-If one fails, keep the draft and retry only the outstanding files. Include
-all files from that draft in the upload notice, including earlier successes.
+If an upload fails, keep the draft and retry only the outstanding files.
+A check mark identifies files already saved to this chat. Removing one
+from the draft leaves the saved file in `/input/`.
+
+Once all uploads succeed, send the message to
+`POST /api/conversations/{chat_id}/messages`. Include the names returned
+by the server, for example `"uploads": ["januari.csv", "februari.csv"]`.
+Check that each file exists in this chat before adding the paths to the
+upload notice. Include earlier successes still in the draft.
 
 ## What the model sees
 
@@ -176,7 +183,8 @@ Reject uploads with a directory path. Normalize the filename to Unicode
 NFC before validation and conflict checks. Use that spelling in `/input/`
 and the upload notice.
 If the name exists in `/input/`, return HTTP 409 unless the user has
-confirmed replacement. Show the conflict and retry only with permission.
+confirmed replacement. Show the conflict and retry with `?replace=true`
+only with permission.
 Replace the file only after the [filesystem checks](#filesystem-checks) pass.
 
 Keep the exact names tools write in `/output/`. Tools can overwrite files.
@@ -500,6 +508,6 @@ guarantees.
 | 3a. Per-chat storage | 3,271 | 2,455 | 1,796 | [OmniChat `fb97381`](https://github.com/Bobcat/omni-chat/commit/fb9738187be031d3168d6f70efe8a15001e5e438) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
 | 3b. Atomic saves | 3,307 (+36) | 2,455 | 1,796 | [OmniChat `ccd1a8e`](https://github.com/Bobcat/omni-chat/commit/ccd1a8ee7a9343fe7435587be8ce3ffcd41c7ca7) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
 | 4. Downloads | 3,364 | 2,486 | 1,796 | [OmniChat `e8a17ae`](https://github.com/Bobcat/omni-chat/commit/e8a17ae1048a67bfe2cefa1e55eb7a3989228998) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
-| 5. Uploads | | | | |
+| 5. Uploads | 3,495 | 2,579 | 1,796 | [OmniChat `133381a`](https://github.com/Bobcat/omni-chat/commit/133381acb3ebf51a8744869674c970622fd3a83c) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
 | 6. Temporary Chat | | | | |
 | 7. Public profile | | | | |

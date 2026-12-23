@@ -139,6 +139,7 @@ class Conversation:
         controls: dict[str, str | bool] | None = None,
         trace_pool: bool = False,
         request_id: str | None = None,
+        uploads: list[str] | None = None,
         charge: Callable[[object], None] | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
         if self._reply_done is not None or self.playback is not None:
@@ -152,6 +153,8 @@ class Conversation:
         interrupted = any(turn.interrupted for turn in self.turns)
         clock = datetime.now().astimezone().isoformat(timespec="seconds")
         context = prompts.DEFAULT_TURN_CLOCK_TEMPLATE.format(clock=clock)
+        if uploads:
+            context += prompts.UPLOAD_NOTICE + "".join(f"\n- /input/{name}" for name in uploads)
         messages.extend([
             {"role": "system", "content": context},
             user,

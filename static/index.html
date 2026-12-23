@@ -16,7 +16,7 @@
   <script defer src="/static/vendor/katex-0.19.1/katex.min.js"></script>
   <script type="module" src="/static/src/app.js"></script>
 </head>
-<body data-public-chat="0" data-downloads="0">
+<body data-public-chat="0" data-files="0">
   <div class="app-container">
     <aside id="sidebar" class="sidebar" aria-label="Main navigation">
       <div class="sidebar-header">
@@ -124,9 +124,15 @@
           <button type="button" class="temporary-retry" hidden>Check reply</button>
           <button type="button" class="temporary-new" hidden>Start a new chat</button>
           <form id="message-form" autocomplete="off">
+            <input id="upload-picker" type="file" multiple hidden>
+            <ul id="uploads" aria-label="Files for this message"></ul>
             <label for="message" class="visually-hidden">Message</label>
             <textarea id="message" name="message" rows="1" placeholder="Message OmniChat" maxlength="{{MESSAGE_CHARS}}" required></textarea>
             <div class="composer-controls">
+              <button id="add-files" class="composer-pill" type="button" aria-label="Add files" title="Add files" hidden>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                     stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+              </button>
               <details id="context-meter" class="context-meter" hidden>
                 <summary aria-label="Context window usage">
                   <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">

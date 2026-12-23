@@ -169,6 +169,112 @@ class StoredChatTests(ChatFixture):
             self.assertIn(value, prompts.CHAT_FILE_INSTRUCTIONS)
 
 
+class UploadTests(ChatFixture):
+    def setUp(self):
+        super().setUp()
+        self.url = self.chat()
+        self.directory = self.store.path.parent / "files" / self.url.rsplit("/", 1)[1]
+        self.inputs = self.url + "/input/"
+
+    def put(self, name, data, **kwargs):
+        return self.client.put(self.inputs + quote(name, safe=""), content=data, **kwargs)
+
+    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "full")
+    def test_notice_for_two_uploads_stays_in_the_loop_and_out_of_history(self):
+        data = {"januari.csv": b"product,n\nA,20\n", "februari.csv": b"product,n\nA,22\n"}
+        for name, body in data.items():
+            self.assertEqual(self.put(name, body).json(), {"name": name})
+        self.assertFalse(self.requests)
+        self.assertEqual(self.client.get(self.url).json()["turns"], [])
+        self.runner.run.return_value = ProgramResult("", output=(Entry("output/totalen.csv", b"A,42\n", 1),))
+        self.offer_calls(PYTHON)
+        url = self.url + "/messages"
+        result = self.client.post(url, json={"text": "Add the totals.", "uploads": list(data)})
+        self.assertIn('"type": "done"', result.text)
+        self.assertEqual(len(self.requests), 2)
+        for request in self.requests:
+            self.assertIn("without pasting them into code", request["instructions"])
+            messages = request["messages"]
+            user = next(i for i, message in enumerate(messages) if message["role"] == "user")
+            self.assertEqual(messages[user]["content"], "Add the totals.")
+            notice = messages[user - 1]
+            self.assertEqual(notice["role"], "system")
+            self.assertTrue(notice["content"].endswith(
+                "\n\nFiles uploaded with the current user message:\n- /input/januari.csv\n- /input/februari.csv"))
+            self.assertEqual(json.dumps(request).count("Files uploaded with"), 1)
+            self.assertNotIn("A,20", json.dumps(request))
+        self.assertEqual(self.requests[0]["messages"][:2], self.requests[1]["messages"][:2])
+        actual = self.runner.run.await_args.kwargs["files"]
+        self.assertEqual({e.path: e.data for e in actual}, {"input/" + name: body for name, body in data.items()})
+        self.assertEqual(self.client.get(self.url + "/output/totalen.csv").content, b"A,42\n")
+        app.state.conversations.clear()
+        self.offer_calls(PYTHON)
+        self.client.post(url, json={"text": "Again."})
+        for request in self.requests[2:]:
+            self.assertNotIn("Files uploaded with", json.dumps(request))
+            self.assertNotIn("januari.csv", json.dumps(request))
+        self.assertEqual(len(self.runner.run.await_args.kwargs["files"]), 3)
+
+    def test_nfc_conflicts_need_confirmation_and_preserve_opaque_bytes(self):
+        name = "café + A.bin"
+        decomposed = "cafe\u0301 + A.bin"
+        original = b"\xff\x00=2+2\r\n"
+        self.assertEqual(self.put(decomposed, original).json(), {"name": name})
+        path = self.directory / "input" / name
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.put(name, b"other").status_code, 409)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.put(name, b"", params={"replace": "true"}).status_code, 200)
+        self.assertEqual(path.read_bytes(), b"")
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        self.assertEqual({p.name for p in self.directory.iterdir()}, {"input", "output"})
+
+    def test_rejected_upload_names_explain_what_to_change(self):
+        for name, reason in (("Factuur #12.pdf", "Remove #"), ("50% korting.xlsx", "Remove %"),
+                             ("data [v2].csv", "Remove [ ]"), ("é" * 128, "255 UTF-8 bytes")):
+            response = self.put(name, b"")
+            self.assertEqual(response.status_code, 422)
+            self.assertIn(reason, response.json()["detail"])
+
+    def test_only_owned_local_inputs_can_be_uploaded_or_named(self):
+        _, token = self.store.create_guest()
+        for headers, status in (({"Cookie": f"{GUEST_COOKIE}={token}"}, 404), ({"Origin": PUBLIC}, 403),
+                                ({"X-Forwarded-For": "127.0.0.1"}, 403), ({"X-Temporary-Key": "x"}, 403)):
+            self.assertEqual(self.put("file", b"private", headers=headers).status_code, status)
+        public = self.client.put(PUBLIC + self.inputs + "file", content=b"private", headers={"Origin": PUBLIC})
+        self.assertEqual(public.status_code, 403)
+        with patch.object(app.state, "sandbox_pool", None):
+            self.assertEqual(self.put("file", b"private").status_code, 403)
+        for name in ("sub/path", "../outside", "bad\\file", "a#b", "a\nb", "%2e%2e", "é" * 128):
+            with self.subTest(name=name):
+                self.assertIn(self.put(name, b"private").status_code, (404, 422))
+        self.assertFalse(self.directory.exists())
+        self.assertEqual(self.put("file", b"private").status_code, 200)
+        for name in ("missing", "../output/x", "file\ninjected", "sub/file"):
+            result = self.client.post(self.url + "/messages", json={"text": "Read.", "uploads": [name]})
+            self.assertEqual(result.status_code, 422)
+        body = {"text": "Read.", "uploads": ["file"]}
+        self.assertEqual(self.client.post(self.url + "/messages", json=body, headers={"Via": "proxy"}).status_code, 403)
+        self.assertEqual(self.client.post(self.chat() + "/messages", json=body).status_code, 422)
+        self.directory.chmod(0o755)
+        self.assertEqual(self.client.post(self.url + "/messages", json=body).status_code, 422)
+        self.assertFalse(self.requests)
+
+    def test_input_and_output_share_both_limits_including_replacements(self):
+        with patch("app.files.MAX_BYTES", 5), patch("app.files.MAX_ENTRIES", 3):
+            self.assertEqual(self.put("first", b"12345").status_code, 200)
+            self.assertEqual(self.put("second", b"1").status_code, 413)
+            self.assertEqual(self.put("first", b"12", params={"replace": "true"}).status_code, 200)
+            self.runner.run.return_value = ProgramResult("", output=NEW)
+            self.offer_calls(PYTHON)
+            self.client.post(self.url + "/messages", json={"text": "Generate."})
+            self.assertEqual(self.put("second", b"").status_code, 413)
+            self.assertEqual(self.put("first", b"123", params={"replace": "true"}).status_code, 413)
+            self.assertEqual((self.directory / "input/first").read_bytes(), b"12")
+            self.assertEqual(self.put("first", b"ab", params={"replace": "true"}).status_code, 200)
+
+
 class DownloadTests(ChatFixture):
     def setUp(self):
         super().setUp()
@@ -247,11 +353,11 @@ class DownloadTests(ChatFixture):
             with self.subTest(headers=headers):
                 self.assertEqual(self.client.get(url, headers=headers).status_code, 403)
         self.assertEqual(self.client.get(PUBLIC + url).status_code, 403)
-        self.assertIn('data-downloads="0"', self.client.get(PUBLIC + "/").text)
-        self.assertIn('data-downloads="1"', self.client.get("/").text)
+        self.assertIn('data-files="0"', self.client.get(PUBLIC + "/").text)
+        self.assertIn('data-files="1"', self.client.get("/").text)
         with patch.object(app.state, "sandbox_pool", None):
             self.assertEqual(self.client.get(url).status_code, 403)
-            self.assertIn('data-downloads="0"', self.client.get("/").text)
+            self.assertIn('data-files="0"', self.client.get("/").text)
         self.assertEqual(self.client.get(self.chat() + "/output/test").status_code, 404)
         with self.store._connect() as db:
             db.execute("UPDATE guests SET expires_at = 0 WHERE id = ?", (self.owner,))
@@ -293,6 +399,74 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         tool = handlers[1 if bash else 0]
         call = tool.prepare((BASH if bash else PYTHON)["function"]["arguments"])
         return call.run(asyncio.get_running_loop().time() + 10)
+
+    async def test_stage_upload_outside_tool_lock_and_check_conflicts_at_commit(self):
+        received = asyncio.Event()
+
+        async def chunks():
+            yield b"old"
+            received.set()
+
+        async with self.access.lock:
+            before = await self.access.load()
+            task = asyncio.create_task(self.access.upload("one", chunks(), replace=False))
+            await asyncio.wait_for(received.wait(), 2)
+            self.assertFalse(task.done())
+            self.assertEqual(await self.access.load(), before)
+            await self.access.save(before, NEW)
+        self.assertEqual(await task, "one")
+        self.assertEqual((self.directory / "input/one").read_bytes(), b"old")
+        self.assertIn(NEW[0], await self.access.load())
+        results = await asyncio.gather(*(self.access.upload("race", chunks(), replace=False) for _ in range(2)),
+                                       return_exceptions=True)
+        self.assertEqual(results.count("race"), 1)
+        self.assertEqual(sum(isinstance(r, FileExistsError) for r in results), 1)
+
+    async def test_restart_removes_only_unfinished_uploads_from_the_chat_root(self):
+        name = ".upload-" + uuid4().hex
+
+        async def chunks():
+            yield b"saved"
+
+        await self.access.upload(name, chunks(), replace=False)
+        (self.directory / name).write_bytes(b"unfinished")
+        (self.directory / ".upload-other").touch()
+        ChatStore(self.store.path)
+        self.assertFalse((self.directory / name).exists())
+        self.assertTrue((self.directory / ".upload-other").exists())
+        self.assertEqual((self.directory / "input" / name).read_bytes(), b"saved")
+
+    async def test_stream_overflow_cancellation_and_chat_deletion_remove_staging(self):
+        async def oversized():
+            yield b"12"
+            yield b"34"
+            self.fail("read beyond the first oversized chunk")
+
+        with patch("app.files.MAX_BYTES", 3), self.assertRaises(files.UploadLimit):
+            await self.access.upload("big", oversized(), replace=False)
+        self.assertEqual(list(self.directory.iterdir()), [])
+        for delete in (False, True):
+            started, release = asyncio.Event(), asyncio.Event()
+
+            async def waiting():
+                yield b"partial"
+                started.set()
+                await release.wait()
+
+            task = asyncio.create_task(self.access.upload("file", waiting(), replace=False))
+            await asyncio.wait_for(started.wait(), 2)
+            if delete:
+                async with self.access.lock:
+                    self.assertTrue(self.store.delete_chat(self.owner, self.chat))
+                release.set()
+                with self.assertRaises(PermissionError):
+                    await task
+                self.assertFalse(self.directory.exists())
+            else:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                self.assertEqual(list(self.directory.iterdir()), [])
 
     async def test_open_download_keeps_one_version_and_closes_on_disconnect(self):
         for disconnect in (False, True):

@@ -3,6 +3,7 @@ import {
   selectConversationModel, streamMessage, temporaryStatus,
 } from "../../api-client.js";
 import { temporaryChat } from "./temporary.js";
+import { uploadPicker } from "./uploads.js";
 import { openAudioCapture } from "./audio-capture.js";
 import { AudioPlayback } from "./audio-playback.js";
 import { languagePicker } from "./language-picker.js";
@@ -85,6 +86,7 @@ export function mountChat(root, onHistoryChange) {
     }
   });
   const picker = modelPicker(form, changeModel);
+  const uploads = uploadPicker(form, updateAction);
   const contextMeter = root.querySelector("#context-meter");
   const modelStatus = root.querySelector("#model-status");
   document.addEventListener("click", (event) => {
@@ -147,7 +149,8 @@ export function mountChat(root, onHistoryChange) {
 
   temporary.button.addEventListener("click", () => {
     if (temporary.session) void navigate();
-    else if (!started && !ended && !sending && !voice && modelChangeVersion === null && temporaryOptions?.models.length) void temporary.start();
+    else if (!started && !ended && !sending && !voice && !uploads.selected
+      && modelChangeVersion === null && temporaryOptions?.models.length) void temporary.start();
   });
 
   async function recoverTemporary(session, requestId, request) {
@@ -194,11 +197,12 @@ export function mountChat(root, onHistoryChange) {
   }
 
   function updateAction() {
-    temporary.render(Boolean(temporaryOptions?.models.length && modelChangeVersion === null),
+    uploads.update(Boolean(temporary.session || ended), Boolean(sending || temporary.pending || voice));
+    temporary.render(Boolean(!uploads.selected && temporaryOptions?.models.length && modelChangeVersion === null),
       started || ended, messages.childElementCount > 0);
     const activeReply = activeVoiceReply();
     const mode = sending || activeReply ? "stop"
-      : (input.value.trim() || temporary.session) ? "send"
+      : (input.value.trim() || uploads.selected || temporary.session) ? "send"
       : voice ? "stop-listening" : "voice";
     const label = mode === "stop" ? "Stop reply" : mode === "send" ? "Send message"
       : mode === "stop-listening" ? "Stop listening" : "Start voice chat";
@@ -633,16 +637,12 @@ export function mountChat(root, onHistoryChange) {
     started = true;
     const request = new AbortController();
     sending = request;
-    input.value = "";
     input.readOnly = true;
     status.classList.remove("error");
     status.textContent = "";
-    const user = appendMessage(messages, "user", text);
-    const reply = appendMessage(messages, "assistant", "");
     updateAction();
-    reply.content.classList.add("message-markdown");
-    log.scrollTop = log.scrollHeight;
 
+    let user, reply;
     let answer = "";
     let id = null;
     let requestId = null;
@@ -661,10 +661,17 @@ export function mountChat(root, onHistoryChange) {
       request.signal.throwIfAborted();
       if (!session) id = await getConversation();
       request.signal.throwIfAborted();
+      const names = uploads.selected ? await uploads.send(id, request.signal) : [];
+      request.signal.throwIfAborted();
+      input.value = "";
+      user = appendMessage(messages, "user", text);
+      reply = appendMessage(messages, "assistant", "");
+      reply.content.classList.add("message-markdown");
+      log.scrollTop = log.scrollHeight;
       updateReply(() => startReplyActivity(reply, updateReply));
       requestId = crypto.randomUUID();
       for await (const event of streamMessage(id, text, requestId, request.signal, replyControls(), dev && !session,
-        session, selectedModel ?? defaultModel)) {
+        session, selectedModel ?? defaultModel, names)) {
         request.signal.throwIfAborted();
         if (event.type === "tool_call") {
           toolEvents += 1;
@@ -683,6 +690,7 @@ export function mountChat(root, onHistoryChange) {
         }
       }
       request.signal.throwIfAborted();
+      uploads.clear();
       if (renderFrame !== null) {
         cancelAnimationFrame(renderFrame);
         renderReply();
@@ -696,6 +704,10 @@ export function mountChat(root, onHistoryChange) {
       setStatus(voice?.ready ? "Listening…" : "");
     } catch (error) {
       if (sending !== request) return;
+      if (!reply) {
+        if (!request.signal.aborted) setStatus(error.message, true);
+        return;
+      }
       if (renderFrame !== null) cancelAnimationFrame(renderFrame);
       const disconnected = request.signal.aborted || error instanceof TypeError
         || error instanceof SyntaxError || error.code === "incomplete_reply";
@@ -719,6 +731,7 @@ export function mountChat(root, onHistoryChange) {
       }
       if (disconnected && requestId) {
         if (!saved) {
+          uploads.clear();
           renderAnswer();
           interruptToolCalls(reply);
           finishReplyActivity(reply, "Unconfirmed");
@@ -727,6 +740,7 @@ export function mountChat(root, onHistoryChange) {
         }
         const turn = saved.turns.find((entry) => entry.request_id === requestId);
         if (turn) {
+          uploads.clear();
           answer = turn.assistant;
           renderAnswer();
           updateReply(() => {
@@ -783,7 +797,7 @@ export function mountChat(root, onHistoryChange) {
       void refreshModels();
     } finally {
       if (renderFrame !== null) cancelAnimationFrame(renderFrame);
-      if (reply.activity?.clock != null) finishReplyActivity(reply);
+      if (reply?.activity?.clock != null) finishReplyActivity(reply);
       if (sending === request) {
         sending = null;
         input.readOnly = false;
@@ -806,6 +820,7 @@ export function mountChat(root, onHistoryChange) {
     picker.close(false);
     sending?.abort();
     sending = null;
+    uploads.clear();
     conversation = id === null ? null : Promise.resolve(id);
     conversationId = id;
     selectedModel = model;

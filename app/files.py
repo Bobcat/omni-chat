@@ -1,17 +1,19 @@
 """Private, per-chat storage for opaque sandbox files."""
 
 import asyncio
-from collections.abc import Callable, Iterable
-from contextlib import ExitStack, contextmanager
+from collections.abc import AsyncIterable, Callable, Iterable
+from contextlib import ExitStack, contextmanager, suppress
 import ctypes
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import struct
 from typing import BinaryIO
-from uuid import UUID
+import unicodedata
+from uuid import UUID, uuid4
 
 from app.upstreams.sandbox.files import Entry, MAX_BYTES, MAX_ENTRIES, check_path, request_parts
 
@@ -21,6 +23,25 @@ _LIBC = ctypes.CDLL(None, use_errno=True)
 _OPENAT2 = 437
 _RESOLVE = 0x08 | 0x04 | 0x01
 _RENAME_EXCHANGE = 2
+
+
+class UploadLimit(ValueError):
+    pass
+
+
+class InvalidUploadName(ValueError):
+    pass
+
+
+def _input_name(name: str) -> str:
+    name = unicodedata.normalize("NFC", name)
+    if "/" in name:
+        raise InvalidUploadName("Choose a filename without a directory path.")
+    try:
+        check_path("input/" + name)
+    except ValueError as exc:
+        raise InvalidUploadName(str(exc)) from exc
+    return name
 
 
 @contextmanager
@@ -93,6 +114,10 @@ def cleanup_staging(database: Path, chat_ids: Iterable[str]) -> None:
             for name in set(os.listdir(root)).intersection(chat_ids):
                 try:
                     with _open(root, name, os.O_DIRECTORY) as (chat, _):
+                        # Only startup holds the exclusive store lock with no active uploads.
+                        for item in os.listdir(chat):
+                            if re.fullmatch(r"\.upload-[0-9a-f]{32}", item):
+                                os.unlink(item, dir_fd=chat)
                         _discard_stage(chat)
                 except OSError:
                     logging.getLogger(__name__).warning("Cannot clean up a staged chat directory.")
@@ -115,33 +140,41 @@ def _entry(directory: int, name: str, remaining: int):
             yield fd, info
 
 
-def _snapshot(chat: int) -> tuple[Entry, ...]:
-    entries = []
+def _entries(chat: int):
+    count = 0
     remaining = MAX_BYTES
 
-    def visit(directory: int, prefix: str) -> None:
-        nonlocal remaining
+    def visit(directory: int, prefix: str):
+        nonlocal count, remaining
         with os.scandir(directory) as children:
             for child in children:
                 path = prefix + "/" + child.name
                 check_path(path)
-                if len(entries) >= MAX_ENTRIES:
+                count += 1
+                if count > MAX_ENTRIES:
                     raise ValueError("Too many chat files")
                 with _entry(directory, child.name, remaining) as (fd, info):
+                    yield path, fd, info
                     if stat.S_ISDIR(info.st_mode):
-                        entries.append(Entry(path, None, info.st_mtime_ns))
-                        visit(fd, path)
+                        yield from visit(fd, path)
                     else:
                         remaining -= info.st_size
-                        with os.fdopen(fd, "rb", closefd=False) as source:
-                            data = source.read(info.st_size + 1)
-                        if len(data) != info.st_size:
-                            raise ValueError("Chat file size changed")
-                        entries.append(Entry(path, data, info.st_mtime_ns))
 
     for name in ("input", "output"):
         with _folder(chat, name) as folder:
-            visit(folder, name)
+            yield from visit(folder, name)
+
+
+def _snapshot(chat: int) -> tuple[Entry, ...]:
+    entries = []
+    for path, fd, info in _entries(chat):
+        data = None
+        if stat.S_ISREG(info.st_mode):
+            with os.fdopen(fd, "rb", closefd=False) as source:
+                data = source.read(info.st_size + 1)
+            if len(data) != info.st_size:
+                raise ValueError("Chat file size changed")
+        entries.append(Entry(path, data, info.st_mtime_ns))
     return tuple(entries)
 
 
@@ -205,15 +238,74 @@ class ChatFiles:
         if not self.owned():
             raise PermissionError("Chat no longer available")
 
-    def open_output(self, path: str) -> BinaryIO:
+    async def upload(self, name: str, chunks: AsyncIterable[bytes], *, replace: bool) -> str:
+        name = _input_name(name)
         self.require_owner()
-        check_path("output/" + path)
-        *folders, name = path.split("/")
+        with _root(self.database) as (parent, root), _folder(root, self.chat_id) as chat:
+            stage = ".upload-" + uuid4().hex
+            fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=chat)
+            try:
+                size = 0
+                with os.fdopen(fd, "wb") as target:
+                    async for chunk in chunks:
+                        size += len(chunk)
+                        if size > MAX_BYTES:
+                            raise UploadLimit
+                        await _io(target.write, chunk)
+                    await _io(target.flush)
+                    await _io(os.fsync, fd)
+                async with self.lock:
+                    await _io(self._publish_input, parent, root, chat, stage, name, size, replace)
+            finally:
+                with suppress(FileNotFoundError):
+                    os.unlink(stage, dir_fd=chat)
+        return name
+
+    def _publish_input(self, parent: int, root: int, chat: int, stage: str, name: str, size: int, replace: bool) -> None:
+        self.require_owner()
+        _discard_stage(chat)
+        count = 1
+        for path, _, info in _entries(chat):
+            if path == "input/" + name:
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError("Invalid input file")
+                if not replace:
+                    raise FileExistsError
+                continue
+            count += 1
+            if stat.S_ISREG(info.st_mode):
+                size += info.st_size
+        if count > MAX_ENTRIES or size > MAX_BYTES:
+            raise UploadLimit
+        with _open(chat, "input", os.O_DIRECTORY) as (inputs, _):
+            self.require_owner()
+            os.replace(stage, name, src_dir_fd=chat, dst_dir_fd=inputs)
+            for directory in (inputs, chat, root, parent):
+                os.fsync(directory)
+
+    @contextmanager
+    def _directory(self, *folders: str):
+        self.require_owner()
         with ExitStack() as stack:
             directory = os.open(self.database.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
             stack.callback(os.close, directory)
-            for part in ("files", self.chat_id, "output", *folders):
+            for part in ("files", self.chat_id, *folders):
                 directory, _ = stack.enter_context(_open(directory, part, os.O_DIRECTORY))
+            yield directory
+
+    def uploaded_names(self, names: list[str]) -> list[str]:
+        checked = list(dict.fromkeys(_input_name(name) for name in names))
+        with self._directory("input") as inputs:
+            for name in checked:
+                with _entry(inputs, name, MAX_BYTES) as (_, info):
+                    if not stat.S_ISREG(info.st_mode):
+                        raise ValueError("Invalid input file")
+        return checked
+
+    def open_output(self, path: str) -> BinaryIO:
+        check_path("output/" + path)
+        *folders, name = path.split("/")
+        with self._directory("output", *folders) as directory:
             with _entry(directory, name, MAX_BYTES) as (fd, info):
                 if not stat.S_ISREG(info.st_mode):
                     raise ValueError("Expected a file")

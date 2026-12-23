@@ -35,11 +35,13 @@ from app.conversation.model_switch import ModelSwitch, ModelSwitchError, loadabl
 from app.conversation.store import GUEST_AGE_S, ChatStore
 from app.conversation.temporary import Session, SessionFull, TemporaryChats
 from app.conversation.tool_selection import select_reply_tools
+from app.files import InvalidUploadName, UploadLimit
 from app.tools.contract import ReplyTool
 from app.tools.web_search import WebSearch
 from app.upstreams.asr.pool import ASRPool, ASRPoolError
 from app.upstreams.llm.client import LLMPool, PoolError
 from app.upstreams.sandbox.client import SandboxPool
+from app.upstreams.sandbox.files import MAX_ENTRIES
 from app.upstreams.tts.client import TTSPool
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
@@ -60,6 +62,10 @@ class MessageRequest(BaseModel, extra="forbid"):
     request_id: UUID | None = None
     thinking: Literal["enabled", "disabled"] | None = None
     reasoning_effort: str | None = Field(default=None, min_length=1, max_length=LIMITS.reasoning_effort_chars)
+
+
+class ChatMessage(MessageRequest):
+    uploads: list[str] = Field(default_factory=list, max_length=MAX_ENTRIES)
 
 
 class TemporaryMessage(MessageRequest):
@@ -215,8 +221,8 @@ def home(request: Request) -> HTMLResponse:
     public_origin = getattr(request.app.state, "public_origin", None)
     if public_origin and request.headers.getlist("host") == [public_origin.removeprefix("https://")]:
         html = html.replace('data-public-chat="0"', 'data-public-chat="1"')
-    if downloads_enabled(request):
-        html = html.replace('data-downloads="0"', 'data-downloads="1"')
+    if files_enabled(request):
+        html = html.replace('data-files="0"', 'data-files="1"')
     return HTMLResponse(
         html.replace("{{MESSAGE_CHARS}}", str(MAX_MESSAGE_CHARS))
         .replace("/static/", f"/assets/{revision.hexdigest()}/"),
@@ -268,8 +274,14 @@ def is_direct_local_request(request: HTTPConnection) -> bool:
                         for key in request.headers))
 
 
-def downloads_enabled(request: Request) -> bool:
+def files_enabled(request: Request) -> bool:
     return is_direct_local_request(request) and getattr(request.app.state, "sandbox_pool", None) is not None
+
+
+def valid_file_url(request: Request) -> bool:
+    # Require exactly one lossless decode and literal separators between components.
+    raw = request.scope.get("raw_path")
+    return bool(raw and b"%2f" not in raw.lower() and unquote_to_bytes(raw) == request.scope["path"].encode())
 
 
 def reply_tools(
@@ -461,17 +473,43 @@ async def get_conversation(conversation_id: UUID, request: Request, response: Re
     }
 
 
+@app.put("/api/conversations/{conversation_id}/input/{name}")
+async def upload_input(conversation_id: UUID, name: str, request: Request, replace: bool = False) -> dict:
+    require_same_origin(request)
+    if not files_enabled(request):
+        raise HTTPException(403, "Uploads are unavailable.")
+    owner, chat = require_chat(request, conversation_id)
+    if not valid_file_url(request):
+        raise HTTPException(422, "Invalid filename.")
+    files = request.app.state.chat_store.files_for(owner, chat["id"])
+    try:
+        name = await files.upload(name, request.stream(), replace=replace)
+    except FileExistsError:
+        raise HTTPException(409, "That filename is already in use.") from None
+    except UploadLimit:
+        raise HTTPException(413, "Chat files can use up to 64 MiB and 256 files and directories.") from None
+    except InvalidUploadName as exc:
+        raise HTTPException(422, str(exc)) from None
+    except ValueError:
+        raise HTTPException(422, "Invalid chat file.") from None
+    except ClientDisconnect:
+        raise HTTPException(499, "Upload disconnected.") from None
+    except PermissionError:
+        raise HTTPException(404, "Chat not found.") from None
+    except OSError:
+        raise HTTPException(503, "Could not confirm the upload.") from None
+    return {"name": name}
+
+
 @app.get("/api/conversations/{conversation_id}/output/{path:path}")
 async def download_output(conversation_id: UUID, path: str, request: Request) -> StreamingResponse:
-    if (not downloads_enabled(request) or "x-temporary-key" in request.headers
+    if (not files_enabled(request) or "x-temporary-key" in request.headers
             or request.headers.get("sec-fetch-site", "none") not in {"same-origin", "none"}
             or ("origin" in request.headers and not same_origin(request))):
         raise HTTPException(403, "Downloads are unavailable.")
     owner, chat = require_chat(request, conversation_id)
     files = request.app.state.chat_store.files_for(owner, chat["id"])
-    # Require exactly one lossless decode and literal separators between components.
-    raw = request.scope.get("raw_path")
-    if not raw or b"%2f" in raw.lower() or unquote_to_bytes(raw) != request.scope["path"].encode():
+    if not valid_file_url(request):
         raise HTTPException(404, "File not found.")
     try:
         async with files.lock:
@@ -524,7 +562,7 @@ async def delete_conversation(conversation_id: UUID, request: Request) -> Respon
 
 @app.post("/api/conversations/{conversation_id}/messages")
 async def send_message(
-    conversation_id: UUID, message: MessageRequest, request: Request
+    conversation_id: UUID, message: ChatMessage, request: Request
 ) -> StreamingResponse:
     require_same_origin(request)
     owner, chat = require_chat(request, conversation_id)
@@ -535,6 +573,16 @@ async def send_message(
         raise HTTPException(422, "Enter a message.")
     state = request.app.state
     chat_id = str(conversation_id)
+    uploads = []
+    if message.uploads:
+        if not files_enabled(request):
+            raise HTTPException(403, "Uploads are unavailable.")
+        files = state.chat_store.files_for(owner, chat_id)
+        try:
+            async with files.lock:
+                uploads = await run_in_threadpool(files.uploaded_names, message.uploads)
+        except (ValueError, OSError):
+            raise HTTPException(422, "An uploaded file is unavailable.") from None
     conversation = live_chat(state, owner, conversation_id, chat["model"])
     conversation.last_activity = monotonic()
     request_id = str(message.request_id) if message.request_id is not None else None
@@ -553,7 +601,7 @@ async def send_message(
             return
         async with aclosing(conversation.reply(
             state.llm_pool, text, handlers=reply_tools(request, owner, conversation, chat_id=chat["id"]),
-            request_id=request_id,
+            request_id=request_id, uploads=uploads,
             controls=controls, trace_pool=direct_local and "dev" in request.query_params,
         )) as events:
             async for event in events:

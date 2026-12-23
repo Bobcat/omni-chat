@@ -17,10 +17,14 @@ _FORBIDDEN = frozenset('\\<>%#?|*[];`')
 def check_path(path: str) -> None:
     root, *parts = path.split("/")
     if (root not in ("input", "output") or not 1 <= len(parts) <= MAX_DEPTH
-            or len(path.encode()) > MAX_PATH or not path.isprintable()
-            or _FORBIDDEN.intersection(path)
-            or any(part in ("", ".", "..") or len(part.encode()) > 255 for part in parts)):
+            or len(path.encode()) > MAX_PATH):
         raise ValueError("Invalid sandbox path")
+    if not path.isprintable() or any(part in ("", ".", "..") for part in parts):
+        raise ValueError("Use a printable name other than . or ..")
+    if any(len(part.encode()) > 255 for part in parts):
+        raise ValueError("Use at most 255 UTF-8 bytes per name.")
+    if forbidden := _FORBIDDEN.intersection(path):
+        raise ValueError("Remove " + " ".join(sorted(forbidden)) + " from the name.")
 
 
 @dataclass(frozen=True)
