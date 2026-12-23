@@ -60,6 +60,30 @@ class FailingSpeech:
 
 
 class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_download_label_is_spoken_and_the_played_link_stays_in_history(self):
+        link = "[Download](<attachment:/output/rapport. maart (1).csv>)"
+        spoken = []
+
+        class Pool:
+            async def stream_reply(self, messages, **kwargs):
+                for char in f"Hier. {link}. [Meer](attachment:/output/meer.csv)":
+                    yield char
+
+        class Speech:
+            async def speak(self, text, consumer):
+                spoken.append(text)
+                yield tts_pb2.SynthesisEvent(audio_chunk=tts_pb2.AudioChunk(pcm=b"\x01\x00"))
+
+        chat = Conversation()
+        session = VoiceSession(TestSocket(), chat, None, Pool(), SimpleNamespace(
+            turn_silence_ms=560, interrupt_ms=560,
+        ), Speech())
+        await session._reply("Geef me de links.", "reply")
+        self.assertEqual(spoken, ["Hier.", "Download.", "Meer"])
+        chat.mark_played("reply", 2)
+        chat.finish_playback("reply", interrupted=True)
+        self.assertEqual(chat.turns[-1].assistant, f"Hier. {link}.")
+
     async def start_reply(self, *, fail=False):
         socket = TestSocket()
         pool = TestLLM(fail=fail)

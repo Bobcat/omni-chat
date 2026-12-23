@@ -10,17 +10,18 @@ import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from app import files, prompts
 from app.conversation.controller import Conversation
 from app.conversation.store import ChatStore
 from app.conversation.tool_selection import select_reply_tools
-from app.main import app
+from app.main import DownloadResponse, GUEST_COOKIE, app
 from app.tools.contract import ToolError
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
 from app.upstreams.sandbox.files import Entry
-from test_chat_tools import ChatFixture
+from test_chat_tools import ChatFixture, PUBLIC
 
 
 PYTHON = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
@@ -89,7 +90,7 @@ class StoredChatTests(ChatFixture):
         self.assertEqual(self.runner.run.await_args.kwargs["files"], ())
         for request in self.requests:
             self.assertEqual(request["instructions"].count(prompts.CHAT_FILE_INSTRUCTIONS), 1)
-            self.assertNotIn("attachment:/", request["instructions"])
+            self.assertIn("[Download](<attachment:/output/filename>)", request["instructions"])
             self.assertNotIn("binary", json.dumps(request))
         self.assertNotIn("binary", self.client.get(self.url).text)
 
@@ -168,6 +169,114 @@ class StoredChatTests(ChatFixture):
             self.assertIn(value, prompts.CHAT_FILE_INSTRUCTIONS)
 
 
+class DownloadTests(ChatFixture):
+    def setUp(self):
+        super().setUp()
+        self.chat_url = self.chat()
+        chat_id = self.chat_url.rsplit("/", 1)[1]
+        self.owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
+        self.access = self.store.files_for(self.owner, chat_id)
+        self.directory = self.store.path.parent / "files" / chat_id
+        self.url = self.chat_url + "/output/"
+
+    def save(self, *entries):
+        self.access._save(self.access._load(), entries)
+
+    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
+    def test_download_after_reopening_without_tool_history(self):
+        name = "rapporten/café + Q&A (1).csv"
+        data = b"product,total\r\nA,42\r\n"
+        self.runner.run.return_value = ProgramResult("", output=(
+            Entry("output/rapporten", None, 100), Entry("output/" + name, data, 200),
+        ))
+        self.offer_calls(PYTHON)
+        self.replies[-1] = self.replies[-1].replace("Result.", "Done!")
+        messages = self.chat_url + "/messages"
+        self.assertIn("Done!", self.client.post(messages, json={"text": "Make a CSV."}).text)
+        app.state.conversations.clear()
+        app.state.chat_store = ChatStore(self.store.path)
+        saved = self.client.get(self.chat_url).json()["turns"]
+        self.assertEqual(saved[0]["assistant"], "Done!")
+        link = f"[Download](<attachment:/output/{name}>)"
+        self.replies.append("event: response.output_text.delta\ndata: " + json.dumps({"delta": link}) +
+                            "\nevent: response.completed\ndata: {}\n")
+        self.assertIn('"type": "done"', self.client.post(messages, json={"text": "Give me the link."}).text)
+        history = self.requests[-1]["messages"]
+        self.assertFalse(any(m["role"] == "tool" or "tool_calls" in m for m in history))
+        self.assertEqual(self.client.get(self.chat_url).json()["turns"][-1]["assistant"], link)
+        self.client.headers.pop("Origin")
+        response = self.client.get(self.url + quote(name), headers={"Range": "bytes=3-5", "If-Range": '"old"'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, data)
+        self.assertEqual(response.headers["Content-Disposition"],
+                         "attachment; filename*=UTF-8''caf%C3%A9%20%2B%20Q%26A%20%281%29.csv")
+        self.assertEqual(response.headers["Content-Type"], "application/octet-stream")
+        self.assertEqual(response.headers["Content-Length"], str(len(data)))
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(response.headers["Accept-Ranges"], "none")
+        for header in ("Content-Range", "ETag", "Last-Modified"):
+            self.assertNotIn(header, response.headers)
+        self.runner.run.assert_awaited_once()
+
+    def test_link_follows_current_path_and_never_creates_directories(self):
+        url = self.url + "out"
+        missing = self.client.get(url)
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.headers["Cache-Control"], "no-store")
+        self.assertFalse(self.directory.parent.exists())
+        for data in (b"\x00\xff", b"AA", b"", b"<html>opaque</html>"):
+            self.save(Entry("output/out", data, 1))
+            self.assertEqual(self.client.get(url).content, data)
+        self.save()
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.save(Entry("output/out", b"gone", 1))
+        self.assertEqual(self.client.delete(self.chat_url).status_code, 204)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertFalse(self.directory.exists())
+
+    def test_only_the_owner_on_the_direct_local_listener_can_download(self):
+        self.save(Entry("output/test", b"private", 1))
+        url = self.url + "test"
+        other, token = self.store.create_guest()
+        self.assertNotEqual(other, self.owner)
+        for cookie in ("", f"{GUEST_COOKIE}={token}"):
+            self.assertEqual(self.client.get(url, headers={"Cookie": cookie}).status_code, 404)
+        for headers in ({"X-Forwarded-For": "127.0.0.1"}, {"Via": "proxy"}, {"X-Temporary-Key": "abc"},
+                        {"Origin": PUBLIC}, {"Sec-Fetch-Site": "cross-site"}, {"Host": "localhost:8016"}):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.client.get(url, headers=headers).status_code, 403)
+        self.assertEqual(self.client.get(PUBLIC + url).status_code, 403)
+        self.assertIn('data-downloads="0"', self.client.get(PUBLIC + "/").text)
+        self.assertIn('data-downloads="1"', self.client.get("/").text)
+        with patch.object(app.state, "sandbox_pool", None):
+            self.assertEqual(self.client.get(url).status_code, 403)
+            self.assertIn('data-downloads="0"', self.client.get("/").text)
+        self.assertEqual(self.client.get(self.chat() + "/output/test").status_code, 404)
+        with self.store._connect() as db:
+            db.execute("UPDATE guests SET expires_at = 0 WHERE id = ?", (self.owner,))
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_download_rejects_unsafe_paths_links_devices_and_oversized_files(self):
+        self.save(*OLD)
+        output = self.directory / "output"
+        private = self.directory / "input/original"
+        private.touch(mode=0o600)
+        private.write_bytes(b"private")
+        (output / "link").symlink_to(private)
+        (output / "folder").symlink_to(private.parent)
+        (output / "hard").hardlink_to(private)
+        os.mkfifo(output / "pipe", 0o600)
+        (output / "large").touch(mode=0o600)
+        os.truncate(output / "large", files.MAX_BYTES + 1)
+        for path in ("", "é + 1", "é + 1%2Fbinary", "é + 1%252fbinary", "%2e%2e/input/original",
+                     "%252e%252e/input/original", "%2Finput/original", "link", "folder/original", "hard",
+                     "pipe", "large", "a%00b", "a%0db", "a%5Cb", "a" * 256):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(self.url + path).status_code, 404)
+        self.assertEqual(self.client.get(self.url + quote("é + 1/binary")).content, OLD[1].data)
+
+
 class StorageTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
@@ -184,6 +293,32 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         tool = handlers[1 if bash else 0]
         call = tool.prepare((BASH if bash else PYTHON)["function"]["arguments"])
         return call.run(asyncio.get_running_loop().time() + 10)
+
+    async def test_open_download_keeps_one_version_and_closes_on_disconnect(self):
+        for disconnect in (False, True):
+            original = b"a" * 150000
+            await self.access.save(await self.access.load(), (Entry("output/file", original, 1),))
+            source = self.access.open_output("file")
+            response = DownloadResponse(source, "file")
+            chunks = []
+
+            async def send(message):
+                if message["type"] == "http.response.body" and message["body"]:
+                    chunks.append(message["body"])
+                    if len(chunks) == 1:
+                        await self.access.save(await self.access.load(), (Entry("output/file", b"b" * len(original), 1),))
+                        if disconnect:
+                            raise asyncio.CancelledError
+
+            scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
+            if disconnect:
+                with self.assertRaises(asyncio.CancelledError):
+                    await response(scope, AsyncMock(), send)
+            else:
+                await response(scope, AsyncMock(), send)
+                self.assertGreater(len(chunks), 1)
+                self.assertEqual(b"".join(chunks), original)
+            self.assertTrue(source.closed)
 
     async def test_untrusted_files_are_bounded_and_never_follow_links_or_open_pipes(self):
         await self.call()

@@ -21,10 +21,12 @@ CHAT_FILE_INSTRUCTIONS = (
     "\nA nonzero exit can still save files. If the tool reports \"files\": \"discarded: ...\","
     " none of its changes were saved. All previous files are unchanged."
     " If it reports \"files\": \"unknown\", check the files before assuming a save succeeded."
+    "\nTo offer a download, write [Download](<attachment:/output/filename>)."
 )
 DEFAULT_VOICE_INSTRUCTIONS = (
     " Your reply will be spoken aloud. Start with the answer and use natural spoken "
-    "sentences in plain text. Avoid Markdown, decorative punctuation, emojis, and stage "
+    "sentences in plain text. Only the label of a download link is spoken. "
+    "Otherwise avoid Markdown, decorative punctuation, emojis, and stage "
     "directions. Use words for symbols that need to be spoken. Be brief by default "
     "and give the full answer when the user asks for a story or more detail."
     " Refer to sources by name when useful. Keep URLs and citation numbers out of the spoken text."

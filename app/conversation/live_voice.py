@@ -26,7 +26,9 @@ from app.upstreams.tts.client import TTSPool
 _vad_lock = Lock()
 logger = logging.getLogger(__name__)
 VOICE_LANGUAGE_PATTERN = r"^(?:auto|[a-z]{2,3})$"
-SENTENCE_BREAK = re.compile(r"[.!?](?=\s)|\n\n")
+# Skip labels and download destinations, including ones still arriving in the stream.
+SENTENCE_BREAK = re.compile(r"\[[^\[\]\n]*|<attachment:/output/[^>\n]*|(?P<end>[.!?](?=\s)|\n\n)")
+SPEECH_DOWNLOAD = re.compile(r"\[([^\[\]\n]+)\]\((?:<attachment:/output/[^>\n]+>|attachment:/output/(?:[^\s()]|\([^()\n]*\))+)\)")
 SPEECH_EMPHASIS = re.compile(
     r"(?m)^[ \t]*\*{3,}[ \t]*$|(?<![\w*\\])(\*{1,3})(?![\s*])([^*\n]+?)(?<!\s)\1(?![\w*])"
 )
@@ -348,7 +350,7 @@ class VoiceSession:
                         number = event["round"]
                     elif event["type"] == "delta":
                         remainder += event["text"]
-                        while match := SENTENCE_BREAK.search(remainder):
+                        while match := next((m for m in SENTENCE_BREAK.finditer(remainder) if m["end"]), None):
                             piece = remainder[:match.end()].strip()
                             remainder = remainder[match.end():]
                             if piece:
@@ -371,10 +373,11 @@ class VoiceSession:
             while (piece := await queue.get()) is not None:
                 number, text = piece
                 text = SPEECH_EMPHASIS.sub(lambda match: match.group(2) or "", text).strip()
-                if not text:
+                spoken = SPEECH_DOWNLOAD.sub(r"\1", text)
+                if not spoken:
                     continue
                 has_pcm = False
-                async with aclosing(self.tts.speak(text, self.consumer)) as events:
+                async with aclosing(self.tts.speak(spoken, self.consumer)) as events:
                     async for event in events:
                         if event.HasField("started"):
                             await self._send({

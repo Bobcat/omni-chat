@@ -49,6 +49,10 @@ export async function deleteConversation(id) {
   await request("/api/conversations/" + id, { method: "DELETE" });
 }
 
+export function outputDownloadUrl(id, parts) {
+  return `/api/conversations/${encodeURIComponent(id)}/output/${parts.map(encodeURIComponent).join("/")}`;
+}
+
 export async function selectConversationModel(id, model) {
   await request(`/api/conversations/${id}/model`, { method: "PUT", body: { model } });
 }

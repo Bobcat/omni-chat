@@ -9,7 +9,8 @@ from pathlib import Path
 import sqlite3
 import stat
 from time import monotonic
-from typing import Literal
+from typing import BinaryIO, Literal
+from urllib.parse import quote, unquote_to_bytes
 from uuid import UUID, uuid4
 
 import grpc
@@ -19,6 +20,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect, HTTPConnection
 from starlette.types import Receive, Scope, Send
@@ -71,6 +73,22 @@ class ModelChoice(BaseModel):
 
 class ChatChoice(BaseModel, extra="forbid"):
     model: str | None = Field(default=None, max_length=LIMITS.model_name_chars)
+
+
+class DownloadResponse(StreamingResponse):
+    def __init__(self, source: BinaryIO, filename: str):
+        self.source = source
+        super().__init__(iter(lambda: source.read(64 * 1024), b""), media_type="application/octet-stream", headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
+            "Content-Length": str(os.fstat(source.fileno()).st_size),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+            "Accept-Ranges": "none",
+        })
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        with self.source:
+            await super().__call__(scope, receive, send)
 
 
 class ReplyResponse(StreamingResponse):
@@ -197,6 +215,8 @@ def home(request: Request) -> HTMLResponse:
     public_origin = getattr(request.app.state, "public_origin", None)
     if public_origin and request.headers.getlist("host") == [public_origin.removeprefix("https://")]:
         html = html.replace('data-public-chat="0"', 'data-public-chat="1"')
+    if downloads_enabled(request):
+        html = html.replace('data-downloads="0"', 'data-downloads="1"')
     return HTMLResponse(
         html.replace("{{MESSAGE_CHARS}}", str(MAX_MESSAGE_CHARS))
         .replace("/static/", f"/assets/{revision.hexdigest()}/"),
@@ -246,6 +266,10 @@ def is_direct_local_request(request: HTTPConnection) -> bool:
             and request.url.scheme == scheme and request.headers.getlist("host") == [host]
             and not any(key in {"forwarded", "via", "x-real-ip"} or key.startswith(("x-forwarded-", "cf-"))
                         for key in request.headers))
+
+
+def downloads_enabled(request: Request) -> bool:
+    return is_direct_local_request(request) and getattr(request.app.state, "sandbox_pool", None) is not None
 
 
 def reply_tools(
@@ -437,6 +461,26 @@ async def get_conversation(conversation_id: UUID, request: Request, response: Re
     }
 
 
+@app.get("/api/conversations/{conversation_id}/output/{path:path}")
+async def download_output(conversation_id: UUID, path: str, request: Request) -> StreamingResponse:
+    if (not downloads_enabled(request) or "x-temporary-key" in request.headers
+            or request.headers.get("sec-fetch-site", "none") not in {"same-origin", "none"}
+            or ("origin" in request.headers and not same_origin(request))):
+        raise HTTPException(403, "Downloads are unavailable.")
+    owner, chat = require_chat(request, conversation_id)
+    files = request.app.state.chat_store.files_for(owner, chat["id"])
+    # Require exactly one lossless decode and literal separators between components.
+    raw = request.scope.get("raw_path")
+    if not raw or b"%2f" in raw.lower() or unquote_to_bytes(raw) != request.scope["path"].encode():
+        raise HTTPException(404, "File not found.")
+    try:
+        async with files.lock:
+            source = await run_in_threadpool(files.open_output, path)
+    except (OSError, ValueError):
+        raise HTTPException(404, "File not found.") from None
+    return DownloadResponse(source, path.rsplit("/", 1)[-1])
+
+
 @app.put("/api/conversations/{conversation_id}/model", status_code=204)
 async def select_model(conversation_id: UUID, choice: ModelChoice, request: Request) -> Response:
     require_same_origin(request)
@@ -584,7 +628,7 @@ async def voice_session(
 @app.exception_handler(StarletteHTTPException)
 async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
     response = await http_exception_handler(request, exc)
-    if request.url.path.startswith("/api/temporary/"):
+    if request.url.path.startswith("/api/temporary/") or request.scope.get("endpoint") is download_output:
         response.headers["Cache-Control"] = "no-store"
     return response
 

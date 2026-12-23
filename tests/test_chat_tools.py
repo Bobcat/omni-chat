@@ -215,7 +215,10 @@ class ChatToolTests(ChatFixture):
                          [["web_search", "run_python", "bash"], ["web_search"], ["web_search"]])
         results = [m["tool_call_id"] for m in self.requests[-1]["messages"] if m["role"] == "tool"]
         self.assertEqual(results, [c["id"] for c in calls] + ["search"])
-        self.assertNotRegex(json.dumps(self.requests), r"attachment|/input\.csv|transcrib|create_csv")
+        for request in self.requests:
+            self.assertEqual(request["instructions"].count("attachment:/output/"), 1)
+            self.assertNotIn("attachment", json.dumps([request["tools"], request["messages"]]))
+        self.assertNotRegex(json.dumps(self.requests), r"/input\.csv|transcrib|create_csv")
 
     @patch("app.conversation.controller.TOOL_HISTORY_MODE", "minimal")
     def test_bash_and_python_share_the_runner_and_stay_local(self):

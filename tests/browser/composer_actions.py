@@ -536,11 +536,15 @@ def check_composer(browser, url, mobile):
 
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-2", "text": "Spoken again", "audio": True}))
     expect(action).to_have_accessible_name("Stop reply")
+    page.evaluate("document.body.dataset.downloads = '1'")
+    socket.send(json.dumps({"type": "delta", "text": "[Download](<attachment:/output/voice.txt>)"}))
     socket.send(json.dumps({"type": "done"}))
     expect(action).to_have_accessible_name("Stop reply")
     socket.send(json.dumps({"type": "audio_end", "response_id": "voice-2"}))
     expect(action).to_have_accessible_name("Stop listening")
     socket.send(json.dumps({"type": "playback_committed", "response_id": "voice-2", "interrupted": False, "text": ""}))
+    expect(assistant.last.locator(".message-text a")).to_have_attribute(
+        "href", "/api/conversations/composer-test/output/voice.txt")
     action.click()
     expect(action).to_have_accessible_name("Start voice chat")
     expect(language).to_have_js_property("hidden", mobile)
@@ -926,6 +930,49 @@ def check_math(browser, url, mobile):
     page.close()
 
 
+def check_download_links(browser, url):
+    page = browser.new_page()
+    markdown = (
+        "[CSV](<attachment:/output/maart 2026/café + Q&A.csv>) "
+        "[Encoded](attachment:/output/maart%202026/caf%C3%A9%20%2B%20Q%26A.csv) "
+        "[Web](https://example.invalid/) "
+        "`[Code](attachment:/output/a)` ![Image](attachment:/output/a) "
+        "[Input](attachment:/input/a) [Other](attachment://output/a) [Script](javascript:alert(1)) "
+    )
+    for path in ("", "a//b", "../a", "a/%2e%2e/b", "%252e%252e/a", "a%2fb", "a%5Cb", "a%00b",
+                 "a%FF", "a?b", "a#b", "a%23b", "a%25b", "é" * 128, "a/" * 16 + "b", "/".join(["a" * 255] * 4)):
+        markdown += f"[Invalid](<attachment:/output/{path}>) "
+    page.add_init_script(f"window.localMarkdown = {json.dumps(markdown)};\n{MOCK_MESSAGES}")
+    try:
+        page.goto(url, wait_until="domcontentloaded")
+        page.evaluate("document.body.dataset.downloads = '1'")
+        page.locator("#message").fill("Search")
+        page.locator("#composer-action").click()
+        links = page.locator(".message-markdown a[href]")
+
+        def verify(chat):
+            target = f"/api/conversations/{chat}/output/maart%202026/caf%C3%A9%20%2B%20Q%26A.csv"
+            expect(links).to_have_count(3)
+            expect(links.nth(0)).to_have_attribute("href", target)
+            expect(links.nth(1)).to_have_attribute("href", target)
+            expect(links.nth(2)).to_have_attribute("href", "https://example.invalid/")
+
+        verify("composer-test")
+        page.evaluate("window.completeSearch()")
+        page.get_by_role("button", name="Saved local", exact=True).click()
+        verify("saved-local")
+        page.evaluate("""async () => {
+            const path = new URL(document.querySelector('script[type="module"]').src);
+            const { renderAssistantMarkdown } = await import(new URL('workflows/chat/markdown.js', path));
+            const text = '[Download](attachment:/output/a)';
+            if (renderAssistantMarkdown(text, null).querySelector('a[href]')) throw Error('Temporary chat link');
+            document.body.dataset.downloads = '0';
+            if (renderAssistantMarkdown(text, 'saved-local').querySelector('a[href]')) throw Error('Disabled link');
+        }""")
+    finally:
+        page.close()
+
+
 def check_content_policy(browser, url):
     page = browser.new_page()
     page.add_init_script(RECORD_CSP_VIOLATIONS)
@@ -976,6 +1023,8 @@ if __name__ == "__main__":
         print("Desktop: another chat can send while a model is loading")
         check_failed_tool_reply(chromium, args.url)
         print("Browser keeps partial replies and shows technical tool failures only in dev mode")
+        check_download_links(chromium, args.url)
+        print("Streamed and saved download links")
         check_content_policy(chromium, args.url)
         print("Browser blocked external images, scripts, frames and fetch")
         chromium.close()

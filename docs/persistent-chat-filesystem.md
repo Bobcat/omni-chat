@@ -120,7 +120,11 @@ directories and shared limits and explain discarded and unconfirmed saves.
 /tmp/     Cleared after each tool call (256 KiB).
 ```
 
-In phase 4 add `To offer a download, write [Download](<attachment:/output/filename>).`
+The same instructions tell the model how to offer a download.
+
+```text
+To offer a download, write [Download](<attachment:/output/filename>).
+```
 
 ### System message for the current turn
 
@@ -154,6 +158,13 @@ Decode each path component once, validate it and encode it for the API.
 Keep the sanitizer's URL restrictions. The server checks ownership on
 every download and resolves the once-decoded path inside that chat's
 `/output/` directory.
+
+For example, the model can write
+`[Download](<attachment:/output/rapporten/maart 2026.csv>)`.
+The browser requests `GET /api/conversations/{chat_id}/output/rapporten/maart%202026.csv`
+when the user follows the link. OmniChat opens the file under the chat
+lock, then releases the lock before streaming the bytes. A download
+already in progress keeps reading the version it opened.
 
 Saving a file is independent of the assistant reply. Once a tool call has
 saved its changes, a missing link, interrupted reply or stopped voice
@@ -488,7 +499,7 @@ guarantees.
 | 2. Sandbox filesystem | 2,998 | 2,455 | 1,796 | [OmniChat `e075992`](https://github.com/Bobcat/omni-chat/commit/e0759927efdf7dfcc44acecdca7781fde20bd7b8) · [Sandbox Pool `6f3e507`](https://github.com/Bobcat/sandbox-pool/commit/6f3e507d99a7ffb876dea60b027554bc9d947181) |
 | 3a. Per-chat storage | 3,271 | 2,455 | 1,796 | [OmniChat `fb97381`](https://github.com/Bobcat/omni-chat/commit/fb9738187be031d3168d6f70efe8a15001e5e438) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
 | 3b. Atomic saves | 3,307 (+36) | 2,455 | 1,796 | [OmniChat `ccd1a8e`](https://github.com/Bobcat/omni-chat/commit/ccd1a8ee7a9343fe7435587be8ce3ffcd41c7ca7) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
-| 4. Downloads | | | | |
+| 4. Downloads | 3,364 | 2,486 | 1,796 | [OmniChat `e8a17ae`](https://github.com/Bobcat/omni-chat/commit/e8a17ae1048a67bfe2cefa1e55eb7a3989228998) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
 | 5. Uploads | | | | |
 | 6. Temporary Chat | | | | |
 | 7. Public profile | | | | |

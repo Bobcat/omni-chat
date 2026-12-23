@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Callable, Iterable
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import ctypes
 import logging
 import os
@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import stat
 import struct
+from typing import BinaryIO
 from uuid import UUID
 
 from app.upstreams.sandbox.files import Entry, MAX_BYTES, MAX_ENTRIES, check_path, request_parts
@@ -101,6 +102,19 @@ def cleanup_staging(database: Path, chat_ids: Iterable[str]) -> None:
         logging.getLogger(__name__).warning("Cannot check chat storage for interrupted saves.")
 
 
+@contextmanager
+def _entry(directory: int, name: str, remaining: int):
+    with _open(directory, name, os.O_PATH) as (_, info):
+        folder = stat.S_ISDIR(info.st_mode)
+        if not folder and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > remaining):
+            raise ValueError("Invalid chat file")
+        flags = os.O_DIRECTORY if folder else os.O_NONBLOCK
+        with _open(directory, name, os.O_RDONLY | flags) as (fd, opened):
+            if not os.path.samestat(info, opened):
+                raise ValueError("Chat file changed")
+            yield fd, info
+
+
 def _snapshot(chat: int) -> tuple[Entry, ...]:
     entries = []
     remaining = MAX_BYTES
@@ -113,25 +127,17 @@ def _snapshot(chat: int) -> tuple[Entry, ...]:
                 check_path(path)
                 if len(entries) >= MAX_ENTRIES:
                     raise ValueError("Too many chat files")
-                with _open(directory, child.name, os.O_PATH) as (_, info):
-                    folder = stat.S_ISDIR(info.st_mode)
-                    if not folder:
-                        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > remaining:
-                            raise ValueError("Invalid chat file")
+                with _entry(directory, child.name, remaining) as (fd, info):
+                    if stat.S_ISDIR(info.st_mode):
+                        entries.append(Entry(path, None, info.st_mtime_ns))
+                        visit(fd, path)
+                    else:
                         remaining -= info.st_size
-                    flags = os.O_DIRECTORY if folder else os.O_NONBLOCK
-                    with _open(directory, child.name, os.O_RDONLY | flags) as (fd, opened):
-                        if not os.path.samestat(info, opened):
-                            raise ValueError("Chat file changed")
-                        if folder:
-                            entries.append(Entry(path, None, info.st_mtime_ns))
-                            visit(fd, path)
-                        else:
-                            with os.fdopen(fd, "rb", closefd=False) as source:
-                                data = source.read(info.st_size + 1)
-                            if len(data) != info.st_size:
-                                raise ValueError("Chat file size changed")
-                            entries.append(Entry(path, data, info.st_mtime_ns))
+                        with os.fdopen(fd, "rb", closefd=False) as source:
+                            data = source.read(info.st_size + 1)
+                        if len(data) != info.st_size:
+                            raise ValueError("Chat file size changed")
+                        entries.append(Entry(path, data, info.st_mtime_ns))
 
     for name in ("input", "output"):
         with _folder(chat, name) as folder:
@@ -198,6 +204,20 @@ class ChatFiles:
     def require_owner(self) -> None:
         if not self.owned():
             raise PermissionError("Chat no longer available")
+
+    def open_output(self, path: str) -> BinaryIO:
+        self.require_owner()
+        check_path("output/" + path)
+        *folders, name = path.split("/")
+        with ExitStack() as stack:
+            directory = os.open(self.database.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, directory)
+            for part in ("files", self.chat_id, "output", *folders):
+                directory, _ = stack.enter_context(_open(directory, part, os.O_DIRECTORY))
+            with _entry(directory, name, MAX_BYTES) as (fd, info):
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError("Expected a file")
+                return os.fdopen(os.dup(fd), "rb")
 
     def _load(self) -> tuple[Entry, ...]:
         self.require_owner()
