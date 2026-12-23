@@ -509,7 +509,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             request = await receive(reader)
             self.assertEqual(request["profile"], "bash")
             self.assertEqual(request["fairness_key"], "owner")
-            self.assertEqual(request["access"], "local")
+            self.assertEqual(request["access"], "public" if public else "local")
             self.assertLessEqual(request["timeout_ms"], 2000)
             with self.assertRaises(TimeoutError):
                 await asyncio.wait_for(reader.read(1), .01)
@@ -523,10 +523,11 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             writer.write(frame({"run_id": request["run_id"], **program_reply("part", "error", 41)}))
             await writer.drain()
 
-        async with self.listen(respond) as sandbox:
-            deadline = asyncio.get_running_loop().time() + 2
-            result = await sandbox.run(deadline, code="echo café", profile="bash", fairness_key="owner")
-            self.assertEqual(result, ProgramResult("part", "error", 41, output=()))
+        for public in (False, True):
+            async with self.listen(respond) as sandbox:
+                deadline = asyncio.get_running_loop().time() + 2
+                result = await sandbox.run(deadline, code="echo café", profile="bash", fairness_key="owner", public=public)
+                self.assertEqual(result, ProgramResult("part", "error", 41, output=()))
 
     async def test_admission_refusal_is_distinct_and_never_sends_code(self):
         for reason in ("queue_full", "queue_timeout", "restart", "invalid"):

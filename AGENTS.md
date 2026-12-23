@@ -21,7 +21,8 @@ OmniChat host as a fallback.
 - `app/upstreams/` handles transport and upstream protocol details.
   Compose model instructions in the conversation layer and keep the prompt
   text in `app/prompts.py`.
-- Restrict Python and Bash to the direct local listener. Each call starts
+- Allow Python and Bash on the direct local listener and, when explicitly
+  enabled, through the configured HTTPS tunnel with local models. Each call starts
   in a fresh sandbox with read-only `/input/`, writable `/output/` and
   per-call scratch space in `/tmp/`. For regular chats, check ownership
   before transfer and publication. Hold the chat lock from snapshot

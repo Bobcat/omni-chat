@@ -1,8 +1,9 @@
 """Private, per-chat storage for opaque sandbox files."""
 
 import asyncio
-from collections.abc import AsyncIterable, Callable, Iterable
-from contextlib import ExitStack, contextmanager, suppress
+from collections import Counter
+from collections.abc import AsyncIterable, Callable
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 import ctypes
 from io import BytesIO
 import logging
@@ -12,11 +13,13 @@ import re
 import shutil
 import stat
 import struct
+import threading
 from time import time_ns
 from typing import BinaryIO
 import unicodedata
 from uuid import UUID, uuid4
 
+from app.config import LIMITS
 from app.upstreams.sandbox.files import Entry, MAX_BYTES, MAX_ENTRIES, check_path, request_parts
 
 
@@ -109,11 +112,53 @@ def _discard_stage(chat: int) -> None:
         os.fsync(chat)
 
 
-def cleanup_staging(database: Path, chat_ids: Iterable[str]) -> None:
+class FileQuota:
+    """The exclusive store owner rebuilds usage from the published trees on startup."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.chats: dict[str, tuple[str, int]] = {}
+        self.guests: Counter[str] = Counter()
+        self.total = 0
+        self.uploads = asyncio.Semaphore(4)
+        self.public_uploads = asyncio.Semaphore(3)
+        self.downloads = asyncio.Semaphore(8)
+        self.public_downloads = asyncio.Semaphore(7)
+
+    def _record(self, chat: str, owner: str, size: int) -> None:
+        old_owner, old_size = self.chats.pop(chat, (owner, 0))
+        self.total += size - old_size
+        self.guests[old_owner] -= old_size
+        if not self.guests[old_owner]:
+            del self.guests[old_owner]
+        if size:
+            self.chats[chat] = (owner, size)
+            self.guests[owner] += size
+
+    def forget(self, chat: str) -> None:
+        with self.lock:
+            self._record(chat, "", 0)
+
+    @contextmanager
+    def publish(self, chat: str, owner: str, public: bool, size: int):
+        # Serialize just the final check and atomic rename across chats.
+        with self.lock:
+            growth = size - self.chats.get(chat, (owner, 0))[1]
+            if growth > 0:
+                if public and self.guests[owner] + growth > LIMITS.public_guest_file_bytes:
+                    raise UploadLimit("Your saved chats have reached their file storage limit.")
+                reserve = LIMITS.local_file_reserve_bytes if public else 0
+                if self.total + growth > LIMITS.total_file_bytes - reserve:
+                    raise UploadLimit("The server has reached its file storage limit.")
+            yield
+            self._record(chat, owner, size)
+
+
+def recover_files(database: Path, owners: dict[str, str], quota: FileQuota) -> None:
     try:
         (database.parent / "files").lstat()
         with _root(database) as (_, root):
-            for name in set(os.listdir(root)).intersection(chat_ids):
+            for name in set(os.listdir(root)).intersection(owners):
                 try:
                     with _open(root, name, os.O_DIRECTORY) as (chat, _):
                         # Only startup holds the exclusive store lock with no active uploads.
@@ -121,12 +166,13 @@ def cleanup_staging(database: Path, chat_ids: Iterable[str]) -> None:
                             if re.fullmatch(r"\.upload-[0-9a-f]{32}", item):
                                 os.unlink(item, dir_fd=chat)
                         _discard_stage(chat)
-                except OSError:
-                    logging.getLogger(__name__).warning("Cannot clean up a staged chat directory.")
+                        size = sum(info.st_size for _, _, info in _entries(chat) if stat.S_ISREG(info.st_mode))
+                except (OSError, ValueError):
+                    size = MAX_BYTES
+                    logging.getLogger(__name__).warning("Cannot recover a chat directory. Reserving its full quota.")
+                quota._record(name, owners[name], size)
     except FileNotFoundError:
         return
-    except OSError:
-        logging.getLogger(__name__).warning("Cannot check chat storage for interrupted saves.")
 
 
 @contextmanager
@@ -292,9 +338,13 @@ class TemporaryFiles:
 
 
 class ChatFiles:
-    def __init__(self, database: Path, chat_id: str, lock: asyncio.Lock, owned: Callable[[], bool]):
+    def __init__(self, database: Path, chat_id: str, lock: asyncio.Lock, owned: Callable[[], bool],
+                 quota: FileQuota, owner: str, public: bool):
         self.database = database
         self.chat_id = str(UUID(chat_id))
+        self.quota = quota
+        self.owner = owner
+        self.public = public
         self.lock = lock
         self.owned = owned
 
@@ -304,6 +354,11 @@ class ChatFiles:
 
     async def upload(self, name: str, chunks: AsyncIterable[bytes], *, replace: bool) -> str:
         name = _input_name(name)
+        # Wait for public capacity before taking a shared slot.
+        async with self.quota.public_uploads if self.public else nullcontext(), self.quota.uploads:
+            return await self._upload(name, chunks, replace)
+
+    async def _upload(self, name: str, chunks: AsyncIterable[bytes], replace: bool) -> str:
         self.require_owner()
         with _root(self.database) as (parent, root), _folder(root, self.chat_id) as chat:
             stage = ".upload-" + uuid4().hex
@@ -343,7 +398,8 @@ class ChatFiles:
             raise UploadLimit
         with _open(chat, "input", os.O_DIRECTORY) as (inputs, _):
             self.require_owner()
-            os.replace(stage, name, src_dir_fd=chat, dst_dir_fd=inputs)
+            with self.quota.publish(self.chat_id, self.owner, self.public, size):
+                os.replace(stage, name, src_dir_fd=chat, dst_dir_fd=inputs)
             for directory in (inputs, chat, root, parent):
                 os.fsync(directory)
 
@@ -385,7 +441,8 @@ class ChatFiles:
         return await _io(self._load)
 
     def _save(self, previous: tuple[Entry, ...], output: tuple[Entry, ...]) -> None:
-        _replacement(previous, output)
+        combined = _replacement(previous, output)
+        size = sum(len(entry.data or b"") for entry in combined)
         self.require_owner()
         with _root(self.database) as (parent, root), _open(root, self.chat_id, os.O_DIRECTORY) as (chat, _):
             # The first snapshot may have created the whole path down to output.
@@ -399,7 +456,8 @@ class ChatFiles:
                 with _open(chat, "output", os.O_DIRECTORY):
                     os.fsync(chat)
                 self.require_owner()
-                _exchange(chat)
+                with self.quota.publish(self.chat_id, self.owner, self.public, size):
+                    _exchange(chat)
             except (OSError, ValueError):
                 _remove(chat, ".new")
                 raise

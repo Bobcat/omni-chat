@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from app import prompts
 from app.config import LIMITS
-from app.conversation.store import ChatStore
+from app.conversation.store import GUEST_AGE_S, ChatStore
 from app.main import GUEST_COOKIE, app
 from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.llm.client import LLMPool
@@ -126,6 +126,23 @@ class ChatToolTests(ChatFixture):
         self.assertEqual(self.runner.run.await_count, 3 * LIMITS.code_calls_per_reply)
         owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
         self.assertTrue(all(call.kwargs["fairness_key"] == owner for call in self.runner.run.await_args_list))
+
+    def test_public_voice_renews_only_on_speech_and_uses_the_public_sandbox(self):
+        app.state.public_files = True
+        chat = self.chat()
+        headers = {"Host": "chat.example.test", "X-Forwarded-Proto": "https", "Origin": PUBLIC}
+        self.offer_calls({"id": "p", "type": "function",
+                          "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}})
+        with patch("app.conversation.store.time", return_value=1000):
+            with self.store._connect() as db:
+                db.execute("UPDATE guests SET expires_at = 1100")
+            sync = chat + "/voice/cookie"
+            self.assertIn("Max-Age=100", self.client.post(sync).headers["set-cookie"])
+            self.assertEqual(list(self.voice_replies(chat, headers=headers)), [{"type": "done"}])
+            self.assertTrue(self.runner.run.await_args.kwargs["public"])
+            self.assertFalse(self.requests[0]["allow_remote"])
+            with patch("app.conversation.store.time", return_value=1005):
+                self.assertIn(f"Max-Age={GUEST_AGE_S - 5}", self.client.post(sync).headers["set-cookie"])
 
     def test_public_and_forwarded_voice_reject_sandbox_calls(self):
         app.state.bash_enabled = True
@@ -246,7 +263,8 @@ class ChatToolTests(ChatFixture):
             owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
             for call in self.runner.run.await_args_list:
                 self.assertEqual(call.kwargs["fairness_key"], owner)
-                self.assertEqual(set(call.kwargs), {"code", "profile", "fairness_key", "on_admitted", "files"})
+                self.assertEqual(set(call.kwargs), {"code", "profile", "fairness_key", "on_admitted", "files", "public"})
+                self.assertFalse(call.kwargs["public"])
                 self.assertEqual(call.kwargs["files"], ())
 
             cookie = self.client.headers["Cookie"]

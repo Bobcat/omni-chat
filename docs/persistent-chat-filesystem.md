@@ -15,13 +15,20 @@ resets after each call.
 
 ## Access by profile
 
-Start with sandbox and filesystem access on the direct local listener.
-In the local profile, a remote model can edit a file in `/output/` that a
+On the direct local listener, a remote model can edit a file in `/output/` that a
 local model created, and vice versa.
 
-The public profile will gain sandbox and filesystem access in a later
-rollout. It supports local models only. The server must reject remote
-model requests through the public URL even after file access is enabled.
+The public profile supports local models only. Public file access is off
+by default. Enable `OMNICHAT_PUBLIC_FILES=1` after updating Sandbox Pool.
+This requires a loopback LLM Pool endpoint and the existing sandbox
+settings (`OMNICHAT_RUN_PYTHON=1`, plus `OMNICHAT_RUN_BASH=1` for Bash).
+The tunnel must connect to the configured loopback listener with the host
+from `OMNICHAT_PUBLIC_ORIGIN` and a single `X-Forwarded-Proto: https` header.
+OmniChat checks the origin on writes and voice connections.
+
+OmniChat labels each sandbox job `local` or `public`. Both use the same
+authenticated socket and execution limits. Sandbox Pool runs one job at
+a time. Public jobs can occupy seven of the eight waiting places.
 
 Before opening OmniChat to the general public, document separately how
 to handle illegal content in conversations, uploads and generated files.
@@ -62,26 +69,27 @@ has no directory here.
 
 The [chat store](../app/conversation/store.py) deletes the chat and
 records its UUID in `pending_file_deletions` in the same SQLite transaction.
-Once the directory is gone, it removes that entry. On startup it retries
-only the deletions still listed.
+Once the directory is gone, it removes that entry. It retries pending
+deletions on startup and during the hourly cleanup.
 
 ## Retention and privacy
 
-In phase 6, the default 365-day period starts when OmniChat creates the
-guest record. When access expires, the server keeps saved chats and files.
-
-### Phase 7 retention policy
-
-Use one inactivity timer for all saved chats belonging to a guest.
-Set the default to **365 days**. When the timer expires, delete the
-guest record, all saved chats and their files. Reuse
-`pending_file_deletions` so interrupted cleanup resumes on restart.
+All saved chats belonging to a guest share one inactivity timer.
+Access expires after **365 days** by default. On startup and once an hour,
+OmniChat deletes expired guest records and their saved chats. It records
+the file deletions in the same transaction, then removes each chat's
+directory under its file lock.
 
 Sending a message, uploading a file or downloading a file in any regular
 chat renews both the server expiry and the browser cookie. Background
 requests and activity in Temporary Chat leave this timer unchanged.
 Clearing the cookie ends access immediately and leaves the server's
 deletion date unchanged.
+
+A spoken message renews the server deadline before the `spoken_turn`
+event. The browser then requests a cookie with the remaining lifetime
+over HTTP. Connecting the microphone or requesting that cookie alone
+leaves the deadline unchanged.
 
 [Temporary Chat](#temporary-chat) has its own inactivity timer, set to
 **30 minutes** by default. Messages, uploads and downloads in that session
@@ -93,9 +101,9 @@ remain open deployment decisions.
 
 ### Privacy & data dialog
 
-Update the [dialog](../static/index.html) when automatic deletion ships.
-Show both periods in the short version of the notice. Read `guest_days`
-and `temporary_idle_s` from the server. The examples below use the defaults.
+The server fills in both periods in the [dialog](../static/index.html)
+from `limits.guest_days` and `limits.temporary_idle_s` when it serves the
+page. The examples below use the defaults.
 
 **Regular chats**
 
@@ -117,7 +125,7 @@ Under **Learn more**, explain what renews the timer for regular chats.
 
 Keep the details about tool history, later model access, downloaded
 copies and what happens if the server misses the tab-close signal.
-Increase [`noticeVersion`](../static/src/app.js) so public visitors who
+[Version 3 of the notice](../static/src/app.js) ensures public visitors who
 chose **Do not show again** see the revised notice once more.
 
 ## What the sandbox sees
@@ -228,10 +236,11 @@ playback leaves those changes intact.
 
 ## Temporary Chat
 
-Start a temporary session before choosing files. On the direct local
-listener, the session offers file access when Sandbox Pool is configured
-and Python or Bash is enabled for Temporary Chat. Only local models can
-use a temporary session.
+Start a temporary session before choosing files. The session offers files
+when the [profile](#access-by-profile) allows them and Python or Bash is
+enabled for Temporary Chat. Only local models can use a temporary session.
+Public sessions also require the matching `temporary_chat.public_origin`,
+a list of verified local models and confirmation of the privacy notice.
 
 The browser sends the guest cookie and the tab's `X-Temporary-Key` on
 each request. It puts the percent-encoded relative path in `X-File-Path`
@@ -321,10 +330,31 @@ The pool reserves space for both transfers and 16 MiB for control files
 within its 160 MiB staging area. The guest has separate bounded mounts
 for the two trees and 256 KiB of scratch space in `/tmp/`.
 
-In phase 7, limit each public guest to **256 MiB** of uploaded and
-generated files across all saved chats. The 64 MiB limit per chat still
-applies. A visitor can clear cookies and start again as a new guest,
-so also enforce a global storage limit. Its value is still open.
+Each public guest can store **256 MiB** of uploads and generated files
+across saved chats. All saved chats together, including local chats,
+can store **10 GiB**. Set `limits.public_guest_file_bytes` and
+`limits.total_file_bytes` in `config/local.json` to change those defaults.
+The last **512 MiB** of the total are reserved for local writes
+(`limits.local_file_reserve_bytes`). A public write can increase total
+usage up to **9.5 GiB**. Above that level, public users can still delete
+files and replace them with files of the same size or smaller.
+
+OmniChat counts file contents in the published trees. At startup it
+rebuilds the totals from file sizes. A replacement counts only the change
+in size. The limit check and rename run under one lock across chats.
+Deletion releases space after the directory is gone. Allow additional
+disk space for filesystem metadata, SQLite and unfinished replacements.
+
+| Saved chat transfers | Concurrent total | Public maximum | Default deadline |
+| --- | ---: | ---: | ---: |
+| Uploads | 4 | 3 | 30 seconds (`limits.message_timeout_s`) |
+| Downloads | 8 | 7 | 5 minutes (`limits.download_timeout_s`) |
+
+A public upload waits for a public place before taking a shared one.
+If all eligible download places are busy, OmniChat returns HTTP 503
+before opening the file. A download keeps its version open until it
+finishes, disconnects or times out. Replaced or deleted versions can
+therefore hold up to another 512 MiB on disk during downloads.
 
 Each Temporary Chat can hold **128 MiB of file contents** during a
 replacement. Up to 64 MiB can be in the current tree and up to 64 MiB in
@@ -388,7 +418,7 @@ OmniChat leaves formulas intact.
 
 ### OWASP guidance
 
-The table compares the local design with OWASP guidance on
+The table compares both profiles with OWASP guidance on
 [file uploads](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)
 and [storage isolation](https://cheatsheetseries.owasp.org/cheatsheets/Multi_Tenant_Security_Cheat_Sheet.html#6-file-storage-blob-isolation).
 
@@ -401,7 +431,7 @@ and [storage isolation](https://cheatsheetseries.owasp.org/cheatsheets/Multi_Ten
 | Generate storage names on the server | No | No | Users and tools refer to files by their chosen names. |
 | Allow only listed extensions | No | No | The filesystem accepts unknown formats. |
 | Check that contents match the extension | No | No | Users can inspect and repair malformed files. |
-| Scan for known malware | No | No | The local profile accepts the [risk to the recipient](#downloads-and-residual-risk). |
+| Scan for known malware | No | No | Both profiles leave a [risk to the recipient](#downloads-and-residual-risk). |
 
 Two Level 2 requirements in
 [OWASP ASVS 5.0.0, chapter 5](https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x14-V5-File-Handling.md)
@@ -572,7 +602,7 @@ Verify that Python and Bash still run with all isolation checks in place.
 7. **Public profile.** Implement [automatic deletion and the updated
    privacy notice](#retention-and-privacy) together. Verify which actions
    renew each timer and that expiry removes only the affected guest's
-   chats and files. Choose the global storage limit and enforce it alongside
+   chats and files. Enforce the global storage limit alongside
    the [per-guest and per-chat limits](#storage-and-transfer-limits).
    Enable file access for public chats in OmniChat and admit their jobs
    in Sandbox Pool. Verify isolation between guests. Allow only local

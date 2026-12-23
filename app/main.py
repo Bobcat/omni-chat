@@ -89,13 +89,14 @@ def download_headers(filename: str, size: int) -> dict[str, str]:
 
 
 class DownloadResponse(StreamingResponse):
-    def __init__(self, source: BinaryIO, filename: str):
-        self.source = source
+    def __init__(self, source: BinaryIO, filename: str, resources: AsyncExitStack):
+        self.resources = resources
+        resources.enter_context(source)
         super().__init__(iter(lambda: source.read(64 * 1024), b""), media_type="application/octet-stream",
                          headers=download_headers(filename, os.fstat(source.fileno()).st_size))
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        with self.source:
+        async with self.resources, asyncio.timeout(LIMITS.download_timeout_s):
             await super().__call__(scope, receive, send)
 
 
@@ -136,6 +137,29 @@ class ReplyResponse(StreamingResponse):
             await self.background()
 
 
+async def expire_saved_chats(state) -> None:
+    store = state.chat_store
+    pending = await run_in_threadpool(store.expire_guests)
+    for chat_id in pending:
+        state.conversations.pop(UUID(chat_id), None)
+        async with store.file_lock(chat_id):
+            try:
+                await run_in_threadpool(store.finish_deletion, chat_id)
+            except (OSError, sqlite3.Error):
+                logger.warning("Chat file cleanup failed. Will retry at the next sweep.")
+
+
+async def sweep_saved_chats(state, stopping: asyncio.Event) -> None:
+    while not stopping.is_set():
+        try:
+            await asyncio.wait_for(stopping.wait(), timeout=3600)
+        except TimeoutError:
+            try:
+                await expire_saved_chats(state)
+            except sqlite3.Error:
+                logger.exception("Could not expire saved chats.")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.public_origin = load_public_origin()
@@ -174,6 +198,8 @@ async def lifespan(app: FastAPI):
             app.state.tts_pool = TTSPool(channel, tts_settings)
         app.state.web_search = None
         app.state.sandbox_pool = SandboxPool.configured() if python_pilot == "1" else None
+        app.state.public_files = (os.environ.get("OMNICHAT_PUBLIC_FILES") == "1"
+                                  and client.base_url.host in {"127.0.0.1", "::1"})
         app.state.bash_enabled = os.environ.get("OMNICHAT_RUN_BASH") == "1"
         if search_key := load_deepseek_key(settings["web_search"]["env_file"]):
             search_client = await stack.enter_async_context(httpx.AsyncClient(
@@ -208,6 +234,7 @@ async def lifespan(app: FastAPI):
         except BlockingIOError as exc:
             raise RuntimeError("Another OmniChat process already owns this store.") from exc
         app.state.chat_store = ChatStore(database)
+        await expire_saved_chats(app.state)
         app.state.temporary = None
         temporary_task = None
         if temporary.enabled and client.base_url.host not in {"127.0.0.1", "::1"}:
@@ -215,9 +242,13 @@ async def lifespan(app: FastAPI):
         elif temporary.enabled:
             app.state.temporary = TemporaryChats(temporary)
             temporary_task = asyncio.create_task(app.state.temporary.run())
+        stopping = asyncio.Event()
+        sweep = asyncio.create_task(sweep_saved_chats(app.state, stopping))
         try:
             yield
         finally:
+            stopping.set()
+            await sweep
             if temporary_task is not None:
                 app.state.temporary.close()
                 temporary_task.cancel()
@@ -241,8 +272,13 @@ def home(request: Request) -> HTMLResponse:
         html = html.replace('data-public-chat="0"', 'data-public-chat="1"')
     if files_enabled(request):
         html = html.replace('data-files="0"', 'data-files="1"')
+    days = LIMITS.guest_days
+    seconds = LIMITS.temporary_idle_s
+    amount, unit = (seconds, "second") if seconds % 60 else (seconds // 60, "minute")
     return HTMLResponse(
         html.replace("{{MESSAGE_CHARS}}", str(MAX_MESSAGE_CHARS))
+        .replace("{{GUEST_RETENTION}}", f"{days} day{'s' if days != 1 else ''}")
+        .replace("{{TEMPORARY_IDLE}}", f"{amount} {unit}{'s' if amount != 1 else ''}")
         .replace("/static/", f"/assets/{revision.hexdigest()}/"),
         headers={
             "Cache-Control": "no-store",
@@ -292,8 +328,17 @@ def is_direct_local_request(request: HTTPConnection) -> bool:
                         for key in request.headers))
 
 
-def files_enabled(request: Request) -> bool:
-    return is_direct_local_request(request) and getattr(request.app.state, "sandbox_pool", None) is not None
+def public_request(request: HTTPConnection) -> bool:
+    origin = getattr(request.app.state, "public_origin", None)
+    return bool(origin and on_loopback_listener(request)
+                and request.headers.getlist("host") == [origin.removeprefix("https://")]
+                and request.headers.getlist("x-forwarded-proto") == ["https"])
+
+
+def files_enabled(request: HTTPConnection) -> bool:
+    state = request.app.state
+    return (getattr(state, "sandbox_pool", None) is not None
+            and (is_direct_local_request(request) or (getattr(state, "public_files", False) and public_request(request))))
 
 
 def valid_file_url(request: Request) -> bool:
@@ -307,12 +352,13 @@ def reply_tools(
     temporary: TemporaryChatOptions | None = None, files: ChatFiles | TemporaryFiles | None = None,
 ) -> list[ReplyTool]:
     state = connection.app.state
-    runner = state.sandbox_pool if is_direct_local_request(connection) else None
+    runner = state.sandbox_pool if files_enabled(connection) else None
+    public = public_request(connection)
     if runner and chat_id and temporary is None:
-        files = state.chat_store.files_for(owner, chat_id)
+        files = state.chat_store.files_for(owner, chat_id, public=public)
     return select_reply_tools(
         state.web_search, owner=owner, first_source=conversation.next_source,
-        runner=runner, files=files,
+        runner=runner, files=files, public=public,
         allow_python=temporary is None or temporary.python,
         allow_bash=state.bash_enabled and (temporary is None or temporary.bash),
     )
@@ -320,6 +366,17 @@ def reply_tools(
 
 def guest_owner(connection: HTTPConnection) -> str | None:
     return connection.app.state.chat_store.owner(connection.cookies.get(GUEST_COOKIE))
+
+
+def set_guest_cookie(response: Response, token: str, age: int = GUEST_AGE_S) -> None:
+    response.set_cookie(GUEST_COOKIE, token, max_age=age, httponly=True, secure=True, samesite="lax")
+    response.headers.setdefault("Cache-Control", "no-store")
+
+
+def renew_guest(request: Request, response: Response, owner: str) -> None:
+    if not request.app.state.chat_store.renew(owner):
+        raise HTTPException(404, "Chat not found.")
+    set_guest_cookie(response, request.cookies[GUEST_COOKIE])
 
 
 def owned_chat(connection: HTTPConnection, conversation_id: UUID) -> tuple[str, dict] | None:
@@ -365,7 +422,7 @@ async def loaded_chat_models(pool: LLMPool, *, include_remote: bool = False) -> 
 
 async def require_loaded_model(pool: LLMPool, model: str, *, include_remote: bool = False) -> dict:
     controls = (await loaded_chat_models(pool, include_remote=include_remote)).get(model)
-    if controls is None:
+    if controls is None or (not include_remote and controls.get("remote")):
         raise HTTPException(409, "That model is not available for chat. Select a loaded model.")
     return controls
 
@@ -381,7 +438,8 @@ async def list_models(request: Request, response: Response) -> dict:
         raise HTTPException(503, "The model list is unavailable.") from exc
     response.headers["Cache-Control"] = "no-store"
     unloaded = [name for name, entry in catalog.items() if not entry["is_loaded"]]
-    result = {"default_model": pool.model, "models": list(models), "model_controls": models,
+    default = pool.model if direct_local or pool.model in catalog else None
+    result = {"default_model": default, "models": list(models), "model_controls": models,
               "unloaded_models": unloaded}
     switch = getattr(request.app.state, "model_switch", None)
     if switch is not None and direct_local:
@@ -464,6 +522,8 @@ async def create_conversation(request: Request, response: Response, choice: Chat
     if choice is not None and choice.model is not None:
         await require_loaded_model(state.llm_pool, choice.model, include_remote=is_direct_local_request(request))
         model = choice.model
+    elif public_request(request):
+        await require_loaded_model(state.llm_pool, model)
     cutoff = monotonic() - CONVERSATION_IDLE_S
     for conversation_id, conversation in list(state.conversations.items()):
         if conversation.idle_before(cutoff):
@@ -471,9 +531,7 @@ async def create_conversation(request: Request, response: Response, choice: Chat
     conversation_id = uuid4()
     owner, token = state.chat_store.create_chat(guest_owner(request), str(conversation_id), model)
     if token is not None:
-        response.set_cookie(
-            GUEST_COOKIE, token, max_age=GUEST_AGE_S, httponly=True, secure=True, samesite="lax",
-        )
+        set_guest_cookie(response, token)
     response.headers["Cache-Control"] = "no-store"
     live_chat(state, owner, conversation_id, model)
     return {"id": conversation_id}
@@ -493,15 +551,22 @@ async def get_conversation(conversation_id: UUID, request: Request, response: Re
 
 
 @app.put("/api/conversations/{conversation_id}/input/{name}")
-async def upload_input(conversation_id: UUID, name: str, request: Request, replace: bool = False) -> dict:
+async def upload_input(conversation_id: UUID, name: str, request: Request, response: Response,
+                       replace: bool = False) -> dict:
     require_same_origin(request)
     if not files_enabled(request):
         raise HTTPException(403, "Uploads are unavailable.")
     owner, chat = require_chat(request, conversation_id)
     if not valid_file_url(request):
         raise HTTPException(422, "Invalid filename.")
-    files = request.app.state.chat_store.files_for(owner, chat["id"])
-    return await receive_upload(request, files, name, replace)
+    files = request.app.state.chat_store.files_for(owner, chat["id"], public=public_request(request))
+    try:
+        async with asyncio.timeout(LIMITS.message_timeout_s):
+            result = await receive_upload(request, files, name, replace)
+    except TimeoutError:
+        raise HTTPException(408, "Upload timed out.") from None
+    renew_guest(request, response, owner)
+    return result
 
 
 async def receive_upload(request: Request, files: ChatFiles | TemporaryFiles, name: str, replace: bool) -> dict:
@@ -509,8 +574,8 @@ async def receive_upload(request: Request, files: ChatFiles | TemporaryFiles, na
         name = await files.upload(name, request.stream(), replace=replace)
     except FileExistsError:
         raise HTTPException(409, "That filename is already in use.") from None
-    except UploadLimit:
-        raise HTTPException(413, "Chat files can use up to 64 MiB and 256 files and directories.") from None
+    except UploadLimit as exc:
+        raise HTTPException(413, str(exc) or "Chat files can use up to 64 MiB and 256 files and directories.") from None
     except InvalidUploadName as exc:
         raise HTTPException(422, str(exc)) from None
     except ValueError:
@@ -534,12 +599,25 @@ async def download_output(conversation_id: UUID, path: str, request: Request) ->
     files = request.app.state.chat_store.files_for(owner, chat["id"])
     if not valid_file_url(request):
         raise HTTPException(404, "File not found.")
+    resources = AsyncExitStack()
     try:
         async with files.lock:
-            source = await run_in_threadpool(files.open_output, path)
-    except (OSError, ValueError):
-        raise HTTPException(404, "File not found.") from None
-    return DownloadResponse(source, path.rsplit("/", 1)[-1])
+            quota = files.quota
+            slots = (quota.public_downloads, quota.downloads) if public_request(request) else (quota.downloads,)
+            for slot in slots:
+                if slot.locked():
+                    raise HTTPException(503, "Too many downloads. Try again later.")
+                await resources.enter_async_context(slot)
+            try:
+                source = await run_in_threadpool(files.open_output, path)
+            except (OSError, ValueError):
+                raise HTTPException(404, "File not found.") from None
+        response = DownloadResponse(source, path.rsplit("/", 1)[-1], resources)
+        renew_guest(request, response, owner)
+        return response
+    except BaseException:
+        await resources.aclose()
+        raise
 
 
 @app.put("/api/conversations/{conversation_id}/model", status_code=204)
@@ -630,11 +708,26 @@ async def send_message(
             async for event in events:
                 yield json.dumps(event, ensure_ascii=False) + "\n"
 
-    return ReplyResponse(
+    response = ReplyResponse(
         lines(),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-store, no-transform"},
     )
+    renew_guest(request, response, owner)
+    return response
+
+
+@app.post("/api/conversations/{conversation_id}/voice/cookie", status_code=204)
+async def voice_cookie(conversation_id: UUID, request: Request) -> Response:
+    # WebSocket frames cannot set cookies. Only a spoken turn can extend the deadline.
+    require_same_origin(request)
+    owner, _ = require_chat(request, conversation_id)
+    age = request.app.state.chat_store.remaining(owner)
+    if age <= 0:
+        raise HTTPException(404, "Chat not found.")
+    response = Response(status_code=204)
+    set_guest_cookie(response, request.cookies[GUEST_COOKIE], age)
+    return response
 
 
 @app.websocket("/api/conversations/{conversation_id}/voice")
@@ -675,10 +768,15 @@ async def voice_session(
             await socket.close(code=1011)
             return
 
+        def spoken_tools() -> list[ReplyTool]:
+            if not state.chat_store.renew(owner):
+                raise RuntimeError("The voice chat has expired.")
+            return reply_tools(socket, owner, conversation, chat_id=chat["id"])
+
         session = VoiceSession(
             socket, conversation, state.asr_pool, state.llm_pool, settings, state.tts_pool,
             language=None if language == "auto" else language or settings.language,
-            controls=controls, tools_for_reply=lambda: reply_tools(socket, owner, conversation, chat_id=chat["id"]),
+            controls=controls, tools_for_reply=spoken_tools,
         )
         await session.run()
     except WebSocketDisconnect:
@@ -710,9 +808,7 @@ def temporary_public_request(request: Request) -> bool:
     options = state.temporary.options
     if not origin or options.public_origin != origin or not options.verified_models:
         return False
-    return (on_loopback_listener(request)
-            and request.headers.getlist("host") == [origin.removeprefix("https://")]
-            and request.headers.getlist("x-forwarded-proto") == ["https"])
+    return public_request(request)
 
 
 def temporary_registry(request: Request) -> TemporaryChats:
@@ -812,7 +908,7 @@ async def start_temporary(request: Request) -> Response:
         result["files"] = True
     response = JSONResponse(result, status_code=201 if "key" in result else 409, headers={"Cache-Control": "no-store"})
     if token:
-        response.set_cookie(GUEST_COOKIE, token, max_age=GUEST_AGE_S, httponly=True, secure=True, samesite="lax")
+        set_guest_cookie(response, token)
     return response
 
 

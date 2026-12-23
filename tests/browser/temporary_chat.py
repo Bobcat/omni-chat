@@ -32,7 +32,7 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
             return route.fulfill(json={
                 "models": models, "default_model": models[0],
                 "model_display": {}, "model_controls": {name: controls for name in models},
-                "temporary_chat": {"models": ["local"], "idle_s": 900 if public else 1800},
+                "temporary_chat": {"models": ["local"], "idle_s": 1800},
             })
         if path == "/api/conversations" and request.method == "GET":
             return route.fulfill(json=[{"id": "saved", "title": "Saved chat"}])
@@ -40,7 +40,7 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
             return route.fulfill(json={"id": "saved", "model": "local", "turns": []})
         if path == "/api/temporary/start":
             assert request.headers.get("x-temporary-disclosure") == ("accepted" if public else None)
-            enabled = not public and calls.count(("POST", path)) > 1
+            enabled = calls.count(("POST", path)) > 1
             return route.fulfill(status=201, json={"key": "tab-credential", "idle_s": 1800, "files": enabled})
         if path == "/api/temporary/input":
             assert request.method == "PUT" and request.headers.get("x-temporary-key") == "tab-credential"
@@ -277,18 +277,22 @@ def exercise_public(page, url, mobile, calls):
     html = page.request.get(url).text().replace('data-public-chat="0"', 'data-public-chat="1"')
     page.route(url, lambda route: route.fulfill(content_type="text/html", body=html))
     start = ("POST", "/api/temporary/start")
+    page.add_init_script("""if (!localStorage.getItem('omni-chat.hide-privacy-notice'))
+        localStorage.setItem('omni-chat.hide-privacy-notice', '2');""")
     page.goto(url)
     privacy = page.locator("#privacy-notice")
     toggle = page.locator("#temporary-toggle")
     details = privacy.locator(".privacy-detail").first
     expect(privacy).to_be_visible()
-    expect(privacy.locator("#privacy-idle")).to_contain_text("15 minutes")
+    expect(privacy.locator("#privacy-idle")).to_contain_text("30 minutes")
+    expect(privacy.get_by_text("After 365 days of inactivity", exact=False)).to_be_visible()
     expect(privacy.get_by_text("Your connection")).to_have_count(0)
     expect(privacy.get_by_text("external search provider", exact=False)).to_be_visible()
     expect(details).to_be_hidden()
     expect(privacy.locator("#privacy-continue")).to_be_in_viewport()
     privacy.locator("#privacy-more").click()
     expect(details).to_be_visible()
+    expect(details).to_contain_text("Temporary Chat leaves this period unchanged")
     expect(privacy.locator("#privacy-dismiss")).to_be_visible()
     expect(privacy.locator("#privacy-continue")).to_be_visible()
     expect(privacy.locator("#privacy-close")).to_be_hidden()
@@ -324,6 +328,7 @@ def exercise_public(page, url, mobile, calls):
         expect(toggle).to_have_attribute("aria-pressed", "true")
         expect(page.locator("#temporary-dialog")).to_be_hidden()
         assert calls.count(start) == count
+        expect(page.locator("#add-files")).to_be_visible(visible=count == 2)
         if count == 1:
             page.locator("#temporary-welcome button").click()
             expect(privacy).to_be_visible()

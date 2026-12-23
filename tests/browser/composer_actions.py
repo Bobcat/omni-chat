@@ -228,6 +228,10 @@ window.fetch = (input, options) => {
     }});
     return Promise.resolve(new Response(stream));
   }
+  if (path === '/api/conversations/composer-test/voice/cookie' && options.method === 'POST') {
+    window.voiceCookies = (window.voiceCookies || 0) + 1;
+    return Promise.resolve(new Response(null, {status: 204}));
+  }
   if (path === '/api/conversations/composer-test/model') {
     currentModel = JSON.parse(options.body).model;
     return Promise.resolve(new Response(null, {status: 204}));
@@ -540,6 +544,7 @@ def check_composer(browser, url, mobile):
     socket.send(json.dumps({"type": "delta", "text": "[Download](<attachment:/output/voice.txt>)"}))
     socket.send(json.dumps({"type": "done"}))
     expect(action).to_have_accessible_name("Stop reply")
+    page.wait_for_function("window.voiceCookies === 2")
     socket.send(json.dumps({"type": "audio_end", "response_id": "voice-2"}))
     expect(action).to_have_accessible_name("Stop listening")
     socket.send(json.dumps({"type": "playback_committed", "response_id": "voice-2", "interrupted": False, "text": ""}))

@@ -4,7 +4,7 @@ import json
 
 from app import prompts
 from app.config import LIMITS
-from app.files import ChatFiles, TemporaryFiles
+from app.files import ChatFiles, TemporaryFiles, UploadLimit
 from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ReplyTool, ToolError
 from app.upstreams.sandbox.client import MAX_CODE_BYTES, ProgramResult, SandboxError, SandboxPool, valid_code
 
@@ -37,10 +37,11 @@ class RunPython(ReplyTool):
     def __init__(
         self, runner: SandboxPool, *, owner: str,
         serial: asyncio.Lock | None = None, budget: ExecutionBudget | None = None,
-        files: ChatFiles | TemporaryFiles | None = None,
+        files: ChatFiles | TemporaryFiles | None = None, public: bool = False,
     ):
         self.runner = runner
         self.owner = owner
+        self.public = public
         self.files = files
         self.file_access = files is not None
         self._budget = budget if budget is not None else ExecutionBudget()
@@ -80,13 +81,15 @@ class RunPython(ReplyTool):
                     snapshot = await self.files.load() if self.files else ()
                     result = await self.runner.run(
                         deadline, code=code, profile=self._profile, fairness_key=self.owner, on_admitted=admitted,
-                        files=snapshot,
+                        files=snapshot, public=self.public,
                     )
                     if (self.files and result.output is not None and result.exit_code is not None
                             and not result.stop_reason and not result.files_error):
                         try:
                             save_started.set()
                             await self.files.save(snapshot, result.output)
+                        except UploadLimit:
+                            return replace(result, output=None, files_error="quota")
                         except ValueError:
                             return replace(result, output=None, files_error="invalid_tree")
                         except OSError:
