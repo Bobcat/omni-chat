@@ -388,11 +388,17 @@ the tool result only when OmniChat discards changes (`"discarded: <reason>"`)
 or cannot confirm the save (`"unknown"`). Omit the field on a successful
 save, even if the program exited with an error.
 
-In phase 3a [OmniChat](../app/files.py) writes a complete replacement
-in a private sibling directory. It moves the old tree aside and then
-renames the new one to `output`. If interrupted between renames, the
-next call restores the previous tree. Phase 3b replaces these two steps
-with a single atomic exchange and adds durability checks.
+[OmniChat](../app/files.py) writes the complete replacement in a private
+directory called `.new` beside `output`. It syncs the files and directories,
+checks ownership again and swaps the two directories in one operation
+using Linux `RENAME_EXCHANGE`. If the filesystem refuses the swap, the
+old output stays in place.
+
+OmniChat syncs the chat directory before removing the old tree. If that
+sync fails, it keeps both trees and reports `files: unknown`. After a
+crash, `output` contains the complete old or new tree. On startup and
+before the next tool call, OmniChat checks both directories and syncs
+their parent before removing any leftover `.new`.
 
 For example, the following script writes a sorted file and then compares
 it with its input.
