@@ -16,9 +16,12 @@ from starlette.requests import Request
 from app.conversation.controller import Conversation
 from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, app, is_direct_local_request
+from app.tools.bash import Bash
 from app.tools.contract import MalformedToolArguments, ToolError
 from app.tools.run_python import RunPython
 from app.upstreams.sandbox.client import ProgramResult, SandboxError, SandboxPool
+from app.upstreams.sandbox import files
+from app.upstreams.sandbox.files import Entry
 
 
 def python_call(code, call_id="python"):
@@ -42,7 +45,7 @@ def frame(payload):
 
 
 def program_reply(stdout, stderr="", exit_code=0):
-    return {"status": "exited", "stdout": stdout, "stderr": stderr, "exit_code": exit_code,
+    return {"status": "exited", "stdout": stdout, "stderr": stderr, "exit_code": exit_code, "files_size": 0,
             "stdout_truncated": False, "stderr_truncated": False, "stop_reason": None}
 
 
@@ -402,6 +405,98 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.upstreams.sandbox.client.pwd.getpwnam", side_effect=KeyError):
             self.assertIsNone(SandboxPool.configured())
 
+    async def transfer(self, previous, fields, data=b"", profile="python"):
+        async def respond(reader, writer):
+            request = await receive(reader)
+            self.assertEqual(request["profile"], profile)
+            self.assertEqual(request["fairness_key"], "owner")
+            snapshot = b"".join(files.request_parts(previous))
+            self.assertEqual(request["files_size"], len(snapshot))
+            self.assertNotIn("input/", repr(request))
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(reader.read(1), .01)
+            run = {"run_id": request["run_id"]}
+            writer.write(frame({**run, "status": "admitted", "storage": "volatile-v1"}))
+            await writer.drain()
+            self.assertEqual(await reader.readexactly(request["program_size"]), CODE.encode())
+            self.assertEqual(await reader.readexactly(len(snapshot)), snapshot)
+            reply = program_reply("kept", "warning", 1)
+            del reply["files_size"]
+            writer.write(frame({**run, **reply, **fields}) + data)
+            await writer.drain()
+
+        async with self.listen(respond) as sandbox:
+            return await sandbox.run(asyncio.get_running_loop().time() + 2, profile=profile, code=CODE,
+                                     fairness_key="owner", files=previous)
+
+    async def test_both_profiles_receive_files_after_admission_and_return_the_new_tree(self):
+        previous = (Entry("input/Q&A.pdf", b"\0\xff", 123), Entry("output/previous", b"old", 0))
+        tree = (Entry("output/é + 1", None, -10), Entry("output/é + 1/file", b"\0\xfe" * 40000, 789),
+                Entry("output/empty", b"", 0))
+        data = b"".join(files.request_parts(tree))
+        for profile in ("bash", "python"):
+            result = await self.transfer(previous, {"files_size": len(data)}, data, profile)
+            self.assertEqual(result.output, tree)
+            self.assertIsNone(result.files_error)
+            self.assertEqual((result.exit_code, result.stdout, result.stderr), (1, "kept", "warning"))
+            self.assertNotIn("output/", repr(result))
+
+    async def test_empty_output_is_distinct_from_discarded_or_stopped(self):
+        previous = (Entry("output/old", b"old", 0),)
+        deleted = await self.transfer(previous, {"files_size": 0})
+        self.assertEqual(deleted.output, ())
+        self.assertIsNone(deleted.files_error)
+        for reason in ("invalid_tree", "unreadable", "quota", "deadline", "cancelled", "output_limit"):
+            fields = ({"status": "stopped", "stop_reason": reason, "exit_code": None}
+                      if reason in ("deadline", "cancelled", "output_limit") else {"files_error": reason})
+            result = await self.transfer(previous, fields)
+            self.assertIsNone(result.output)
+            self.assertEqual(result.files_error, reason)
+            self.assertEqual((result.stdout, result.stderr), ("kept", "warning"))
+
+    async def test_invalid_or_truncated_transfers_fail_as_a_whole(self):
+        for fields in ({}, {"files_size": True}, {"files_size": -1}, {"files_size": files.MAX_WIRE + 1},
+                       {"files_error": "unknown"}, {"files_size": 0, "files_error": "quota"},
+                       {"status": "stopped", "stop_reason": "deadline", "exit_code": None, "files_size": 0}):
+            with self.subTest(fields=fields), self.assertRaises(SandboxError):
+                await self.transfer((), fields)
+        with self.assertRaises(SandboxError) as failure:
+            await self.transfer((), {"files_size": 10}, b"short")
+        self.assertEqual(failure.exception.reason, "disconnect")
+        entry = b"".join(files.request_parts((Entry("output/a", b"x", 0),)))
+        for data in (b"x", entry[:-1], entry * 2, entry.replace(b"output/a", b"input/ab"),
+                     entry.replace(b"output/a", b"output/#"), entry.replace(b"output/a", b"output/\xff"),
+                     files.HEADER.pack(10, -1, 0) + b"output/x/y"):
+            with self.subTest(data=data), self.assertRaises(SandboxError):
+                await self.transfer((), {"files_size": len(data)}, data)
+
+    def test_request_validation_and_output_budget_include_inputs(self):
+        for path in ("input", "/input/x", "input/../a", "output/x/y", "output//x", "output/a\\b",
+                     "output/%2F", "output/\u202e", "output/" + "é" * 128):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                files.request_parts((Entry(path, b"", 0),))
+        item = Entry("output/a", b"x", 0)
+        for tree in ((item, item), (item, Entry("output/a/b", b"", 0)), (Entry("input/x", b"", 1 << 63),)):
+            with self.assertRaises(ValueError):
+                files.request_parts(tree)
+        data = b"".join(files.request_parts((item,)))
+        for limit in ("MAX_BYTES", "MAX_ENTRIES"):
+            with patch.object(files, limit, 1):
+                inputs = (Entry("input/file", b"x", 0),)
+                with self.assertRaises(ValueError):
+                    files.request_parts((*inputs, item))
+                with self.assertRaises(ValueError):
+                    files.read_output(data, inputs)
+                self.assertEqual(files.read_output(data, (item,)), (item,))
+
+    def test_files_are_never_included_in_model_results_or_activity(self):
+        result = ProgramResult("ok", output=(Entry("output/private", b"secret", 0),))
+        for tool in (RunPython, Bash):
+            completed = tool(self.runner(), owner="owner").finish(result)
+            self.assertEqual(completed.activity, {})
+            self.assertEqual(completed.payload, {"stdout": "ok"} if tool is RunPython else
+                             {"stdout": "ok", "stderr": "", "exit_code": 0})
+
     async def test_bash_sends_only_code_after_admission(self):
         async def respond(reader, writer):
             request = await receive(reader)
@@ -424,7 +519,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         async with self.listen(respond) as sandbox:
             deadline = asyncio.get_running_loop().time() + 2
             result = await sandbox.run(deadline, code="echo café", profile="bash", fairness_key="owner")
-            self.assertEqual(result, ProgramResult("part", "error", 41))
+            self.assertEqual(result, ProgramResult("part", "error", 41, output=()))
 
     async def test_admission_refusal_is_distinct_and_never_sends_code(self):
         for reason in ("queue_full", "queue_timeout", "restart", "invalid"):
@@ -454,7 +549,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                 async def respond(reader, writer):
                     request = await receive(reader)
                     self.assertEqual(request.keys(), {"run_id", "profile", "access", "fairness_key",
-                                                     "storage", "program_size", "timeout_ms"})
+                                                     "storage", "program_size", "files_size", "timeout_ms"})
                     self.assertEqual(request["storage"], "volatile-v1")
                     self.assertNotIn("secret", json.dumps(request))
                     writer.write(frame({"run_id": request["run_id"], "status": "admitted", **extra}))
@@ -466,6 +561,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                         deadline = asyncio.get_running_loop().time() + 2
                         with self.assertRaises(SandboxError):
                             await sandbox.run(deadline, profile=profile, code="secret", fairness_key="guest",
+                                              files=(Entry("input/secret", b"secret bytes", 0),),
                                               on_admitted=admitted)
                     admitted.assert_not_called()
 

@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import pwd
@@ -13,6 +13,7 @@ from typing import Self
 from app.config import LIMITS
 
 from . import ipc
+from .files import Entry, MAX_WIRE, read_output, request_parts
 
 
 _SOCKET = Path("/run/sandbox-pool/pool.sock")
@@ -29,7 +30,7 @@ _REFUSALS = {
     "queue_timeout": "The sandbox was busy for too long. Try again.",
     "expired": "{name} did not start before its deadline.",
     "restart": "Sandbox Pool restarted. Try again.",
-    "input_capacity": "There is not enough space to stage this program.",
+    "input_capacity": "There is not enough space for this sandbox call.",
     "duplicate": "{name} could not start because its job ID was already in use.",
     "invalid": "{name} could not start because Sandbox Pool rejected the request.",
 }
@@ -57,6 +58,8 @@ class ProgramResult:
     stdout_truncated: bool = False
     stderr_truncated: bool = False
     stop_reason: str | None = None
+    output: tuple[Entry, ...] | None = field(default=None, repr=False)
+    files_error: str | None = None
 
 
 def valid_code(code: str) -> bool:
@@ -74,7 +77,13 @@ def _valid_text(value: object, max_bytes: int) -> bool:
     return isinstance(value, str) and valid_runner_text(value) and len(value.encode("utf-8")) <= max_bytes
 
 
-def _program_result(record: dict) -> ProgramResult:
+async def _program_result(peer, record: dict, files: tuple[Entry, ...]) -> ProgramResult:
+    size = error = None
+    if record.get("status") == "exited":
+        if "files_error" in record:
+            error = record.pop("files_error")
+        else:
+            size = record.pop("files_size", None)
     if (record.keys() != _CODE_RESULT_FIELDS
             or not _valid_text(record["stdout"], MAX_STDOUT_BYTES)
             or not _valid_text(record["stderr"], MAX_STDERR_BYTES)
@@ -84,9 +93,14 @@ def _program_result(record: dict) -> ProgramResult:
     status = record.pop("status")
     code, stop = record["exit_code"], record["stop_reason"]
     if status == "exited" and type(code) is int and 0 <= code <= 255 and stop is None:
-        return ProgramResult(**record)
+        if error in ("invalid_tree", "quota", "unreadable"):
+            return ProgramResult(**record, output=None, files_error=error)
+        if type(size) is not int or not 0 <= size <= MAX_WIRE:
+            raise ValueError("Invalid sandbox output size")
+        payload = await ipc.read_exact(peer, size)
+        return ProgramResult(**record, output=read_output(payload, files))
     if status == "stopped" and code is None and stop in ("deadline", "output_limit", "cancelled"):
-        return ProgramResult(**record)
+        return ProgramResult(**record, output=None, files_error=stop)
     raise ValueError("Invalid program exit status")
 
 
@@ -122,6 +136,7 @@ class SandboxPool:
 
     async def run(
         self, deadline: float, *, fairness_key: str, code: str, profile: str = "python",
+        files: tuple[Entry, ...] = (),
         on_admitted: Callable[[], None] | None = None,
     ) -> ProgramResult:
         if profile not in ("python", "bash"):
@@ -137,8 +152,9 @@ class SandboxPool:
         run_id = secrets.token_hex(16)
         admitted = False
         source_bytes = code.encode("utf-8")
+        parts = request_parts(files)
         header = {"run_id": run_id, "profile": profile, "access": "local", "fairness_key": fairness_key,
-                  "storage": _STORAGE, "program_size": len(source_bytes)}
+                  "storage": _STORAGE, "program_size": len(source_bytes), "files_size": sum(map(len, parts))}
         try:
             async with asyncio.timeout_at(deadline), ipc.connect(self.path, self.service_uid) as peer:
                 header["timeout_ms"] = min(_MAX_TIMEOUT_MS, max(0, int((deadline - loop.time()) * 1000)))
@@ -151,9 +167,11 @@ class SandboxPool:
                 if on_admitted is not None:
                     on_admitted()
                 await loop.sock_sendall(peer, source_bytes)
+                for part in parts:
+                    await loop.sock_sendall(peer, part)
                 result = await self._receive(peer, run_id)
                 _raise_failure(result, name)
-                return _program_result(result)
+                return await _program_result(peer, result, files)
         except TimeoutError:
             message = _FAILURES["deadline"] if admitted else _REFUSALS["expired"]
             raise SandboxError(message.format(name=name), reason="deadline" if admitted else "expired") from None

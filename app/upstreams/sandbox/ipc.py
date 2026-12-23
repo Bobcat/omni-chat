@@ -42,11 +42,11 @@ async def connect(path: Path, uid: int):
         yield peer
 
 
-async def _read_exact(sock: socket.socket, count: int) -> bytes:
+async def read_exact(sock: socket.socket, count: int) -> bytes:
     loop = asyncio.get_running_loop()
     result = bytearray()
     while len(result) < count:
-        part = await loop.sock_recv(sock, count - len(result))
+        part = await loop.sock_recv(sock, min(count - len(result), 65536))
         if not part:
             raise IncompleteReply("Incomplete sandbox reply")
         result.extend(part)
@@ -66,7 +66,7 @@ async def send(peer: socket.socket, request: dict) -> None:
 
 
 async def receive(peer: socket.socket, *, max_bytes: int):
-    size, = _FRAME.unpack(await _read_exact(peer, _FRAME.size))
+    size, = _FRAME.unpack(await read_exact(peer, _FRAME.size))
     if not 0 < size <= max_bytes:
         raise ValueError("Invalid sandbox reply size")
-    return json.loads((await _read_exact(peer, size)).decode("utf-8"), object_pairs_hook=_unique_fields)
+    return json.loads((await read_exact(peer, size)).decode("utf-8"), object_pairs_hook=_unique_fields)
