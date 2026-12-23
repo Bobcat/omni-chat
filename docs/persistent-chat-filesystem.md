@@ -120,7 +120,11 @@ directories and shared limits and explain discarded and unconfirmed saves.
 /tmp/     Cleared after each tool call (256 KiB).
 ```
 
-In phase 4 add `To offer a download, write [Download](<attachment:/output/filename>).`
+The same instructions tell the model how to offer a download.
+
+```text
+To offer a download, write [Download](<attachment:/output/filename>).
+```
 
 ### System message for the current turn
 
@@ -154,6 +158,13 @@ Decode each path component once, validate it and encode it for the API.
 Keep the sanitizer's URL restrictions. The server checks ownership on
 every download and resolves the once-decoded path inside that chat's
 `/output/` directory.
+
+For example, the model can write
+`[Download](<attachment:/output/rapporten/maart 2026.csv>)`.
+The browser requests `GET /api/conversations/{chat_id}/output/rapporten/maart%202026.csv`
+when the user follows the link. OmniChat opens the file under the chat
+lock, then releases the lock before streaming the bytes. A download
+already in progress keeps reading the version it opened.
 
 Saving a file is independent of the assistant reply. Once a tool call has
 saved its changes, a missing link, interrupted reply or stopped voice

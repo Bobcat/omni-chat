@@ -330,6 +330,15 @@ export function mountChat(root, onHistoryChange) {
     updateAction();
   }
 
+  function finishVoiceMessage(reply) {
+    const text = reply.text.data;
+    if (text.includes("attachment:/output/")) {
+      reply.content.classList.add("message-markdown");
+      reply.content.replaceChildren(renderAssistantMarkdown(text, conversationId));
+    }
+    appendMessageCopy(reply.message, text);
+  }
+
   function finishInterruptedReply() {
     if (!voiceReply) return;
     interruptToolCalls(voiceReply.reply);
@@ -338,7 +347,7 @@ export function mountChat(root, onHistoryChange) {
       voiceReply.user.message.remove();
       voiceReply.reply.message.remove();
     } else {
-      appendMessageCopy(voiceReply.reply.message, voiceReply.reply.text.data);
+      finishVoiceMessage(voiceReply.reply);
     }
     voiceReply = null;
   }
@@ -411,7 +420,7 @@ export function mountChat(root, onHistoryChange) {
         if (voiceReply) updateReply(() => {
           finishReplyActivity(voiceReply.reply);
           appendReplySources(voiceReply.reply);
-          if (!session.playbackReply) appendMessageCopy(voiceReply.reply.message, voiceReply.reply.text.data);
+          if (!session.playbackReply) finishVoiceMessage(voiceReply.reply);
         });
         voiceReply = null;
         if (!session.playbackReply) onHistoryChange(conversationId);
@@ -463,7 +472,7 @@ export function mountChat(root, onHistoryChange) {
             reply.reply.message.remove();
           }
         }
-        updateReply(() => appendMessageCopy(reply.reply.message, reply.reply.text.data));
+        updateReply(() => finishVoiceMessage(reply.reply));
         if (voiceReply === reply) voiceReply = null;
         reply.confirm(true);
         session.playbackReply = null;
@@ -640,7 +649,7 @@ export function mountChat(root, onHistoryChange) {
     let toolEvents = 0;
     let renderFrame = null;
     const renderAnswer = () => updateReply(() => {
-      reply.content.replaceChildren(renderAssistantMarkdown(answer));
+      reply.content.replaceChildren(renderAssistantMarkdown(answer, id));
     });
     const renderReply = () => {
       renderFrame = null;
@@ -813,7 +822,7 @@ export function mountChat(root, onHistoryChange) {
       if (!turn.assistant && !turn.tool_activity.length) continue;
       const reply = appendMessage(messages, "assistant", "");
       reply.content.classList.add("message-markdown");
-      reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant));
+      reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant, id));
       for (const event of turn.tool_activity) updateToolCall(reply, event);
       if (turn.interrupted) {
         interruptToolCalls(reply);
