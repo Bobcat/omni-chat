@@ -320,6 +320,7 @@ class VoiceSession:
             return ASRResult(work.sequence_id, work.t0_ms, work.t0_ms, ok=False)
 
     async def _reply(self, text: str, response_id: str) -> bool:
+        handlers = self.tools_for_reply()
         await self._send({
             "type": "spoken_turn",
             "text": text,
@@ -333,7 +334,7 @@ class VoiceSession:
         try:
             replies = self.conversation.reply(
                 self.llm, text, spoken=True, response_id=response_id if speech is not None else None,
-                controls=self.controls, handlers=self.tools_for_reply(),
+                controls=self.controls, handlers=handlers,
             )
             async with aclosing(replies) as events:
                 async for event in events:

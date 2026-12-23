@@ -136,7 +136,7 @@ class SandboxPool:
 
     async def run(
         self, deadline: float, *, fairness_key: str, code: str, profile: str = "python",
-        files: tuple[Entry, ...] = (),
+        files: tuple[Entry, ...] = (), public: bool = False,
         on_admitted: Callable[[], None] | None = None,
     ) -> ProgramResult:
         if profile not in ("python", "bash"):
@@ -153,7 +153,8 @@ class SandboxPool:
         admitted = False
         source_bytes = code.encode("utf-8")
         parts = request_parts(files)
-        header = {"run_id": run_id, "profile": profile, "access": "local", "fairness_key": fairness_key,
+        header = {"run_id": run_id, "profile": profile, "access": "public" if public else "local",
+                  "fairness_key": fairness_key,
                   "storage": _STORAGE, "program_size": len(source_bytes), "files_size": sum(map(len, parts))}
         try:
             async with asyncio.timeout_at(deadline), ipc.connect(self.path, self.service_uid) as peer:

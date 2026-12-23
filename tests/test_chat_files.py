@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import AsyncExitStack
 import ctypes
 import errno
 import json
@@ -13,15 +14,17 @@ from unittest.mock import AsyncMock, patch
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
+import httpx
+
 from app import files, prompts
 from app.conversation.controller import Conversation
-from app.conversation.store import ChatStore
+from app.conversation.store import GUEST_AGE_S, ChatStore
 from app.conversation.tool_selection import select_reply_tools
-from app.main import DownloadResponse, GUEST_COOKIE, app
+from app.main import DownloadResponse, GUEST_COOKIE, app, expire_saved_chats
 from app.tools.contract import ToolError
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
 from app.upstreams.sandbox.files import Entry
-from test_chat_tools import ChatFixture, PUBLIC
+from test_chat_tools import ChatFixture, LOCAL, PUBLIC
 
 
 PYTHON = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
@@ -41,6 +44,184 @@ def crash_at_exchange(database, owner, chat, after):
 
     with patch("app.files._exchange", interrupt):
         access._save(access._load(), NEW)
+
+
+class PublicFileTests(ChatFixture):
+    def setUp(self):
+        super().setUp()
+        app.state.public_files = app.state.bash_enabled = True
+        self.client.headers.update({"Host": "chat.example.test", "Origin": PUBLIC, "X-Forwarded-Proto": "https"})
+        self.url = self.chat()
+        self.owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
+        self.chat_id = self.url.rsplit("/", 1)[1]
+        self.directory = self.store.path.parent / "files" / self.chat_id
+
+    def send(self, url, data):
+        self.offer_calls(PYTHON)
+        self.runner.run.return_value = ProgramResult("", output=(Entry("output/x", data, 0),))
+        response = self.client.post(url + "/messages", json={"text": "test"})
+        self.assertIn('"type": "done"', response.text)
+        return response
+
+    def test_exact_tunnel_local_models_and_separate_guests(self):
+        self.assertIn('data-files="1"', self.client.get("/").text)
+        self.assertEqual(self.client.get("/api/models").json()["models"], ["local"])
+        for headers in ({"X-Forwarded-Proto": "http"}, {"Host": "other.test"}, {"X-Forwarded-Proto": "https,https"}):
+            self.assertIn('data-files="0"', self.client.get("/", headers=headers).text)
+            self.assertEqual(self.client.put(self.url + "/input/a", headers=headers, content=b"x").status_code, 403)
+        self.assertEqual(self.client.put(self.url + "/model", json={"model": "remote"}).status_code, 409)
+        self.assertEqual(self.client.post("/api/conversations", json={"model": "remote"}).status_code, 409)
+        with patch.object(app.state.llm_pool, "model", "remote"):
+            self.assertEqual(self.client.post("/api/conversations").status_code, 409)
+            self.assertIsNone(self.client.get("/api/models").json()["default_model"])
+        self.assertEqual(self.client.put(self.url + "/input/a", content=b"one").status_code, 200)
+        self.send(self.url, b"private")
+        call = self.runner.run.await_args.kwargs
+        self.assertEqual((call["public"], call["fairness_key"]), (True, self.owner))
+        self.assertEqual(call["files"][0].data, b"one")
+        self.assertFalse(self.requests[0]["allow_remote"])
+        self.assertEqual(self.client.get(self.url + "/output/x").content, b"private")
+        self.client.cookies.clear()
+        del self.client.headers["cookie"]
+        second = self.chat()
+        self.assertEqual(self.client.get(self.url + "/output/x").status_code, 404)
+        self.assertEqual(self.client.put(self.url + "/input/a", content=b"two").status_code, 404)
+        self.assertEqual(self.client.post(self.url + "/messages", json={"text": "test"}).status_code, 404)
+        self.send(second, b"other")
+        call = self.runner.run.await_args.kwargs
+        self.assertNotEqual(call["fairness_key"], self.owner)
+        self.assertEqual(call["files"], ())
+        self.assertEqual(self.client.get(second + "/output/x").content, b"other")
+        self.assertEqual((self.directory / "output/x").read_bytes(), b"private")
+
+    def test_quotas_count_both_trees_across_chats_restart_and_deletion(self):
+        second = self.chat()
+        limits = SimpleNamespace(public_guest_file_bytes=6, total_file_bytes=10, local_file_reserve_bytes=2)
+        with patch.object(files, "LIMITS", limits):
+            self.assertEqual(self.client.put(self.url + "/input/a", content=b"123").status_code, 200)
+            self.send(second, b"456")
+            self.assertEqual(self.store.quota.total, 6)
+            self.assertEqual(self.client.put(second + "/input/b", content=b"x").status_code, 413)
+            self.send(second, b"4567")
+            self.assertIn("discarded: quota", self.requests[-1]["messages"][-1]["content"])
+            self.assertEqual(self.client.get(second + "/output/x").content, b"456")
+            self.assertEqual(self.client.put(self.url + "/input/a?replace=true", content=b"abc").status_code, 200)
+            self.send(second, b"45")
+            self.assertEqual(self.client.put(second + "/input/b", content=b"x").status_code, 200)
+            reopened = app.state.chat_store = ChatStore(self.store.path)
+            self.assertEqual(reopened.quota.total, 6)
+            self.assertEqual(self.client.put(self.url + "/input/b", content=b"z").status_code, 413)
+            self.assertEqual(self.client.delete(self.url).status_code, 204)
+            self.assertEqual(reopened.quota.total, 3)
+            self.client.cookies.clear()
+            del self.client.headers["cookie"]
+            third = self.chat()
+            self.assertEqual(self.client.put(third + "/input/a", content=b"123456").status_code, 413)
+            self.assertEqual(self.client.put(third + "/input/a", content=b"12345").status_code, 200)
+            self.send(third, b"x")
+            self.assertEqual(self.client.get(third + "/output/x").status_code, 404)
+            self.assertIn("discarded: quota", self.requests[-1]["messages"][-1]["content"])
+            self.assertEqual(reopened.quota.total, 8)
+            self.client.headers.pop("Host")
+            self.client.headers.pop("X-Forwarded-Proto")
+            self.client.headers["Origin"] = LOCAL
+            self.client.cookies.clear()
+            del self.client.headers["cookie"]
+            local = self.chat()
+            self.assertEqual(self.client.put(local + "/input/a", content=b"ab").status_code, 200)
+            self.assertEqual(reopened.quota.total, 10)
+            self.assertEqual(self.client.put(local + "/input/b", content=b"x").status_code, 413)
+
+    def test_slow_public_downloads_leave_one_place_for_local_use_and_release_slots(self):
+        self.send(self.url, b"secret")
+        url = self.url + "/output/x"
+        public = {"Host": "chat.example.test", "X-Forwarded-Proto": "https"}
+
+        async def exercise():
+            arrived, release = asyncio.Queue(), asyncio.Event()
+
+            async def slow(scope, receive, send):
+                async def blocked(message):
+                    if message["type"] == "http.response.start" and message["status"] == 200:
+                        arrived.put_nowait(True)
+                        await release.wait()
+                    await send(message)
+                await app(scope, receive, blocked)
+
+            transport = httpx.ASGITransport(app=slow, client=("127.0.0.1", 52000))
+            async with httpx.AsyncClient(base_url=LOCAL, transport=transport,
+                                         headers={"Cookie": self.client.headers["Cookie"]}) as client:
+                pending = []
+                async with asyncio.timeout(5):
+                    for _ in range(7):
+                        pending.append(asyncio.create_task(client.get(url, headers=public)))
+                        await arrived.get()
+                    with patch.object(files.ChatFiles, "open_output") as opened:
+                        denied = await client.get(url, headers=public)
+                        self.assertEqual(denied.status_code, 503)
+                        self.assertNotIn("set-cookie", denied.headers)
+                        opened.assert_not_called()
+                    pending.append(asyncio.create_task(client.get(url)))
+                    await arrived.get()
+                    self.assertEqual((await client.get(url)).status_code, 503)
+                    release.set()
+                    for reply in await asyncio.gather(*pending):
+                        self.assertEqual(reply.content, b"secret")
+                    self.assertEqual((await client.get(url, headers=public)).content, b"secret")
+
+        asyncio.run(exercise())
+
+    def test_only_successful_regular_actions_renew_the_guest_and_cookie(self):
+        second = self.chat()
+        with patch("app.conversation.store.time", return_value=1000) as now:
+            for action in (lambda: self.client.put(self.url + "/input/a", content=b"abc"),
+                           lambda: self.send(second, b"result"), lambda: self.client.get(second + "/output/x")):
+                now.return_value += 10
+                response = action()
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(self.store.remaining(self.owner), GUEST_AGE_S)
+                for field in ("Secure", "HttpOnly", "SameSite=lax", f"Max-Age={GUEST_AGE_S}"):
+                    self.assertIn(field, response.headers["set-cookie"])
+            now.return_value += 120
+            for response in (self.client.get(self.url), self.client.get("/api/conversations"),
+                             self.client.get("/api/models"), self.client.post("/api/conversations"),
+                             self.client.get(second + "/output/missing"),
+                             self.client.put(self.url + "/input/a", content=b"conflict"),
+                             self.client.post(self.url + "/messages", json={"text": ""})):
+                self.assertNotIn("set-cookie", response.headers)
+            self.assertEqual(self.store.remaining(self.owner), GUEST_AGE_S - 120)
+
+    def test_expiry_removes_only_one_guest_and_retries_failed_file_cleanup(self):
+        second = self.chat()
+        self.send(self.url, b"secret")
+        self.client.put(second + "/input/a", content=b"more")
+        self.client.cookies.clear()
+        del self.client.headers["cookie"]
+        other = self.chat()
+        self.send(other, b"kept")
+        with self.store._connect() as db:
+            db.execute("UPDATE guests SET expires_at = 0 WHERE id = ?", (self.owner,))
+        self.assertFalse(self.store.renew(self.owner))
+        with patch("app.conversation.store.remove_chat_files", side_effect=OSError), self.assertLogs("app.main"):
+            asyncio.run(expire_saved_chats(app.state))
+        self.assertEqual(self.store.list_chats(self.owner), [])
+        self.assertEqual(set(app.state.conversations), {UUID(other.rsplit("/", 1)[1])})
+        with self.store._connect() as db:
+            for table, count in (("chats", 1), ("turns", 1), ("guests", 1), ("pending_file_deletions", 2)):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], count)
+        self.assertEqual(self.store.quota.total, 14)
+        asyncio.run(expire_saved_chats(app.state))
+        self.assertEqual(self.store.quota.total, 4)
+        self.assertEqual(len(list(self.directory.parent.iterdir())), 1)
+        self.assertFalse(self.directory.exists())
+        self.assertEqual(self.client.get(other + "/output/x").content, b"kept")
+
+    def test_retention_notice_uses_both_server_settings_before_models_load(self):
+        with patch("app.main.LIMITS", SimpleNamespace(guest_days=1, temporary_idle_s=90)):
+            html = self.client.get("/").text
+        self.assertIn("After 1 day of inactivity", html)
+        self.assertIn('id="privacy-idle">90 seconds', html)
+        self.assertNotIn("no automatic deletion", html)
 
 
 class StoredChatTests(ChatFixture):
@@ -400,6 +581,68 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         call = tool.prepare((BASH if bash else PYTHON)["function"]["arguments"])
         return call.run(asyncio.get_running_loop().time() + 10)
 
+    async def test_concurrent_public_upload_and_tool_cannot_both_claim_the_last_space(self):
+        other = str(uuid4())
+        self.store.create_chat(self.owner, other, "example")
+        upload = self.store.files_for(self.owner, self.chat, public=True)
+        tool = self.store.files_for(self.owner, other, public=True)
+
+        async def chunks():
+            yield b"abc"
+
+        limits = SimpleNamespace(public_guest_file_bytes=3, total_file_bytes=10, local_file_reserve_bytes=2)
+        with patch.object(files, "LIMITS", limits):
+            async with tool.lock:
+                previous = await tool.load()
+                results = await asyncio.gather(upload.upload("a", chunks(), replace=False),
+                                               tool.save(previous, NEW), return_exceptions=True)
+            self.assertEqual(sum(isinstance(r, files.UploadLimit) for r in results), 1)
+            self.assertEqual(self.store.quota.total, 3)
+            self.assertEqual(ChatStore(self.store.path).quota.total, 3)
+            # A local write can exceed the public guest quota, but still counts toward the server limit.
+            await self.access.upload("local", chunks(), replace=False)
+            self.assertEqual(self.store.quota.total, 6)
+            limits.total_file_bytes = 6
+            with self.assertRaises(files.UploadLimit):
+                await self.access.upload("too-big", chunks(), replace=False)
+
+    async def test_expiry_revokes_access_before_waiting_for_a_tool_to_release_its_lock(self):
+        await self.call()
+        with self.store._connect() as db:
+            db.execute("UPDATE guests SET expires_at = 0")
+        async with self.access.lock:
+            state = SimpleNamespace(chat_store=self.store, conversations={UUID(self.chat): object()})
+            sweep = asyncio.create_task(expire_saved_chats(state))
+            async with asyncio.timeout(3):
+                while state.conversations:
+                    await asyncio.sleep(.01)
+            self.assertFalse(sweep.done())
+            self.assertTrue(self.directory.exists())
+            with self.assertRaises(PermissionError):
+                await self.access.save(OLD, NEW)
+        await sweep
+        self.assertFalse(self.directory.exists())
+        self.assertEqual(self.store.quota.total, 0)
+
+    async def test_fourth_public_upload_waits_without_holding_the_last_shared_slot(self):
+        public = self.store.files_for(self.owner, self.chat, public=True)
+        started, release = asyncio.Queue(), asyncio.Event()
+
+        async def chunks(name):
+            started.put_nowait(name)
+            await release.wait()
+            yield b"abc"
+
+        async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+            for name in ("a", "b", "c"):
+                group.create_task(public.upload(name, chunks(name), replace=False))
+                self.assertEqual(await started.get(), name)
+            group.create_task(public.upload("d", chunks("d"), replace=False))
+            group.create_task(self.access.upload("local", chunks("local"), replace=False))
+            self.assertEqual(await started.get(), "local")
+            release.set()
+            self.assertEqual(await started.get(), "d")
+
     async def test_stage_upload_outside_tool_lock_and_check_conflicts_at_commit(self):
         received = asyncio.Event()
 
@@ -473,7 +716,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             original = b"a" * 150000
             await self.access.save(await self.access.load(), (Entry("output/file", original, 1),))
             source = self.access.open_output("file")
-            response = DownloadResponse(source, "file")
+            response = DownloadResponse(source, "file", AsyncExitStack())
             chunks = []
 
             async def send(message):
@@ -493,6 +736,30 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertGreater(len(chunks), 1)
                 self.assertEqual(b"".join(chunks), original)
             self.assertTrue(source.closed)
+
+    async def test_stalled_download_releases_deleted_file_and_slot_at_deadline(self):
+        await self.access.save(await self.access.load(), NEW)
+        resources = AsyncExitStack()
+        await resources.enter_async_context(self.store.quota.downloads)
+        source = self.access.open_output("renamed")
+        response = DownloadResponse(source, "renamed", resources)
+        blocked = asyncio.Event()
+
+        async def send(message):
+            if message["type"] == "http.response.body":
+                self.assertTrue(self.store.delete_chat(self.owner, self.chat))
+                self.assertEqual(os.fstat(source.fileno()).st_nlink, 0)
+                blocked.set()
+                await asyncio.Event().wait()
+
+        with patch("app.main.LIMITS", SimpleNamespace(download_timeout_s=.15)):
+            with self.assertRaises(TimeoutError):
+                await response({"type": "http", "asgi": {"spec_version": "2.4"}}, AsyncMock(), send)
+        self.assertTrue(blocked.is_set())
+        self.assertTrue(source.closed)
+        async with asyncio.timeout(1), AsyncExitStack() as stack:
+            for _ in range(8):
+                await stack.enter_async_context(self.store.quota.downloads)
 
     async def test_untrusted_files_are_bounded_and_never_follow_links_or_open_pipes(self):
         await self.call()

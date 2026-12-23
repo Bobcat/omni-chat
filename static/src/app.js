@@ -89,7 +89,7 @@ notice.addEventListener("close", () => notice.classList.remove("detailed", "read
 
 if (document.body.dataset.publicChat === "1") {
   const dismiss = document.querySelector("#privacy-dismiss");
-  const noticeVersion = "2";
+  const noticeVersion = "3";
   const storageKey = "omni-chat.hide-privacy-notice";
   let dismissed = false;
   try {

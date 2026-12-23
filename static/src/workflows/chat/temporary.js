@@ -1,12 +1,5 @@
 import { downloadTemporary, endTemporary, startTemporary, temporaryStatus } from "../../api-client.js";
 
-function idleDuration(seconds) {
-  const minutes = seconds % 60 === 0;
-  return new Intl.NumberFormat("en", {
-    style: "unit", unit: minutes ? "minute" : "second", unitDisplay: "long",
-  }).format(minutes ? seconds / 60 : seconds);
-}
-
 export function temporaryChat(root, { changed, mobile, hasChatContent, notice }) {
   const button = root.querySelector("#temporary-toggle");
   const welcome = root.querySelector("#temporary-welcome");
@@ -204,10 +197,6 @@ export function temporaryChat(root, { changed, mobile, hasChatContent, notice })
         if (error.status === 404) await check(current);
         if (current === session) notice(error.message, true);
       }
-    },
-    setIdleNotice(seconds) {
-      privacy.querySelector("#privacy-idle").textContent = seconds
-        ? " or after " + idleDuration(seconds) + " of inactivity" : "";
     },
     get session() { return session; },
     get pending() { return pending; },

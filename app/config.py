@@ -57,6 +57,10 @@ class Limits(BaseModel):
     reasoning_effort_chars: PositiveInt
     reply_settle_s: PositiveInt
     guest_days: PositiveInt
+    public_guest_file_bytes: PositiveInt
+    total_file_bytes: PositiveInt
+    local_file_reserve_bytes: int = Field(ge=0)
+    download_timeout_s: PositiveInt
     conversation_idle_s: PositiveInt
     llm_timeout_s: PositiveInt
     llm_connect_timeout_s: PositiveInt
@@ -84,6 +88,8 @@ class Limits(BaseModel):
 
     @model_validator(mode="after")
     def consistent(self):
+        if self.local_file_reserve_bytes >= self.total_file_bytes:
+            raise ValueError("The local file reserve must be smaller than the total storage limit.")
         if self.temporary_public_sessions_total >= self.temporary_sessions_total:
             raise ValueError("Reserve at least one Temporary Chat slot for local use.")
         if self.final_reply_reserve_s >= self.reply_timeout_s:

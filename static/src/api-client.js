@@ -50,6 +50,10 @@ export async function deleteConversation(id) {
   await request("/api/conversations/" + id, { method: "DELETE" });
 }
 
+export async function syncVoiceCookie(id) {
+  await request(`/api/conversations/${id}/voice/cookie`, { method: "POST" });
+}
+
 export function outputDownloadUrl(id, parts) {
   return `/api/conversations/${encodeURIComponent(id)}/output/${parts.map(encodeURIComponent).join("/")}`;
 }

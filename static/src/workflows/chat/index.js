@@ -1,6 +1,6 @@
 import {
   createConversation, getConversation as readConversation, listModels, loadModel, openVoiceSocket,
-  selectConversationModel, streamMessage, temporaryStatus,
+  selectConversationModel, streamMessage, syncVoiceCookie, temporaryStatus,
 } from "../../api-client.js";
 import { temporaryChat } from "./temporary.js";
 import { uploadPicker } from "./uploads.js";
@@ -256,7 +256,6 @@ export function mountChat(root, onHistoryChange) {
       modelListError = "Model list unavailable. Reload to try again.";
     }).finally(() => {
       readingModels = null;
-      temporary.setIdleNotice(temporaryOptions?.idle_s);
       renderModels();
     });
     return readingModels;
@@ -389,6 +388,7 @@ export function mountChat(root, onHistoryChange) {
         preview.textContent = event.text;
         break;
       case "spoken_turn":
+        void syncVoiceCookie(conversationId).catch(() => setStatus("Could not refresh chat access.", true));
         contextUsage = null;
         renderContextUsage();
         if (event.audio) session.playback.begin(event.response_id);

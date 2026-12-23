@@ -2,6 +2,7 @@ import asyncio
 from contextlib import closing
 import json
 import os
+from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -14,6 +15,7 @@ from pydantic import ValidationError
 
 from app import prompts
 from app.config import CONFIG_DIR, LIMITS, Limits, TemporaryChatOptions
+from app.conversation.store import ChatStore
 from app.conversation.temporary import TemporaryChats
 from app.tools.web_search import WebSearch
 from app.upstreams.sandbox.client import ProgramResult
@@ -402,7 +404,36 @@ class TemporaryChatTests(ChatFixture):
             self.assertEqual(remote.post(path, headers=headers).status_code, 404)
         self.assertEqual(self.client.post(path, headers=headers).status_code, 201)
 
-    def test_public_temporary_is_text_only_and_bound_to_its_route(self):
+    def test_public_temporary_files_stay_in_memory_and_never_renew_saved_chats(self):
+        headers = self.enable_public()
+        app.state.public_files = True
+        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        with self.store._connect() as db:
+            db.execute("UPDATE guests SET expires_at = 2100000000")
+        start = self.client.post("/api/temporary/start", headers=headers)
+        key = start.json()["key"]
+        self.assertTrue(start.json()["files"])
+        upload = self.upload("same", b"secret", key=key, **headers)
+        self.assertEqual(upload.status_code, 200)
+        self.assertEqual(self.upload("local", key=key).status_code, 404)
+        self.offer_calls({"id": "p", "type": "function",
+                          "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}})
+        self.runner.run.return_value = ProgramResult("", output=(Entry("output/x", b"result", 0),))
+        message = self.post("messages", key=key, headers=headers, json={
+            "request_id": str(uuid4()), "model": "local", "text": "test", "uploads": ["same"],
+        })
+        self.assertIn('"type": "done"', message.text)
+        self.assertTrue(self.runner.run.await_args.kwargs["public"])
+        self.assertEqual(self.runner.run.await_args.kwargs["files"][0].data, b"secret")
+        download = self.download("x", key=key, **headers)
+        self.assertEqual(download.content, b"result")
+        for response in (start, upload, download, message):
+            self.assertNotIn("set-cookie", response.headers)
+        with self.store._connect() as db:
+            self.assertEqual(db.execute("SELECT expires_at FROM guests").fetchone()[0], 2100000000)
+        self.assert_empty_store()
+
+    def test_public_temporary_without_file_opt_in_is_text_only_and_bound_to_its_route(self):
         self.registry.options = self.registry.options.model_copy(update={
             "public_origin": PUBLIC, "verified_models": ["local"],
             "python": True, "bash": True,
@@ -639,6 +670,27 @@ class TemporaryChatTests(ChatFixture):
 
 
 class LimitTests(unittest.TestCase):
+    def test_public_files_require_an_opt_in_and_loopback_model_pool_and_startup_expires_chats(self):
+        settings = json.loads((CONFIG_DIR / "settings.json").read_text())
+        for enabled, pool, expected in (("", "127.0.0.1", "0"), ("1", "pool.example.test", "0"),
+                                        ("1", "127.0.0.1", "1")):
+            with self.subTest(enabled=enabled, pool=pool), TemporaryDirectory() as root:
+                database = Path(root) / "chats.sqlite3"
+                store = ChatStore(database)
+                store.create_chat(None, str(uuid4()), "local")
+                with store._connect() as db:
+                    db.execute("UPDATE guests SET expires_at = 0")
+                with (patch.dict(app.state._state), patch.dict(os.environ, {
+                        "OMNICHAT_CHAT_DB": str(database), "OMNICHAT_LLM_POOL_URL": f"http://{pool}:9999",
+                        "OMNICHAT_PUBLIC_ORIGIN": PUBLIC, "OMNICHAT_PUBLIC_FILES": enabled, "OMNICHAT_RUN_PYTHON": "1",
+                      }), patch("app.main.load_deepseek_key", return_value=""),
+                      patch("app.main.load_settings", return_value=settings), patch("app.main.SandboxPool.configured"),
+                      TestClient(app, base_url=LOCAL, client=("127.0.0.1", 52000)) as client):
+                    page = client.get("/", headers={"Host": "chat.example.test", "X-Forwarded-Proto": "https"})
+                    self.assertIn(f'data-files="{expected}"', page.text)
+                    with store._connect() as db:
+                        self.assertIsNone(db.execute("SELECT id FROM guests").fetchone())
+
     def test_startup_uses_only_an_opted_in_loopback_pool_for_temporary_chats(self):
         settings = json.loads((CONFIG_DIR / "settings.json").read_text())
         for enabled, pool, status in (
@@ -661,6 +713,9 @@ class LimitTests(unittest.TestCase):
         defaults = json.loads((CONFIG_DIR / "settings.json").read_text())
         self.assertFalse(any(defaults["temporary_chat"].values()))
         for updates in ({"temporary_public_sessions_total": LIMITS.temporary_sessions_total},
+                        {"total_file_bytes": 0}, {"public_guest_file_bytes": -1},
+                        {"local_file_reserve_bytes": -1}, {"local_file_reserve_bytes": LIMITS.total_file_bytes},
+                        {"download_timeout_s": 0},
                         {"message_chars": True}, {"temporary_idle_s": 0}, {"code_bytes": 4097},
                         {"voice_frame_bytes": 1000}, {"voice_frame_bytes": 2561}, {"message_timeout_s": 0},
                         {"unknown": 2}, {"final_reply_reserve_s": 60}):

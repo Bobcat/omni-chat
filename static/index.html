@@ -245,17 +245,19 @@
     </div>
     <div class="dialog-body">
       <h3>Regular chats</h3>
-      <p>Pick up where you left off in Recent chats. Use × to delete a chat.</p>
-      <p class="privacy-detail">OmniChat saves your messages, replies and tool activity on the server.
-        Depending on the server settings, this can include complete programs and tool results.
-        A model you select later can receive this history.
-        A cookie links this browser to your chats. If the cookie expires or you clear it, you lose
-        access. Saved chats have no automatic deletion date.</p>
+      <p>OmniChat saves your chats, uploaded files and generated files on the server.
+        After {{GUEST_RETENTION}} of inactivity, OmniChat deletes all your saved chats and their files.
+        Use × to delete a chat and its files at any time.</p>
+      <p class="privacy-detail">Sending a message, uploading a file or downloading a file in any regular chat
+        restarts the period for all your saved chats. Temporary Chat leaves this period unchanged.
+        Clearing your browser cookies removes your access. Your data stays on the server until the period ends.</p>
+      <p class="privacy-detail">OmniChat saves messages, replies and tool activity. Depending on the server
+        settings, this can include complete programs and tool results. A model you select later can
+        receive this history and work with the chat’s files. Copies you download stay on your device.</p>
       <h3>Temporary Chat</h3>
-      <p>Choose the dotted bubble to keep a new chat out of your history.
-        Access ends when you close or reload this tab<span id="privacy-idle"></span>.</p>
-      <p class="privacy-detail">OmniChat keeps the conversation and its files in memory until the session ends.
-        Copies you download stay on your device.
+      <p>OmniChat keeps messages and files in memory for this session. Access ends when you close
+        or reload this tab or after <span id="privacy-idle">{{TEMPORARY_IDLE}}</span> of inactivity.</p>
+      <p class="privacy-detail">Copies you download stay on your device.
         If the server misses the signal that you closed the tab, the inactivity timer still applies.
         Technical records such as request times may remain.</p>
       <h3>Voice chat</h3>

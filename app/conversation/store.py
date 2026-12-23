@@ -13,7 +13,7 @@ from weakref import WeakValueDictionary
 
 from app.config import LIMITS
 from app.conversation.model import ChatTurn
-from app.files import ChatFiles, cleanup_staging, remove_chat_files
+from app.files import ChatFiles, FileQuota, recover_files, remove_chat_files
 
 
 GUEST_AGE_S = LIMITS.guest_days * 86400
@@ -22,6 +22,7 @@ GUEST_AGE_S = LIMITS.guest_days * 86400
 class ChatStore:
     def __init__(self, path: Path):
         self.path = path
+        self.quota = FileQuota()
         self._file_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         with self._connect() as db:
             db.executescript("""
@@ -61,14 +62,16 @@ class ChatStore:
             if "tool_rounds" not in columns:
                 db.execute("ALTER TABLE turns ADD COLUMN tool_rounds TEXT NOT NULL DEFAULT '[]'")
             pending = db.execute("SELECT chat_id FROM pending_file_deletions").fetchall()
-            cleanup_staging(path, (row["id"] for row in db.execute("SELECT id FROM chats")))
+            owners = dict(db.execute("SELECT id, owner_id FROM chats"))
+            owners.update((row["chat_id"], "") for row in pending)
+            recover_files(path, owners, self.quota)
         for row in pending:
             try:
-                self._finish_deletion(row["chat_id"])
+                self.finish_deletion(row["chat_id"])
             except OSError:
                 logging.getLogger(__name__).warning("Chat file cleanup failed. Will retry on restart.")
 
-    def files_for(self, owner_id: str, chat_id: str) -> ChatFiles:
+    def files_for(self, owner_id: str, chat_id: str, *, public: bool = False) -> ChatFiles:
         def owned() -> bool:
             try:
                 with self._connect() as db:
@@ -79,8 +82,10 @@ class ChatStore:
             except sqlite3.Error:
                 return False
 
-        lock = self._file_locks.setdefault(chat_id, asyncio.Lock())
-        return ChatFiles(self.path, chat_id, lock, owned)
+        return ChatFiles(self.path, chat_id, self.file_lock(chat_id), owned, self.quota, owner_id, public)
+
+    def file_lock(self, chat_id: str) -> asyncio.Lock:
+        return self._file_locks.setdefault(chat_id, asyncio.Lock())
 
     @contextmanager
     def _connect(self):
@@ -99,6 +104,31 @@ class ChatStore:
                 (sha256(token.encode()).hexdigest(), int(time())),
             ).fetchone()
         return row["id"] if row is not None else None
+
+    def renew(self, owner: str) -> bool:
+        with self._connect() as db:
+            now = int(time())
+            return bool(db.execute(
+                "UPDATE guests SET expires_at = ? WHERE id = ? AND expires_at > ?",
+                (now + GUEST_AGE_S, owner, now),
+            ).rowcount)
+
+    def remaining(self, owner: str) -> int:
+        with self._connect() as db:
+            row = db.execute("SELECT expires_at FROM guests WHERE id = ?", (owner,)).fetchone()
+            return row[0] - int(time()) if row else 0
+
+    def expire_guests(self) -> list[str]:
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            now = int(time())
+            db.execute("""
+                INSERT INTO pending_file_deletions
+                SELECT chats.id FROM chats JOIN guests ON owner_id = guests.id WHERE expires_at <= ?
+            """, (now,))
+            db.execute("DELETE FROM chats WHERE id IN (SELECT chat_id FROM pending_file_deletions)")
+            db.execute("DELETE FROM guests WHERE expires_at <= ?", (now,))
+            return [row[0] for row in db.execute("SELECT chat_id FROM pending_file_deletions")]
 
     @staticmethod
     def _create_guest(db: sqlite3.Connection) -> tuple[str, str]:
@@ -189,10 +219,11 @@ class ChatStore:
             if not result.rowcount:
                 return False
             db.execute("INSERT INTO pending_file_deletions VALUES (?)", (chat_id,))
-        self._finish_deletion(chat_id)
+        self.finish_deletion(chat_id)
         return True
 
-    def _finish_deletion(self, chat_id: str) -> None:
+    def finish_deletion(self, chat_id: str) -> None:
         remove_chat_files(self.path, chat_id)
+        self.quota.forget(chat_id)
         with self._connect() as db:
             db.execute("DELETE FROM pending_file_deletions WHERE chat_id = ?", (chat_id,))
