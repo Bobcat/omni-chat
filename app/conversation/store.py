@@ -13,7 +13,7 @@ from weakref import WeakValueDictionary
 
 from app.config import LIMITS
 from app.conversation.model import ChatTurn
-from app.files import ChatFiles, remove_chat_files
+from app.files import ChatFiles, cleanup_staging, remove_chat_files
 
 
 GUEST_AGE_S = LIMITS.guest_days * 86400
@@ -61,6 +61,7 @@ class ChatStore:
             if "tool_rounds" not in columns:
                 db.execute("ALTER TABLE turns ADD COLUMN tool_rounds TEXT NOT NULL DEFAULT '[]'")
             pending = db.execute("SELECT chat_id FROM pending_file_deletions").fetchall()
+            cleanup_staging(path, (row["id"] for row in db.execute("SELECT id FROM chats")))
         for row in pending:
             try:
                 self._finish_deletion(row["chat_id"])

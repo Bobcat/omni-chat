@@ -1,5 +1,8 @@
 import asyncio
+import ctypes
+import errno
 import json
+import multiprocessing
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,6 +27,19 @@ PYTHON = {"id": "p", "type": "function", "function": {"name": "run_python", "arg
 BASH = {"id": "b", "type": "function", "function": {"name": "bash", "arguments": '{"command":"echo 2"}'}}
 OLD = (Entry("output/é + 1", None, 123), Entry("output/é + 1/binary", b"\x00\xffprivate", 123456789))
 NEW = (Entry("output/renamed", b"new", 456), Entry("output/empty", None, 789))
+
+
+def crash_at_exchange(database, owner, chat, after):
+    access = ChatStore(database).files_for(owner, chat)
+    exchange = files._exchange
+
+    def interrupt(fd):
+        if after:
+            exchange(fd)
+        os._exit(73)
+
+    with patch("app.files._exchange", interrupt):
+        access._save(access._load(), NEW)
 
 
 class StoredChatTests(ChatFixture):
@@ -383,28 +399,182 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.access.load(), OLD)
             await self.access.save(OLD, ())
 
-    async def test_failed_publication_restores_old_output(self):
+    async def test_crash_either_side_of_exchange_keeps_one_complete_tree(self):
         await self.call()
-        rename = os.rename
+        source = self.directory / "input/original"
+        source.touch(mode=0o600)
+        source.write_bytes(b"input")
+        original = Entry("input/original", b"input", source.stat().st_mtime_ns)
+        output = self.directory / "output"
+        stage = self.directory / ".new"
+        inode = output.stat().st_ino
 
-        def fail_new(source, destination, **kwargs):
-            if source == ".new":
-                raise OSError("test publication failure")
-            return rename(source, destination, **kwargs)
+        def contents(folder):
+            return {Entry("output/" + str(path.relative_to(folder)),
+                          None if path.is_dir() else path.read_bytes(), path.stat().st_mtime_ns)
+                    for path in folder.rglob("*")}
 
-        with patch("app.files.os.rename", fail_new):
-            with self.assertRaises(OSError):
+        for after in (False, True):
+            with self.subTest(after=after):
+                child = multiprocessing.get_context("spawn").Process(
+                    target=crash_at_exchange, args=(self.store.path, self.owner, self.chat, after))
+                child.start()
+                await asyncio.to_thread(child.join, 15)
+                if child.is_alive():
+                    child.kill()
+                    child.join()
+                self.assertEqual(child.exitcode, 73)
+                self.assertEqual((stage if after else output).stat().st_ino, inode)
+                self.assertEqual(contents(output), set(NEW if after else OLD))
+                self.assertEqual(contents(stage), set(OLD if after else NEW))
+                reopened = ChatStore(self.store.path)
+                self.assertFalse(stage.exists())
+                actual = await reopened.files_for(self.owner, self.chat).load()
+                self.assertCountEqual(actual, (original,) + (NEW if after else OLD))
+
+    async def test_syncs_final_contents_and_times_before_exchange_and_parent_before_cleanup(self):
+        await self.access.load()
+        sync, exchange, remove = os.fsync, files._exchange, files._remove
+        events = []
+
+        def record(fd):
+            path = Path(os.readlink(f"/proc/self/fd/{fd}"))
+            events.append(path if path in (self.root, self.directory.parent) else str(path.relative_to(self.directory)))
+            for entry in OLD:
+                if path == self.directory / ".new" / entry.path.removeprefix("output/"):
+                    self.assertEqual(path.stat().st_mtime_ns, entry.mtime_ns)
+                    if entry.data is not None:
+                        self.assertEqual(path.read_bytes(), entry.data)
+            sync(fd)
+
+        def swap(fd):
+            events.append("exchange")
+            exchange(fd)
+
+        def cleanup(fd, name):
+            events.append("cleanup")
+            remove(fd, name)
+
+        with (patch("app.files.os.fsync", record), patch("app.files._exchange", swap),
+              patch("app.files._remove", cleanup)):
+            await self.access.save((), OLD)
+        self.assertEqual(events, [
+            ".", self.directory.parent, self.root, ".new/é + 1/binary", ".new/é + 1", ".new", ".",
+            "exchange", ".", "cleanup", ".",
+        ])
+
+    async def test_failed_sync_or_unsupported_exchange_preserves_old_output(self):
+        await self.call()
+        sync = os.fsync
+        for path in (self.root, self.directory / ".new/renamed", self.directory / ".new"):
+            def fail_sync(fd):
+                if Path(os.readlink(f"/proc/self/fd/{fd}")) == path:
+                    raise OSError("disk full")
+                sync(fd)
+
+            with self.subTest(path=path), patch("app.files.os.fsync", fail_sync), patch("app.files._exchange") as swap:
+                with self.assertRaises(OSError):
+                    await self.access.save(OLD, NEW)
+                swap.assert_not_called()
+            self.assertEqual(await self.access.load(), OLD)
+
+        def unsupported(*args):
+            ctypes.set_errno(errno.EOPNOTSUPP)
+            return -1
+
+        with patch.object(files._LIBC, "renameat2", unsupported), patch("app.files.os.rename") as rename:
+            with self.assertRaises(OSError) as exc:
                 await self.access.save(OLD, NEW)
-        self.assertEqual(await self.access.load(), OLD)
+            self.assertEqual(exc.exception.errno, errno.EOPNOTSUPP)
+            rename.assert_not_called()
         self.assertEqual({p.name for p in self.directory.iterdir()}, {"input", "output"})
-
-    async def test_later_access_recovers_an_interrupted_rename(self):
-        await self.call()
-        (self.directory / "output").rename(self.directory / ".previous")
-        (self.directory / ".new").mkdir(mode=0o700)
         self.assertEqual(await self.access.load(), OLD)
+
+    async def test_ownership_lost_during_staging_prevents_exchange(self):
+        await self.call()
+        staged = self.directory / ".new/renamed"
+        with patch.object(self.access, "owned", lambda: not staged.exists()), self.assertRaises(PermissionError):
+            await self.access.save(OLD, NEW)
         self.assertFalse((self.directory / ".new").exists())
-        self.assertFalse((self.directory / ".previous").exists())
+        self.assertEqual(await self.access.load(), OLD)
+
+    async def test_failed_parent_sync_keeps_both_trees_until_recovery(self):
+        await self.call()
+        self.runner.run.return_value = ProgramResult("", output=NEW)
+        sync = os.fsync
+        old = self.directory / ".new/é + 1/binary"
+
+        def fail_after_swap(fd):
+            if old.exists():
+                raise OSError("disk error")
+            sync(fd)
+
+        with patch("app.files.os.fsync", fail_after_swap):
+            self.assertEqual((await self.call()).files_error, "unknown")
+            with self.assertRaises(OSError):
+                await self.access.load()
+        self.assertEqual(old.read_bytes(), OLD[1].data)
+        self.assertEqual((self.directory / "output/renamed").read_bytes(), b"new")
+        self.assertCountEqual(await self.access.load(), NEW)
+        self.assertFalse((self.directory / ".new").exists())
+
+    async def test_cleanup_failure_after_commit_does_not_change_success(self):
+        await self.call()
+        self.runner.run.return_value = ProgramResult("", output=NEW)
+        with patch("app.files._remove", side_effect=OSError("private")), self.assertLogs("app.files") as logs:
+            self.assertIsNone((await self.call()).files_error)
+            ChatStore(self.store.path)
+        self.assertNotIn("private", str(logs.output))
+        self.assertNotIn(self.chat, str(logs.output))
+        self.assertTrue((self.directory / ".new").is_dir())
+        ChatStore(self.store.path)
+        self.assertFalse((self.directory / ".new").exists())
+        self.assertCountEqual(await self.access.load(), NEW)
+
+    async def test_missing_output_blocks_cleanup_and_creation_of_an_empty_replacement(self):
+        await self.call()
+        output = self.directory / "output"
+        stage = output.rename(self.directory / ".new")
+        with self.assertLogs("app.files"):
+            ChatStore(self.store.path)
+        with self.assertRaises(FileNotFoundError):
+            await self.access.load()
+        self.assertFalse(output.exists())
+        self.assertEqual((stage / "é + 1/binary").read_bytes(), OLD[1].data)
+
+    async def test_startup_only_cleans_known_chats_with_safe_directories(self):
+        await self.call()
+        stage = self.directory / ".new"
+        stage.mkdir(mode=0o700)
+        other = self.directory.parent / str(uuid4())
+        other.mkdir(mode=0o700)
+        (other / ".new").mkdir(mode=0o700)
+        (other / "output").mkdir(mode=0o700)
+        link = str(uuid4())
+        self.store.create_chat(self.owner, link, "example")
+        (self.directory.parent / link).symlink_to(other)
+        with self.assertLogs("app.files"):
+            ChatStore(self.store.path)
+        self.assertFalse(stage.exists())
+        self.assertTrue((other / ".new").is_dir())
+        stage.symlink_to(other)
+        with self.assertLogs("app.files"):
+            ChatStore(self.store.path)
+        self.assertTrue(stage.is_symlink())
+        with self.assertRaises(OSError):
+            await self.access.load()
+        self.assertTrue((other / "output").is_dir())
+
+    async def test_deletion_stays_pending_until_the_parent_sync_succeeds(self):
+        await self.call()
+        with patch("app.files.os.fsync", side_effect=OSError("disk error")), self.assertRaises(OSError):
+            self.store.delete_chat(self.owner, self.chat)
+        self.assertFalse(self.directory.exists())
+        with self.store._connect() as db:
+            self.assertEqual(db.execute("SELECT chat_id FROM pending_file_deletions").fetchone()[0], self.chat)
+        reopened = ChatStore(self.store.path)
+        with reopened._connect() as db:
+            self.assertIsNone(db.execute("SELECT chat_id FROM pending_file_deletions").fetchone())
 
     async def test_deleted_chat_cannot_be_recreated_by_a_queued_call(self):
         await self.call()

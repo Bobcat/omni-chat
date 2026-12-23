@@ -1,9 +1,10 @@
 """Private, per-chat storage for opaque sandbox files."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 import ctypes
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -18,6 +19,7 @@ _LIBC = ctypes.CDLL(None, use_errno=True)
 # Linux x86-64 openat2 with RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV.
 _OPENAT2 = 437
 _RESOLVE = 0x08 | 0x04 | 0x01
+_RENAME_EXCHANGE = 2
 
 
 @contextmanager
@@ -50,7 +52,7 @@ def _root(database: Path):
     parent = os.open(database.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         with _folder(parent, "files") as fd:
-            yield fd
+            yield parent, fd
     finally:
         os.close(parent)
 
@@ -69,8 +71,34 @@ def remove_chat_files(database: Path, chat_id: str) -> None:
         (database.parent / "files").lstat()
     except FileNotFoundError:
         return
-    with _root(database) as root:
+    with _root(database) as (_, root):
         _remove(root, str(UUID(chat_id)))
+        os.fsync(root)
+
+
+def _discard_stage(chat: int) -> None:
+    if ".new" in os.listdir(chat):
+        # After a crash either tree can be staged. Only output is authoritative.
+        with _open(chat, "output", os.O_DIRECTORY), _open(chat, ".new", os.O_DIRECTORY):
+            os.fsync(chat)
+        _remove(chat, ".new")
+        os.fsync(chat)
+
+
+def cleanup_staging(database: Path, chat_ids: Iterable[str]) -> None:
+    try:
+        (database.parent / "files").lstat()
+        with _root(database) as (_, root):
+            for name in set(os.listdir(root)).intersection(chat_ids):
+                try:
+                    with _open(root, name, os.O_DIRECTORY) as (chat, _):
+                        _discard_stage(chat)
+                except OSError:
+                    logging.getLogger(__name__).warning("Cannot clean up a staged chat directory.")
+    except FileNotFoundError:
+        return
+    except OSError:
+        logging.getLogger(__name__).warning("Cannot check chat storage for interrupted saves.")
 
 
 def _snapshot(chat: int) -> tuple[Entry, ...]:
@@ -111,6 +139,13 @@ def _snapshot(chat: int) -> tuple[Entry, ...]:
     return tuple(entries)
 
 
+def _sync_entry(fd: int, stamp: int) -> None:
+    os.utime(fd, ns=(stamp,) * 2)
+    if os.fstat(fd).st_mtime_ns != stamp:
+        raise ValueError("Cannot preserve modification time")
+    os.fsync(fd)
+
+
 def _write_tree(directory: int, output: tuple[Entry, ...]) -> None:
     # Only this writer can reach the fresh staging directory.
     for entry in output:
@@ -121,11 +156,21 @@ def _write_tree(directory: int, output: tuple[Entry, ...]) -> None:
             fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
             with os.fdopen(fd, "wb") as target:
                 target.write(entry.data)
+                target.flush()
+                _sync_entry(fd, entry.mtime_ns)
     for entry in reversed(output):
-        name = entry.path.removeprefix("output/")
-        os.utime(name, ns=(entry.mtime_ns,) * 2, dir_fd=directory, follow_symlinks=False)
-        if os.stat(name, dir_fd=directory, follow_symlinks=False).st_mtime_ns != entry.mtime_ns:
-            raise ValueError("Cannot preserve modification time")
+        if entry.data is None:
+            name = entry.path.removeprefix("output/")
+            with _open(directory, name, os.O_DIRECTORY) as (fd, _):
+                _sync_entry(fd, entry.mtime_ns)
+    os.fsync(directory)
+
+
+def _exchange(chat: int) -> None:
+    if not hasattr(_LIBC, "renameat2"):
+        raise OSError("Chat storage requires renameat2")
+    if _LIBC.renameat2(chat, b".new", chat, b"output", _RENAME_EXCHANGE) < 0:
+        raise OSError(ctypes.get_errno(), "Cannot exchange chat directories")
 
 
 async def _io(operation, *args):
@@ -156,16 +201,8 @@ class ChatFiles:
 
     def _load(self) -> tuple[Entry, ...]:
         self.require_owner()
-        with _root(self.database) as root, _folder(root, self.chat_id) as chat:
-            # Recover a failed two-step rename before creating an empty output directory.
-            names = os.listdir(chat)
-            if ".previous" in names:
-                if "output" in names:
-                    _remove(chat, ".previous")
-                else:
-                    os.rename(".previous", "output", src_dir_fd=chat, dst_dir_fd=chat)
-            if ".new" in names:
-                _remove(chat, ".new")
+        with _root(self.database) as (_, root), _folder(root, self.chat_id) as chat:
+            _discard_stage(chat)
             return _snapshot(chat)
 
     async def load(self) -> tuple[Entry, ...]:
@@ -177,21 +214,28 @@ class ChatFiles:
         inputs = tuple(entry for entry in previous if entry.path.startswith("input/"))
         request_parts(inputs + output)
         self.require_owner()
-        with _root(self.database) as root, _folder(root, self.chat_id) as chat:
+        with _root(self.database) as (parent, root), _open(root, self.chat_id, os.O_DIRECTORY) as (chat, _):
+            # The first snapshot may have created the whole path down to output.
+            os.fsync(chat)
+            os.fsync(root)
+            os.fsync(parent)
             os.mkdir(".new", mode=0o700, dir_fd=chat)
             try:
-                with _folder(chat, ".new") as staged:
+                with _open(chat, ".new", os.O_DIRECTORY) as (staged, _):
                     _write_tree(staged, output)
+                with _open(chat, "output", os.O_DIRECTORY):
+                    os.fsync(chat)
                 self.require_owner()
-                os.rename("output", ".previous", src_dir_fd=chat, dst_dir_fd=chat)
-                try:
-                    os.rename(".new", "output", src_dir_fd=chat, dst_dir_fd=chat)
-                except OSError:
-                    os.rename(".previous", "output", src_dir_fd=chat, dst_dir_fd=chat)
-                    raise
-                _remove(chat, ".previous")
-            finally:
+                _exchange(chat)
+            except (OSError, ValueError):
                 _remove(chat, ".new")
+                raise
+            os.fsync(chat)
+            try:
+                _remove(chat, ".new")
+                os.fsync(chat)
+            except OSError:
+                logging.getLogger(__name__).warning("Chat files saved. Will retry cleanup on access or restart.")
 
     async def save(self, previous: tuple[Entry, ...], output: tuple[Entry, ...]) -> None:
         await _io(self._save, previous, output)

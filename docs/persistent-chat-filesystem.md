@@ -388,11 +388,17 @@ the tool result only when OmniChat discards changes (`"discarded: <reason>"`)
 or cannot confirm the save (`"unknown"`). Omit the field on a successful
 save, even if the program exited with an error.
 
-In phase 3a [OmniChat](../app/files.py) writes a complete replacement
-in a private sibling directory. It moves the old tree aside and then
-renames the new one to `output`. If interrupted between renames, the
-next call restores the previous tree. Phase 3b replaces these two steps
-with a single atomic exchange and adds durability checks.
+[OmniChat](../app/files.py) writes the complete replacement in a private
+directory called `.new` beside `output`. It syncs the files and directories,
+checks ownership again and swaps the two directories in one operation
+using Linux `RENAME_EXCHANGE`. If the filesystem refuses the swap, the
+old output stays in place.
+
+OmniChat syncs the chat directory before removing the old tree. If that
+sync fails, it keeps both trees and reports `files: unknown`. After a
+crash, `output` contains the complete old or new tree. On startup and
+before the next tool call, OmniChat checks both directories and syncs
+their parent before removing any leftover `.new`.
 
 For example, the following script writes a sorted file and then compares
 it with its input.
@@ -481,7 +487,7 @@ guarantees.
 | 1. Bash commands | 2,910 | 2,455 | 1,540 | [OmniChat `274e63d`](https://github.com/Bobcat/omni-chat/commit/274e63d22f1c5c1559f83aa1373701e9d529b8da) · [Sandbox Pool `87ad13f`](https://github.com/Bobcat/sandbox-pool/commit/87ad13f6ed438fa0d5ffb577c12e489fcf9c5de8) |
 | 2. Sandbox filesystem | 2,998 | 2,455 | 1,796 | [OmniChat `e075992`](https://github.com/Bobcat/omni-chat/commit/e0759927efdf7dfcc44acecdca7781fde20bd7b8) · [Sandbox Pool `6f3e507`](https://github.com/Bobcat/sandbox-pool/commit/6f3e507d99a7ffb876dea60b027554bc9d947181) |
 | 3a. Per-chat storage | 3,271 | 2,455 | 1,796 | [OmniChat `fb97381`](https://github.com/Bobcat/omni-chat/commit/fb9738187be031d3168d6f70efe8a15001e5e438) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
-| 3b. Atomic saves | | | | |
+| 3b. Atomic saves | 3,307 (+36) | 2,455 | 1,796 | [OmniChat `ccd1a8e`](https://github.com/Bobcat/omni-chat/commit/ccd1a8ee7a9343fe7435587be8ce3ffcd41c7ca7) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
 | 4. Downloads | | | | |
 | 5. Uploads | | | | |
 | 6. Temporary Chat | | | | |
