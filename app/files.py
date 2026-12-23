@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterable, Callable, Iterable
 from contextlib import ExitStack, contextmanager, suppress
 import ctypes
+from io import BytesIO
 import logging
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import re
 import shutil
 import stat
 import struct
+from time import time_ns
 from typing import BinaryIO
 import unicodedata
 from uuid import UUID, uuid4
@@ -227,6 +229,68 @@ async def _io(operation, *args):
     return task.result()
 
 
+def _replacement(previous: tuple[Entry, ...], output: tuple[Entry, ...]) -> tuple[Entry, ...]:
+    if any(not entry.path.startswith("output/") for entry in output):
+        raise ValueError("Invalid output path")
+    combined = tuple(entry for entry in previous if entry.path.startswith("input/")) + output
+    request_parts(combined)
+    return combined
+
+
+class TemporaryFiles:
+    """One session operation owns the tree. Parallel tools share this lock."""
+
+    def __init__(self, entries: dict[str, Entry], owned: Callable[[], bool]):
+        self.entries = entries
+        self.owned = owned
+        self.lock = asyncio.Lock()
+
+    def require_owner(self) -> None:
+        if not self.owned():
+            raise PermissionError("Temporary Chat ended")
+
+    async def upload(self, name: str, chunks: AsyncIterable[bytes], *, replace: bool) -> str:
+        name = _input_name(name)
+        path = "input/" + name
+        self.require_owner()
+        if path in self.entries and not replace:
+            raise FileExistsError
+        if path not in self.entries and len(self.entries) >= MAX_ENTRIES:
+            raise UploadLimit
+        remaining = MAX_BYTES - sum(len(e.data or b"") for e in self.entries.values() if e.path != path)
+        with BytesIO() as staged:
+            async for chunk in chunks:
+                if staged.tell() + len(chunk) > remaining:
+                    raise UploadLimit
+                staged.write(chunk)
+            self.require_owner()
+            self.entries[path] = Entry(path, staged.getvalue(), time_ns())
+        return name
+
+    def uploaded_names(self, names: list[str]) -> list[str]:
+        checked = list(dict.fromkeys(_input_name(name) for name in names))
+        if any("input/" + name not in self.entries for name in checked):
+            raise ValueError("Missing input")
+        return checked
+
+    def output(self, path: str) -> bytes:
+        check_path("output/" + path)
+        entry = self.entries.get("output/" + path)
+        if entry is None or entry.data is None:
+            raise FileNotFoundError
+        return entry.data
+
+    async def load(self) -> tuple[Entry, ...]:
+        self.require_owner()
+        return tuple(self.entries.values())
+
+    async def save(self, previous: tuple[Entry, ...], output: tuple[Entry, ...]) -> None:
+        combined = _replacement(previous, output)
+        self.require_owner()
+        self.entries.clear()
+        self.entries.update((entry.path, entry) for entry in combined)
+
+
 class ChatFiles:
     def __init__(self, database: Path, chat_id: str, lock: asyncio.Lock, owned: Callable[[], bool]):
         self.database = database
@@ -321,10 +385,7 @@ class ChatFiles:
         return await _io(self._load)
 
     def _save(self, previous: tuple[Entry, ...], output: tuple[Entry, ...]) -> None:
-        if any(not entry.path.startswith("output/") for entry in output):
-            raise ValueError("Invalid output path")
-        inputs = tuple(entry for entry in previous if entry.path.startswith("input/"))
-        request_parts(inputs + output)
+        _replacement(previous, output)
         self.require_owner()
         with _root(self.database) as (parent, root), _open(root, self.chat_id, os.O_DIRECTORY) as (chat, _):
             # The first snapshot may have created the whole path down to output.

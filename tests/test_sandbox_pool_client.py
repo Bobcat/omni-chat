@@ -470,7 +470,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(data=data), self.assertRaises(SandboxError):
                 await self.transfer((), {"files_size": len(data)}, data)
 
-    def test_request_validation_and_output_budget_include_inputs(self):
+    async def test_request_validation_and_output_budget_include_inputs(self):
         for path in ("input", "/input/x", "input/../a", "output/x/y", "output//x", "output/a\\b",
                      "output/%2F", "output/\u202e", "output/" + "é" * 128):
             with self.subTest(path=path), self.assertRaises(ValueError):
@@ -480,14 +480,21 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 files.request_parts(tree)
         data = b"".join(files.request_parts((item,)))
+
+        async def receive_tree(previous):
+            reader = asyncio.StreamReader()
+            reader.feed_data(data)
+            reader.feed_eof()
+            return await files.read_output(reader.readexactly, len(data), previous)
+
         for limit in ("MAX_BYTES", "MAX_ENTRIES"):
             with patch.object(files, limit, 1):
                 inputs = (Entry("input/file", b"x", 0),)
                 with self.assertRaises(ValueError):
                     files.request_parts((*inputs, item))
                 with self.assertRaises(ValueError):
-                    files.read_output(data, inputs)
-                self.assertEqual(files.read_output(data, (item,)), (item,))
+                    await receive_tree(inputs)
+                self.assertEqual(await receive_tree((item,)), (item,))
 
     def test_files_are_never_included_in_model_results_or_activity(self):
         result = ProgramResult("ok", output=(Entry("output/private", b"secret", 0),))

@@ -54,15 +54,27 @@ export function outputDownloadUrl(id, parts) {
   return `/api/conversations/${encodeURIComponent(id)}/output/${parts.map(encodeURIComponent).join("/")}`;
 }
 
-export async function uploadFile(id, file, signal, replace = false) {
-  const path = `/api/conversations/${id}/input/${encodeURIComponent(file.name)}`;
+export async function uploadFile({ id, session }, file, signal, replace = false) {
+  const name = encodeURIComponent(file.name);
+  const path = session ? "/api/temporary/input"
+    : `/api/conversations/${id}/input/${name}${replace ? "?replace=true" : ""}`;
+  const headers = session ? { "X-Temporary-Key": session.key, "X-File-Path": name } : {};
+  if (session && replace) headers["X-Replace-File"] = "true";
   try {
-    const response = await request(path + (replace ? "?replace=true" : ""), { method: "PUT", body: file, signal });
+    const response = await request(path, { method: "PUT", body: file, signal, headers });
     return (await response.json()).name;
   } catch (error) {
     if (error.status) error.message = `“${file.name}” — ${error.message}`;
     throw error;
   }
+}
+
+export async function downloadTemporary(session, parts, signal) {
+  const response = await request("/api/temporary/output", {
+    method: "POST", signal,
+    headers: { "X-Temporary-Key": session.key, "X-File-Path": parts.map(encodeURIComponent).join("/") },
+  });
+  return response.blob();
 }
 
 export async function selectConversationModel(id, model) {
@@ -75,7 +87,7 @@ export async function* streamMessage(conversationId, text, requestId, signal, co
   const response = await request(path, {
     headers: session ? { "X-Temporary-Key": session.key } : {},
     method: "POST", signal,
-    body: { text, request_id: requestId, ...controls, ...(session ? { model } : uploads.length ? { uploads } : {}) },
+    body: { text, request_id: requestId, ...controls, ...(session ? { model } : {}), ...(uploads.length ? { uploads } : {}) },
   });
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffered = "";

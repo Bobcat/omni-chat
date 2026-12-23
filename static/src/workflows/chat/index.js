@@ -138,7 +138,7 @@ export function mountChat(root, onHistoryChange) {
   } });
 
   function hasChatContent() {
-    return Boolean(messages.childElementCount || input.value || sending || started);
+    return Boolean(messages.childElementCount || input.value || uploads.selected || sending || started);
   }
 
   async function navigate(saved = null) {
@@ -197,7 +197,7 @@ export function mountChat(root, onHistoryChange) {
   }
 
   function updateAction() {
-    uploads.update(Boolean(temporary.session || ended), Boolean(sending || temporary.pending || voice));
+    uploads.update(ended || (temporary.session && !temporary.session.files), Boolean(sending || temporary.pending || voice));
     temporary.render(Boolean(!uploads.selected && temporaryOptions?.models.length && modelChangeVersion === null),
       started || ended, messages.childElementCount > 0);
     const activeReply = activeVoiceReply();
@@ -649,7 +649,8 @@ export function mountChat(root, onHistoryChange) {
     let toolEvents = 0;
     let renderFrame = null;
     const renderAnswer = () => updateReply(() => {
-      reply.content.replaceChildren(renderAssistantMarkdown(answer, id));
+      const download = session?.files ? (parts) => temporary.saveFile(session, parts) : null;
+      reply.content.replaceChildren(renderAssistantMarkdown(answer, id, download));
     });
     const renderReply = () => {
       renderFrame = null;
@@ -661,7 +662,7 @@ export function mountChat(root, onHistoryChange) {
       request.signal.throwIfAborted();
       if (!session) id = await getConversation();
       request.signal.throwIfAborted();
-      const names = uploads.selected ? await uploads.send(id, request.signal) : [];
+      const names = uploads.selected ? await uploads.send({ id, session }, request.signal) : [];
       request.signal.throwIfAborted();
       input.value = "";
       user = appendMessage(messages, "user", text);
@@ -705,7 +706,8 @@ export function mountChat(root, onHistoryChange) {
     } catch (error) {
       if (sending !== request) return;
       if (!reply) {
-        if (!request.signal.aborted) setStatus(error.message, true);
+        if (session && error.status === 404) await temporary.check(session);
+        if (sending === request && !request.signal.aborted) setStatus(error.message, true);
         return;
       }
       if (renderFrame !== null) cancelAnimationFrame(renderFrame);

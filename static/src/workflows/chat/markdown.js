@@ -11,9 +11,9 @@ const CHAT_MARKDOWN_ATTRIBUTES = ["href", "rel", "start", "target", "title"];
 const markdown = window.markdownit({ breaks: true, html: false, linkify: true });
 addMathRules(markdown);
 
-function downloadUrl(href, conversationId) {
+function downloadParts(href) {
   const prefix = "attachment:/output/";
-  if (!conversationId || document.body.dataset.files !== "1" || !href.startsWith(prefix)) return null;
+  if (document.body.dataset.files !== "1" || !href.startsWith(prefix)) return null;
   let parts;
   try {
     parts = href.slice(prefix.length).split("/").map(decodeURIComponent);
@@ -26,12 +26,17 @@ function downloadUrl(href, conversationId) {
     if (!part || part === "." || part === ".." || bytes.encode(part).length > 255
         || /[\/\\<>%#?|*\[\];\x60]|(?! )[\p{C}\p{Z}]/u.test(part)) return null;
   }
-  return outputDownloadUrl(conversationId, parts);
+  return parts;
 }
 
 markdown.renderer.rules.link_open = (tokens, index, options, environment, renderer) => {
-  const download = downloadUrl(tokens[index].attrGet("href"), environment.conversationId);
-  if (download) tokens[index].attrSet("href", download);
+  const parts = downloadParts(tokens[index].attrGet("href"));
+  if (parts && environment.downloads) {
+    tokens[index].attrSet("href", "#");
+    tokens[index].attrSet("data-download", String(environment.downloads.push(parts) - 1));
+    return renderer.renderToken(tokens, index, options);
+  }
+  if (parts && environment.conversationId) tokens[index].attrSet("href", outputDownloadUrl(environment.conversationId, parts));
   tokens[index].attrSet("target", "_blank");
   tokens[index].attrSet("rel", "noopener noreferrer");
   return renderer.renderToken(tokens, index, options);
@@ -49,15 +54,25 @@ markdown.renderer.rules.image = (tokens, index, options, environment, renderer) 
   return `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
 };
 
-export function renderAssistantMarkdown(text, conversationId) {
-  const environment = { formulas: [], conversationId };
+export function renderAssistantMarkdown(text, conversationId, download) {
+  const environment = { formulas: [], conversationId, downloads: download ? [] : null };
   const fragment = window.DOMPurify.sanitize(markdown.render(text, environment), {
     ALLOWED_TAGS: CHAT_MARKDOWN_TAGS,
-    ALLOWED_ATTR: [...CHAT_MARKDOWN_ATTRIBUTES, "data-chat-math"],
+    ALLOWED_ATTR: [...CHAT_MARKDOWN_ATTRIBUTES, "data-chat-math", "data-download"],
     ALLOW_ARIA_ATTR: false,
     ALLOW_DATA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,
   });
+  if (download) {
+    for (const link of fragment.querySelectorAll("a[data-download]")) {
+      const parts = environment.downloads[link.dataset.download];
+      link.removeAttribute("data-download");
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        download(parts);
+      });
+    }
+  }
   renderMath(fragment, environment.formulas);
   return fragment;
 }

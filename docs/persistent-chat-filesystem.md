@@ -97,17 +97,17 @@ the message field and let the user remove them individually. Selecting
 files keeps them in the browser and creates no chat on the server.
 
 **Send** requires message text. Create the chat if needed and upload
-the remaining files, one at a time. Stream each file as the raw body of
+the remaining files, one at a time. In a saved chat, send raw bytes to
 `PUT /api/conversations/{chat_id}/input/{name}`. Enforce the size limit as
 bytes arrive. Stage uploads in a private area of the chat directory,
-outside `/input/` and `/output/`. In Temporary Chat, keep uploads in
-session memory throughout the transfer.
+outside `/input/` and `/output/`. [Temporary Chat](#temporary-chat)
+keeps uploads in session memory throughout the transfer.
 
 If an upload fails, keep the draft and retry only the outstanding files.
 A check mark identifies files already saved to this chat. Removing one
 from the draft leaves the saved file in `/input/`.
 
-Once all uploads succeed, send the message to
+Once all uploads succeed, send the saved chat's message to
 `POST /api/conversations/{chat_id}/messages`. Include the names returned
 by the server, for example `"uploads": ["januari.csv", "februari.csv"]`.
 Check that each file exists in this chat before adding the paths to the
@@ -160,7 +160,8 @@ The model decides which files to offer and writes the links. The harness
 never picks a file, ranks candidates or adds a download link.
 The frontend recognizes download links under `attachment:/output/` only.
 Angle brackets let Markdown handle spaces in names. Before sanitizing
-the HTML, translate matching Markdown links into chat download URLs.
+the HTML, translate matching Markdown links into saved chat download URLs
+or [Temporary Chat](#temporary-chat) download actions.
 Decode each path component once, validate it and encode it for the API.
 Keep the sanitizer's URL restrictions. The server checks ownership on
 every download and resolves the once-decoded path inside that chat's
@@ -177,14 +178,43 @@ Saving a file is independent of the assistant reply. Once a tool call has
 saved its changes, a missing link, interrupted reply or stopped voice
 playback leaves those changes intact.
 
+## Temporary Chat
+
+Start a temporary session before choosing files. On the direct local
+listener, the session offers file access when Sandbox Pool is configured
+and Python or Bash is enabled for Temporary Chat. Only local models can
+use a temporary session.
+
+The browser sends the guest cookie and the tab's `X-Temporary-Key` on
+each request. It puts the percent-encoded relative path in `X-File-Path`
+so neither the key nor the filename appears in the request URL.
+
+| Action | Request |
+| --- | --- |
+| Upload | `PUT /api/temporary/input` with the raw bytes. Retry with `X-Replace-File: true` only after confirmation. |
+| Send | `POST /api/temporary/messages` with the same `uploads` list as a saved chat. |
+| Download | `POST /api/temporary/output` when the user follows a model-written link. The browser saves the response using the final component of the path. |
+
+Each [session](../app/conversation/temporary.py) handles one upload,
+reply or download at a time. Within a reply, Python and Bash share a
+lock. Both see the same inputs and the last complete output tree.
+The message timeout also applies to each temporary upload (30 seconds
+by default). Stopping before the upload completes keeps the old file.
+
+Ending or expiring a session cancels its active operation and clears
+its files. Replacing an idle session clears its files too.
+Restarting OmniChat drops all temporary sessions.
+The guest record can remain in SQLite. No chat row or file directory
+is created. Copies the user downloaded stay on their device.
+
 ## Paths and replacement
 
 Reject uploads with a directory path. Normalize the filename to Unicode
 NFC before validation and conflict checks. Use that spelling in `/input/`
 and the upload notice.
 If the name exists in `/input/`, return HTTP 409 unless the user has
-confirmed replacement. Show the conflict and retry with `?replace=true`
-only with permission.
+confirmed replacement. Show the conflict and retry only with permission.
+Saved chats use `?replace=true`. Temporary Chat uses `X-Replace-File: true`.
 Replace the file only after the [filesystem checks](#filesystem-checks) pass.
 
 Keep the exact names tools write in `/output/`. Tools can overwrite files.
@@ -244,9 +274,14 @@ within its 160 MiB staging area. The guest has separate bounded mounts
 for the two trees and 256 KiB of scratch space in `/tmp/`.
 
 The total storage limit per user remains open.
-For phase 6, set a separate memory limit per Temporary Chat for files,
-including uploads and saves in progress. Keep `temporary_content_bytes`
-for conversation content.
+
+Each Temporary Chat can hold **128 MiB of file contents** during a
+replacement. Up to 64 MiB can be in the current tree and up to 64 MiB in
+one upload or incoming output tree. The [client](../app/upstreams/sandbox/files.py)
+reads one file at a time. It checks the remaining allowance before
+reading each file. Python objects and transport buffers use additional
+memory. The separate `temporary_content_bytes` limit covers conversation
+content (4 MiB by default).
 
 ## Security
 
@@ -509,5 +544,5 @@ guarantees.
 | 3b. Atomic saves | 3,307 (+36) | 2,455 | 1,796 | [OmniChat `ccd1a8e`](https://github.com/Bobcat/omni-chat/commit/ccd1a8ee7a9343fe7435587be8ce3ffcd41c7ca7) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
 | 4. Downloads | 3,364 | 2,486 | 1,796 | [OmniChat `e8a17ae`](https://github.com/Bobcat/omni-chat/commit/e8a17ae1048a67bfe2cefa1e55eb7a3989228998) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
 | 5. Uploads | 3,495 | 2,579 | 1,796 | [OmniChat `133381a`](https://github.com/Bobcat/omni-chat/commit/133381acb3ebf51a8744869674c970622fd3a83c) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
-| 6. Temporary Chat | | | | |
+| 6. Temporary Chat | 3,629 | 2,627 | 1,796 | [OmniChat `3f243c3`](https://github.com/Bobcat/omni-chat/commit/3f243c3748ce184dc333f14f2134d2189c7139d8) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
 | 7. Public profile | | | | |

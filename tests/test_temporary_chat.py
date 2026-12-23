@@ -5,6 +5,7 @@ import os
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
@@ -15,7 +16,9 @@ from app import prompts
 from app.config import CONFIG_DIR, LIMITS, Limits, TemporaryChatOptions
 from app.conversation.temporary import TemporaryChats
 from app.tools.web_search import WebSearch
-from app.main import GUEST_COOKIE, app
+from app.upstreams.sandbox.client import ProgramResult
+from app.upstreams.sandbox.files import Entry
+from app.main import GUEST_COOKIE, TemporaryDownload, app
 from test_chat_tools import ChatFixture, LOCAL, PUBLIC
 
 
@@ -46,11 +49,198 @@ class TemporaryChatTests(ChatFixture):
         return self.post("messages", json={"model": "local", "request_id": str(uuid4()), "text": "secret", **fields})
 
     def assert_empty_store(self):
+        self.assertFalse((self.store.path.parent / "files").exists())
         self.assertEqual(self.client.get("/api/conversations").json(), [])
         with self.store._connect() as db:
             for table in ("chats", "turns"):
                 self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
         self.assertEqual(app.state.conversations, {})
+
+    def upload(self, name, data=b"", *, key=None, **headers):
+        response = self.client.put("/api/temporary/input", content=data, headers={
+            "X-Temporary-Key": key or self.key, "X-File-Path": quote(name), **headers,
+        })
+        self.assertIn("no-store", response.headers["cache-control"])
+        return response
+
+    def download(self, name, *, key=None, **headers):
+        return self.post("output", key=key, headers={"X-File-Path": quote(name), **headers})
+
+    def test_files_cross_tools_and_turns_only_in_the_current_session(self):
+        self.registry.options = self.registry.options.model_copy(update={"python": True, "bash": True})
+        app.state.bash_enabled = True
+        other = self.start()
+        session = self.registry.sessions[self.key]
+        data = b"\x00\xffopaque"
+        name = "café + A.bin"
+        self.assertEqual(self.upload("cafe\u0301 + A.bin", data).json(), {"name": name})
+        self.assertEqual(self.upload(name, b"other").status_code, 409)
+        self.assertEqual(self.upload(name, b"other", key=other).status_code, 200)
+        self.assertEqual(session.used, 0)
+        self.assertEqual(self.send(uploads=["absent"]).status_code, 422)
+        self.assertFalse(self.requests)
+        target = "nested/é + totals.bin"
+        output = (Entry("output/nested", None, 123), Entry("output/" + target, data, 456))
+        self.runner.run.side_effect = [
+            ProgramResult("", output=output, exit_code=1), ProgramResult("", files_error="quota"),
+            ProgramResult("", output=()),
+        ]
+        python = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
+        bash = {"id": "b", "type": "function", "function": {"name": "bash", "arguments": '{"command":"ls"}'}}
+        self.offer_calls(bash, python)
+        self.assertIn('"type": "done"', self.send(uploads=[name, name]).text)
+        first, second = self.runner.run.await_args_list
+        source, = first.kwargs["files"]
+        self.assertEqual((source.path, source.data), ("input/" + name, data))
+        self.assertEqual(second.kwargs["files"], (source, *output))
+        for request in self.requests:
+            self.assertEqual(json.dumps(request["messages"], ensure_ascii=False).count("/input/" + name), 1)
+        result = self.download(target)
+        self.assertEqual(result.content, data)
+        self.assertIn(quote("é + totals.bin"), result.headers["content-disposition"])
+        self.assertEqual(result.headers["x-content-type-options"], "nosniff")
+        for bad in ("nested", "../input/" + name, "/nested/é", "nested//é"):
+            self.assertEqual(self.download(bad).status_code, 404)
+        self.assertEqual(self.download(target, key=other).status_code, 404)
+        self.assertEqual(self.upload(name, b"new", **{"X-Replace-File": "true"}).status_code, 200)
+        self.offer_calls(python)
+        self.assertIn('"type": "done"', self.send(text="Clear").text)
+        self.assertNotIn("Files uploaded", json.dumps(self.requests[-1]))
+        self.assertEqual(self.runner.run.await_args.kwargs["files"][0].data, b"new")
+        self.assertEqual(self.runner.run.await_args.kwargs["files"][1:], output)
+        self.assertEqual(self.download(target).status_code, 404)
+        self.assertEqual(self.post("end").status_code, 204)
+        self.assertFalse(session.files)
+        self.assertEqual(self.registry.sessions[other].files["input/" + name].data, b"other")
+        self.assert_empty_store()
+
+    def test_file_endpoints_require_local_tools_and_current_credentials(self):
+        for transfer in (self.upload, self.download):
+            self.assertEqual(transfer("x").status_code, 403)
+        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        headers = self.enable_public()
+        public = self.client.post("/api/temporary/start", headers=headers).json()
+        self.assertNotIn("files", public)
+        _, token = self.store.create_guest()
+        for transfer in (self.upload, self.download):
+            self.assertEqual(transfer("x", key="wrong").status_code, 404)
+            self.assertEqual(transfer("x", key=public["key"], **headers).status_code, 403)
+            self.assertEqual(transfer("x", Cookie=f"{GUEST_COOKIE}={token}").status_code, 404)
+            self.assertEqual(transfer("x", Via="proxy").status_code, 404)
+            self.assertEqual(transfer("x", Origin=PUBLIC).status_code, 403)
+            with patch.object(app.state, "sandbox_pool", None):
+                self.assertEqual(transfer("x").status_code, 403)
+        self.assertEqual(self.upload("sub/name").status_code, 422)
+        self.assertEqual(self.upload("x", **{"X-File-Path": "%ff"}).status_code, 422)
+        self.assertEqual(self.upload("x", **{"X-File-Path": "%252e%252e%252fother"}).status_code, 422)
+        session = self.registry.sessions[self.key]
+        self.assertEqual(self.upload("x").status_code, 200)
+        session.expires = 0
+        self.assertEqual(self.upload("x").status_code, 404)
+        self.assertFalse(session.files)
+        self.assert_empty_store()
+
+    def test_temporary_limits_include_existing_outputs_and_allow_full_replacement(self):
+        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        session = self.registry.sessions[self.key]
+        session.files["output/file"] = Entry("output/file", b"xx", 123)
+        replace = {"X-Replace-File": "true"}
+        with patch("app.files.MAX_BYTES", 5), patch("app.files.MAX_ENTRIES", 2):
+            self.assertEqual(self.upload("x", b"abc").status_code, 200)
+            self.assertEqual(self.upload("x", b"123", **replace).status_code, 200)
+            self.assertEqual(self.upload("x", b"abcd", **replace).status_code, 413)
+            self.assertEqual(self.upload("y").status_code, 413)
+            self.assertEqual(session.files["input/x"].data, b"123")
+            self.assertEqual(self.download("file").content, b"xx")
+        choice = session.replacement
+        self.start()
+        self.assertEqual(self.client.post("/api/temporary/start", headers={"X-Replace-Session": choice}).status_code, 201)
+        self.assertFalse(session.files)
+        self.assert_empty_store()
+
+    def test_only_one_upload_can_stage_and_end_revokes_it(self):
+        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        session = self.registry.sessions[self.key]
+        self.assertEqual(self.upload("keep", b"old").status_code, 200)
+
+        async def exercise():
+            arrived = asyncio.Event()
+
+            async def waiting():
+                yield b"new"
+                arrived.set()
+                await asyncio.Event().wait()
+
+            headers = {"Origin": LOCAL, "Cookie": self.client.headers["Cookie"], "X-Temporary-Key": self.key,
+                       "X-File-Path": "keep", "X-Replace-File": "true"}
+            transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 52100))
+            async with httpx.AsyncClient(transport=transport, base_url=LOCAL, headers=headers) as client:
+                for end in (False, True):
+                    arrived.clear()
+                    request = asyncio.create_task(client.put("/api/temporary/input", content=waiting()))
+                    await asyncio.wait_for(arrived.wait(), 2)
+                    self.assertEqual((await client.put("/api/temporary/input", content=b"late")).status_code, 423)
+                    self.assertEqual((await client.post("/api/temporary/messages", json={})).status_code, 409)
+                    self.assertEqual((await client.post("/api/temporary/output")).status_code, 423)
+                    self.assertEqual(session.files["input/keep"].data, b"old")
+                    if end:
+                        self.assertEqual((await client.post("/api/temporary/end")).status_code, 204)
+                        self.assertEqual((await request).status_code, 404)
+                    else:
+                        request.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await request
+                        self.assertFalse(session.writing)
+
+        asyncio.run(exercise())
+        self.assertFalse(session.files)
+        self.assert_empty_store()
+
+    def test_end_stops_a_slow_download_before_releasing_the_session(self):
+        session = self.registry.sessions[self.key]
+        session.files["output/x"] = Entry("output/x", b"a" * 140000, 1)
+
+        async def exercise():
+            arrived = asyncio.Event()
+            chunks = []
+
+            async def send(message):
+                if message["type"] == "http.response.body":
+                    chunks.append(len(message["body"]))
+                    arrived.set()
+                    await asyncio.Event().wait()
+
+            download = TemporaryDownload(session, session.files["output/x"].data, "x")
+            task = asyncio.create_task(download({"type": "http", "asgi": {"spec_version": "2.4"}}, None, send))
+            await asyncio.wait_for(arrived.wait(), 2)
+            self.assertTrue(session.writing)
+            self.registry.end(self.key)
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertEqual(chunks, [65536])
+
+        asyncio.run(exercise())
+        self.assertFalse(session.writing or session.files)
+        self.assert_empty_store()
+
+    def test_guest_expiry_during_a_call_cannot_publish_outputs(self):
+        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        session = self.registry.sessions[self.key]
+        self.assertEqual(self.upload("x", b"input").status_code, 200)
+
+        async def expire(*args, **kwargs):
+            kwargs["on_admitted"]()
+            with self.store._connect() as db:
+                db.execute("UPDATE guests SET expires_at = 0 WHERE id = ?", (session.owner,))
+            return ProgramResult("", output=(Entry("output/late", b"late", 1),))
+
+        self.runner.run.side_effect = expire
+        self.offer_calls({"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}})
+        self.send()
+        self.runner.run.assert_awaited_once()
+        self.assertEqual(set(session.files), {"input/x"})
+        self.assertEqual(self.download("late").status_code, 404)
+        self.assert_empty_store()
 
     def test_text_uses_local_inference_and_search_without_saved_history(self):
         self.assertEqual(self.client.get("/api/models").json()["temporary_chat"]["models"], ["local"])
@@ -356,7 +546,8 @@ class TemporaryChatTests(ChatFixture):
                 self.assertIn('"type": "done"', self.send().text)
                 payload = self.requests[-1]
                 self.assertEqual([t["function"]["name"] for t in payload.get("tools", [])], expected)
-                self.assertEqual(payload["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
+                extra = prompts.CHAT_FILE_INSTRUCTIONS if expected else ""
+                self.assertEqual(payload["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + extra)
         self.assert_empty_store()
 
     def test_local_execution_tools_use_the_temporary_guest_and_leave_no_history(self):
