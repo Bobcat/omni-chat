@@ -65,12 +65,60 @@ records its UUID in `pending_file_deletions` in the same SQLite transaction.
 Once the directory is gone, it removes that entry. On startup it retries
 only the deletions still listed.
 
-When a guest cookie expires, the guest loses access to saved chats. The
-[chat store](../app/conversation/store.py) keeps the records. We still
-need to decide how long to keep those chats and their files after expiry.
+## Retention and privacy
+
+In phase 6, the default 365-day period starts when OmniChat creates the
+guest record. When access expires, the server keeps saved chats and files.
+
+### Phase 7 retention policy
+
+Use one inactivity timer for all saved chats belonging to a guest.
+Set the default to **365 days**. When the timer expires, delete the
+guest record, all saved chats and their files. Reuse
+`pending_file_deletions` so interrupted cleanup resumes on restart.
+
+Sending a message, uploading a file or downloading a file in any regular
+chat renews both the server expiry and the browser cookie. Background
+requests and activity in Temporary Chat leave this timer unchanged.
+Clearing the cookie ends access immediately and leaves the server's
+deletion date unchanged.
+
+[Temporary Chat](#temporary-chat) has its own inactivity timer, set to
+**30 minutes** by default. Messages, uploads and downloads in that session
+reset only its timer.
+
 [Backup retention](https://cheatsheetseries.owasp.org/cheatsheets/Multi_Tenant_Security_Cheat_Sheet.html#6-file-storage-blob-isolation)
 and [encryption at rest](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html)
 remain open deployment decisions.
+
+### Privacy & data dialog
+
+Update the [dialog](../static/index.html) when automatic deletion ships.
+Show both periods in the short version of the notice. Read `guest_days`
+and `temporary_idle_s` from the server. The examples below use the defaults.
+
+**Regular chats**
+
+> OmniChat saves your chats, uploaded files and generated files on the
+> server. After 365 days of inactivity, OmniChat deletes all your saved
+> chats and their files. Use × to delete a chat and its files at any time.
+
+**Temporary Chat**
+
+> OmniChat keeps messages and files in memory for this session. Access
+> ends when you close or reload this tab or after 30 minutes of inactivity.
+
+Under **Learn more**, explain what renews the timer for regular chats.
+
+> Sending a message, uploading a file or downloading a file in any regular
+> chat restarts the period for all your saved chats. Temporary Chat leaves
+> this period unchanged. Clearing your browser cookies removes your access.
+> Your data stays on the server until the retention period ends.
+
+Keep the details about tool history, later model access, downloaded
+copies and what happens if the server misses the tab-close signal.
+Increase [`noticeVersion`](../static/src/app.js) so public visitors who
+chose **Do not show again** see the revised notice once more.
 
 ## What the sandbox sees
 
@@ -273,7 +321,10 @@ The pool reserves space for both transfers and 16 MiB for control files
 within its 160 MiB staging area. The guest has separate bounded mounts
 for the two trees and 256 KiB of scratch space in `/tmp/`.
 
-The total storage limit per user remains open.
+In phase 7, limit each public guest to **256 MiB** of uploaded and
+generated files across all saved chats. The 64 MiB limit per chat still
+applies. A visitor can clear cookies and start again as a new guest,
+so also enforce a global storage limit. Its value is still open.
 
 Each Temporary Chat can hold **128 MiB of file contents** during a
 replacement. Up to 64 MiB can be in the current tree and up to 64 MiB in
@@ -360,7 +411,8 @@ remain unmet.
   extension and format at Level 2. Level 1 allows a narrower check for
   files used to make business or security decisions.
 - **5.4.3** requires antivirus scanning of untrusted files before download.
-  Whether to scan files in the public profile remains open.
+  Malware scanning is deferred for both profiles. If introduced later,
+  apply the same download policy to regular and temporary chats.
 
 ## Example of a download in a later turn
 
@@ -517,10 +569,14 @@ Verify that Python and Bash still run with all isolation checks in place.
 6. **Temporary Chat.** Keep files in session memory in OmniChat. Verify
    that files never reach persistent storage and disappear when the
    session ends.
-7. **Public profile.** First decide how long to retain expired guests'
-   files and whether to scan for malware. Enable file access for public
-   chats in OmniChat and admit their jobs in Sandbox Pool. Verify isolation
-   between guests. Allow only local models through the public URL.
+7. **Public profile.** Implement [automatic deletion and the updated
+   privacy notice](#retention-and-privacy) together. Verify which actions
+   renew each timer and that expiry removes only the affected guest's
+   chats and files. Choose the global storage limit and enforce it alongside
+   the [per-guest and per-chat limits](#storage-and-transfer-limits).
+   Enable file access for public chats in OmniChat and admit their jobs
+   in Sandbox Pool. Verify isolation between guests. Allow only local
+   models through the public URL.
 
 ## Lines of code by phase
 
