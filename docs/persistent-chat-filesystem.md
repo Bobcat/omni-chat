@@ -508,6 +508,6 @@ guarantees.
 | 3a. Per-chat storage | 3,271 | 2,455 | 1,796 | [OmniChat `fb97381`](https://github.com/Bobcat/omni-chat/commit/fb9738187be031d3168d6f70efe8a15001e5e438) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
 | 3b. Atomic saves | 3,307 (+36) | 2,455 | 1,796 | [OmniChat `ccd1a8e`](https://github.com/Bobcat/omni-chat/commit/ccd1a8ee7a9343fe7435587be8ce3ffcd41c7ca7) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
 | 4. Downloads | 3,364 | 2,486 | 1,796 | [OmniChat `e8a17ae`](https://github.com/Bobcat/omni-chat/commit/e8a17ae1048a67bfe2cefa1e55eb7a3989228998) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
-| 5. Uploads | | | | |
+| 5. Uploads | 3,495 | 2,579 | 1,796 | [OmniChat `133381a`](https://github.com/Bobcat/omni-chat/commit/133381acb3ebf51a8744869674c970622fd3a83c) · [Sandbox Pool unchanged at `fb8919f`](https://github.com/Bobcat/sandbox-pool/commit/fb8919f028fda188c56610088db6c7ffa4d2c429) |
 | 6. Temporary Chat | | | | |
 | 7. Public profile | | | | |
