@@ -295,7 +295,7 @@ class ConversationRoutesTests(unittest.TestCase):
                     other_tool, {"name": "create_csv", "status": "completed"}]
         with app.state.chat_store._connect() as db:
             self.assertEqual({row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")},
-                             {"guests", "chats", "turns"})
+                             {"guests", "chats", "turns", "pending_file_deletions"})
             db.execute("UPDATE turns SET tool_activity = ?", (json.dumps(activity),))
             db.execute("ALTER TABLE turns DROP COLUMN tool_outcomes")
             db.execute("ALTER TABLE turns DROP COLUMN tool_rounds")
@@ -381,6 +381,15 @@ class ConversationRoutesTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "already owns this store"), self.browser():
                     self.fail("Startup should refuse a locked store.")
                 store.assert_not_called()
+
+    def test_chat_files_must_stay_outside_the_static_tree(self):
+        static = self.db.parent / "static"
+        database = static / "private/chats.sqlite3"
+        with (patch.dict(os.environ, {"OMNICHAT_CHAT_DB": str(database)}),
+              patch("app.main.STATIC_DIR", static), patch("app.main.load_deepseek_key", return_value=""),
+              self.assertRaisesRegex(RuntimeError, "outside the static directory"), self.browser()):
+            self.fail("Startup accepted a publicly served database directory.")
+        self.assertFalse(static.exists())
 
     def test_startup_requires_a_private_database_directory_before_creating_the_lock(self):
         directory = self.db.parent / "store"

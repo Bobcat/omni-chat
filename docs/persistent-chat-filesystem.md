@@ -55,13 +55,15 @@ by both owner ID and chat ID. Use the UUID from the matching row to select
 the directory. A missing row denies access. This keeps the two copies of
 `totalen.csv` separate even when one guest owns both chats.
 
-Reopening a chat loads its history without starting a sandbox. The next
-tool call finds the same directory even after a server restart. Temporary
-Chat has no directory here.
+OmniChat creates the directories on the first sandbox call. Reopening a
+chat loads its history without starting a sandbox. The next tool call
+finds the same directory even after a server restart. Temporary Chat
+has no directory here.
 
-Deleting a SQLite row does not remove a directory. OmniChat must also
-remove that chat's directory and finish any interrupted cleanup after a
-restart.
+The [chat store](../app/conversation/store.py) deletes the chat and
+records its UUID in `pending_file_deletions` in the same SQLite transaction.
+Once the directory is gone, it removes that entry. On startup it retries
+only the deletions still listed.
 
 When a guest cookie expires, the guest loses access to saved chats. The
 [chat store](../app/conversation/store.py) keeps the records. We still
@@ -108,16 +110,17 @@ all files from that draft in the upload notice, including earlier successes.
 
 ### System prompt on every request
 
-When file access is enabled, include this fixed block in the system prompt
-(`instructions`) on every request, including each round of a tool loop.
+When file access is enabled, include the [file instructions](../app/prompts.py)
+on every request, including each round of a tool loop. They describe the
+directories and shared limits and explain discarded and unconfirmed saves.
 
 ```text
 /input/   Read-only uploads for this chat.
 /output/  Read and write files here to keep them across calls and turns.
-/tmp/     Cleared after each tool call.
-
-To offer a download, write [Download](<attachment:/output/filename>).
+/tmp/     Cleared after each tool call (256 KiB).
 ```
+
+In phase 4 add `To offer a download, write [Download](<attachment:/output/filename>).`
 
 ### System message for the current turn
 
@@ -195,8 +198,8 @@ If the required isolation is unavailable, leave file access disabled.
 Use one lock per chat for `bash`, `run_python`, upload commits and chat
 deletion. For chats with file access, it replaces the
 [per-reply lock](../app/conversation/tool_selection.py). Acquire it before
-requesting sandbox admission. Keep it until the save or discard finishes,
-even if the caller cancels during a save.
+reading the files and requesting sandbox admission. Keep it until the
+save or discard finishes, even if the caller cancels during a save.
 Stage uploads outside the lock. Under the lock, recheck ownership, name
 conflicts and quotas before publishing an upload. Deleting a chat must
 prevent pending work from recreating it. Other chats and tools such as
@@ -384,6 +387,12 @@ Keep the program's exit status and errors intact. Add a `files` field to
 the tool result only when OmniChat discards changes (`"discarded: <reason>"`)
 or cannot confirm the save (`"unknown"`). Omit the field on a successful
 save, even if the program exited with an error.
+
+In phase 3a [OmniChat](../app/files.py) writes a complete replacement
+in a private sibling directory. It moves the old tree aside and then
+renames the new one to `output`. If interrupted between renames, the
+next call restores the previous tree. Phase 3b replaces these two steps
+with a single atomic exchange and adds durability checks.
 
 For example, the following script writes a sorted file and then compares
 it with its input.

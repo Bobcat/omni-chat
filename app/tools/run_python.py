@@ -1,9 +1,10 @@
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 
 from app import prompts
 from app.config import LIMITS
+from app.files import ChatFiles
 from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ReplyTool, ToolError
 from app.upstreams.sandbox.client import MAX_CODE_BYTES, ProgramResult, SandboxError, SandboxPool, valid_code
 
@@ -36,11 +37,14 @@ class RunPython(ReplyTool):
     def __init__(
         self, runner: SandboxPool, *, owner: str,
         serial: asyncio.Lock | None = None, budget: ExecutionBudget | None = None,
+        files: ChatFiles | None = None,
     ):
         self.runner = runner
         self.owner = owner
+        self.files = files
+        self.file_access = files is not None
         self._budget = budget if budget is not None else ExecutionBudget()
-        self._serial = serial if serial is not None else asyncio.Lock()
+        self._serial = files.lock if files is not None else serial or asyncio.Lock()
 
     @property
     def available(self) -> bool:
@@ -63,33 +67,63 @@ class RunPython(ReplyTool):
                 or not isinstance(code := fields[0][1], str) or not valid_code(code)):
             raise MalformedToolArguments(self._argument_error)
         ready = asyncio.Event()
+        save_started = asyncio.Event()
+
+        def admitted() -> None:
+            if self.files:
+                self.files.require_owner()
+            ready.set()
 
         async def run(deadline: float) -> ProgramResult:
             try:
                 async with asyncio.timeout_at(deadline), self._serial:
-                    return await self.runner.run(
-                        deadline, code=code, profile=self._profile, fairness_key=self.owner, on_admitted=ready.set,
+                    snapshot = await self.files.load() if self.files else ()
+                    result = await self.runner.run(
+                        deadline, code=code, profile=self._profile, fairness_key=self.owner, on_admitted=admitted,
+                        files=snapshot,
                     )
+                    if (self.files and result.output is not None and result.exit_code is not None
+                            and not result.stop_reason and not result.files_error):
+                        try:
+                            save_started.set()
+                            await self.files.save(snapshot, result.output)
+                        except ValueError:
+                            return replace(result, output=None, files_error="invalid_tree")
+                        except OSError:
+                            return replace(result, output=None, files_error="unknown")
+                    return replace(result, output=None)
             except TimeoutError:
-                raise ToolError(f"{self._name} did not complete before the reply deadline.") from None
+                status = "discarded: deadline" if self.files and ready.is_set() else None
+                if save_started.is_set():
+                    status = "unknown"
+                raise ToolError(f"{self._name} did not complete before the reply deadline.", files=status) from None
             except SandboxError as exc:
-                raise ToolError(str(exc)) from exc
+                status = f"discarded: {exc.reason or 'failed'}" if self.files and ready.is_set() else None
+                raise ToolError(str(exc), files=status) from exc
+            except (OSError, ValueError):
+                raise ToolError("Cannot read the files for this chat.") from None
 
-        return PreparedCall(run, ready=ready)
+        return PreparedCall(run, ready=ready, save_started=save_started)
 
     def finish(self, result: ProgramResult) -> Completed:
+        reason = result.files_error or result.stop_reason
+        files = None
+        if self.files and reason:
+            files = "unknown" if reason == "unknown" else f"discarded: {reason}"
         if result.stop_reason == "deadline":
-            raise ToolError(f"{self._name} timed out.")
+            raise ToolError(f"{self._name} timed out.", files=files)
         if result.stop_reason == "cancelled":
-            raise ToolError(f"{self._name} was cancelled.", cancelled=True)
+            raise ToolError(f"{self._name} was cancelled.", cancelled=True, files=files)
         if self._profile == "python" and result.exit_code not in (0, None):
             prefix = "SANDBOX_PYTHON_ERROR "
             diagnostic = next((line[len(prefix):] for line in reversed(result.stderr.splitlines())
                                if line.startswith(prefix) and 0 < len(line[len(prefix):].encode("utf-8")) <= LIMITS.code_diagnostic_bytes
                                and line.isprintable()), None)
-            raise ToolError("Python did not complete successfully.", diagnostic=diagnostic)
+            raise ToolError("Python did not complete successfully.", diagnostic=diagnostic, files=files)
 
         payload = {"stdout": result.stdout}
+        if files is not None:
+            payload["files"] = files
         activity = {}
         if self._profile == "bash":
             payload.update(stderr=result.stderr, exit_code=result.exit_code)

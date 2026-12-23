@@ -10,6 +10,18 @@ DEFAULT_ASSISTANT_INSTRUCTIONS = (
     " In written answers, cite sources by number, such as [1]."
     " Only cite sources returned after the latest user message."
 )
+CHAT_FILE_INSTRUCTIONS = (
+    "\n\n/input/   Read-only uploads for this chat."
+    "\n/output/  Read and write files here to keep them across calls and turns."
+    "\n/tmp/     Cleared after each tool call (256 KiB)."
+    "\nThe input and output directories share 64 MiB and 256 files and directories."
+    " Use only regular files and directories."
+    "\nUse printable names up to 255 UTF-8 bytes. Exclude . and .. as names and the characters \\ < > % # ? | * [ ] ; `"
+    " Limit paths to 16 components below the root and 1,024 UTF-8 bytes including input/ or output/."
+    "\nA nonzero exit can still save files. If the tool reports \"files\": \"discarded: ...\","
+    " none of its changes were saved. All previous files are unchanged."
+    " If it reports \"files\": \"unknown\", check the files before assuming a save succeeded."
+)
 DEFAULT_VOICE_INSTRUCTIONS = (
     " Your reply will be spoken aloud. Start with the answer and use natural spoken "
     "sentences in plain text. Avoid Markdown, decorative punctuation, emojis, and stage "
@@ -59,8 +71,7 @@ DEFAULT_BASH_DESCRIPTION = (
     " grep, head, jq, ls, mkdir, mv, paste, realpath, rm, rmdir, sed, sleep, sort, stat,"
     " tail, tee, touch, tr, uniq, wc and xargs."
     " Use shopt -s globstar for recursive ** patterns."
-    " Each call starts a fresh shell. Write files under /tmp/ (256 KiB total)."
-    " Files are discarded after each call."
+    " Each call starts a fresh shell. Scratch files under /tmp/ (256 KiB total) are discarded after each call."
     " Print only the needed result, up to 16 KiB per call."
 )
 DEFAULT_TOOLS_CLOSED = (

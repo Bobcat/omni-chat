@@ -155,6 +155,7 @@ class WebSearch:
 
 class SearchTurn:
     definition = WEB_SEARCH_TOOL
+    file_access = False
 
     def __init__(self, search: WebSearch, first_source: int):
         self.search = search

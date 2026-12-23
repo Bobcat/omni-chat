@@ -233,7 +233,7 @@ class ToolHistoryTests(ChatFixture):
         self.assertEqual([json.loads(m["content"]) for m in active if m["role"] == "tool"], [
             {"error": "A previous job was cancelled."}, {"error": "Service stopped."},
             {"stdout": "private", "stderr": "", "exit_code": 7}, {"stdout": "secret"},
-            {"error": "Bash was cancelled."},
+            {"error": "Bash was cancelled.", "files": "discarded: cancelled"},
         ])
         self.assertNotIn("[Tools used:", json.dumps(active))
         with self.store._connect() as db:
