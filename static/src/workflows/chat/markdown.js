@@ -13,7 +13,7 @@ addMathRules(markdown);
 
 function downloadUrl(href, conversationId) {
   const prefix = "attachment:/output/";
-  if (!conversationId || document.body.dataset.downloads !== "1" || !href.startsWith(prefix)) return null;
+  if (!conversationId || document.body.dataset.files !== "1" || !href.startsWith(prefix)) return null;
   let parts;
   try {
     parts = href.slice(prefix.length).split("/").map(decodeURIComponent);
