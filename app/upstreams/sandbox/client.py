@@ -29,7 +29,7 @@ _REFUSALS = {
     "queue_timeout": "The sandbox was busy for too long. Try again.",
     "expired": "{name} did not start before its deadline.",
     "restart": "Sandbox Pool restarted. Try again.",
-    "input_capacity": "There is not enough space to stage this input.",
+    "input_capacity": "There is not enough space to stage this program.",
     "duplicate": "{name} could not start because its job ID was already in use.",
     "invalid": "{name} could not start because Sandbox Pool rejected the request.",
 }
@@ -40,7 +40,6 @@ _FAILURES = {
     "memory_limit": "{name} exceeded its sandbox memory limit.",
     "deadline": "{name} timed out.",
     "output_limit": "{name} exceeded its output limit.",
-    "invalid_output": "{name} returned invalid output.",
 }
 
 
@@ -139,7 +138,7 @@ class SandboxPool:
         admitted = False
         source_bytes = code.encode("utf-8")
         header = {"run_id": run_id, "profile": profile, "access": "local", "fairness_key": fairness_key,
-                  "storage": _STORAGE, "program_size": len(source_bytes), "input_size": 0}
+                  "storage": _STORAGE, "program_size": len(source_bytes)}
         try:
             async with asyncio.timeout_at(deadline), ipc.connect(self.path, self.service_uid) as peer:
                 header["timeout_ms"] = min(_MAX_TIMEOUT_MS, max(0, int((deadline - loop.time()) * 1000)))

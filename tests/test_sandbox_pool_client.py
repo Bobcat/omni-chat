@@ -174,7 +174,6 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         async def respond(reader, writer):
             request = await receive(reader)
             self.assertEqual(request["profile"], "python")
-            self.assertEqual(request["input_size"], 0)
             self.assertNotIn("program", request)
             self.assertEqual(request["storage"], "volatile-v1")
             with self.assertRaises(TimeoutError):
@@ -409,7 +408,6 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request["profile"], "bash")
             self.assertEqual(request["fairness_key"], "owner")
             self.assertEqual(request["access"], "local")
-            self.assertEqual(request["input_size"], 0)
             self.assertLessEqual(request["timeout_ms"], 2000)
             with self.assertRaises(TimeoutError):
                 await asyncio.wait_for(reader.read(1), .01)
@@ -428,8 +426,8 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             result = await sandbox.run(deadline, code="echo café", profile="bash", fairness_key="owner")
             self.assertEqual(result, ProgramResult("part", "error", 41))
 
-    async def test_queue_refusal_is_distinct_and_never_sends_code(self):
-        for reason in ("queue_full", "queue_timeout", "restart"):
+    async def test_admission_refusal_is_distinct_and_never_sends_code(self):
+        for reason in ("queue_full", "queue_timeout", "restart", "invalid"):
             admitted = asyncio.Event()
 
             async def respond(reader, writer):
@@ -456,7 +454,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                 async def respond(reader, writer):
                     request = await receive(reader)
                     self.assertEqual(request.keys(), {"run_id", "profile", "access", "fairness_key",
-                                                     "storage", "input_size", "program_size", "timeout_ms"})
+                                                     "storage", "program_size", "timeout_ms"})
                     self.assertEqual(request["storage"], "volatile-v1")
                     self.assertNotIn("secret", json.dumps(request))
                     writer.write(frame({"run_id": request["run_id"], "status": "admitted", **extra}))
