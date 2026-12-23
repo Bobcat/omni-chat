@@ -55,8 +55,12 @@ DEFAULT_RUN_PYTHON_DESCRIPTION = (
     " Print only the needed result, up to 16 KiB per call."
 )
 DEFAULT_BASH_DESCRIPTION = (
-    "Run Bash offline. Utilities include awk, cat, grep, head, sed, tail and wc."
-    " Each call starts a fresh shell. Temporary files are discarded."
+    "Run Bash offline with awk, basename, cat, cmp, cp, cut, date, diff, dirname, du, find,"
+    " grep, head, jq, ls, mkdir, mv, paste, realpath, rm, rmdir, sed, sleep, sort, stat,"
+    " tail, tee, touch, tr, uniq, wc and xargs."
+    " Use shopt -s globstar for recursive ** patterns."
+    " Each call starts a fresh shell. Write files under /tmp/ (256 KiB total)."
+    " Files are discarded after each call."
     " Print only the needed result, up to 16 KiB per call."
 )
 DEFAULT_TOOLS_CLOSED = (
