@@ -1,4 +1,4 @@
-import { endTemporary, startTemporary, temporaryStatus } from "../../api-client.js";
+import { downloadTemporary, endTemporary, startTemporary, temporaryStatus } from "../../api-client.js";
 
 function idleDuration(seconds) {
   const minutes = seconds % 60 === 0;
@@ -20,6 +20,7 @@ export function temporaryChat(root, { changed, mobile, hasChatContent, notice })
   const privacy = document.querySelector("#privacy-notice");
   let focusHeight = 0;
   let session = null;
+  let download;
   let timer;
   let pending = false;
   let version = 0;
@@ -77,6 +78,7 @@ export function temporaryChat(root, { changed, mobile, hasChatContent, notice })
   }
 
   function clear() {
+    download?.abort();
     window.removeEventListener("beforeunload", warnBeforeLeaving);
     version++;
     clearTimeout(timer);
@@ -125,7 +127,7 @@ export function temporaryChat(root, { changed, mobile, hasChatContent, notice })
       let result = await startTemporary();
       if (generation === version && result.choices?.length) {
         const replacement = await ask("Replace a temporary chat?",
-          result.error + " Choose an idle session to end. Its messages will be lost.",
+          result.error + " Choose an idle session to end. Its messages and files will be lost.",
           "Replace chat", result.choices);
         if (!replacement || generation !== version) return;
         result = await startTemporary(replacement);
@@ -154,7 +156,7 @@ export function temporaryChat(root, { changed, mobile, hasChatContent, notice })
     const current = session;
     if (!current) return true;
     if (hasContent && !await ask("End Temporary Chat?",
-      "You’ll lose access to the messages in this chat.",
+      "You’ll lose access to the messages and files in this chat.",
       "End chat")) return false;
     if (session !== current) return false;
     pending = true;
@@ -185,6 +187,24 @@ export function temporaryChat(root, { changed, mobile, hasChatContent, notice })
 
   return {
     button, start, leave, check, expire,
+    async saveFile(current, parts) {
+      if (current !== session) return;
+      download?.abort();
+      const request = download = new AbortController();
+      try {
+        const blob = await downloadTemporary(current, parts, request.signal);
+        if (request.signal.aborted) return;
+        const link = document.createElement("a");
+        link.download = parts.at(-1);
+        link.href = URL.createObjectURL(blob);
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 0);
+      } catch (error) {
+        if (request.signal.aborted) return;
+        if (error.status === 404) await check(current);
+        if (current === session) notice(error.message, true);
+      }
+    },
     setIdleNotice(seconds) {
       privacy.querySelector("#privacy-idle").textContent = seconds
         ? " or after " + idleDuration(seconds) + " of inactivity" : "";

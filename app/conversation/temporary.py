@@ -13,6 +13,7 @@ from app.conversation.controller import Conversation
 from app.conversation.model import ChatTurn
 from app.tools.contract import ReplyTool
 from app.upstreams.llm.client import LLMPool, PoolError
+from app.upstreams.sandbox.files import Entry
 
 
 class SessionFull(PoolError):
@@ -27,6 +28,7 @@ class Session:
         self.touch()
         self.chat = Conversation(save_turn=self.save_turn)
         self.turns: dict[str, ChatTurn | None] = {}
+        self.files: dict[str, Entry] = {}
         self.used = 0
         self.writer: asyncio.Task | None = None
         self.closed = False
@@ -65,6 +67,7 @@ class Session:
             self.writer.cancel()
         self.turns.clear()
         self.chat.turns.clear()
+        self.files.clear()
 
     def save_turn(self, turn: ChatTurn) -> None:
         if self.closed:
@@ -75,10 +78,10 @@ class Session:
         self.turns[turn.request_id] = replace(turn, id=len(self.turns))
 
     async def reply(self, pool: LLMPool, *, model: str, text: str, request_id: str, controls: dict,
-                    handlers: list[ReplyTool]) -> AsyncIterator[dict]:
+                    handlers: list[ReplyTool], uploads: list[str] | None = None) -> AsyncIterator[dict]:
         self.chat.model = model
         async with aclosing(self.chat.reply(
-            pool, text, handlers=handlers, request_id=request_id, controls=controls, charge=self.charge,
+            pool, text, handlers=handlers, request_id=request_id, controls=controls, charge=self.charge, uploads=uploads,
         )) as events:
             async for event in events:
                 if self.closed:

@@ -4,7 +4,7 @@ import json
 
 from app import prompts
 from app.config import LIMITS
-from app.files import ChatFiles
+from app.files import ChatFiles, TemporaryFiles
 from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ReplyTool, ToolError
 from app.upstreams.sandbox.client import MAX_CODE_BYTES, ProgramResult, SandboxError, SandboxPool, valid_code
 
@@ -37,7 +37,7 @@ class RunPython(ReplyTool):
     def __init__(
         self, runner: SandboxPool, *, owner: str,
         serial: asyncio.Lock | None = None, budget: ExecutionBudget | None = None,
-        files: ChatFiles | None = None,
+        files: ChatFiles | TemporaryFiles | None = None,
     ):
         self.runner = runner
         self.owner = owner

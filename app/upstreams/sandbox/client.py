@@ -97,8 +97,8 @@ async def _program_result(peer, record: dict, files: tuple[Entry, ...]) -> Progr
             return ProgramResult(**record, output=None, files_error=error)
         if type(size) is not int or not 0 <= size <= MAX_WIRE:
             raise ValueError("Invalid sandbox output size")
-        payload = await ipc.read_exact(peer, size)
-        return ProgramResult(**record, output=read_output(payload, files))
+        output = await read_output(lambda count: ipc.read_exact(peer, count), size, files)
+        return ProgramResult(**record, output=output)
     if status == "stopped" and code is None and stop in ("deadline", "output_limit", "cancelled"):
         return ProgramResult(**record, output=None, files_error=stop)
     raise ValueError("Invalid program exit status")

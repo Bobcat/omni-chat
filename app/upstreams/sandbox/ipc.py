@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from io import BytesIO
 import json
 from pathlib import Path
 import socket
@@ -43,14 +44,21 @@ async def connect(path: Path, uid: int):
 
 
 async def read_exact(sock: socket.socket, count: int) -> bytes:
+    if not count:
+        return b""
     loop = asyncio.get_running_loop()
-    result = bytearray()
-    while len(result) < count:
-        part = await loop.sock_recv(sock, min(count - len(result), 65536))
-        if not part:
-            raise IncompleteReply("Incomplete sandbox reply")
-        result.extend(part)
-    return bytes(result)
+    # Reserve the validated size and receive into the final buffer.
+    result = BytesIO()
+    result.seek(count - 1)
+    result.write(b"\0")
+    offset = 0
+    with result.getbuffer() as target:
+        while offset < count:
+            received = await loop.sock_recv_into(sock, target[offset:])
+            if not received:
+                raise IncompleteReply("Incomplete sandbox reply")
+            offset += received
+    return result.getvalue()
 
 
 def _unique_fields(pairs):

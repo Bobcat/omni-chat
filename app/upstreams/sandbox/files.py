@@ -1,5 +1,6 @@
 """Bounded file records on the authenticated socket. File contents stay opaque."""
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 import struct
 
@@ -60,27 +61,28 @@ def request_parts(entries: tuple[Entry, ...]) -> list[bytes]:
     return parts
 
 
-def read_output(payload: bytes, previous: tuple[Entry, ...]) -> tuple[Entry, ...]:
+async def read_output(
+    read: Callable[[int], Awaitable[bytes]], length: int, previous: tuple[Entry, ...],
+) -> tuple[Entry, ...]:
+    # Read each file once. A temporary session can already hold a full tree.
     inputs = [entry for entry in previous if entry.path.startswith("input/")]
     remaining = MAX_BYTES - sum(len(entry.data or b"") for entry in inputs)
     seen = {"output": True}
     entries = []
-    offset = 0
-    while offset < len(payload):
-        if len(payload) - offset < HEADER.size or len(inputs) + len(entries) >= MAX_ENTRIES:
+    while length:
+        header = await read(min(HEADER.size, length))
+        if len(header) < HEADER.size or len(inputs) + len(entries) >= MAX_ENTRIES:
             raise ValueError("Invalid sandbox output")
-        length, size, stamp = HEADER.unpack_from(payload, offset)
-        offset += HEADER.size
-        end = offset + length + max(size, 0)
-        if length > MAX_PATH or not -1 <= size <= remaining or end > len(payload):
+        name_size, size, stamp = HEADER.unpack(header)
+        length -= HEADER.size + name_size + max(size, 0)
+        if name_size > MAX_PATH or not -1 <= size <= remaining or length < 0:
             raise ValueError("Invalid sandbox record length")
-        path = payload[offset:offset+length].decode()
+        path = (await read(name_size)).decode()
         check_path(path)
         if path in seen or not seen.get(path.rpartition("/")[0]):
             raise ValueError("Expected a unique entry under output")
         seen[path] = size == -1
-        data = None if size == -1 else payload[offset+length:end]
+        data = None if size == -1 else await read(size)
         entries.append(Entry(path, data, stamp))
         remaining -= max(size, 0)
-        offset = end
     return tuple(entries)

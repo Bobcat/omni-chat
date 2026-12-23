@@ -3,6 +3,7 @@
 from argparse import ArgumentParser
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -39,7 +40,16 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
             return route.fulfill(json={"id": "saved", "model": "local", "turns": []})
         if path == "/api/temporary/start":
             assert request.headers.get("x-temporary-disclosure") == ("accepted" if public else None)
-            return route.fulfill(status=201, json={"key": "tab-credential", "idle_s": 1800})
+            enabled = not public and calls.count(("POST", path)) > 1
+            return route.fulfill(status=201, json={"key": "tab-credential", "idle_s": 1800, "files": enabled})
+        if path == "/api/temporary/input":
+            assert request.method == "PUT" and request.headers.get("x-temporary-key") == "tab-credential"
+            assert request.headers["x-file-path"] == "caf%C3%A9%20%2B.bin"
+            assert request.post_data_buffer == b"private bytes"
+            if "x-replace-file" not in request.headers:
+                return route.fulfill(status=409, json={"detail": "Already exists."})
+            assert request.headers["x-replace-file"] == "true"
+            return route.fulfill(json={"name": "café +.bin"})
         assert request.method == "POST" and request.headers.get("x-temporary-key") == "tab-credential"
         if expired:
             return route.fulfill(status=404, json={"detail": "Temporary Chat ended."})
@@ -52,12 +62,19 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
             return route.fulfill(json={"busy": False, "idle_s": 1800})
         if path == "/api/temporary/end":
             return route.fulfill(status=204)
+        if path == "/api/temporary/output":
+            assert request.headers["x-file-path"] == "nested/caf%C3%A9%20%2B.bin"
+            return route.fulfill(body=b"private result", content_type="application/octet-stream")
         assert path == "/api/temporary/messages"
         assert request.post_data_json["model"] == "local"
         if lost:
             lost = False
             return route.fulfill(body="", content_type="application/x-ndjson")
-        events = [{"type": "delta", "text": "Test answer"}, {"type": "done"}]
+        text = "Test answer"
+        if not public:
+            assert request.post_data_json["uploads"] == ["café +.bin"]
+            text = "[Test answer](<attachment:/output/nested/café +.bin>)"
+        events = [{"type": "delta", "text": text}, {"type": "done"}]
         return route.fulfill(body="".join(json.dumps(event) + "\n" for event in events),
                              content_type="application/x-ndjson")
 
@@ -68,6 +85,7 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
         page.close()
         return
     page.goto(url + "?dev")
+    page.evaluate("document.body.dataset.files = '1'")
     toggle = page.locator("#temporary-toggle")
     message = page.locator("#message")
     dialog = page.locator("#temporary-dialog")
@@ -117,6 +135,7 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
     expect(welcome.locator("use")).to_have_attribute("href", "#temporary-bubble")
     expect(page.locator("#temporary-bubble .temporary-check")).to_be_visible()
     expect(page.locator("#voice-language")).to_be_hidden()
+    expect(page.locator("#add-files")).to_be_hidden()
     expect(page.locator("#chat-model")).to_contain_text("local")
     expect(disclaimer).to_have_count(0 if mobile else 1)
     if not mobile:
@@ -175,9 +194,23 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
     page.keyboard.press("Enter")
     expect(dialog).to_be_hidden()
     expect(message).to_have_value("private draft")
-    expect(page.locator("#add-files")).to_be_hidden()
+    with page.expect_file_chooser() as picker:
+        page.locator("#add-files").click()
+    picker.value.set_files({"name": "café +.bin", "buffer": b"private bytes", "mimeType": "application/octet-stream"})
+    expect(page.locator("#uploads li")).to_have_count(1)
+    assert ("PUT", "/api/temporary/input") not in calls
+    page.once("dialog", lambda dialog: dialog.accept())
     page.locator("#composer-action").click()
-    expect(page.get_by_text("Test answer")).to_be_visible()
+    link = page.get_by_role("link", name="Test answer")
+    expect(link).to_have_attribute("href", "#")
+    expect(page.locator("#uploads li")).to_have_count(0)
+    with page.expect_download() as downloaded:
+        link.click()
+    assert downloaded.value.suggested_filename == "café +.bin"
+    assert downloaded.value.path().read_bytes() == b"private result"
+    downloaded.value.delete()
+    assert calls.count(("PUT", "/api/temporary/input")) == 2
+    assert calls.count(("POST", "/api/temporary/output")) == 1
     expect(disclaimer).to_have_text("OmniChat is AI and can make mistakes.")
     expect(disclaimer).to_be_in_viewport()
     if mobile:
@@ -220,9 +253,12 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
     toggle.click()
     expect(toggle).to_have_attribute("aria-pressed", "true")
     message.fill("lost draft")
+    page.locator("#upload-picker").set_input_files({"name": "pending", "buffer": b"x", "mimeType": "text/plain"})
+    expect(page.locator("#uploads li")).to_have_count(1)
     expired = True
     page.evaluate("window.dispatchEvent(new Event('focus'))")
     expect(page.locator("#chat-status")).to_contain_text("Temporary Chat ended")
+    expect(page.locator("#uploads li")).to_have_count(0)
     assert not warns_on_reload()
     expect(message).to_have_value("")
     assert message.evaluate("element => element.readOnly")
@@ -318,8 +354,8 @@ if __name__ == "__main__":
     parser.add_argument("--chromium")
     parser.add_argument("--screenshots", type=Path)
     args = parser.parse_args()
-    with sync_playwright() as playwright:
-        with playwright.chromium.launch(executable_path=args.chromium, chromium_sandbox=True) as browser:
+    with TemporaryDirectory(dir=Path.cwd()) as downloads, sync_playwright() as playwright:
+        with playwright.chromium.launch(executable_path=args.chromium, chromium_sandbox=True, downloads_path=downloads) as browser:
             for mobile in (False, True):
                 exercise(browser, args.url, mobile, args.screenshots)
                 exercise(browser, args.url, mobile, args.screenshots, public=True)

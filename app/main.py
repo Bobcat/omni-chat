@@ -35,7 +35,7 @@ from app.conversation.model_switch import ModelSwitch, ModelSwitchError, loadabl
 from app.conversation.store import GUEST_AGE_S, ChatStore
 from app.conversation.temporary import Session, SessionFull, TemporaryChats
 from app.conversation.tool_selection import select_reply_tools
-from app.files import InvalidUploadName, UploadLimit
+from app.files import ChatFiles, InvalidUploadName, TemporaryFiles, UploadLimit
 from app.tools.contract import ReplyTool
 from app.tools.web_search import WebSearch
 from app.upstreams.asr.pool import ASRPool, ASRPoolError
@@ -57,18 +57,15 @@ GUEST_COOKIE = "__Host-omnichat-guest"
 logger = logging.getLogger(__name__)
 
 
-class MessageRequest(BaseModel, extra="forbid"):
+class ChatMessage(BaseModel, extra="forbid"):
     text: str
     request_id: UUID | None = None
     thinking: Literal["enabled", "disabled"] | None = None
     reasoning_effort: str | None = Field(default=None, min_length=1, max_length=LIMITS.reasoning_effort_chars)
-
-
-class ChatMessage(MessageRequest):
     uploads: list[str] = Field(default_factory=list, max_length=MAX_ENTRIES)
 
 
-class TemporaryMessage(MessageRequest):
+class TemporaryMessage(ChatMessage):
     model: str = Field(min_length=1, max_length=LIMITS.model_name_chars)
     request_id: UUID
 
@@ -81,19 +78,40 @@ class ChatChoice(BaseModel, extra="forbid"):
     model: str | None = Field(default=None, max_length=LIMITS.model_name_chars)
 
 
+def download_headers(filename: str, size: int) -> dict[str, str]:
+    return {
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
+        "Content-Length": str(size),
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        "Accept-Ranges": "none",
+    }
+
+
 class DownloadResponse(StreamingResponse):
     def __init__(self, source: BinaryIO, filename: str):
         self.source = source
-        super().__init__(iter(lambda: source.read(64 * 1024), b""), media_type="application/octet-stream", headers={
-            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
-            "Content-Length": str(os.fstat(source.fileno()).st_size),
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "no-store",
-            "Accept-Ranges": "none",
-        })
+        super().__init__(iter(lambda: source.read(64 * 1024), b""), media_type="application/octet-stream",
+                         headers=download_headers(filename, os.fstat(source.fileno()).st_size))
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         with self.source:
+            await super().__call__(scope, receive, send)
+
+
+class TemporaryDownload(StreamingResponse):
+    def __init__(self, session: Session, data: bytes, filename: str):
+        self.session = session
+
+        async def chunks():
+            for start in range(0, len(data), 65536):
+                yield data[start:start + 65536]
+
+        super().__init__(chunks(), media_type="application/octet-stream", headers=download_headers(filename, len(data)))
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # A slow download must not pin old file versions across replacements.
+        with self.session.operation():
             await super().__call__(scope, receive, send)
 
 
@@ -286,11 +304,12 @@ def valid_file_url(request: Request) -> bool:
 
 def reply_tools(
     connection: HTTPConnection, owner: str, conversation: Conversation, *, chat_id: str | None = None,
-    temporary: TemporaryChatOptions | None = None,
+    temporary: TemporaryChatOptions | None = None, files: ChatFiles | TemporaryFiles | None = None,
 ) -> list[ReplyTool]:
     state = connection.app.state
     runner = state.sandbox_pool if is_direct_local_request(connection) else None
-    files = state.chat_store.files_for(owner, chat_id) if runner and chat_id and temporary is None else None
+    if runner and chat_id and temporary is None:
+        files = state.chat_store.files_for(owner, chat_id)
     return select_reply_tools(
         state.web_search, owner=owner, first_source=conversation.next_source,
         runner=runner, files=files,
@@ -482,6 +501,10 @@ async def upload_input(conversation_id: UUID, name: str, request: Request, repla
     if not valid_file_url(request):
         raise HTTPException(422, "Invalid filename.")
     files = request.app.state.chat_store.files_for(owner, chat["id"])
+    return await receive_upload(request, files, name, replace)
+
+
+async def receive_upload(request: Request, files: ChatFiles | TemporaryFiles, name: str, replace: bool) -> dict:
     try:
         name = await files.upload(name, request.stream(), replace=replace)
     except FileExistsError:
@@ -712,6 +735,62 @@ def temporary_session(request: Request) -> Session:
     return session
 
 
+def temporary_files_enabled(request: Request) -> bool:
+    state = request.app.state
+    options = state.temporary.options
+    return files_enabled(request) and (options.python or (options.bash and state.bash_enabled))
+
+
+def temporary_files(request: Request, session: Session) -> TemporaryFiles:
+    def owned() -> bool:
+        return not session.closed and session.expires > monotonic() and guest_owner(request) == session.owner
+
+    return TemporaryFiles(session.files, owned)
+
+
+def temporary_transfer(request: Request) -> tuple[Session, TemporaryFiles, str]:
+    session = temporary_session(request)
+    if not temporary_files_enabled(request):
+        raise HTTPException(403, "File access is unavailable.")
+    if session.writing:
+        raise HTTPException(423, "Wait for the current operation to finish.")
+    try:
+        encoded, = request.headers.getlist("x-file-path")
+        path = unquote_to_bytes(encoded).decode()
+    except ValueError:
+        raise HTTPException(422, "Invalid file path.") from None
+    return session, temporary_files(request, session), path
+
+
+@app.put("/api/temporary/input")
+async def temporary_upload(request: Request) -> Response:
+    session, files, name = temporary_transfer(request)
+    replace = request.headers.getlist("x-replace-file") == ["true"]
+    try:
+        with session.operation():
+            async with asyncio.timeout(LIMITS.message_timeout_s):
+                result = await receive_upload(request, files, name, replace)
+                session.touch()
+    except asyncio.CancelledError:
+        if not session.closed:
+            raise
+        raise HTTPException(404, "Temporary Chat ended.") from None
+    except TimeoutError:
+        raise HTTPException(408, "Upload timed out.") from None
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/temporary/output")
+async def temporary_download(request: Request) -> Response:
+    session, files, path = temporary_transfer(request)
+    try:
+        data = files.output(path)
+    except (ValueError, FileNotFoundError):
+        raise HTTPException(404, "File not found.") from None
+    session.touch()
+    return TemporaryDownload(session, data, path.rsplit("/", 1)[-1])
+
+
 @app.post("/api/temporary/start")
 async def start_temporary(request: Request) -> Response:
     registry = temporary_registry(request)
@@ -729,6 +808,8 @@ async def start_temporary(request: Request) -> Response:
             raise HTTPException(409, error)
         owner, token = request.app.state.chat_store.create_guest()
     result = registry.start(owner, request.headers.get("x-replace-session"), public=public)
+    if "key" in result and temporary_files_enabled(request):
+        result["files"] = True
     response = JSONResponse(result, status_code=201 if "key" in result else 409, headers={"Cache-Control": "no-store"})
     if token:
         response.set_cookie(GUEST_COOKIE, token, max_age=GUEST_AGE_S, httponly=True, secure=True, samesite="lax")
@@ -763,13 +844,18 @@ async def temporary_message(request: Request) -> Response:
     options = state.temporary.options
     if session.writing:
         raise HTTPException(409, "Wait for the current operation to finish.")
+    files = temporary_files(request, session) if temporary_files_enabled(request) else None
+    max_body = MAX_MESSAGE_CHARS * 12 + LIMITS.message_envelope_bytes
+    if files:
+        # A filename can contain 255 ASCII bytes, each escaped as six JSON bytes.
+        max_body += MAX_ENTRIES * (255 * 6 + 3)
     payload = bytearray()
     try:
         with session.operation():
             async with asyncio.timeout(LIMITS.message_timeout_s):
                 async for chunk in request.stream():
                     # JSON can encode one Unicode character as two escaped surrogates.
-                    if len(payload) + len(chunk) > MAX_MESSAGE_CHARS * 12 + LIMITS.message_envelope_bytes:
+                    if len(payload) + len(chunk) > max_body:
                         raise HTTPException(413, "Message too large.")
                     payload.extend(chunk)
     except asyncio.CancelledError:
@@ -791,6 +877,12 @@ async def temporary_message(request: Request) -> Response:
             or (options.verified_models is not None and message.model not in options.verified_models)):
         raise HTTPException(403, "Temporary Chat requires a verified local model.")
     request_id = str(message.request_id)
+    if message.uploads and files is None:
+        raise HTTPException(422, "Uploads are unavailable.")
+    try:
+        uploads = files.uploaded_names(message.uploads) if files else []
+    except ValueError:
+        raise HTTPException(422, "An uploaded file is unavailable.") from None
 
     async def lines():
         try:
@@ -809,7 +901,8 @@ async def temporary_message(request: Request) -> Response:
                 session.touch()
                 async with aclosing(session.reply(
                     state.llm_pool, model=message.model, text=text, request_id=request_id, controls=controls,
-                    handlers=reply_tools(request, session.owner, session.chat, temporary=options),
+                    handlers=reply_tools(request, session.owner, session.chat, temporary=options, files=files),
+                    uploads=uploads,
                 )) as events:
                     async for event in events:
                         yield json.dumps(event, ensure_ascii=False) + "\n"
