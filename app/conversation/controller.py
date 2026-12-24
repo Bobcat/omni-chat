@@ -178,7 +178,6 @@ class Conversation:
         if response_id is not None:
             self.playback = SpokenReply(response_id, user, tool_activity, tool_outcomes, tool_rounds, text_chunks=chunks)
         handlers = {handler.definition["function"]["name"]: handler for handler in handlers}
-        file_access = any(handler.file_access for handler in handlers.values())
         try:
             loop = asyncio.get_running_loop()
             deadline = tool_deadline = None
@@ -204,7 +203,7 @@ class Conversation:
                     tools=tools,
                     instructions=reply_instructions(
                         spoken=spoken, interrupted=interrupted, tools_closed=tools_closed,
-                        file_access=file_access,
+                        handlers=handlers,
                     ),
                     **(controls or {}),
                     **stream_options,
