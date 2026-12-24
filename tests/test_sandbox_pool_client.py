@@ -370,7 +370,9 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         async with self.listen(respond) as runner:
             pool = SimpleNamespace(
                 stream_reply=stream_reply,
-                loaded_chat_models=AsyncMock(return_value={"test-model": {"ordered_system_messages": True}}),
+                loaded_chat_models=AsyncMock(return_value={
+                    "test-model": {"ordered_system_messages": True, "max_output_tokens": 4096},
+                }),
             )
             with patch.dict(app.state._state, {
                 "chat_store": store, "conversations": {}, "web_search": None,

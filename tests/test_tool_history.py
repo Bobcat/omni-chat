@@ -92,6 +92,32 @@ class ToolHistoryTests(ChatFixture):
                 with self.store._connect() as db:
                     self.assertEqual(db.execute("SELECT count(*) FROM turns").fetchone()[0], 0)
 
+    @patch(MODE, "full")
+    def test_local_reasoning_stays_with_each_tool_round_only_until_the_next_turn(self):
+        chat = self.chat()
+        second = {**PYTHON, "id": "p2"}
+        self.replies.extend([
+            'event: response.reasoning_text.delta\ndata: {"delta":"First step."}\n'
+            + response(tool_calls=[PYTHON], reasoning_text="First step."),
+            response("Checking.", tool_calls=[second], reasoning_text="Second step."),
+        ])
+        active = self.ask(chat, "Check.", "Done.")
+        self.assertFalse(self.requests[-1]["allow_remote"])
+        first = {"role": "assistant", "content": "", "tool_calls": [PYTHON], "reasoning_content": "First step."}
+        self.assertEqual(self.requests[-2]["messages"][-2], first)
+        self.assertEqual(active[2::2], [
+            first,
+            {"role": "assistant", "content": "Checking.", "tool_calls": [second], "reasoning_content": "Second step."},
+        ])
+        self.assertEqual([m["tool_call_id"] for m in active[3::2]], ["p", "p2"])
+        with self.store._connect() as db:
+            self.assertNotIn("step.", db.execute("SELECT tool_rounds FROM turns").fetchone()[0])
+        app.state.conversations.clear()
+        history = self.ask(chat, "Next.", "OK")
+        self.assertEqual([m["tool_calls"] for m in history if "tool_calls" in m], [[PYTHON], [second]])
+        self.assertNotIn("reasoning_content", json.dumps(history))
+        self.assertNotIn("step.", json.dumps(history))
+
     def test_multiple_rounds_keep_exact_pairs_without_reasoning_and_respect_mode_changes(self):
         chat = self.chat()
         app.state.bash_enabled = True

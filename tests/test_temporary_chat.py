@@ -443,7 +443,8 @@ class TemporaryChatTests(ChatFixture):
         headers = {"Host": "chat.example.test", "Origin": PUBLIC, "X-Forwarded-Proto": "https",
                    "X-Temporary-Disclosure": "accepted"}
         info = self.client.get("/api/models", headers=headers).json()["temporary_chat"]
-        self.assertEqual(set(info), {"models", "idle_s"})
+        self.assertEqual(set(info), {"models", "default_model", "idle_s"})
+        self.assertEqual(info["default_model"], "local")
         self.assertEqual(info["models"], ["local"])
         key = self.client.post("/api/temporary/start", headers=headers).json()["key"]
         self.assertEqual(self.post("status", key=key).status_code, 404)

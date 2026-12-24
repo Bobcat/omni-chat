@@ -47,6 +47,13 @@ def load_deepseek_key(env_file: str) -> str:
     return (settings.get("DEEPSEEK_API_KEY") or "").strip()
 
 
+class OutputTokens(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    off: PositiveInt
+    thinking: PositiveInt
+
+
 class Limits(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
@@ -64,6 +71,7 @@ class Limits(BaseModel):
     conversation_idle_s: PositiveInt
     llm_timeout_s: PositiveInt
     llm_connect_timeout_s: PositiveInt
+    output_tokens: list[OutputTokens] = Field(min_length=1)
     model_load_timeout_s: PositiveInt
     voice_frame_bytes: PositiveInt = Field(ge=2560, le=32000, multiple_of=2)
     reply_timeout_s: PositiveInt

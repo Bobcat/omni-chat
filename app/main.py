@@ -164,10 +164,9 @@ async def sweep_saved_chats(state, stopping: asyncio.Event) -> None:
 async def lifespan(app: FastAPI):
     app.state.public_origin = load_public_origin()
     pool_url = os.environ.get("OMNICHAT_LLM_POOL_URL", "http://127.0.0.1:8011")
-    model = os.environ.get(
-        "OMNICHAT_MODEL", "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
-    )
     settings = load_settings()
+    app.state.new_chat_models = settings["llm_pool"]["new_chat_models"]
+    locked_model = settings["llm_pool"]["locked_model"]
     temporary = TemporaryChatOptions.model_validate(settings["temporary_chat"])
     python_pilot = os.environ.get("OMNICHAT_RUN_PYTHON", "")
     asr_settings = settings["asr_pool"]
@@ -184,11 +183,11 @@ async def lifespan(app: FastAPI):
             httpx.AsyncClient(base_url=asr_settings["base_url"], headers=headers, timeout=5.0)
         )
         app.state.llm_pool = LLMPool(
-            client, model,
+            client, locked_model,
             remote_chat_models=settings["llm_pool"]["remote_chat_models"],
-            thinking_by_default_models=settings["llm_pool"]["thinking_by_default_models"],
+            reasoning_defaults=settings["llm_pool"]["reasoning_defaults"],
+            use_recommended_decoding=settings["llm_pool"]["use_recommended_decoding"],
         )
-        locked_model = settings["llm_pool"]["locked_model"]
         app.state.model_switch = ModelSwitch(app.state.llm_pool, locked_model) if locked_model else None
         app.state.asr_pool = ASRPool(asr_client, float(asr_settings["timeout_s"]))
         app.state.voice_settings = VoiceSettings(settings["live"])
@@ -427,6 +426,10 @@ async def require_loaded_model(pool: LLMPool, model: str, *, include_remote: boo
     return controls
 
 
+def preferred_model(preferences: list[str], loaded: dict | list[str]) -> str | None:
+    return next((name for name in preferences if name in loaded), None)
+
+
 @app.get("/api/models")
 async def list_models(request: Request, response: Response) -> dict:
     pool = request.app.state.llm_pool
@@ -438,7 +441,8 @@ async def list_models(request: Request, response: Response) -> dict:
         raise HTTPException(503, "The model list is unavailable.") from exc
     response.headers["Cache-Control"] = "no-store"
     unloaded = [name for name, entry in catalog.items() if not entry["is_loaded"]]
-    default = pool.model if direct_local or pool.model in catalog else None
+    preferences = request.app.state.new_chat_models
+    default = preferred_model(preferences, models)
     result = {"default_model": default, "models": list(models), "model_controls": models,
               "unloaded_models": unloaded}
     switch = getattr(request.app.state, "model_switch", None)
@@ -454,9 +458,10 @@ async def list_models(request: Request, response: Response) -> dict:
     registry = getattr(request.app.state, "temporary", None)
     if registry is not None and (direct_local or temporary_public_request(request)):
         allowed = registry.options.verified_models
+        eligible = [name for name in models if not catalog[name].get("remote")
+                    and not pool.is_remote_chat_model(name) and (allowed is None or name in allowed)]
         result["temporary_chat"] = {
-            "models": [name for name in models if not catalog[name].get("remote")
-                       and not pool.is_remote_chat_model(name) and (allowed is None or name in allowed)],
+            "models": eligible, "default_model": preferred_model(preferences, eligible),
             "idle_s": LIMITS.temporary_idle_s,
         }
     return result
@@ -479,11 +484,20 @@ async def load_model(choice: ModelChoice, request: Request) -> Response:
 
 async def reply_controls(
     pool: LLMPool, model: str, thinking: str | None, reasoning_effort: str | None, *, include_remote: bool,
-) -> dict[str, str | bool]:
+) -> dict[str, str | bool | int]:
     controls = await require_loaded_model(pool, model, include_remote=include_remote)
-    options: dict[str, str | bool] = {"ordered_system_messages": controls["ordered_system_messages"]}
+    options: dict[str, str | bool | int] = {
+        "ordered_system_messages": controls["ordered_system_messages"],
+        "max_output_tokens": controls["max_output_tokens"],
+    }
     if controls.get("remote"):
         options["allow_remote"] = True
+    if reasoning_effort is None and thinking in (None, "default") and controls.get("reasoning_default"):
+        if controls["reasoning_efforts"]:
+            reasoning_effort = controls["reasoning_default"]
+            thinking = None
+        else:
+            thinking = controls["reasoning_default"]
     if reasoning_effort is not None:
         if thinking is not None or reasoning_effort not in controls["reasoning_efforts"]:
             raise HTTPException(422, "That reasoning effort is not available for the selected model.")
@@ -515,15 +529,17 @@ async def list_conversations(request: Request, response: Response, after_reply: 
 
 
 @app.post("/api/conversations", status_code=201)
-async def create_conversation(request: Request, response: Response, choice: ChatChoice | None = None) -> dict[str, UUID]:
+async def create_conversation(request: Request, response: Response, choice: ChatChoice | None = None) -> dict[str, UUID | str]:
     require_same_origin(request)
     state = request.app.state
-    model = state.llm_pool.model
     if choice is not None and choice.model is not None:
         await require_loaded_model(state.llm_pool, choice.model, include_remote=is_direct_local_request(request))
         model = choice.model
-    elif public_request(request):
-        await require_loaded_model(state.llm_pool, model)
+    else:
+        loaded = await loaded_chat_models(state.llm_pool, include_remote=is_direct_local_request(request))
+        model = preferred_model(state.new_chat_models, loaded)
+        if model is None:
+            raise HTTPException(409, "No preferred model is loaded. Select a loaded model.")
     cutoff = monotonic() - CONVERSATION_IDLE_S
     for conversation_id, conversation in list(state.conversations.items()):
         if conversation.idle_before(cutoff):
@@ -534,7 +550,7 @@ async def create_conversation(request: Request, response: Response, choice: Chat
         set_guest_cookie(response, token)
     response.headers["Cache-Control"] = "no-store"
     live_chat(state, owner, conversation_id, model)
-    return {"id": conversation_id}
+    return {"id": conversation_id, "model": model}
 
 
 @app.get("/api/conversations/{conversation_id}")

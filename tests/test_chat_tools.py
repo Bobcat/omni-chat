@@ -35,7 +35,7 @@ class ChatFixture(unittest.TestCase):
         self.addCleanup(asyncio.run, pool.client.aclose())
         self.enterContext(patch.dict(app.state._state, {
             "chat_store": self.store, "conversations": {}, "public_origin": PUBLIC, "sandbox_pool": self.runner,
-            "web_search": None, "llm_pool": pool, "bash_enabled": False,
+            "web_search": None, "llm_pool": pool, "new_chat_models": ["local"], "bash_enabled": False,
         }))
         self.client = self.enterContext(closing(TestClient(
             app, base_url=LOCAL, headers={"Origin": LOCAL}, client=("127.0.0.1", 52000),
@@ -48,9 +48,11 @@ class ChatFixture(unittest.TestCase):
                 "capabilities": {
                     "modalities": ["text"], "multi_turn": True, "tool_calling": True,
                     "thinking_modes": ["default"], "reasoning_efforts": [], "ordered_system_messages": True,
+                    "max_output_tokens": 8192,
                 },
             }
-            remote = {**local, "name": "remote", "resolved_backend": "openai_remote"}
+            remote = {**local, "name": "remote", "resolved_backend": "openai_remote",
+                      "capabilities": {**local["capabilities"], "max_output_tokens": 4096}}
             return httpx.Response(200, json={"models": [local, remote]})
         self.requests.append(json.loads(request.content))
         return httpx.Response(200, text=self.replies.pop(0))
@@ -114,6 +116,7 @@ class ChatToolTests(ChatFixture):
         self.assertEqual(final["instructions"], text["instructions"] + prompts.DEFAULT_TOOLS_CLOSED)
         self.assertNotIn("tools", final)
         self.assertEqual(len(self.requests), 9)
+        self.assertEqual([r["decoding"]["max_tokens"] for r in self.requests], [4096] * 9)
         for index, voice in enumerate((self.requests[3:6], self.requests[6:])):
             for typed, spoken in zip(self.requests[:3], voice):
                 self.assertEqual(spoken.get("tools"), typed.get("tools"))

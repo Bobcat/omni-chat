@@ -16,6 +16,10 @@
     "conversation_idle_s": 86400,
     "llm_timeout_s": 120,
     "llm_connect_timeout_s": 5,
+    "output_tokens": [
+      {"off": 4096, "thinking": 8192},
+      {"off": 1024, "thinking": 4096}
+    ],
     "model_load_timeout_s": 300,
     "voice_frame_bytes": 32000,
     "reply_timeout_s": 60,
@@ -47,8 +51,16 @@
   },
   "llm_pool": {
     "locked_model": "",
+    "new_chat_models": [
+      "inkling-2-mini-vllm-serve",
+      "qwen3.8-27b-nvfp4-vllm-serve",
+      "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
+    ],
     "remote_chat_models": ["deepseek-flash"],
-    "thinking_by_default_models": ["qwen4-35b-a3b-nvfp4", "inkling-2-mini-vllm-serve"]
+    "use_recommended_decoding": true,
+    "reasoning_defaults": {
+      "deepseek-flash": "none"
+    }
   },
   "asr_pool": {
     "base_url": "http://127.0.0.1:8090",
