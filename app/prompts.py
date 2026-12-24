@@ -68,7 +68,7 @@ DEFAULT_WEB_SEARCH_RECENT_DAYS_DESCRIPTION = (
 )
 
 DEFAULT_RUN_PYTHON_DESCRIPTION = (
-    "Run Python offline with the standard library, NumPy and pandas."
+    "Run Python offline with the standard library, NumPy, pandas and pypdf."
     " Each call starts a fresh Python process. Include all imports and setup the script needs."
     " Print only the needed result, up to 16 KiB per call."
 )
