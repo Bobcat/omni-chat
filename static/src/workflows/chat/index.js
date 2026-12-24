@@ -653,13 +653,13 @@ export function mountChat(root, onHistoryChange) {
     let requestId = null;
     let toolEvents = 0;
     let renderFrame = null;
-    const renderAnswer = () => updateReply(() => {
+    const renderAnswer = () => {
       const download = session?.files ? (parts) => temporary.saveFile(session, parts) : null;
-      reply.content.replaceChildren(renderAssistantMarkdown(answer, id, download));
-    });
+      reply.content.replaceChildren(renderAssistantMarkdown(answer, id, download, reply.activity.sources));
+    };
     const renderReply = () => {
       renderFrame = null;
-      if (!request.signal.aborted) renderAnswer();
+      if (!request.signal.aborted) updateReply(renderAnswer);
     };
 
     try {
@@ -683,6 +683,7 @@ export function mountChat(root, onHistoryChange) {
         if (event.type === "tool_call") {
           toolEvents += 1;
           updateReply(() => updateToolCall(reply, event));
+          if (answer && event.sources?.length) renderFrame ??= requestAnimationFrame(renderReply);
         } else if (event.type === "model_round" || event.type === "reasoning_delta") {
           updateReplyActivity(reply, event);
         } else if (event.type === "pool_trace") {
@@ -740,7 +741,7 @@ export function mountChat(root, onHistoryChange) {
       if (disconnected && requestId) {
         if (!saved) {
           uploads.clear();
-          renderAnswer();
+          updateReply(renderAnswer);
           interruptToolCalls(reply);
           finishReplyActivity(reply, "Unconfirmed");
           setStatus("Couldn’t check whether this reply was saved. Reopen the chat before resending.", true);
@@ -750,11 +751,9 @@ export function mountChat(root, onHistoryChange) {
         if (turn) {
           uploads.clear();
           answer = turn.assistant;
-          renderAnswer();
           updateReply(() => {
-            for (const event of turn.tool_activity.slice(toolEvents)) {
-              updateToolCall(reply, event);
-            }
+            for (const event of turn.tool_activity.slice(toolEvents)) updateToolCall(reply, event);
+            renderAnswer();
             if (turn.interrupted) interruptToolCalls(reply);
             finishReplyActivity(reply, turn.interrupted ? "Interrupted" : "");
             appendReplySources(reply);
@@ -774,8 +773,8 @@ export function mountChat(root, onHistoryChange) {
       }
       if (hasReplyActivity(reply)) {
         const limitExceeded = error.code === "context_limit_exceeded" || error.code === "temporary_limit";
-        renderAnswer();
         updateReply(() => {
+          renderAnswer();
           interruptToolCalls(reply);
           finishReplyActivity(reply, "Failed");
           const notice = document.createElement("p");
@@ -845,8 +844,8 @@ export function mountChat(root, onHistoryChange) {
       if (!turn.assistant && !turn.tool_activity.length) continue;
       const reply = appendMessage(messages, "assistant", "");
       reply.content.classList.add("message-markdown");
-      reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant, id));
       for (const event of turn.tool_activity) updateToolCall(reply, event);
+      reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant, id, null, reply.activity?.sources));
       if (turn.interrupted) {
         interruptToolCalls(reply);
         markReply(reply, "Interrupted");
