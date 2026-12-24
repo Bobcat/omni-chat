@@ -113,10 +113,6 @@ window.fetch = (input, options) => {
       currentModel = JSON.parse(options.body ?? '{}').model ?? window.preferredModel ?? 'test-gemma';
       savedTurns.length = 0;
     }
-    if (new URL(input, location.href).searchParams.has('after_reply')) {
-      if (window.failWait) return Promise.resolve(new Response(null, {status: 409}));
-      window.waitedForReply = true;
-    }
     const saved = [{id: 'saved-copy', title: 'Saved copy'}, {id: 'saved-local', title: 'Saved local'}];
     if (window.mathSent) saved.unshift({id: 'composer-test', title: 'Show formulas'});
     return Promise.resolve(Response.json(options.method === 'POST'
@@ -135,7 +131,7 @@ window.fetch = (input, options) => {
   if (path === '/api/conversations/saved-local') {
     return Promise.resolve(Response.json({
       id: 'saved-local', model: 'test-gemma',
-      turns: [{id: 1, user: 'Saved search', assistant: window.localMarkdown, tool_activity: searchActivity}],
+      turns: window.savedSearchTurns ?? [{id: 1, user: 'Saved search', assistant: window.localMarkdown, tool_activity: searchActivity}],
     }));
   }
   if (path === '/api/conversations/composer-test' && window.mathReply) {
@@ -144,9 +140,11 @@ window.fetch = (input, options) => {
       turns: [{id: 1, user: 'Show formulas', assistant: window.mathReply, tool_activity: []}],
     }));
   }
-  if (path === '/api/conversations/composer-test') {
-    if (!window.waitedForReply) return Promise.reject(new Error('Read before waiting for the reply'));
-    return Promise.resolve(Response.json({id: 'composer-test', model: currentModel, turns: savedTurns}));
+  if (path.endsWith('/status') && path.includes('/replies/')) {
+    if (window.failWait) return Promise.resolve(new Response(null, {status: 409}));
+    if (options.method !== 'POST' || !options.headers['X-Chat-Instance']) throw Error('Missing recovery state');
+    const turns = savedTurns.filter(t => t.request_id === path.split('/').at(-2));
+    return Promise.resolve(Response.json({state: window.recoveryState ?? (turns.length ? 'saved' : 'stopped'), turns}));
   }
   if (path === '/api/conversations/saved-copy/messages' && JSON.parse(options.body).text === 'Count the records again') {
     const stream = new ReadableStream({start(controller) {
@@ -161,10 +159,10 @@ window.fetch = (input, options) => {
   }
   if (path === '/api/conversations/composer-test/messages' || path === '/api/conversations/saved-copy/messages') {
     window.lastMessage = JSON.parse(options.body);
-    window.waitedForReply = false;
     const {text: user, request_id} = window.lastMessage;
     window.saveReply = (assistant, interrupted = true, tool_activity = []) => {
-      savedTurns.push({id: savedTurns.length + 1, request_id, user, assistant, interrupted, tool_activity});
+      savedTurns.push({id: savedTurns.length + 1, request_id, user, assistant,
+        status: interrupted ? 'interrupted' : 'completed', tool_activity});
     };
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
@@ -206,10 +204,11 @@ window.fetch = (input, options) => {
         push({type: 'pool_trace', exchanges: [{request: '{}', http_status: 200, response_lines: []}]});
         push(window.lastMessage.text === 'Test context limit'
           ? {
-            type: 'error', code: 'context_limit_exceeded',
+            type: 'error', turn_id: 83, code: 'context_limit_exceeded',
             message: 'This request exceeds the model’s context limit. Try sending less text or starting a new chat.',
           }
-          : {type: 'error', message: 'llm-pool requested an unavailable tool.'});
+          : {type: 'error', turn_id: 82, code: 'model_error', files: 'changed',
+             message: 'llm-pool requested an unavailable tool.'});
         controller.close();
         return;
       }
@@ -553,7 +552,9 @@ def check_composer(browser, url, mobile):
     page.wait_for_function("window.voiceCookies === 2")
     socket.send(json.dumps({"type": "audio_end", "response_id": "voice-2"}))
     expect(action).to_have_accessible_name("Stop listening")
-    socket.send(json.dumps({"type": "playback_committed", "response_id": "voice-2", "interrupted": False, "text": ""}))
+    socket.send(json.dumps({"type": "playback_committed", "response_id": "voice-2", "turn_id": 41,
+                            "interrupted": False, "text": "[Download](<attachment:/output/voice.txt>)"}))
+    expect(assistant.last).to_have_attribute("data-turn-id", "41")
     expect(assistant.last.locator(".message-text a")).to_have_attribute(
         "href", "/api/conversations/composer-test/output/voice.txt")
     action.click()
@@ -913,6 +914,14 @@ def check_reply_activity(browser, url, mobile):
         draft.fill("Test reasoning")
         action.click()
         expect(summary).to_contain_text("Working…")
+        page.evaluate("window.recoveryState = 'unsaved'; window.dropReply()")
+        expect(page.locator(".message.assistant").last.locator(".reply-notice")).to_contain_text(
+            "This reply could not be saved. Files may have changed."
+        )
+        expect(draft).to_have_value("")
+        draft.fill("Test reasoning")
+        action.click()
+        expect(summary).to_contain_text("Working…")
         page.evaluate("window.failWait = true; window.dropReply()")
         expect(summary).to_contain_text("Unconfirmed")
         expect(draft).to_have_value("")
@@ -932,6 +941,8 @@ def check_failed_tool_reply(browser, url):
             expect(reply.locator(".message-text")).to_have_text("The first calculation worked.")
             expect(reply.locator(".reply-notice")).to_contain_text("OmniChat couldn’t finish this reply.")
             expect(page.locator("#chat-status")).to_be_empty()
+            expect(reply).to_have_attribute("data-turn-id", "82")
+            expect(reply.locator(".reply-notice")).to_contain_text("File changes were saved.")
             expect(page.locator("#message")).to_have_value("Test a failed tool")
             diagnostic = reply.locator(".reply-debug-error")
             if dev:
@@ -942,11 +953,23 @@ def check_failed_tool_reply(browser, url):
             page.locator("#message").fill("Test context limit")
             page.locator("#composer-action").click()
             expect(reply.locator(".reply-notice")).to_have_text(
-                "This request exceeds the model’s context limit. Try sending less text or starting a new chat."
+                "This request exceeds the model’s context limit. Try sending less text or starting a new chat. "
+                "This turn will be left out of later messages."
             )
             expect(reply.locator(".reply-debug-error")).to_have_count(0)
             expect(page.locator("#chat-status")).to_be_empty()
             expect(page.locator("#message")).to_have_value("Test context limit")
+
+            page.evaluate("""window.savedSearchTurns = [{
+              id: 83, status: 'failed', error_code: 'timeout', user: 'Unanswered question',
+              assistant: '', tool_activity: [], files: 'unknown',
+            }]""")
+            page.get_by_role("button", name="Saved local", exact=True).click()
+            expect(reply).to_have_attribute("data-turn-id", "83")
+            expect(reply.locator(".reply-notice")).to_have_text(
+                "The reply took too long. This turn will be left out of later messages. Files may have changed."
+            )
+            expect(reply.locator(".message-copy")).to_have_count(0)
         finally:
             page.close()
 

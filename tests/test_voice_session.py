@@ -131,14 +131,18 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         [turn] = chat.turns
         self.assertEqual((turn.user, turn.assistant), ("Leg het uit.", "Eerst dit. "))
 
-    async def test_failed_spoken_reply_is_not_committed(self):
+    async def test_failed_spoken_reply_commits_visible_text_once_after_tts_failure(self):
         socket, pool, chat = await self.start_reply(fail=True)
         pool.continue_reply.set()
         error = await socket.wait_for("error")
         self.assertEqual(error["message"], "Model offline.")
-        await socket.wait_for("playback_committed")
-        self.assertEqual(chat.turns, [])
+        self.assertEqual(error["text"], "Eerst dit. ")
+        [turn] = chat.turns
+        self.assertEqual((turn.status, turn.assistant), ("failed", "Eerst dit. "))
+        self.assertEqual(chat._model_history("none"), [])
         self.assertIsNone(chat.playback)
+        self.assertIsNone(chat.finish_playback("reply", interrupted=True))
+        self.assertEqual(chat.turns, [turn])
 
     async def test_barge_in_cancels_parallel_searches_sandbox_and_speech(self):
         queries = ("weer", "wedstrijd")

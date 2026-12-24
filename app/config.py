@@ -65,6 +65,7 @@ class Limits(BaseModel):
     reply_settle_s: PositiveInt
     guest_days: PositiveInt
     public_guest_file_bytes: PositiveInt
+    public_guest_turn_bytes: PositiveInt
     total_file_bytes: PositiveInt
     local_file_reserve_bytes: int = Field(ge=0)
     download_timeout_s: PositiveInt

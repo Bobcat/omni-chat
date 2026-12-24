@@ -325,10 +325,11 @@ class TemporaryChatTests(ChatFixture):
                     self.assertFalse(result["busy"])
                     if partial:
                         [turn] = result["turns"]
-                        self.assertTrue(turn["interrupted"])
+                        self.assertEqual(turn["status"], "interrupted")
                         self.assertEqual(turn["assistant"], partial)
                     else:
                         self.assertEqual(result["turns"], [])
+                        self.assertEqual(result["state"], "stopped")
 
         session = self.registry.sessions[self.key]
         asyncio.run(stop(""))
@@ -638,6 +639,31 @@ class TemporaryChatTests(ChatFixture):
                 self.assert_empty_store()
                 if mode == "placeholder":
                     self.key = self.start()
+
+    def test_terminal_limit_preserves_published_files_and_prevents_replay(self):
+        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        session = self.registry.sessions[self.key]
+        request_id = str(uuid4())
+        self.runner.run.return_value = ProgramResult("", output=(Entry("output/x", b"report", 1),))
+        self.offer_calls({"id": "p", "type": "function",
+                          "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}})
+
+        def fill_before_save(turn):
+            session.used = LIMITS.temporary_content_bytes
+            session.save_turn(turn)
+
+        with patch.object(session.chat, "save_turn", fill_before_save):
+            terminal = json.loads(self.send(request_id=request_id).text.splitlines()[-1])
+        self.assertEqual(terminal["code"], "temporary_limit")
+        self.assertTrue(terminal["unsaved"])
+        self.assertEqual(terminal["files"], "changed")
+        status = self.post("status", headers={"X-Reply-Id": request_id}).json()
+        self.assertEqual((status["state"], status["turns"], status["files"]), ("unsaved", [], "changed"))
+        self.assertFalse(session.chat.turns)
+        self.assertIn("already complete", self.send(request_id=request_id).text)
+        self.runner.run.assert_awaited_once()
+        self.assertEqual(session.files["output/x"].data, b"report")
+        self.assert_empty_store()
 
     def test_stream_over_limit_does_not_commit_half_a_turn(self):
         limits = LIMITS.model_copy(update={"temporary_content_bytes": 200})

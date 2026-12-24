@@ -216,10 +216,12 @@ class PublicFileTests(ChatFixture):
         self.assertFalse(self.directory.exists())
         self.assertEqual(self.client.get(other + "/output/x").content, b"kept")
 
-    def test_retention_notice_uses_both_server_settings_before_models_load(self):
-        with patch("app.main.LIMITS", SimpleNamespace(guest_days=1, temporary_idle_s=90)):
+    def test_retention_notice_uses_server_settings_before_models_load(self):
+        with patch("app.main.LIMITS", SimpleNamespace(guest_days=1, temporary_idle_s=90, public_guest_turn_bytes=2**20)):
             html = self.client.get("/").text
         self.assertIn("After 1 day of inactivity", html)
+        self.assertIn("Saved turns share a 1 MiB limit", html)
+        self.assertIn("Failed turns stay out of later model requests", html)
         self.assertIn('id="privacy-idle">90 seconds', html)
         self.assertNotIn("no automatic deletion", html)
 
@@ -907,9 +909,10 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(await self.access.load(), ())
                         continue
                     turn, = conversation.turns
-                    self.assertTrue(turn.interrupted)
-                    self.assertEqual(turn.tool_outcomes, [{"name": "run_python", "outcome": "cancelled"}])
-                    self.assertEqual(json.loads(turn.tool_rounds[0]["results"][0])["files"], "unknown")
+                    self.assertEqual(turn.status, "interrupted")
+                    self.assertEqual(turn.tool_outcomes, [{"name": "run_python", "outcome": "cancelled",
+                                                          "files": "unknown", "call_id": PYTHON["id"], "round": 1}])
+                    self.assertEqual(json.loads(turn.messages[-1]["content"])["files"], "unknown")
                     self.assertCountEqual(await self.access.load(), NEW)
                     await self.access.save(NEW, ())
 

@@ -19,7 +19,7 @@ from app.conversation.controller import Conversation
 from app.conversation.realtime_turn_engine import RealtimeTurnEngine
 from app.tools.contract import ReplyTool
 from app.upstreams.asr.pool import ASRPool, ASRPoolError
-from app.upstreams.llm.client import LLMPool
+from app.upstreams.llm.client import LLMPool, PoolError
 from app.upstreams.tts.client import TTSPool
 
 
@@ -59,6 +59,7 @@ class VoiceSession:
         language: str | None = None,
         controls: dict[str, str | bool | int] | None = None,
         tools_for_reply: Callable[[], list[ReplyTool]] = list,
+        public: bool = False,
     ):
         self.socket = socket
         self.conversation = conversation
@@ -68,6 +69,7 @@ class VoiceSession:
         self.language = language
         self.controls = controls
         self.tools_for_reply = tools_for_reply
+        self.public = public
         self.tts = tts
         self.send_lock = asyncio.Lock()
         self.consumer = f"omnichat_{uuid4().hex}"
@@ -238,15 +240,18 @@ class VoiceSession:
     async def _commit_playback(
         self, response_id: str, *, interrupted: bool, text_only: bool = False,
     ) -> None:
-        text = self.conversation.finish_playback(
-            response_id, interrupted=interrupted, text_only=text_only
-        )
-        await self._send({
-            "type": "playback_committed",
-            "response_id": response_id,
-            "interrupted": interrupted,
-            "text": text or "",
-        })
+        try:
+            turn = self.conversation.finish_playback(
+                response_id, interrupted=interrupted, text_only=text_only
+            )
+        except PoolError as exc:
+            await self._send({"type": "error", "message": str(exc), "unsaved": True})
+            return
+        if turn is not None:
+            await self._send({
+                "type": "playback_committed", "response_id": response_id, "turn_id": turn.id,
+                "interrupted": interrupted, "text": turn.assistant, "files": turn.files,
+            })
 
     async def _interrupt(self) -> None:
         response_id = self.response_id
@@ -334,7 +339,7 @@ class VoiceSession:
         try:
             replies = self.conversation.reply(
                 self.llm, text, spoken=True, response_id=response_id if speech is not None else None,
-                controls=self.controls, handlers=handlers,
+                controls=self.controls, handlers=handlers, public=self.public,
             )
             async with aclosing(replies) as events:
                 async for event in events:
@@ -348,6 +353,9 @@ class VoiceSession:
                     if speech is None:
                         continue
                     if event["type"] == "model_round":
+                        if remainder.strip():
+                            queue.put_nowait((number, remainder.strip()))
+                        remainder = ""
                         number = event["round"]
                     elif event["type"] == "delta":
                         remainder += event["text"]

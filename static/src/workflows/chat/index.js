@@ -1,5 +1,5 @@
 import {
-  createConversation, getConversation as readConversation, listModels, loadModel, openVoiceSocket,
+  createConversation, listModels, loadModel, openVoiceSocket, replyStatus,
   selectConversationModel, streamMessage, syncVoiceCookie, temporaryStatus,
 } from "../../api-client.js";
 import { temporaryChat } from "./temporary.js";
@@ -151,14 +151,14 @@ export function mountChat(root, onHistoryChange) {
       && modelChangeVersion === null && temporaryOptions?.models.length) void temporary.start();
   });
 
-  async function recoverTemporary(session, requestId, request) {
-    while (sending === request && session === temporary.session) {
+  async function recoverReply(id, session, requestId, request) {
+    while (sending === request && (!session || session === temporary.session)) {
       try {
-        const result = await temporaryStatus(session, requestId);
-        if (!result.busy) return result;
+        const result = session ? await temporaryStatus(session, requestId) : await replyStatus(id, requestId);
+        if (result.state !== "running" && !result.busy) return result;
         await new Promise((resolve) => setTimeout(resolve, 300));
       } catch (error) {
-        if (sending !== request) return null;
+        if (sending !== request || !session) return null;
         if (error.status === 404) {
           temporary.expire(session);
           return null;
@@ -320,6 +320,37 @@ export function mountChat(root, onHistoryChange) {
     label.classList.remove("visually-hidden");
   }
 
+  function showOutcome(reply, { status, files, error_code, id, unsaved, message }) {
+    if (id != null) reply.message.dataset.turnId = id;
+    const failed = status === "failed" || unsaved;
+    if (!failed && status !== "interrupted") return;
+    interruptToolCalls(reply);
+    const label = failed ? "Failed" : "Interrupted";
+    finishReplyActivity(reply, label);
+    if (!hasReplyActivity(reply)) markReply(reply, label);
+    const notes = [];
+    if (unsaved) {
+      notes.push("This reply could not be saved.");
+      if (message) notes.push(message);
+    } else if (failed) {
+      if (error_code === "context_limit_exceeded") {
+        notes.push("This request exceeds the model’s context limit. Try sending less text or starting a new chat.");
+      } else {
+        notes.push(error_code === "timeout" ? "The reply took too long." : "OmniChat couldn’t finish this reply.");
+      }
+      notes.push("This turn will be left out of later messages.");
+    }
+    if (files === "changed") notes.push("File changes were saved.");
+    if (files === "unknown" || (unsaved && !files)) notes.push("Files may have changed.");
+    if (notes.length) {
+      const notice = document.createElement("p");
+      notice.className = "reply-notice";
+      notice.setAttribute("role", "status");
+      notice.textContent = notes.join(" ");
+      reply.message.append(notice);
+    }
+  }
+
   function setStatus(text, error = false) {
     status.classList.toggle("error", error);
     status.textContent = text;
@@ -427,6 +458,7 @@ export function mountChat(root, onHistoryChange) {
         break;
       case "done":
         if (voiceReply) updateReply(() => {
+          showOutcome(voiceReply.reply, { id: event.turn_id });
           finishReplyActivity(voiceReply.reply);
           appendReplySources(voiceReply.reply);
           if (!session.playbackReply) finishVoiceMessage(voiceReply.reply);
@@ -473,10 +505,10 @@ export function mountChat(root, onHistoryChange) {
         const reply = session.playbackReply;
         if (reply?.responseId !== event.response_id) break;
         session.playback.clear(event.response_id);
+        reply.reply.text.data = event.text;
+        showOutcome(reply.reply, { id: event.turn_id, status: event.interrupted ? "interrupted" : "completed",
+          files: event.files });
         if (event.interrupted) {
-          interruptToolCalls(reply.reply);
-          finishReplyActivity(reply.reply, "Interrupted");
-          reply.reply.text.data = event.text;
           if (!event.text.trim() && !hasReplyActivity(reply.reply)) {
             reply.reply.message.remove();
           }
@@ -500,7 +532,14 @@ export function mountChat(root, onHistoryChange) {
       case "error":
         if (voiceReply) {
           if (!input.value.trim()) input.value = voiceReply.user.text.data;
-          if (hasReplyActivity(voiceReply.reply)) {
+          if (event.turn_id != null || event.unsaved) {
+            if (event.text != null) voiceReply.reply.text.data = event.text;
+            showOutcome(voiceReply.reply, { status: "failed", error_code: event.code, id: event.turn_id,
+              files: event.files, unsaved: event.unsaved, message: event.message });
+            appendReplySources(voiceReply.reply);
+            finishVoiceMessage(voiceReply.reply);
+            onHistoryChange(conversationId);
+          } else if (hasReplyActivity(voiceReply.reply)) {
             interruptToolCalls(voiceReply.reply);
             voiceReply.reply.text.data = "";
             finishReplyActivity(voiceReply.reply, "Failed");
@@ -516,7 +555,7 @@ export function mountChat(root, onHistoryChange) {
           }
           voiceReply = null;
         }
-        setStatus(event.message, true);
+        if (event.turn_id == null && !event.unsaved) setStatus(event.message, true);
         updateAction();
         break;
       case "voice_error":
@@ -680,7 +719,9 @@ export function mountChat(root, onHistoryChange) {
       for await (const event of streamMessage(id, text, requestId, request.signal, replyControls(), dev && !session,
         session, currentModel(), names)) {
         request.signal.throwIfAborted();
-        if (event.type === "tool_call") {
+        if (event.type === "done") {
+          showOutcome(reply, { id: event.turn_id });
+        } else if (event.type === "tool_call") {
           toolEvents += 1;
           updateReply(() => updateToolCall(reply, event));
           if (answer && event.sources?.length) renderFrame ??= requestAnimationFrame(renderReply);
@@ -729,22 +770,22 @@ export function mountChat(root, onHistoryChange) {
         await temporary.check(session);
         if (sending !== request) return;
       }
-      if (session && requestId && disconnected) {
-        saved = await recoverTemporary(session, requestId, request);
-        if (sending !== request) return;
-      } else if (!session && requestId && disconnected) {
-        const ready = await onHistoryChange(id, { afterReply: true });
-        if (sending !== request) return;
-        if (ready) saved = await readConversation(id, AbortSignal.timeout(3000)).catch(() => null);
-        if (sending !== request) return;
-      }
       if (disconnected && requestId) {
-        if (!saved) {
+        saved = await recoverReply(id, session, requestId, request);
+        if (sending !== request) return;
+        if (!session) onHistoryChange(id);
+        if (saved?.state === "unsaved") {
+          uploads.clear();
+          updateReply(renderAnswer);
+          showOutcome(reply, { unsaved: true, files: saved.files });
+          return;
+        }
+        if (!["saved", "stopped", "unstarted"].includes(saved?.state)) {
           uploads.clear();
           updateReply(renderAnswer);
           interruptToolCalls(reply);
           finishReplyActivity(reply, "Unconfirmed");
-          setStatus("Couldn’t check whether this reply was saved. Reopen the chat before resending.", true);
+          setStatus("Couldn’t confirm this reply. Files may have changed. Check the chat before resending.", true);
           return;
         }
         const turn = saved.turns.find((entry) => entry.request_id === requestId);
@@ -754,8 +795,8 @@ export function mountChat(root, onHistoryChange) {
           updateReply(() => {
             for (const event of turn.tool_activity.slice(toolEvents)) updateToolCall(reply, event);
             renderAnswer();
-            if (turn.interrupted) interruptToolCalls(reply);
-            finishReplyActivity(reply, turn.interrupted ? "Interrupted" : "");
+            if (turn.status === "completed") finishReplyActivity(reply);
+            showOutcome(reply, turn);
             appendReplySources(reply);
             appendMessageCopy(reply.message, answer);
           });
@@ -771,19 +812,15 @@ export function mountChat(root, onHistoryChange) {
         else setStatus(error.message, true);
         return;
       }
-      if (hasReplyActivity(reply)) {
+      if (error.turn_id != null || error.unsaved || hasReplyActivity(reply)) {
         const limitExceeded = error.code === "context_limit_exceeded" || error.code === "temporary_limit";
+        if (error.turn_id != null || error.unsaved) uploads.clear();
         updateReply(() => {
           renderAnswer();
-          interruptToolCalls(reply);
-          finishReplyActivity(reply, "Failed");
-          const notice = document.createElement("p");
-          notice.className = "reply-notice";
-          notice.setAttribute("role", "status");
-          notice.textContent = limitExceeded
-            ? error.message
-            : "OmniChat couldn’t finish this reply. You can try sending the message again.";
-          reply.message.append(notice);
+          showOutcome(reply, { status: "failed", id: error.turn_id, error_code: error.code,
+            files: error.files, unsaved: error.unsaved, message: error.message });
+          appendReplySources(reply);
+          appendMessageCopy(reply.message, answer);
           if (reply.hasPoolTrace && !limitExceeded) {
             const details = document.createElement("p");
             details.className = "reply-debug-error";
@@ -792,6 +829,7 @@ export function mountChat(root, onHistoryChange) {
           }
         });
         setStatus(voice?.ready ? "Listening…" : "");
+        if (!session && error.turn_id != null) onHistoryChange(id);
       } else if (reply.hasPoolTrace) {
         reply.content.replaceChildren();
         markReply(reply, "Failed");
@@ -800,7 +838,7 @@ export function mountChat(root, onHistoryChange) {
         reply.message.remove();
       }
       input.value = draft;
-      if (!hasReplyActivity(reply)) setStatus(error.message, true);
+      if (error.turn_id == null && !error.unsaved && !hasReplyActivity(reply)) setStatus(error.message, true);
       void refreshModels();
     } finally {
       if (renderFrame !== null) cancelAnimationFrame(renderFrame);
@@ -841,15 +879,12 @@ export function mountChat(root, onHistoryChange) {
     messages.replaceChildren();
     for (const turn of turns) {
       appendMessage(messages, "user", turn.user);
-      if (!turn.assistant && !turn.tool_activity.length) continue;
+      if (turn.status !== "failed" && !turn.assistant && !turn.tool_activity.length) continue;
       const reply = appendMessage(messages, "assistant", "");
       reply.content.classList.add("message-markdown");
       for (const event of turn.tool_activity) updateToolCall(reply, event);
       reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant, id, null, reply.activity?.sources));
-      if (turn.interrupted) {
-        interruptToolCalls(reply);
-        markReply(reply, "Interrupted");
-      }
+      showOutcome(reply, turn);
       appendReplySources(reply);
       appendMessageCopy(reply.message, turn.assistant);
     }

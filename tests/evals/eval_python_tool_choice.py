@@ -27,8 +27,14 @@ EARLIER_ANSWER = (
     "Ter controle met de formule Σn² = n(n+1)(2n+1)/6:\n\n"
     "Beide methoden geven hetzelfde resultaat: **333.833.500**"
 )
-EARLIER = (ChatTurn(SUM, EARLIER_ANSWER, "", []),)
-FAILED = (ChatTurn(SUM, "De tijdslimiet van Python is verstreken. De berekening is niet afgerond.", "", []),)
+
+
+def previous_answer(text):
+    return (ChatTurn([{"role": "user", "content": SUM}, {"role": "assistant", "content": text}], ""),)
+
+
+EARLIER = previous_answer(EARLIER_ANSWER)
+FAILED = previous_answer("De tijdslimiet van Python is verstreken. De berekening is niet afgerond.")
 WEATHER = "Wat is het weer in Nederland?"
 CASES = (
     ("fresh calculation", (), SUM, "333833500", r"333[., ]*833[., ]*500", None),

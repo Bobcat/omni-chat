@@ -13,13 +13,14 @@ several rounds. The final answer usually comes from a round without tools.
 
 ### What changes
 
-Today [ChatTurn](../app/conversation/model.py) stores a single assistant
-string. The [controller](../app/conversation/controller.py) splits it at
-`text_length` and `separator_length` to rebuild earlier model messages.
-The server setting `tool_history_mode` controls both what survives in
-[SQLite](../app/conversation/store.py) and what goes into the next request.
-Only Full saves result bodies. After a timeout or pool error, useful
-work can disappear on reload.
+Before Preparation, [ChatTurn](../app/conversation/model.py) stored a
+single assistant string. The [controller](../app/conversation/controller.py)
+used `text_length` and `separator_length` to rebuild earlier model
+messages. A timeout or pool error could erase useful work on reload.
+
+During Preparation, `tool_history_mode` still controls both what survives
+in [SQLite](../app/conversation/store.py) and what goes into the next
+request. Only Full saves result bodies.
 
 | Consumer | Data it needs |
 | --- | --- |
@@ -194,6 +195,22 @@ before taking a private database backup. Convert and verify offline so
 startup cleanup cannot delete files during the upgrade. On failure,
 restore and verify the backup. Remove it before starting OmniChat.
 
+For an existing database, stop OmniChat and run the following command
+from the updated checkout as the service user. Pass the actual database
+path used by the service (`OMNICHAT_CHAT_DB` if set).
+
+```sh
+.venv/bin/python -m app.conversation.upgrade /path/to/chats.sqlite3
+```
+
+The [converter](../app/conversation/upgrade.py) takes the service lock,
+creates a private `.before-transcript` backup beside the database and
+checks integrity and foreign keys. It removes the backup after a verified
+conversion or restore. If the command fails, keep OmniChat stopped and
+check the error before retrying. Preserve any remaining backup until the
+database has been verified. Start the updated service only after success.
+A new database needs no conversion.
+
 - With `tool_rounds`, split at the recorded lengths and associate outcomes
   with calls in order. Only conversion uses the old split lengths.
 - Without them, keep one assistant message and the ordered outcomes.
@@ -336,7 +353,13 @@ serves both listeners. Before deploying Preparation on a server with
 public access enabled, agree a per-guest storage limit and update
 **Privacy & data** and its notice version. Include repeated failures
 that save a question without an answer. Defer that deployment until
-the limit and notice are in place. Revisit both before storing programs
+the limit and notice are in place. The proposed `public_guest_turn_bytes`
+setting is 64 MiB per guest across saved chats. Count the UTF-8 bytes
+of the stored messages, activity, outcomes, rounds and model plus 128
+bytes per turn or outstanding request ID. This is a content budget.
+SQLite indexes and other database overhead take additional disk space.
+Privacy notice version 4 shows the configured limit and explains what
+happens to failed turns. Revisit both before storing programs
 and results in every mode and again before retaining reasoning. All
 three can contain personal data and excerpts of files.
 
