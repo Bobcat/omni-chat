@@ -641,6 +641,34 @@ def check_composer(browser, url, mobile):
     page.close()
 
 
+def check_saved_search_without_numbers(browser, url, mobile):
+    page = browser.new_page(viewport={"width": 360 if mobile else 1280, "height": 720},
+                            is_mobile=mobile, has_touch=mobile)
+    page.add_init_script(MOCK_MESSAGES + """
+        delete URL.parse;
+        window.localMarkdown = 'Records [1][2][3][4]';
+        searchActivity[1].sources = [
+            {title: 'One', url: 'https://one.invalid/article'},
+            {title: 'Two', url: 'https://two.invalid/article'},
+        ];
+        searchActivity.push({id: 'next', name: 'web_search', status: 'completed', sources: [
+            {title: 'Invalid', url: 'bad URL'},
+            {title: 'Four', url: 'https://four.invalid/article'},
+        ]});
+    """)
+    page.goto(url)
+    if mobile:
+        page.locator("#sidebar-toggle").click()
+    page.get_by_role("button", name="Saved local", exact=True).click()
+    reply = page.locator(".message.assistant")
+    sources = reply.get_by_role("list", name="Sources", exact=True)
+    expect(sources.get_by_role("link")).to_have_text(["One", "Two", "Four"])
+    expect(sources.locator("li").last).to_have_attribute("value", "4")
+    expect(reply.locator("a[data-citation]")).to_have_text(["one.invalid", "two.invalid", "four.invalid"])
+    expect(reply.locator(".message-text")).to_contain_text("[3]")
+    page.close()
+
+
 def check_delete_chat(browser, url, mobile):
     page = browser.new_page(viewport={"width": 360 if mobile else 1280, "height": 720},
                             is_mobile=mobile, has_touch=mobile)
@@ -1154,8 +1182,9 @@ if __name__ == "__main__":
             check_uploads(chromium, args.url, mobile)
             print(f"{'Mobile' if mobile else 'Desktop'}: uploads, retry and replacement")
             check_composer(chromium, args.url, mobile)
+            check_saved_search_without_numbers(chromium, args.url, mobile)
             check_delete_chat(chromium, args.url, mobile)
-            print(f"{'Mobile' if mobile else 'Desktop'}: composer controls and message copy")
+            print(f"{'Mobile' if mobile else 'Desktop'}: composer controls, saved citations and message copy")
             check_math(chromium, args.url, mobile)
             print(f"{'Mobile' if mobile else 'Desktop'}: streamed and saved LaTeX")
             check_reply_activity(chromium, args.url, mobile)

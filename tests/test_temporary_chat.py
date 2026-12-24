@@ -288,7 +288,8 @@ class TemporaryChatTests(ChatFixture):
         self.assertIn('"type": "done"', response.text)
         self.assertIn("Forecast", response.text)
         self.assertEqual(requests, [{"query": "weather lang:nl", "count": LIMITS.search_results}])
-        self.assertEqual(self.requests[0]["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
+        self.assertEqual(self.requests[0]["instructions"],
+                         prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.WEB_SEARCH_INSTRUCTIONS)
         self.assertIn("omit personal details", self.requests[0]["tools"][0]["function"]["description"])
         self.assert_empty_store()
 
@@ -463,7 +464,8 @@ class TemporaryChatTests(ChatFixture):
         [payload] = self.requests
         self.assertFalse(payload["allow_remote"])
         self.assertEqual([tool["function"]["name"] for tool in payload["tools"]], ["web_search"])
-        self.assertEqual(payload["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
+        self.assertEqual(payload["instructions"],
+                         prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.WEB_SEARCH_INSTRUCTIONS)
         call = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
         self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': [call]})}\n")
         denied = self.post("messages", key=key, headers=headers, json={

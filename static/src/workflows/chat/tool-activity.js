@@ -50,7 +50,8 @@ function replyActivity(reply) {
   details.append(summary, timeline);
   reply.content.before(details);
   reply.activity = {
-    details, summary, label, elapsed, preview, timeline, calls: new Map(), rounds: new Map(), sources: new Map(),
+    details, summary, label, elapsed, preview, timeline, calls: new Map(), rounds: new Map(),
+    sources: new Map(), sourcePosition: 0,
   };
   return reply.activity;
 }
@@ -250,10 +251,19 @@ export function updateToolCall(reply, event) {
   if (call.name === "web_search" && event.sources) {
     const sources = [];
     for (const { number, title, url } of event.sources) {
-      const link = URL.parse(url);
-      if (!link || !["http:", "https:"].includes(link.protocol)) continue;
-      const source = { number, title, url: link.href, site: link.hostname.replace(/^www\./, "") };
-      activity.sources.set(number, source);
+      // Older replies numbered sources by position across all searches, including skipped URLs.
+      activity.sourcePosition += 1;
+      let link;
+      try {
+        link = new URL(url);
+      } catch {
+        continue;
+      }
+      if (!["http:", "https:"].includes(link.protocol)) continue;
+      const source = {
+        number: number ?? activity.sourcePosition, title, url: link.href, site: link.hostname.replace(/^www\./, ""),
+      };
+      activity.sources.set(source.number, source);
       sources.push(source);
     }
     const count = sources.length;

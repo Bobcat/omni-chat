@@ -110,7 +110,8 @@ class ChatToolTests(ChatFixture):
         self.assertEqual(list(self.voice_replies(chat, turns=2)), [{"type": "done"}] * 2)
         text, after_search, final = self.requests[:3]
         self.assertEqual([tool["function"]["name"] for tool in text["tools"]], ["web_search", "run_python", "bash"])
-        self.assertEqual(text["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.CHAT_FILE_INSTRUCTIONS)
+        self.assertEqual(text["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
+                         + prompts.WEB_SEARCH_INSTRUCTIONS + prompts.CHAT_FILE_INSTRUCTIONS)
         self.assertEqual(after_search["tools"], text["tools"][1:])
         self.assertEqual(after_search["instructions"], text["instructions"])
         self.assertEqual(final["instructions"], text["instructions"] + prompts.DEFAULT_TOOLS_CLOSED)
@@ -257,8 +258,10 @@ class ChatToolTests(ChatFixture):
             response = self.client.post(f"{chat}/messages", json={"text": "Calculate twice."})
             expected_tools = ["run_python", "bash"]
             self.assertEqual([tool["function"]["name"] for tool in self.requests[0]["tools"]], expected_tools)
-            self.assertEqual(self.requests[0]["instructions"],
-                             prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.CHAT_FILE_INSTRUCTIONS)
+            for request in self.requests:
+                self.assertNotIn("search", request["instructions"].lower())
+                self.assertEqual(request["instructions"],
+                                 prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.CHAT_FILE_INSTRUCTIONS)
             self.assertIn('"type": "done"', response.text)
             self.assertEqual(self.runner.run.await_count, 2)
             self.assertEqual(command, self.runner.run.await_args_list[0].kwargs["code"])
