@@ -441,7 +441,7 @@ changes between phases.
 
 | Phase | Backend LOC | Frontend LOC | Sandbox LOC | Commit hashes |
 | --- | ---: | ---: | ---: | --- |
-| 0. Baseline | 3,820 | 2,650 | 1,801 | [OmniChat `0a78531`](https://github.com/Bobcat/omni-chat/commit/0a7853153ca71231954184778b9d2aa76b57846d) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
+| 0. Baseline | 3,824 | 2,659 | 1,801 | [OmniChat `99e1b1f`](https://github.com/Bobcat/omni-chat/commit/99e1b1ff0ea5a3c3fe1d86cebd9f18ae5ae12eaa) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
 | Preparation. Ordered messages and turn status | | | | |
 | 1. Separate retention from context | | | | |
 | 2. Read-only transcript | | | | |
