@@ -44,7 +44,8 @@ class TestPool:
         }
 
     async def loaded_chat_models(self, *, include_remote=False):
-        return {name: {**controls, "ordered_system_messages": True} for name, controls in self.models.items()}
+        return {name: {**controls, "ordered_system_messages": True, "max_output_tokens": 4096}
+                for name, controls in self.models.items()}
 
     async def chat_models(self, *, include_remote=False):
         return {name: {"is_loaded": True, "capabilities": controls} for name, controls in self.models.items()}
@@ -111,6 +112,7 @@ class ConversationRoutesTests(unittest.TestCase):
             {"name": name, "is_loaded": True, "resolved_backend": backend, "capabilities": {
                 "modalities": ["text"], "multi_turn": True, "tool_calling": True,
                 "ordered_system_messages": True, "reasoning_efforts": ["none", "high"],
+                "max_output_tokens": 4096,
                 "thinking_modes": ["default", "enabled", "disabled"],
             }}
             for name, backend in (("chat", "vllm_serve"), ("api-model", "openai_remote"))
@@ -448,6 +450,7 @@ class ConversationRoutesTests(unittest.TestCase):
                     "capabilities": {
                         "modalities": ["text"], "multi_turn": True, "tool_calling": True,
                         "ordered_system_messages": True, **self.pool.models[self.pool.model],
+                        "max_output_tokens": 8192, "reasoning_default": "enabled",
                     },
                 }]})
             requests.append(request.content.decode())
@@ -504,6 +507,7 @@ class ConversationRoutesTests(unittest.TestCase):
                 for request, lines in zip(requests, responses)
             ])
             self.assertEqual(len(trace["exchanges"]), 2)
+            self.assertEqual([json.loads(req)["decoding"]["max_tokens"] for req in requests], [8192, 8192])
             self.assertNotIn("tool", [m["role"] for m in json.loads(requests[0])["messages"]])
             self.assertEqual(json.loads(requests[1])["messages"][-1]["tool_call_id"], "test-call")
             for client, path, headers in (
@@ -950,7 +954,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         controls = {"thinking_modes": ["default"], "reasoning_efforts": ["none", "high"], "reasoning_default": "high"}
         capabilities = {
             "modalities": ["text", "image"], "multi_turn": True, "tool_calling": True,
-            "ordered_system_messages": True, **controls,
+            "ordered_system_messages": True, "max_output_tokens": 4096, **controls,
         }
         base = {"resolved_backend": "vllm_serve", "is_loaded": True, "capabilities": capabilities}
         entries = [
@@ -969,7 +973,8 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
 
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(admin)) as client:
             pool = LLMPool(client, "chat", remote_chat_models=["remote"], reasoning_defaults={"remote": "none"})
-            local = {**controls, "ordered_system_messages": True, "remote": False, "reasoning_default": "high"}
+            local = {**controls, "ordered_system_messages": True, "remote": False, "reasoning_default": "high",
+                     "max_output_tokens": 4096}
             self.assertEqual(await pool.loaded_chat_models(), {"chat": local})
             self.assertEqual(await pool.loaded_chat_models(include_remote=True), {
                 "chat": local, "remote": {**local, "remote": True, "reasoning_default": "none"},
@@ -986,20 +991,21 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(config["use_recommended_decoding"], True)
         self.assertEqual(config["reasoning_defaults"], {"deepseek-flash": "none"})
         variants = (
-            ({}, 1024),
-            ({"reasoning_effort": "xhigh"}, 4096),
-            ({"reasoning_effort": "none"}, 1024),
-            ({"reasoning_effort": "minimal"}, 4096),
-            ({"thinking": "disabled"}, 1024),
-            ({"thinking": "enabled"}, 4096),
+            ({}, 1024, 4096),
+            ({"reasoning_effort": "xhigh"}, 4096, 8192),
+            ({"reasoning_effort": "none"}, 1024, 4096),
+            ({"reasoning_effort": "minimal"}, 4096, 8192),
+            ({"thinking": "disabled"}, 1024, 4096),
+            ({"thinking": "enabled"}, 4096, 8192),
         )
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer)) as client:
             for recommended in (True, False):
                 pool = LLMPool(client, "qwen4-35b-a3b-nvfp4", use_recommended_decoding=recommended)
-                for kwargs, limit in variants:
-                    with self.subTest(recommended=recommended, controls=kwargs):
+                for kwargs, standard, extended in variants:
+                    for cap, limit in ((4096, standard), (8192, extended), (512, 512)):
                         async for _ in pool.stream_reply(
-                            [{"role": "user", "content": "Hi"}], instructions="Fixture instructions.", **kwargs,
+                            [{"role": "user", "content": "Hi"}], instructions="Fixture instructions.",
+                            max_output_tokens=cap, **kwargs,
                         ):
                             pass
                         payload = calls[-1]

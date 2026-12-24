@@ -88,6 +88,7 @@ class LLMPool:
                 name: {
                     **controls,
                     "remote": models[name]["remote"],
+                    "max_output_tokens": models[name]["capabilities"]["max_output_tokens"],
                     "ordered_system_messages": models[name]["capabilities"].get("ordered_system_messages") is True,
                 }
                 for name, controls in self.loaded_controls(models).items()
@@ -122,6 +123,7 @@ class LLMPool:
         thinking: str | None = None,
         reasoning_effort: str | None = None,
         ordered_system_messages: bool = True,
+        max_output_tokens: int = 4096,
         allow_remote: bool = False,
         trace: list[dict[str, Any]] | None = None,
         with_context_usage: bool = False,
@@ -131,6 +133,11 @@ class LLMPool:
             raise PoolError("This API model is unavailable for chat.")
         level = reasoning_effort or thinking
         thinking_requested = level not in (None, "none", "disabled")
+        # Select both limits together so Off stays small on profiles that reserve output up front.
+        limits = next(
+            (pair for pair in LIMITS.output_tokens if max(pair.off, pair.thinking) <= max_output_tokens),
+            LIMITS.output_tokens[-1],
+        )
         payload = {
             "model": model,
             "messages": messages,
@@ -138,7 +145,7 @@ class LLMPool:
             # vLLM counts reasoning against the same limit as the answer.
             "decoding": {
                 "use_recommended": self.use_recommended_decoding,
-                "max_tokens": 4096 if thinking_requested else 1024,
+                "max_tokens": min(max_output_tokens, limits.thinking if thinking_requested else limits.off),
             },
             "stream": True,
             "allow_remote": allow_remote,
@@ -237,10 +244,10 @@ class LLMPool:
                                     "The model used its output limit before answering. "
                                     "Try a lower thinking setting or a shorter request."
                                 )
-                            reasoning = completed.get("reasoning_text")
-                            if allow_remote and isinstance(reasoning, str):
-                                yield {"type": "model_reasoning", "text": reasoning}
                             if calls:
+                                reasoning = completed.get("reasoning_text")
+                                if isinstance(reasoning, str):
+                                    yield {"type": "model_reasoning", "text": reasoning}
                                 yield calls
                             return
                         elif event == "response.failed":

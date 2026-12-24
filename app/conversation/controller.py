@@ -136,7 +136,7 @@ class Conversation:
         spoken: bool = False,
         response_id: str | None = None,
         handlers: Iterable[ReplyTool] = (),
-        controls: dict[str, str | bool] | None = None,
+        controls: dict[str, str | bool | int] | None = None,
         trace_pool: bool = False,
         request_id: str | None = None,
         uploads: list[str] | None = None,

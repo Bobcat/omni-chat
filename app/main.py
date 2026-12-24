@@ -484,9 +484,12 @@ async def load_model(choice: ModelChoice, request: Request) -> Response:
 
 async def reply_controls(
     pool: LLMPool, model: str, thinking: str | None, reasoning_effort: str | None, *, include_remote: bool,
-) -> dict[str, str | bool]:
+) -> dict[str, str | bool | int]:
     controls = await require_loaded_model(pool, model, include_remote=include_remote)
-    options: dict[str, str | bool] = {"ordered_system_messages": controls["ordered_system_messages"]}
+    options: dict[str, str | bool | int] = {
+        "ordered_system_messages": controls["ordered_system_messages"],
+        "max_output_tokens": controls["max_output_tokens"],
+    }
     if controls.get("remote"):
         options["allow_remote"] = True
     if reasoning_effort is None and thinking in (None, "default") and controls.get("reasoning_default"):
