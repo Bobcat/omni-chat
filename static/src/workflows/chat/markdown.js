@@ -11,6 +11,24 @@ const CHAT_MARKDOWN_ATTRIBUTES = ["href", "rel", "start", "target", "title"];
 const markdown = window.markdownit({ breaks: true, html: false, linkify: true });
 addMathRules(markdown);
 
+markdown.inline.ruler.after("link", "citation", (state, silent) => {
+  const { src, pos, posMax, env } = state;
+  if (src[pos] !== "[" || silent || state.linkLevel || !env.sources?.size) return false;
+  if (/[\p{L}\p{N}_]/u.test(src[pos - 1] ?? "")) return false;
+  const match = /^\[([1-9]\d*)\]/.exec(src.slice(pos, posMax));
+  if (!match) return false;
+  const source = env.sources.get(Number(match[1]));
+  if (!source) return false;
+  const link = state.push("link_open", "a", 1);
+  link.attrSet("href", source.url);
+  link.attrSet("title", source.title);
+  link.attrSet("data-citation", match[1]);
+  state.push("text", "", 0).content = source.site;
+  state.push("link_close", "a", -1);
+  state.pos += match[0].length;
+  return true;
+});
+
 function downloadParts(href) {
   const prefix = "attachment:/output/";
   if (document.body.dataset.files !== "1" || !href.startsWith(prefix)) return null;
@@ -54,11 +72,11 @@ markdown.renderer.rules.image = (tokens, index, options, environment, renderer) 
   return `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
 };
 
-export function renderAssistantMarkdown(text, conversationId, download) {
-  const environment = { formulas: [], conversationId, downloads: download ? [] : null };
+export function renderAssistantMarkdown(text, conversationId, download, sources) {
+  const environment = { formulas: [], conversationId, downloads: download ? [] : null, sources };
   const fragment = window.DOMPurify.sanitize(markdown.render(text, environment), {
     ALLOWED_TAGS: CHAT_MARKDOWN_TAGS,
-    ALLOWED_ATTR: [...CHAT_MARKDOWN_ATTRIBUTES, "data-chat-math", "data-download"],
+    ALLOWED_ATTR: [...CHAT_MARKDOWN_ATTRIBUTES, "data-chat-math", "data-download", "data-citation"],
     ALLOW_ARIA_ATTR: false,
     ALLOW_DATA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,

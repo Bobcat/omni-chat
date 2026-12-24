@@ -74,7 +74,7 @@ MOCK_MESSAGES = """
 const searchActivity = [
   {type: 'tool_call', id: 'search-test', name: 'web_search', status: 'started', arguments: {query: 'Records'}},
   {type: 'tool_call', id: 'search-test', name: 'web_search', status: 'completed',
-    sources: [{number: 7, title: 'Records source', url: 'https://sources.example.invalid/records'}]},
+    sources: [{number: 7, title: 'Records source', url: 'https://www.sources.example.invalid/records'}]},
 ];
 let currentModel = 'test-gemma';
 let coldLoaded = false;
@@ -242,13 +242,18 @@ window.fetch = (input, options) => {
 
 
 def check_search_sources(reply):
+    url = "https://www.sources.example.invalid/records"
     sources = reply.get_by_role("list", name="Sources", exact=True)
-    expect(sources.get_by_role("link", name="Records source")).to_have_attribute(
-        "href", "https://sources.example.invalid/records",
-    )
+    expect(sources.get_by_role("link", name="Records source")).to_have_attribute("href", url)
     expect(sources.locator("li")).to_have_attribute("value", "7")
-    expect(reply.locator(".message-text")).to_contain_text("[7]")
-    expect(reply.locator(".message-text a")).to_have_count(3)
+    citation = reply.locator(".message-text a[data-citation]")
+    expect(citation).to_have_text("sources.example.invalid")
+    expect(citation).to_have_attribute("href", url)
+    expect(citation).to_have_attribute("title", "Records source")
+    expect(citation).to_have_attribute("target", "_blank")
+    expect(citation).to_have_attribute("rel", "noopener noreferrer")
+    expect(reply.locator(".message-text")).not_to_contain_text("[7]")
+    expect(reply.locator(".message-text a")).to_have_count(4)
     expect(reply.locator(".message-text img")).to_have_count(0)
 
 
@@ -610,7 +615,7 @@ def check_composer(browser, url, mobile):
         draft.fill("Search")
         action.click()
         expect(assistant.locator(".message-text")).to_contain_text("Details Preview")
-        expect(assistant.locator(".message-text a")).to_have_count(3)
+        expect(assistant.locator(".message-text a[data-citation]")).to_have_text("sources.example.invalid")
         page.evaluate("window.completeSearch()")
         check_search_sources(assistant)
         page.get_by_role("button", name="Saved local", exact=True).click()
@@ -627,6 +632,7 @@ def check_composer(browser, url, mobile):
         expect(streaming.locator("strong")).to_have_text("Records")
         expect(streaming.locator("li")).to_have_text(["23 rows", "17 columns"])
         expect(streaming.locator(".message-text a")).to_have_count(3)
+        expect(streaming.locator(".message-text")).to_contain_text("[7]")
         expect(streaming.get_by_role("list", name="Sources", exact=True)).to_have_count(0)
         page.evaluate("window.completeLocalReply()")
         expect(action).to_have_accessible_name("Start voice chat")
@@ -852,6 +858,29 @@ def check_reply_activity(browser, url, mobile):
         expect(page.get_by_text("Completed before disconnect.", exact=True)).to_be_visible()
         expect(draft).to_have_value("")
         expect(activity).to_be_hidden()
+
+        draft.fill("Test reasoning")
+        action.click()
+        expect(summary).to_contain_text("Working…")
+        page.evaluate("""() => {
+            window.saveReply('News [7][8]. Old [1]. arr[7] `[7]` [7](https://other.invalid) [9]', false, [
+                {id: 'one', name: 'web_search', status: 'completed', sources: [
+                    {number: 7, url: 'https://www.nos.nl/article', title: 'News'},
+                ]},
+                {id: 'two', name: 'web_search', status: 'completed', sources: [
+                    {number: 8, url: 'https://news.example.org/item', title: 'More news'},
+                    {number: 9, url: 'javascript:alert(1)', title: 'Invalid'},
+                ]},
+            ]);
+            window.dropReply();
+        }""")
+        recovered = page.locator(".message.assistant").last
+        content = recovered.locator(".message-text")
+        expect(content.locator("a[data-citation]")).to_have_text(["nos.nl", "news.example.org"])
+        expect(content).to_contain_text("Old [1]. arr[7] [7] 7 [9]")
+        expect(content.locator("code")).to_have_text("[7]")
+        expect(content.get_by_role("link", name="7", exact=True)).to_have_attribute("href", "https://other.invalid")
+        expect(recovered.locator('a[href^="javascript:"]')).to_have_count(0)
 
         draft.fill("Test reasoning")
         action.click()

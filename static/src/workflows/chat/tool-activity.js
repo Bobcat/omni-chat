@@ -49,7 +49,9 @@ function replyActivity(reply) {
   timeline.className = "reply-timeline";
   details.append(summary, timeline);
   reply.content.before(details);
-  reply.activity = { details, summary, label, elapsed, preview, timeline, calls: new Map(), rounds: new Map() };
+  reply.activity = {
+    details, summary, label, elapsed, preview, timeline, calls: new Map(), rounds: new Map(), sources: new Map(),
+  };
   return reply.activity;
 }
 
@@ -212,9 +214,8 @@ function appendSources(parent, sources, label, tag = "ol") {
 }
 
 export function appendReplySources(reply) {
-  if (!reply.activity) return;
-  const sources = Array.from(reply.activity.calls.values()).flatMap((call) => call.sources ?? []);
-  if (sources.length) appendSources(reply.message, sources, "Sources");
+  const sources = reply.activity?.sources;
+  if (sources?.size) appendSources(reply.message, sources.values(), "Sources");
 }
 
 export function updateToolCall(reply, event) {
@@ -246,11 +247,18 @@ export function updateToolCall(reply, event) {
   if (event.truncated) {
     label = event.stopped ? "Output shortened · stopped" : "Output shortened";
   }
-  if (event.sources) {
-    call.sources = event.sources;
-    const count = event.sources.length;
+  if (call.name === "web_search" && event.sources) {
+    const sources = [];
+    for (const { number, title, url } of event.sources) {
+      const link = URL.parse(url);
+      if (!link || !["http:", "https:"].includes(link.protocol)) continue;
+      const source = { number, title, url: link.href, site: link.hostname.replace(/^www\./, "") };
+      activity.sources.set(number, source);
+      sources.push(source);
+    }
+    const count = sources.length;
     label = count ? `${count} ${count === 1 ? "result" : "results"}` : "No results";
-    if (count) appendSources(call.details ?? call.input, event.sources, "Search results", "ul");
+    if (count) appendSources(call.details ?? call.input, sources, "Search results", "ul");
   }
   if (event.error) {
     const message = document.createElement("p");
