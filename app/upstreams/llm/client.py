@@ -9,6 +9,7 @@ import httpx
 from app.config import LIMITS
 
 from .tool_text import _ToolTextFilter
+from .trace import PoolTrace
 
 
 class PoolError(RuntimeError):
@@ -148,7 +149,7 @@ class LLMPool:
         ordered_system_messages: bool = True,
         max_output_tokens: int = 4096,
         allow_remote: bool = False,
-        trace: list[dict[str, Any]] | None = None,
+        trace: PoolTrace | None = None,
         with_context_usage: bool = False,
         round_details: dict[str, Any] | None = None,
     ) -> AsyncGenerator[str | dict[str, Any] | list[dict[str, Any]], None]:
@@ -190,10 +191,8 @@ class LLMPool:
             payload["tools"] = tools
             if not allow_remote:
                 payload["parallel_tool_calls"] = True
-        exchange = None
-        if trace is not None:
-            exchange = {"request": json.dumps(payload, ensure_ascii=False), "http_status": None, "response_lines": []}
-            trace.append(exchange)
+        if trace:
+            trace.start(payload)
         # A model can emit a tool frame as text even after its tools are withdrawn.
         # Only structured tool_calls are executable, and raw frames are not chat text.
         text_filter = None
@@ -202,50 +201,39 @@ class LLMPool:
         has_answer_text = False
         try:
             async with self.client.stream("POST", "/v1/responses", json=payload) as response:
-                if exchange is not None:
-                    exchange["request"] = response.request.content.decode("utf-8")
-                    exchange["http_status"] = response.status_code
-                if not response.is_success and (response.status_code == 400 or exchange is not None):
-                    await response.aread()
-                    if exchange is not None:
-                        exchange["response_lines"].append(response.text)
-                    if response.status_code == 400:
-                        _check_reply_error(response.content, "detail")
+                if response.status_code == 400:
+                    _check_reply_error(await response.aread(), "detail")
                 if response.status_code == 504:
                     raise TimeoutError
                 response.raise_for_status()
+                if trace:
+                    trace.state = "partial"
                 event = ""
                 # llm-pool emits one JSON data line per SSE event.
                 async for line in response.aiter_lines():
-                    if exchange is not None:
-                        exchange["response_lines"].append(line)
                     if line.startswith("event:"):
                         event = line.removeprefix("event:").strip()
                     elif line.startswith("data:"):
-                        if event == "response.output_text.delta":
+                        if event in ("response.output_text.delta", "response.reasoning_text.delta"):
                             delta = json.loads(line.removeprefix("data:"))["delta"]
                             if not isinstance(delta, str):
                                 raise PoolError("llm-pool sent an invalid text fragment.")
+                            if trace:
+                                trace.add(event.split(".")[1], delta)
+                            if event == "response.reasoning_text.delta":
+                                if delta:
+                                    yield {"type": "reasoning_delta", "text": delta}
+                                continue
                             if text_filter is not None:
                                 delta = text_filter.feed(delta)
                             has_answer_text |= bool(delta.strip())
                             if delta:
                                 yield delta
-                        elif event == "response.reasoning_text.delta":
-                            delta = json.loads(line.removeprefix("data:"))["delta"]
-                            if not isinstance(delta, str):
-                                raise PoolError("llm-pool sent an invalid reasoning fragment.")
-                            if delta:
-                                yield {"type": "reasoning_delta", "text": delta}
-                        elif event == "response.metrics" and (
-                            with_context_usage or exchange is not None or round_details is not None
-                        ):
+                        elif event == "response.metrics" and (with_context_usage or round_details is not None):
                             data = json.loads(line.removeprefix("data:"))
                             metrics = data.get("metrics") if isinstance(data, dict) else None
                             if not isinstance(metrics, dict):
                                 continue
-                            if exchange is not None:
-                                exchange["metrics"] = metrics
                             if round_details is not None and (values := _round_metrics(metrics)):
                                 round_details["metrics"] = values
                             if not with_context_usage:
@@ -259,6 +247,9 @@ class LLMPool:
                             completed = json.loads(line.removeprefix("data:"))
                             if not isinstance(completed, dict):
                                 raise PoolError("llm-pool sent an invalid completion.")
+                            if trace:
+                                trace.completed = completed
+                                trace.state = "completed"
                             reason = completed.get("finish_reason")
                             if round_details is not None and reason in ("stop", "length", "tool_calls", "cancelled"):
                                 round_details["finish_reason"] = reason

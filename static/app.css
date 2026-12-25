@@ -518,7 +518,7 @@ dialog.dialog-card {
   line-height: 1.65;
 }
 
-.message.assistant:has(.tool-activity:not([hidden]), .pool-trace) {
+.message.assistant:has(.tool-activity:not([hidden])) {
   width: min(100%, 68ch);
 }
 
@@ -542,15 +542,12 @@ dialog.dialog-card {
   white-space: pre-wrap;
 }
 
-.reply-notice,
-.reply-debug-error {
+.reply-notice {
+  color: var(--muted);
   margin: 0.3rem 0 0;
   font-size: 0.85rem;
   overflow-wrap: anywhere;
 }
-
-.reply-notice { color: var(--muted); }
-.reply-debug-error { color: var(--error); }
 
 .message-markdown {
   min-width: 0;
@@ -669,26 +666,19 @@ dialog.dialog-card {
   background: var(--hover);
 }
 
-.tool-activity,
-.pool-trace {
+.tool-activity {
   margin-block-end: 0.5rem;
   font-size: 0.85rem;
   color: var(--muted);
 }
 
-.message-markdown:not(:empty) + .pool-trace {
-  margin-block-start: 0.5rem;
-}
-
-.tool-activity summary,
-.pool-trace summary {
+.tool-activity summary {
   cursor: pointer;
   width: fit-content;
   max-width: 100%;
 }
 
-.tool-activity summary:hover,
-.pool-trace summary:hover {
+.tool-activity summary:hover {
   color: var(--accent);
 }
 
@@ -838,19 +828,12 @@ dialog.dialog-card {
   color: var(--ink);
 }
 
-.tool-activity pre,
-.pool-trace pre {
+.tool-activity pre {
   margin-block: 0.35rem;
   padding: 0.4rem 0.5rem;
   border-radius: 0.35rem;
   background: var(--hover);
   white-space: pre-wrap;
-}
-
-.pool-trace pre {
-  max-height: 24rem;
-  overflow: auto;
-  overflow-wrap: anywhere;
 }
 
 .tool-activity p,

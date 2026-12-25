@@ -1,51 +1,46 @@
-function tracePanel(label, exchanges, render) {
-  const details = document.createElement("details");
-  details.className = "pool-trace";
-  const summary = document.createElement("summary");
-  summary.textContent = `${label} · ${exchanges.length} ${exchanges.length === 1 ? "round" : "rounds"}`;
-  details.append(summary);
-  for (const [index, exchange] of exchanges.entries()) {
-    const heading = document.createElement("div");
-    heading.textContent = `Round ${index + 1}`;
-    details.append(heading, ...render(exchange));
+const MAX_BYTES = 16 * 1024 * 1024;
+
+// A message element belongs to one POST, including recovery by request ID.
+export function poolTraces() {
+  const traces = new Map();
+  let bytes = 0;
+
+  function record(message, { round, exchange, reuse }, selected) {
+    const trace = traces.get(message) ?? { exchanges: [], bytes: 0 };
+    const list = trace.exchanges;
+    if (round < list.length || list[round - 1]?.request) return;
+    while (list.length < round) list.push({ round: list.length + 1, metadata: { state: "gap" } });
+    traces.set(message, trace);
+    if (!exchange || exchange.round !== round) return;
+    if (reuse != null) {
+      const prefix = list[round - 2]?.request?.messages;
+      if (!prefix || prefix.length !== reuse) return;
+      exchange.request.messages = prefix.concat(exchange.request.messages);
+    }
+    const size = new TextEncoder().encode(JSON.stringify(exchange)).length;
+    for (const [key, older] of traces) {
+      if (bytes + size <= MAX_BYTES) break;
+      if (key === selected || key === message) continue;
+      bytes -= older.bytes;
+      traces.delete(key);
+    }
+    if (bytes + size > MAX_BYTES) return;
+    list[round - 1] = exchange;
+    trace.bytes += size;
+    bytes += size;
   }
-  return details;
-}
 
-function rawText(text) {
-  const pre = document.createElement("pre");
-  pre.textContent = text;
-  return pre;
-}
-
-function responseRound({ http_status, response_lines, metrics = {} }) {
-  const values = [
-    [metrics.engine_prompt_tokens, "input"],
-    [metrics.engine_cached_prompt_tokens, "cached"],
-    [metrics.engine_output_tokens, "output"],
-    [metrics.engine_reasoning_tokens, "reasoning"],
-  ].filter(([value]) => Number.isInteger(value) && value >= 0)
-    .map(([value, label]) => `${value.toLocaleString()} ${label}`);
-  if (Number.isFinite(metrics.pool_total_wall_ms) && metrics.pool_total_wall_ms >= 0) {
-    values.push(`${(metrics.pool_total_wall_ms / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 })} s in pool`);
-  }
-  const raw = document.createElement("details");
-  const summary = document.createElement("summary");
-  const status = http_status === null ? "No HTTP response" : `HTTP ${http_status}`;
-  summary.textContent = `Raw response · ${status}`;
-  raw.append(summary, rawText(response_lines.join("\n")));
-  if (!values.length) return [raw];
-
-  const usage = document.createElement("div");
-  usage.textContent = values.join(" · ");
-  return [usage, raw];
-}
-
-export function appendPoolTrace(reply, exchanges) {
-  if (!exchanges.length) return;
-  reply.content.before(tracePanel("llm-pool request", exchanges, ({ request }) => {
-    return [rawText(JSON.stringify(JSON.parse(request), null, 2))];
-  }));
-  reply.content.after(tracePanel("llm-pool response", exchanges, responseRound));
-  reply.hasPoolTrace = true;
+  return {
+    record,
+    get: message => traces.get(message)?.exchanges,
+    keepInterrupted(message) {
+      if (traces.get(message)?.exchanges.some(e => e.request)) return true;
+      traces.delete(message);
+      return false;
+    },
+    clear() {
+      traces.clear();
+      bytes = 0;
+    },
+  };
 }

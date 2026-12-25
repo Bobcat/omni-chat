@@ -359,7 +359,7 @@ class ChatToolTests(ChatFixture):
         self.assertIn({"type": "tool_call", "id": "call-0", "name": "run_python",
                        "round": 1, "status": "completed", "truncated": True, "stopped": False}, events)
         self.assertIn({"type": "tool_call", "id": "call-1", "name": "run_python",
-                       "round": 2, "status": "failed", "error": error, "diagnostic": diagnostic}, events)
+                       "round": 2, "status": "failed", "error": error}, events)
         self.assertIn({"type": "tool_call", "id": "call-2", "name": "run_python",
                        "round": 3, "status": "completed"}, events)
         self.assertEqual([tool["function"]["name"] for tool in self.requests[2]["tools"]],

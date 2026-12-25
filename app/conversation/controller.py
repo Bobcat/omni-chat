@@ -13,6 +13,7 @@ from app.conversation.instructions import reply_instructions
 from app.conversation.model import ChatJSON, ChatTurn, TurnReasoning, tool_event
 from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
 from app.upstreams.llm.client import LLMPool, PoolError
+from app.upstreams.llm.trace import PoolTrace
 from app.upstreams.sandbox.client import MAX_CHAT_BYTES
 
 
@@ -122,6 +123,7 @@ class Conversation:
         user = {"role": "user", "content": text}
         mode = TOOL_HISTORY_MODE
         messages = self._model_history(mode)
+        trace = PoolTrace(mode, len(messages)) if trace_pool else None
         interrupted = any(turn.status == "interrupted" for turn in self.turns)
         controls = controls or {}
         turn = ChatTurn([user], self.model, uploads=list(uploads or ()), request_id=request_id, mode=mode,
@@ -135,8 +137,7 @@ class Conversation:
             user,
         ])
         discard_on_stop = False
-        pool_trace: list[dict[str, Any]] = []
-        stream_options: dict[str, Any] = {"trace": pool_trace} if trace_pool else {}
+        stream_options: dict[str, Any] = {"trace": trace} if trace else {}
         if not spoken:
             stream_options["with_context_usage"] = True
 
@@ -223,6 +224,8 @@ class Conversation:
                         raise
                     step["status"] = "timeout"
                     tools_closed = True
+                    if trace and trace.pending:
+                        yield trace.event(step, "timeout")
                     continue
                 finally:
                     round_text = "".join(round_chunks)
@@ -230,15 +233,18 @@ class Conversation:
                         step["assistant_message"] = len(turn.messages)
                         turn.messages.append({"role": "assistant", "content": round_text})
 
+                parsed_calls = [self._tool_call(call) for call in calls]
+                if calls:
+                    turn.messages[-1]["tool_calls"] = [
+                        {"id": key, "type": "function", "function": {"name": name, "arguments": arguments}}
+                        for key, name, arguments in parsed_calls
+                    ]
+                    step["tools"] = [{"call_id": key, "name": name} for key, name, _ in parsed_calls]
+                if trace and trace.pending:
+                    yield trace.event(step)
                 if not calls:
                     step["status"] = "completed"
                     break
-                parsed_calls = [self._tool_call(call) for call in calls]
-                turn.messages[-1]["tool_calls"] = [
-                    {"id": key, "type": "function", "function": {"name": name, "arguments": arguments}}
-                    for key, name, arguments in parsed_calls
-                ]
-                step["tools"] = [{"call_id": key, "name": name} for key, name, _ in parsed_calls]
                 reject_batch = any(name not in offered for _, name, _ in parsed_calls)
                 if reject_batch:
                     if not seen_ids or tools_closed:
@@ -302,10 +308,7 @@ class Conversation:
                             payload["diagnostic"] = exc.diagnostic
                         if exc.files is not None:
                             payload["files"] = exc.files
-                        event = record(tool, payload, exc.outcome)
-                        if trace_pool and exc.diagnostic is not None:
-                            event = {**event, "diagnostic": exc.diagnostic}
-                        return event
+                        return record(tool, payload, exc.outcome)
                     return record(tool, result.payload, result.outcome)
 
                 try:
@@ -427,8 +430,8 @@ class Conversation:
                 terminal.update(response_id=response_id, text=turn.assistant)
         for event in unstarted:
             yield event
-        if pool_trace:
-            yield {"type": "pool_trace", "exchanges": pool_trace}
+        if trace and trace.pending:
+            yield trace.event(step, turn.error_code)
         yield terminal
 
     @staticmethod

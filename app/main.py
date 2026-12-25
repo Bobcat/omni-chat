@@ -780,7 +780,7 @@ async def send_message(
             async with aclosing(conversation.reply(
                 state.llm_pool, text, handlers=reply_tools(request, owner, conversation, chat_id=chat["id"]),
                 request_id=request_id, uploads=uploads, public=public, on_unsaved_stop=unsaved_stop,
-                controls=controls, trace_pool=direct_local and "dev" in request.query_params,
+                controls=controls, trace_pool="dev" in request.query_params,
             )) as events:
                 async for event in events:
                     if event.get("turn_id") is not None or event.get("unsaved"):

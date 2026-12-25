@@ -196,12 +196,11 @@ back to the recorded role when the purpose is unknown.
 
 ### Capture once at the pool boundary
 
-Today the [LLM Pool client](../app/upstreams/llm/client.py) can retain
-the outbound body and raw stream lines. The [text route](../app/main.py)
-only enables this for direct local `?dev` requests. Replace the two
-[inline trace blocks](../static/src/workflows/chat/pool-trace.js) and
-the browser's raw transport feed with one Inspector contract for both
-profiles. Keep ordinary replies and chat history small.
+The [LLM Pool client](../app/upstreams/llm/client.py) uses the same
+[field selection](../app/upstreams/llm/trace.py) for both profiles.
+The [text route](../app/main.py) sends exchanges only on request.
+The [browser](../static/src/workflows/chat/pool-trace.js) keeps them
+in memory while the chat stays open.
 
 Capture the final outbound fields after any system-message merge.
 Read the response in the existing stream parser, before chat rendering
@@ -297,10 +296,18 @@ required base, mark a gap until it receives a complete list. Raw views,
 copies and downloads use the expanded messages. The pool always receives
 the full request.
 
-**Memory limits.** In phase 2, measure long chats and set byte budgets
-per exchange on the server and per open chat in the browser. Bound the
-expanded exchange before transfer. Release the server capture after
-each send. The browser can share unchanged messages across rounds.
+**Memory limits.** Allow **2 MiB per exchange** on the server and
+**16 MiB per open chat** in the browser. Count compact UTF-8 JSON
+for each captured exchange with all messages expanded, even when the
+browser shares a prefix. These limits cover the captured data. Rendering
+and exporting a selection can use additional memory.
+
+In a synthetic Full history with 200 earlier turns and one 4 KiB
+tool result per turn, five new rounds took 5.7 MiB together. The
+largest took 1.17 MiB. At 400 turns the first request alone exceeded
+2 MiB. Release the server capture after each send and keep only the
+message prefix needed for the next comparison.
+
 Keep the selected trace while the panel is open. Evict other traces
 oldest first. If an exchange still cannot fit, mark a gap. Never exceed
 the budget, fail a reply or alter a model request for inspection.
