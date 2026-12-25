@@ -3,6 +3,7 @@ const statusLabels = {
   started: "Running…",
   completed: "Done",
   failed: "Failed",
+  cancelled: "Cancelled",
   interrupted: "Interrupted",
 };
 
@@ -219,6 +220,15 @@ export function appendReplySources(reply) {
   if (sources?.size) appendSources(reply.message, sources.values(), "Sources");
 }
 
+export function restoreToolCalls(reply, rows) {
+  if (reply.activity) {
+    for (const call of reply.activity.calls.values()) call.input.parentElement.remove();
+    reply.activity.calls.clear();
+    reply.activity.sources.clear();
+  }
+  for (const row of rows) updateToolCall(reply, row);
+}
+
 export function updateToolCall(reply, event) {
   const activity = replyActivity(reply);
   const { round = 1, id, name } = event;
@@ -247,8 +257,9 @@ export function updateToolCall(reply, event) {
 
   let label = statusLabels[event.status];
   if (event.truncated) {
-    label = event.stopped ? "Output shortened · stopped" : "Output shortened";
+    label = event.stopped ? "Failed · output limit" : "Output shortened";
   }
+  if (event.exit_code != null) label += ` · exit ${event.exit_code}`;
   if (call.name === "web_search" && event.sources) {
     const sources = [];
     for (const { number, title, url } of event.sources) {

@@ -134,7 +134,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(runner.available)
 
 
-    def test_pilot_schema_refuses_extra_duplicate_and_oversize_arguments(self):
+    async def test_pilot_schema_refuses_extra_duplicate_and_oversize_arguments(self):
         runner = SimpleNamespace(available=True, run=AsyncMock())
         self.assertEqual(RunPython.definition["function"]["parameters"]["required"], ["code"])
         for arguments in ('{"code":"1","code":"2"}', '{"code":"1","path":"input.txt"}', "[]", "null", "",
@@ -499,11 +499,10 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                     await receive_tree(inputs)
                 self.assertEqual(await receive_tree((item,)), (item,))
 
-    def test_files_are_never_included_in_model_results_or_activity(self):
+    def test_files_are_never_included_in_model_results(self):
         result = ProgramResult("ok", output=(Entry("output/private", b"secret", 0),))
         for tool in (RunPython, Bash):
             completed = tool(self.runner(), owner="owner").finish(result)
-            self.assertEqual(completed.activity, {})
             self.assertEqual(completed.payload, {"stdout": "ok"} if tool is RunPython else
                              {"stdout": "ok", "stderr": "", "exit_code": 0})
 

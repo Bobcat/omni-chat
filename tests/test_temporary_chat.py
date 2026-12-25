@@ -286,9 +286,21 @@ class TemporaryChatTests(ChatFixture):
         self.offer_calls({"id": "search", "type": "function", "function": {
             "name": "web_search", "arguments": json.dumps({"query": "weather", "language": "nl"}),
         }})
-        response = self.send(text="secret details from the chat")
+        key = str(uuid4())
+        response = self.send(text="secret details from the chat", request_id=key)
         self.assertIn('"type": "done"', response.text)
         self.assertIn("Forecast", response.text)
+        recovered = self.post("status", headers={"X-Reply-Id": key})
+        [row] = recovered.json()["turns"][0]["tool_activity"]
+        self.assertEqual(row["query"], "weather lang:nl")
+        self.assertEqual(row["sources"], [{"number": 1, "title": "Forecast", "url": "https://example.test/forecast"}])
+        self.assertNotIn("Sunny", response.text + recovered.text)
+        session = self.registry.sessions[self.key]
+        self.assertEqual(session.chat.next_source, 2)
+        [turn] = session.chat.turns
+        reserve = json.dumps({"request_id": key, "state": "unconfirmed", "files": "unknown"}, separators=(",", ":"))
+        self.assertEqual(session.used, len((reserve + turn.to_json()).encode()))
+        self.assertNotIn("activity", turn.rounds[0])
         self.assertEqual(requests, [{"query": "weather lang:nl", "count": LIMITS.search_results}])
         self.assertEqual(self.requests[0]["instructions"],
                          prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.WEB_SEARCH_INSTRUCTIONS)

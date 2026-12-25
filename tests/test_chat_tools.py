@@ -195,7 +195,11 @@ class ChatToolTests(ChatFixture):
                     self.assertEqual([result["tool_call_id"] for result in active[1:]], ids)
                     if restore:
                         app.state.conversations.clear()
-                        self.assertEqual(self.client.get(chat).json()["turns"][0]["tool_activity"], activity)
+                        rows = self.client.get(chat).json()["turns"][0]["tool_activity"]
+                        self.assertEqual([row["id"] for row in rows], ids)
+                        for row in rows:
+                            events = [e for e in activity if e["id"] == row["id"]]
+                            self.assertEqual(row, {k: v for e in events for k, v in e.items()})
                     self.replies.append('event: response.output_text.delta\ndata: {"delta": "Again."}\n'
                                         'event: response.completed\ndata: {}\n')
                     response = self.client.post(f"{chat}/messages", json={"text": "Explain."})
@@ -205,7 +209,7 @@ class ChatToolTests(ChatFixture):
                         {"role": "assistant", "content": "Result."},
                     ])
 
-    def test_rejected_batch_keeps_the_same_event_order_on_reopen(self):
+    def test_rejected_batch_keeps_the_same_final_rows_on_reopen(self):
         chat = self.chat()
         first = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
         self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': [first]})}\n")
@@ -221,7 +225,8 @@ class ChatToolTests(ChatFixture):
         self.assertEqual([event["name"] for event in live if event["status"] == "failed"], names)
         self.runner.run.assert_awaited_once()
         app.state.conversations.clear()
-        self.assertEqual(self.client.get(chat).json()["turns"][0]["tool_activity"], live)
+        self.assertEqual(self.client.get(chat).json()["turns"][0]["tool_activity"],
+                         [e for e in live if e["status"] in ("completed", "failed")])
 
     def test_search_remains_available_after_the_execution_budget_runs_out(self):
         chat = self.chat()
@@ -319,7 +324,7 @@ class ChatToolTests(ChatFixture):
             response = self.client.post(f"{chat}/messages", json={"text": "Run Bash."})
         events = [json.loads(line) for line in response.text.splitlines()]
         self.assertIn({"type": "tool_call", "id": "bash", "name": "bash",
-                       "round": 1, "status": "completed"}, events)
+                       "round": 1, "status": "completed", "exit_code": 41}, events)
         self.assertEqual(events[-1], {"type": "done", "turn_id": self.client.get(chat).json()["turns"][-1]["id"]})
         self.assertEqual(self.runner.run.await_args.kwargs["code"], command)
         self.assertEqual(json.loads(self.requests[-1]["messages"][-1]["content"]),

@@ -131,7 +131,7 @@ window.fetch = (input, options) => {
   if (path === '/api/conversations/saved-local') {
     return Promise.resolve(Response.json({
       id: 'saved-local', model: 'test-gemma',
-      turns: window.savedSearchTurns ?? [{id: 1, user: 'Saved search', assistant: window.localMarkdown, tool_activity: searchActivity}],
+      turns: window.savedSearchTurns ?? [{id: 1, user: 'Saved search', assistant: window.localMarkdown, tool_activity: [{...searchActivity[0], ...searchActivity[1]}, ...searchActivity.slice(2)]}],
     }));
   }
   if (path === '/api/conversations/composer-test' && window.mathReply) {
@@ -898,7 +898,9 @@ def check_reply_activity(browser, url, mobile):
             type: 'tool_call', round: 1, id: 'queued', name: 'bash', status: 'waiting',
         })""")
         expect(summary).to_contain_text("Waiting for sandbox…")
-        page.evaluate("window.saveReply('Checking the file.')")
+        page.evaluate("""window.saveReply('Checking the file.', true, [
+            {id: 'queued', round: 1, name: 'bash', status: 'interrupted'},
+        ])""")
         action.click()
         expect(summary).to_contain_text("Interrupted")
         summary.click()
@@ -918,7 +920,7 @@ def check_reply_activity(browser, url, mobile):
         expect(summary).to_contain_text("Working…")
         page.evaluate("""() => {
             window.saveReply('Calculating.', true, [
-                {type: 'tool_call', id: 'calculate', name: 'run_python', status: 'started'},
+                {type: 'tool_call', id: 'calculate', name: 'run_python', status: 'interrupted'},
             ]);
             window.dropReply();
         }""")
@@ -936,28 +938,66 @@ def check_reply_activity(browser, url, mobile):
         expect(draft).to_have_value("")
         expect(activity).to_be_hidden()
 
+        for cut in range(8):
+            draft.fill("Test reasoning")
+            action.click()
+            expect(summary).to_contain_text("Working…")
+            page.evaluate("""cut => {
+                const search = {type: 'tool_call', round: 1, id: 'one', name: 'web_search',
+                                arguments: {query: 'News', language: 'nl'}, query: 'News lang:nl'};
+                const results = {type: 'tool_call', round: 1, id: 'one', name: 'web_search', status: 'completed',
+                                 sources: [{number: 7, url: 'https://www.nos.nl/article', title: 'News'}]};
+                const failed = {type: 'tool_call', round: 1, id: 'bad', name: 'run_python', status: 'failed',
+                                error: 'Python failed.'};
+                const second = {type: 'tool_call', round: 1, id: 'two', name: 'web_search', status: 'completed',
+                                sources: [
+                    {number: 8, url: 'https://news.example.org/item', title: 'More news'},
+                    {number: 9, url: 'javascript:alert(1)', title: 'Invalid'},
+                ]};
+                const python = {type: 'tool_call', round: 1, id: 'bad', name: 'run_python'};
+                const events = [
+                    {...search, status: 'started'}, {...python, status: 'waiting'},
+                    {type: 'tool_call', round: 1, id: 'two', name: 'web_search', status: 'started'},
+                    results, {...python, status: 'started'}, failed, second,
+                ];
+                events.slice(0, cut).forEach(window.pushActivity);
+                window.saveReply('News [7][8]. Old [1]. arr[7] `[7]` [7](https://other.invalid) [9]', false,
+                                 [{...search, ...results}, failed, second]);
+                window.dropReply();
+            }""", cut)
+            recovered = page.locator(".message.assistant").last
+            content = recovered.locator(".message-text")
+            expect(content.locator("a[data-citation]")).to_have_text(["nos.nl", "news.example.org"])
+            expect(content).to_contain_text("Old [1]. arr[7] [7] 7 [9]")
+            expect(content.locator("code")).to_have_text("[7]")
+            expect(content.get_by_role("link", name="7", exact=True)).to_have_attribute("href", "https://other.invalid")
+            expect(recovered.locator('a[href^="javascript:"]')).to_have_count(0)
+            expect(recovered.locator("tbody tr")).to_have_count(3)
+            expect(recovered.locator("tbody summary")).to_have_text(["News lang:nl"])
+            expect(recovered.locator("tbody p")).to_have_text(["Python failed."])
+            expect(recovered.locator("tbody a")).to_have_text(["News", "More news"])
+            expect(summary).to_contain_text("3 tool calls · 1 failed")
+
         draft.fill("Test reasoning")
         action.click()
         expect(summary).to_contain_text("Working…")
         page.evaluate("""() => {
-            window.saveReply('News [7][8]. Old [1]. arr[7] `[7]` [7](https://other.invalid) [9]', false, [
-                {id: 'one', name: 'web_search', status: 'completed', sources: [
-                    {number: 7, url: 'https://www.nos.nl/article', title: 'News'},
-                ]},
-                {id: 'two', name: 'web_search', status: 'completed', sources: [
-                    {number: 8, url: 'https://news.example.org/item', title: 'More news'},
-                    {number: 9, url: 'javascript:alert(1)', title: 'Invalid'},
-                ]},
-            ]);
-            window.dropReply();
+            const rows = [
+                {id: 'a', name: 'bash', status: 'completed', exit_code: 7},
+                {id: 'b', name: 'run_python', status: 'completed', truncated: true, stopped: false},
+                {id: 'c', name: 'run_python', status: 'failed', truncated: true, stopped: true},
+                {id: 'd', name: 'bash', status: 'cancelled'},
+            ];
+            for (const row of rows) window.pushActivity({type: 'tool_call', ...row});
+            window.saveReply('Four outcomes.', false, rows);
         }""")
-        recovered = page.locator(".message.assistant").last
-        content = recovered.locator(".message-text")
-        expect(content.locator("a[data-citation]")).to_have_text(["nos.nl", "news.example.org"])
-        expect(content).to_contain_text("Old [1]. arr[7] [7] 7 [9]")
-        expect(content.locator("code")).to_have_text("[7]")
-        expect(content.get_by_role("link", name="7", exact=True)).to_have_attribute("href", "https://other.invalid")
-        expect(recovered.locator('a[href^="javascript:"]')).to_have_count(0)
+        statuses = activity.locator("tbody tr td:last-child")
+        labels = ["Done · exit 7", "Output shortened", "Failed · output limit", "Cancelled"]
+        expect(statuses).to_have_text(labels)
+        page.evaluate("window.dropReply()")
+        expect(page.get_by_text("Four outcomes.", exact=True)).to_be_visible()
+        expect(statuses).to_have_text(labels)
+        expect(summary).to_contain_text("4 tool calls · 1 failed")
 
         draft.fill("Test reasoning")
         action.click()
@@ -1024,7 +1064,7 @@ def check_failed_tool_reply(browser, url):
 
             page.evaluate("""window.savedSearchTurns = [{
               id: 85, status: 'failed', error_code: 'model_error', user: 'Test repeated ID',
-              assistant: '', tool_activity: window.repeatedActivity,
+              assistant: '', tool_activity: window.repeatedActivity.slice(1),
             }, {
               id: 83, status: 'failed', error_code: 'timeout', user: 'Unanswered question',
               assistant: '', tool_activity: [], files: 'unknown',

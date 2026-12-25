@@ -12,7 +12,7 @@ import { modelLabel, modelPicker } from "./model-picker.js";
 import { appendPoolTrace } from "./pool-trace.js";
 import {
   appendReplySources, finishReplyActivity, hasReplyActivity, interruptToolCalls,
-  startReplyActivity, updateReplyActivity, updateToolCall,
+  restoreToolCalls, startReplyActivity, updateReplyActivity, updateToolCall,
 } from "./tool-activity.js";
 
 function appendMessageCopy(message, value) {
@@ -697,7 +697,6 @@ export function mountChat(root, onHistoryChange) {
     let answer = "";
     let id = null;
     let requestId = null;
-    let toolEvents = 0;
     let renderFrame = null;
     const renderAnswer = () => {
       const download = session?.files ? (parts) => temporary.saveFile(session, parts) : null;
@@ -729,7 +728,6 @@ export function mountChat(root, onHistoryChange) {
         if (event.type === "done") {
           showOutcome(reply, { id: event.turn_id });
         } else if (event.type === "tool_call") {
-          toolEvents += 1;
           updateReply(() => updateToolCall(reply, event));
           if (answer && event.sources?.length) renderFrame ??= requestAnimationFrame(renderReply);
         } else if (event.type === "model_round" || event.type === "reasoning_delta") {
@@ -800,7 +798,7 @@ export function mountChat(root, onHistoryChange) {
           uploads.clear();
           answer = turn.assistant;
           updateReply(() => {
-            for (const event of turn.tool_activity.slice(toolEvents)) updateToolCall(reply, event);
+            restoreToolCalls(reply, turn.tool_activity);
             renderAnswer();
             if (turn.status === "completed") finishReplyActivity(reply);
             showOutcome(reply, turn);
@@ -889,7 +887,7 @@ export function mountChat(root, onHistoryChange) {
       if (turn.status !== "failed" && !turn.assistant && !turn.tool_activity.length) continue;
       const reply = appendMessage(messages, "assistant", "");
       reply.content.classList.add("message-markdown");
-      for (const event of turn.tool_activity) updateToolCall(reply, event);
+      restoreToolCalls(reply, turn.tool_activity);
       reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant, id, null, reply.activity?.sources));
       showOutcome(reply, turn);
       appendReplySources(reply);

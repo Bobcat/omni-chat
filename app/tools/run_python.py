@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import dataclass, replace
 import json
+from time import monotonic
 
 from app import prompts
 from app.config import LIMITS
@@ -67,12 +68,12 @@ class RunPython(ReplyTool):
         if (not isinstance(fields, tuple) or len(fields) != 1 or fields[0][0] != self._code_field
                 or not isinstance(code := fields[0][1], str) or not valid_code(code)):
             raise MalformedToolArguments(self._argument_error)
-        ready = asyncio.Event()
+        ready = asyncio.get_running_loop().create_future()
 
         def admitted() -> None:
             if self.files:
                 self.files.require_owner()
-            ready.set()
+            ready.set_result(monotonic())
 
         async def run(deadline: float) -> ProgramResult:
             try:
@@ -100,12 +101,12 @@ class RunPython(ReplyTool):
                             return replace(result, output=None, files_error="unknown")
                     return replace(result, output=None)
             except TimeoutError:
-                status = "discarded: deadline" if self.files and ready.is_set() else None
+                status = "discarded: deadline" if self.files and ready.done() else None
                 if prepared.publication == "unknown":
                     status = "unknown"
                 raise ToolError(f"{self._name} did not complete before the reply deadline.", files=status) from None
             except SandboxError as exc:
-                status = f"discarded: {exc.reason or 'failed'}" if self.files and ready.is_set() else None
+                status = f"discarded: {exc.reason or 'failed'}" if self.files and ready.done() else None
                 raise ToolError(str(exc), files=status) from exc
             except (OSError, ValueError):
                 raise ToolError("Cannot read the files for this chat.") from None
@@ -132,16 +133,15 @@ class RunPython(ReplyTool):
         payload = {"stdout": result.stdout}
         if files is not None:
             payload["files"] = files
-        activity = {}
         if self._profile == "bash":
             payload.update(stderr=result.stderr, exit_code=result.exit_code)
         elif result.stderr:
             payload["stderr"] = result.stderr
         if result.stdout_truncated or result.stderr_truncated or result.stop_reason == "output_limit":
-            activity = {"truncated": True, "stopped": result.stop_reason == "output_limit"}
-            payload.update(activity, stdout_truncated=result.stdout_truncated, stderr_truncated=result.stderr_truncated)
+            payload.update(truncated=True, stopped=result.stop_reason == "output_limit",
+                           stdout_truncated=result.stdout_truncated, stderr_truncated=result.stderr_truncated)
         if result.stop_reason == "output_limit":
-            return Completed(payload, activity, outcome="failed")
+            return Completed(payload, outcome="failed")
         if self._profile == "bash" and result.exit_code:
-            return Completed(payload, activity, outcome=f"exit {result.exit_code}")
-        return Completed(payload, activity)
+            return Completed(payload, outcome=f"exit {result.exit_code}")
+        return Completed(payload)

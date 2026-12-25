@@ -6,6 +6,21 @@ from typing import Any, Literal
 from app import prompts
 
 
+def tool_event(number: int, tool: dict, status: str | None = None, *, payload=None, **details) -> dict:
+    outcome = tool.get("outcome", "interrupted")
+    if outcome.startswith("exit "):
+        details["exit_code"] = int(outcome[5:])
+    if tool.get("truncated"):
+        details.update(truncated=True, stopped=outcome == "failed")
+    if error := tool.get("error") or (payload and payload.get("error")):
+        details["error"] = error
+    if "query" in tool and payload and "results" in payload:
+        details["sources"] = [{k: hit[k] for k in ("number", "title", "url")} for hit in payload["results"]]
+    return {"type": "tool_call", "round": number, "id": tool["call_id"], "name": tool["name"],
+            "status": status or (outcome if outcome in ("failed", "cancelled", "interrupted") else "completed"),
+            **details}
+
+
 @dataclass
 class ChatTurn:
     messages: list[dict[str, Any]]
@@ -39,7 +54,22 @@ class ChatTurn:
 
     @property
     def tool_activity(self) -> list[dict[str, Any]]:
-        return [event for step in self.rounds for event in step.get("activity", ())]
+        rows = []
+        for step in self.rounds:
+            if not (tools := step.get("tools")):
+                continue
+            index = step["assistant_message"]
+            results = {m["tool_call_id"]: m["content"] for m in self.messages[index + 1:index + 1 + len(tools)]
+                       if m["role"] == "tool"}
+            for tool, call in zip(tools, self.messages[index]["tool_calls"]):
+                details = {}
+                if "query" in tool:
+                    details.update(query=tool["query"], arguments=json.loads(call["function"]["arguments"]))
+                body = results.get(tool["call_id"])
+                if body and (details or tool.get("outcome") in ("failed", "cancelled")):
+                    details["payload"] = json.loads(body)
+                rows.append(tool_event(step["number"], tool, **details))
+        return rows
 
     @property
     def user(self) -> str:

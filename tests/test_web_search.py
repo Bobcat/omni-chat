@@ -117,6 +117,15 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             {"number": 2, "title": "Undated page", "url": "https://example.com/undated"},
             {"number": 3, "title": "Unknown date", "url": "https://example.com/unknown"},
         ])
+        turn = conversation.turns[-1]
+        [tool] = turn.tool_outcomes
+        self.assertEqual(tool["query"], searches[0]["query"])
+        self.assertTrue({"activity", "arguments", "sources", "wait_ms", "status"}.isdisjoint(tool))
+        self.assertIn("run_ms", tool)
+        self.assertNotIn("activity", turn.rounds[0])
+        self.assertEqual(turn.tool_activity, [{**events[1], **events[2]}])
+        self.assertEqual(conversation.next_source, 4)
+        self.assertNotIn("Object-oriented filesystem paths", repr(turn.for_browser()))
         self.assertEqual(replies[0]["tools"][0]["function"]["name"], "web_search")
         instructions = prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.WEB_SEARCH_INSTRUCTIONS
         if spoken:
@@ -194,11 +203,11 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(requests), 1)
         self.assertEqual(events, [
             {"type": "model_round", "round": 1},
+            {"type": "tool_call", "round": 1, "id": "valid", "name": "web_search", "status": "interrupted"},
             {
                 "type": "tool_call", "id": "call_incomplete", "name": "web_search",
                 "round": 1, "status": "failed", "error": "The model returned an invalid web search request.",
             },
-            {"type": "tool_call", "round": 1, "id": "valid", "name": "web_search", "status": "interrupted"},
             {"type": "error", "message": "The model returned an invalid web search request."},
         ])
 
@@ -286,6 +295,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         requests = []
         completed = []
         second_finished = asyncio.Event()
+        now = 0
         first_round = [search_call("weather", "weer"), search_call("fixture", "wedstrijd")]
         later_round = [search_call("venue", "stadion")]
 
@@ -305,9 +315,12 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
 
         async def deepseek(request):
             query = json.loads(request.content)["query"].split()[0]
+            nonlocal now
             if query == "weer":
                 await asyncio.wait_for(second_finished.wait(), timeout=1)
+                now = 3
             elif query == "wedstrijd":
+                now = 1
                 second_finished.set()
             completed.append(query)
             return httpx.Response(200, json={"results": [
@@ -320,8 +333,11 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         ):
             conversation = Conversation()
             pool = LLMPool(llm_client, "gemma")
-            events = await search_reply(conversation, pool, "Zoek beide op.", WebSearch(search_client))
+            with patch("app.tools.contract.monotonic", lambda: now):
+                events = await search_reply(conversation, pool, "Zoek beide op.", WebSearch(search_client))
 
+        first, second, _ = conversation.turns[-1].tool_outcomes
+        self.assertEqual([first["run_ms"], second["run_ms"]], [3000, 1000])
         self.assertEqual(completed, ["wedstrijd", "weer", "stadion"])
         self.assertEqual(events[-1], {"type": "done"})
         self.assertEqual([(event["id"], event["status"]) for event in events if event["type"] == "tool_call"], [

@@ -133,7 +133,8 @@ class OrderedTurnTests(ChatFixture):
             self.assertEqual(events[-1]["turn_status"], "failed")
             activity = [e for e in events if e["type"] == "tool_call"]
             self.assertEqual(len(activity), len(calls))
-            self.assertEqual(activity[-1]["status"], "interrupted")
+            expected = ["failed" if call["id"] == "bad" else "interrupted" for call in calls]
+            self.assertEqual([row["status"] for row in activity], expected)
             self.assertNotIn("private", repr(activity))
             self.assertEqual(activity, self.client.get(self.path).json()["turns"][-1]["tool_activity"])
         self.runner.run.assert_not_awaited()
@@ -434,8 +435,9 @@ class OrderedTurnTests(ChatFixture):
         self.assertEqual((tool["call_id"], tool["outcome"], tool["files"]), ("p", "succeeded", "unchanged"))
         [turn] = ChatStore(self.store.path).turns(self.owner, self.chat_id)
         self.assertEqual(json.loads(turn.to_json()), record)
-        self.assertEqual(record["rounds"][0]["activity"], turn.tool_activity)
-        self.assertNotIn("activity", tool)
+        self.assertNotIn("activity", repr(record))
+        self.assertNotIn("status", tool)
+        self.assertEqual([row["status"] for row in turn.tool_activity], ["completed"])
         self.assertEqual(turn.history("full"), record["messages"])
         self.assertEqual(turn.history("none")[1]["content"], "Checking.\n\nDone.")
         self.assertNotRegex(self.client.post(self.status).text, "stdout|print|tool_calls|arguments")

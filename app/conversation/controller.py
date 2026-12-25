@@ -9,7 +9,7 @@ from typing import Any
 from app import prompts
 from app.config import LIMITS, TOOL_HISTORY_MODE
 from app.conversation.instructions import reply_instructions
-from app.conversation.model import ChatTurn, TurnReasoning
+from app.conversation.model import ChatTurn, TurnReasoning, tool_event
 from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
 from app.upstreams.llm.client import LLMPool, PoolError
 
@@ -136,19 +136,6 @@ class Conversation:
         if not spoken:
             stream_options["with_context_usage"] = True
 
-        def remember_tool(tool, status, **details):
-            event = {"type": "tool_call", "round": round_number, "id": tool["call_id"],
-                     "name": tool["name"], "status": status, **details}
-            if charge and status != "interrupted":
-                charge(event)
-            step.setdefault("activity", []).append(event)
-            return event
-
-        def mark_unstarted():
-            reported = {event["id"] for event in step.get("activity", ())}
-            return [remember_tool(tool, "interrupted") for tool in step.get("tools", ())
-                    if tool["call_id"] not in reported]
-
         unstarted = []
         if response_id is not None:
             self.playback = SpokenReply(response_id, turn)
@@ -173,7 +160,6 @@ class Conversation:
                 round_number += 1
                 step = {"number": round_number, "status": "running"}
                 turn.rounds.append(step)
-                metrics = {}
                 yield {"type": "model_round", "round": round_number}
                 upstream = pool.stream_reply(
                     messages,
@@ -183,7 +169,7 @@ class Conversation:
                         spoken=spoken, interrupted=interrupted, tools_closed=tools_closed,
                         handlers=handlers,
                     ),
-                    round_metrics=metrics,
+                    round_details=step,
                     **controls,
                     **stream_options,
                 )
@@ -226,8 +212,6 @@ class Conversation:
                     tools_closed = True
                     continue
                 finally:
-                    if metrics:
-                        step["metrics"] = metrics
                     round_text = "".join(round_chunks)
                     if calls or round_text:
                         step["assistant_message"] = len(turn.messages)
@@ -267,8 +251,7 @@ class Conversation:
                     try:
                         prepared = handler.prepare(arguments)
                     except MalformedToolArguments as exc:
-                        tool["outcome"] = "failed"
-                        yield remember_tool(tool, "failed", error=str(exc))
+                        tool.update(outcome="failed", error=str(exc))
                         raise PoolError(str(exc)) from exc
                     except ToolError as exc:
                         batch.append((tool, handler, None, exc))
@@ -289,6 +272,7 @@ class Conversation:
                     tool["truncated"] = bool(payload.get("truncated"))
                     if charge:
                         charge(content)
+                    return tool_event(round_number, tool, payload=payload)
 
                 def finish(tool, handler):
                     call_id = tool["call_id"]
@@ -300,24 +284,23 @@ class Conversation:
                             payload["diagnostic"] = exc.diagnostic
                         if exc.files is not None:
                             payload["files"] = exc.files
-                        record(tool, payload, exc.outcome)
-                        event = remember_tool(tool, "failed", error=str(exc))
+                        event = record(tool, payload, exc.outcome)
                         if trace_pool and exc.diagnostic is not None:
                             event = {**event, "diagnostic": exc.diagnostic}
                         return event
-                    record(tool, result.payload, result.outcome)
-                    return remember_tool(tool, "completed", **result.activity)
+                    return record(tool, result.payload, result.outcome)
 
                 try:
                     for tool, _, prepared, error in batch:
                         call_id = tool["call_id"]
                         if prepared is None:
-                            record(tool, {"error": str(error)}, error.outcome)
-                            yield remember_tool(tool, "failed", error=str(error))
+                            yield record(tool, {"error": str(error)}, error.outcome)
                         else:
-                            tasks[call_id] = asyncio.create_task(prepared.run(tool_deadline))
+                            if "query" in prepared.activity:
+                                tool["query"] = prepared.activity["query"]
+                            tasks[call_id] = asyncio.create_task(prepared.timed_run(tool_deadline, tool))
                             status = "waiting" if prepared.ready is not None else "started"
-                            yield remember_tool(tool, status, **prepared.activity)
+                            yield tool_event(round_number, tool, status, **prepared.activity)
 
                     for tool, handler, prepared, _ in batch:
                         call_id = tool["call_id"]
@@ -326,14 +309,9 @@ class Conversation:
                         assert handler is not None
                         assert prepared is not None
                         if prepared.ready is not None:
-                            admitted = asyncio.create_task(prepared.ready.wait())
-                            try:
-                                await asyncio.wait((tasks[call_id], admitted), return_when=asyncio.FIRST_COMPLETED)
-                            finally:
-                                admitted.cancel()
-                                await asyncio.gather(admitted, return_exceptions=True)
-                            if prepared.ready.is_set():
-                                yield remember_tool(tool, "started")
+                            await asyncio.wait((tasks[call_id], prepared.ready), return_when=asyncio.FIRST_COMPLETED)
+                            if prepared.ready.done():
+                                yield tool_event(round_number, tool, "started")
                         if not tasks[call_id].done():
                             await asyncio.wait((tasks[call_id],))
                         yield finish(tool, handler)
@@ -348,8 +326,7 @@ class Conversation:
                             if task.done() and not task.cancelled():
                                 finish(tool, handler)
                             elif prepared.publication == "unknown":
-                                tool["outcome"] = "cancelled"
-                                remember_tool(tool, "failed", error="Tool call was cancelled.")
+                                tool.update(outcome="cancelled", error="Tool call was cancelled.")
                         except PoolError:
                             discard_on_stop = True
                     raise
@@ -379,7 +356,6 @@ class Conversation:
             turn.status = "interrupted"
             if turn.rounds and turn.rounds[-1]["status"] == "running":
                 turn.rounds[-1]["status"] = "interrupted"
-                mark_unstarted()
             if discard_on_stop and on_unsaved_stop:
                 on_unsaved_stop(turn.files or "unchanged")
             elif response_id is None and not discard_on_stop:
@@ -394,7 +370,8 @@ class Conversation:
             turn.status = "failed"
             if turn.rounds:
                 turn.rounds[-1]["status"] = "timeout" if isinstance(exc, TimeoutError) else "failed"
-                unstarted = mark_unstarted()
+                unstarted = [tool_event(round_number, t) for t in step.get("tools", ())
+                             if "outcome" not in t or "error" in t]
             turn.error_code = ("timeout" if isinstance(exc, TimeoutError)
                                else "context_limit_exceeded" if getattr(exc, "code", None) == "context_limit_exceeded"
                                else "model_error")

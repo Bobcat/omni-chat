@@ -188,6 +188,4 @@ class SearchTurn:
     def finish(self, sources: list[SearchResult]) -> Completed:
         results = [{"number": index, **asdict(source)} for index, source in enumerate(sources, self.next_source)]
         self.next_source += len(sources)
-        return Completed({"results": results}, {
-            "sources": [{"number": hit["number"], "title": hit["title"], "url": hit["url"]} for hit in results],
-        })
+        return Completed({"results": results})

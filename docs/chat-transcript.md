@@ -95,6 +95,7 @@ the Python program from round 1, its result and the answer from round 2.
           "number": 1,
           "status": "completed",
           "assistant_message": 1,
+          "finish_reason": "tool_calls",
           "metrics": {"engine_prompt_tokens": 721, "engine_output_tokens": 47, "pool_total_wall_ms": 612.5},
           "reasoning": {"original_bytes": 11, "head": "Use Python.", "tail": ""},
           "tools": [
@@ -104,7 +105,7 @@ the Python program from round 1, its result and the answer from round 2.
             }
           ]
         },
-        {"number": 2, "status": "completed", "assistant_message": 3}
+        {"number": 2, "status": "completed", "assistant_message": 3, "finish_reason": "stop"}
       ],
       "reasoning_truncated": false
     }
@@ -121,6 +122,7 @@ the Python program from round 1, its result and the answer from round 2.
 | `messages` | Messages in LLM Pool's `POST /v1/responses` format. LLM Pool translates them for each provider. Keep arguments and results as strings, including any shortening applied by the tool. |
 | `rounds` | One entry per model call, numbered from 1. `assistant_message` is a zero-based index into `messages`. Omit the index if the round produced no message. |
 | `rounds[].status` | A finished round is `completed`, `interrupted`, `timeout` or `failed`. The turn can still succeed after a round times out. |
+| `rounds[].finish_reason` | LLM Pool’s reported `stop`, `length`, `tool_calls` or `cancelled` value. Omit other or missing values. A round can be `completed` with `length` if the answer reached its output limit after producing text. |
 | `rounds[].tools` | One entry per requested call in model order. Each has `call_id` and `name`. Record `outcome`, `truncated`, `files`, `wait_ms` and `run_ms` when known. |
 | `rounds[].metrics` | Available token counts, context window, timings and token rate under LLM Pool’s field names. Omit missing measurements. |
 | `rounds[].reasoning` | The retained reasoning for this round, with its original byte count. |
@@ -541,8 +543,9 @@ published a file.
 Remove `rounds[].activity` from saved and temporary turns. Keep live
 progress events. Build the browser’s final tool rows from `tools` and
 the matching messages. Replace event replay on recovery. Measure
-[tool timings](#tool-outcomes-and-timing) in OmniChat. Sandbox Pool
-needs no changes.
+[tool timings](#tool-outcomes-and-timing) in OmniChat. Record the model’s
+`finish_reason` separately from the tool outcomes. Sandbox Pool needs
+no changes.
 
 Disconnect before and after each live event. Compare recovery, reload
 and the uninterrupted reply, including source labels, errors and file

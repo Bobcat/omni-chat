@@ -205,6 +205,21 @@ class ToolHistoryTests(ChatFixture):
                 self.assertEqual(saved["tool_activity"], [])
                 self.assertEqual(saved["assistant"], "Copied [1], array[1].")
 
+    def test_reused_search_id_cannot_recover_sources_from_an_earlier_round(self):
+        chat = self.chat()
+        search = app.state.web_search = WebSearch(None)
+        search.search = AsyncMock(return_value=[SearchResult("News", "https://example.test/", "Hidden summary")])
+        self.replies.extend([response(tool_calls=[SEARCH]), response(tool_calls=[SEARCH])])
+        self.client.post(f"{chat}/messages", json={"text": "Question"})
+        app.state.conversations.clear()
+        [turn] = self.client.get(chat).json()["turns"]
+        first, repeated = turn["tool_activity"]
+        self.assertEqual(first["sources"][0]["number"], 1)
+        self.assertEqual(repeated, {"type": "tool_call", "round": 2, "id": "s", "name": "web_search",
+                                    "status": "interrupted"})
+        self.assertNotIn("Hidden summary", repr(turn))
+        search.search.assert_awaited_once()
+
     @patch(MODE, "full")
     def test_failed_search_turn_reserves_source_numbers_but_stays_out_of_history(self):
         chat = self.chat()
@@ -305,6 +320,9 @@ class ToolHistoryTests(ChatFixture):
         ]
         self.replies.append(response(tool_calls=[PYTHON, {**PYTHON, "id": "p2"}]))
         self.ask(chat, "Try.", "OK")
+        rows = self.client.get(chat).json()["turns"][0]["tool_activity"]
+        self.assertEqual([(r["status"], r["truncated"], r["stopped"]) for r in rows],
+                         [("failed", True, True), ("completed", True, False)])
         self.assertEqual(self.ask(chat, "Explain.", "OK")[1]["content"],
                          "[Tools used: run_python (failed), run_python (succeeded)]\n\nOK")
 
@@ -423,6 +441,9 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(turn.assistant, "")
         self.assertEqual(turn.messages[1]["tool_calls"], [SEARCH, PYTHON, BASH])
         self.assertNotIn("outcome", turn.rounds[0]["tools"][0])
+        self.assertIn("run_ms", turn.rounds[0]["tools"][0])
+        self.assertEqual([row["status"] for row in turn.tool_activity], ["interrupted", "completed", "cancelled"])
+        self.assertEqual(turn.tool_activity[-1]["error"], "Bash was cancelled.")
         self.assertEqual([m["tool_call_id"] for m in turn.messages[2:]], ["p", "b"])
         self.assertEqual(self.chat._model_history("none")[1]["content"], prompts.INTERRUPTED_MARKER)
 
@@ -435,10 +456,9 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
 
         search = WebSearch(None)
         search.search = slow_search
-        completed = {"type": "tool_call", "id": "p", "name": "run_python", "round": 1, "status": "completed"}
-        # Leave space for either no activity or exactly the late result, but never its outcome.
+        # Leave space for the late result at most, without enough room for the full record.
         result_bytes = len(json.dumps({"stdout": "1000"}))
-        for remaining in (0, result_bytes, result_bytes + len(json.dumps(completed, separators=(",", ":")))):
+        for remaining in (0, result_bytes - 1, result_bytes):
             for close in (False, True):
                 with self.subTest(remaining=remaining, close=close):
                     session = Session(self.owner)
