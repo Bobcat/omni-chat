@@ -198,6 +198,19 @@ window.fetch = (input, options) => {
         };
         return;
       }
+      if (user === 'Test repeated ID') {
+        const call = {type: 'tool_call', id: 'a', name: 'run_python'};
+        window.repeatedActivity = [
+          {...call, round: 1, status: 'started'},
+          {...call, round: 1, status: 'completed'},
+          {...call, round: 2, status: 'interrupted'},
+        ];
+        window.repeatedActivity.forEach(push);
+        push({type: 'error', turn_id: 85, turn_status: 'failed', code: 'model_error',
+          message: 'llm-pool repeated a tool call ID.'});
+        controller.close();
+        return;
+      }
       if (['Test a failed tool', 'Test context limit'].includes(window.lastMessage.text)) {
         push({type: 'delta', text: 'The first calculation worked.'});
         push({type: 'tool_call', id: 'python-test', name: 'run_python', status: 'failed'});
@@ -1003,12 +1016,22 @@ def check_failed_tool_reply(browser, url):
             expect(page.locator("#message")).to_have_value("")
             expect(reply).to_have_attribute("data-turn-id", "84")
 
+            page.locator("#message").fill("Test repeated ID")
+            page.locator("#composer-action").click()
+            expect(reply).to_have_attribute("data-turn-id", "85")
+            statuses = page.locator('[data-turn-id="85"] .reply-round tbody tr td:last-child')
+            expect(statuses).to_have_text(["Done", "Interrupted"])
+
             page.evaluate("""window.savedSearchTurns = [{
+              id: 85, status: 'failed', error_code: 'model_error', user: 'Test repeated ID',
+              assistant: '', tool_activity: window.repeatedActivity,
+            }, {
               id: 83, status: 'failed', error_code: 'timeout', user: 'Unanswered question',
               assistant: '', tool_activity: [], files: 'unknown',
             }]""")
             page.get_by_role("button", name="Saved local", exact=True).click()
             expect(reply).to_have_attribute("data-turn-id", "83")
+            expect(statuses).to_have_text(["Done", "Interrupted"])
             expect(reply.locator(".reply-notice")).to_have_text(
                 "The reply took too long. This turn will be left out of later messages. Files may have changed."
             )

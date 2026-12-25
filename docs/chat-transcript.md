@@ -129,10 +129,12 @@ the Python program from round 1, its result and the answer from round 2.
 Record timing and token counts per round when available. LLM Pool
 translates messages for each provider.
 
-Preserve call order even when tools finish out of order. Match results
-and outcomes by call ID within the turn. Keep a requested but unfinished
-call visible without inventing a result. A failed round can contain
-reasoning even when it produced no assistant message.
+Preserve call order even when tools finish out of order. Match calls,
+results, outcomes and activity by round number and call ID together.
+OmniChat rejects a repeated ID within a turn. If a later round reuses
+an ID, show its rejected call separately from the earlier result.
+Keep unfinished calls visible without inventing results. A failed round
+can contain reasoning even when it produced no assistant message.
 
 Include failed and interrupted turns. Exclude guest credentials,
 database and request IDs, system instructions, generated clock and
