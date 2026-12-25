@@ -657,12 +657,30 @@ class TemporaryChatTests(ChatFixture):
             self.assertIn('"type": "done"', self.send(request_id=key).text)
         [turn] = session.chat.turns
         reserve = json.dumps({"request_id": key, "state": "unconfirmed", "files": "unknown"}, separators=(",", ":"))
-        self.assertEqual(session.used, len((reserve + turn.to_json() + "é回答").encode()))
-        self.assertNotIn("回答", turn.to_json())
+        self.assertEqual(session.used, len((reserve + turn.to_json()).encode()))
+        self.assertEqual([step["reasoning"]["head"] for step in turn.rounds], ["é", "回答"])
+        self.assertNotIn("回答", repr(session.outcome(key)))
         self.assertEqual(turn.history("full")[1:3], [
             {"role": "assistant", "content": "", "tool_calls": [call]},
             {"role": "tool", "tool_call_id": "p", "content": '{"stdout": "2\\n"}'},
         ])
+        self.assert_empty_store()
+
+    def test_truncated_reasoning_charges_omitted_bytes_including_incomplete_characters(self):
+        session = self.registry.sessions[self.key]
+        key = str(uuid4())
+        text = "a" * 32767 + "🐈" + "b" * 32766
+        self.replies.append(
+            'event: response.reasoning_text.delta\ndata: ' + json.dumps({"delta": text}) + '\n'
+            'event: response.output_text.delta\ndata: {"delta":"OK"}\n'
+            'event: response.completed\ndata: ' + json.dumps({"reasoning_text": text}) + '\n'
+        )
+        self.assertIn('"type": "done"', self.send(request_id=key).text)
+        [turn] = session.chat.turns
+        self.assertTrue(turn.reasoning_truncated)
+        self.assertNotIn("🐈", turn.to_json())
+        reserve = json.dumps({"request_id": key, "state": "unconfirmed", "files": "unknown"}, separators=(",", ":"))
+        self.assertEqual(session.used, len((reserve + turn.to_json()).encode()) + 4)
         self.assert_empty_store()
 
     def test_limit_on_tool_result_reports_files_published_before_the_limit(self):

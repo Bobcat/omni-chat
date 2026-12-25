@@ -1,5 +1,6 @@
 from collections.abc import AsyncGenerator, Iterable
 import json
+from math import isfinite
 from typing import Any
 from urllib.parse import quote
 
@@ -23,6 +24,24 @@ class ModelLoadRejected(PoolError):
 
 
 _CONTEXT_LIMIT_MESSAGE = "This request exceeds the model’s context limit. Try sending less text or starting a new chat."
+
+_TOKEN_METRICS = {"engine_prompt_tokens", "engine_cached_prompt_tokens", "engine_output_tokens",
+                  "engine_reasoning_tokens", "engine_context_window"}
+_TIMING_METRICS = {"engine_queue_wait_ms", "backend_inference_wall_ms", "engine_total_wall_ms",
+                   "engine_outside_backend_wall_ms", "pool_total_wall_ms", "engine_tokenize_ms",
+                   "gpu_time_to_first_token_ms", "gpu_generate_total_ms", "gpu_decode_after_first_token_ms",
+                   "engine_tokens_per_second"}
+
+
+def _round_metrics(metrics: dict) -> dict[str, int | float]:
+    result = {}
+    for key, value in metrics.items():
+        if type(value) is int and value >= 0:
+            if key in _TOKEN_METRICS or key in _TIMING_METRICS:
+                result[key] = value
+        elif key in _TIMING_METRICS and type(value) is float and isfinite(value) and value >= 0:
+            result[key] = value
+    return result
 
 
 def _check_reply_error(raw: str | bytes, key: str) -> None:
@@ -131,6 +150,7 @@ class LLMPool:
         allow_remote: bool = False,
         trace: list[dict[str, Any]] | None = None,
         with_context_usage: bool = False,
+        round_metrics: dict[str, int | float] | None = None,
     ) -> AsyncGenerator[str | dict[str, Any] | list[dict[str, Any]], None]:
         model = model or self.model
         if allow_remote and not self.is_remote_chat_model(model):
@@ -217,13 +237,17 @@ class LLMPool:
                                 raise PoolError("llm-pool sent an invalid reasoning fragment.")
                             if delta:
                                 yield {"type": "reasoning_delta", "text": delta}
-                        elif event == "response.metrics" and (with_context_usage or exchange is not None):
+                        elif event == "response.metrics" and (
+                            with_context_usage or exchange is not None or round_metrics is not None
+                        ):
                             data = json.loads(line.removeprefix("data:"))
                             metrics = data.get("metrics") if isinstance(data, dict) else None
                             if not isinstance(metrics, dict):
                                 continue
                             if exchange is not None:
                                 exchange["metrics"] = metrics
+                            if round_metrics is not None:
+                                round_metrics.update(_round_metrics(metrics))
                             if not with_context_usage:
                                 continue
                             prompt = metrics.get("engine_prompt_tokens")
@@ -235,6 +259,9 @@ class LLMPool:
                             completed = json.loads(line.removeprefix("data:"))
                             if not isinstance(completed, dict):
                                 raise PoolError("llm-pool sent an invalid completion.")
+                            reasoning = completed.get("reasoning_text")
+                            if isinstance(reasoning, str):
+                                yield {"type": "model_reasoning", "text": reasoning}
                             calls = completed.get("tool_calls", [])
                             if not isinstance(calls, list):
                                 raise PoolError("llm-pool sent invalid tool calls.")
@@ -250,9 +277,6 @@ class LLMPool:
                                     "The model used its output limit before answering. "
                                     "Try a lower thinking setting or a shorter request."
                                 )
-                            reasoning = completed.get("reasoning_text")
-                            if isinstance(reasoning, str):
-                                yield {"type": "model_reasoning", "text": reasoning}
                             if calls:
                                 yield calls
                             return

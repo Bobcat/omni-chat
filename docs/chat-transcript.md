@@ -72,6 +72,7 @@ the Python program from round 1, its result and the answer from round 2.
       "uploads": [],
       "model": "muse-glimmer-1.5-30b-nvfp4-vllm-serve",
       "mode": "none",
+      "thinking": "high",
       "status": "completed",
       "messages": [
         {"role": "user", "content": "Calculate 100 times 10 with Python."},
@@ -94,14 +95,13 @@ the Python program from round 1, its result and the answer from round 2.
           "number": 1,
           "status": "completed",
           "assistant_message": 1,
+          "metrics": {"engine_prompt_tokens": 721, "engine_output_tokens": 47, "pool_total_wall_ms": 612.5},
           "reasoning": {"original_bytes": 11, "head": "Use Python.", "tail": ""},
           "tools": [
-            {"call_id": "c1", "name": "run_python", "outcome": "succeeded", "files": "unchanged"}
-          ],
-          "activity": [
-            {"type": "tool_call", "round": 1, "id": "c1", "name": "run_python", "status": "waiting"},
-            {"type": "tool_call", "round": 1, "id": "c1", "name": "run_python", "status": "started"},
-            {"type": "tool_call", "round": 1, "id": "c1", "name": "run_python", "status": "completed"}
+            {
+              "call_id": "c1", "name": "run_python", "outcome": "succeeded",
+              "truncated": false, "files": "unchanged", "wait_ms": 142, "run_ms": 823
+            }
           ]
         },
         {"number": 2, "status": "completed", "assistant_message": 3}
@@ -116,21 +116,17 @@ the Python program from round 1, its result and the answer from round 2.
 | --- | --- |
 | `created_at` | Server time at the start of this turn in ISO 8601 format with its UTC offset. The turn clock uses the same timestamp. |
 | `uploads` | Validated input filenames attached to this message, in order, or `[]`. A later replacement leaves the name in this record. The record keeps no file versions. |
-| `model`, `mode`, `thinking` | Model and context mode at the start of the turn, plus the thinking setting when known. |
+| `model`, `mode`, `thinking` | Model and context mode at the start of the turn, plus the resolved `reasoning_effort` or `thinking` value sent to LLM Pool when known. |
 | `status`, `error_code` | Turn outcome and any safe error code, such as `timeout` or `context_limit_exceeded`. |
-| `messages` | Messages in LLM Pool's `POST /v1/responses` format. Keep arguments and results as strings, including any shortening applied by the tool. |
+| `messages` | Messages in LLM Pool's `POST /v1/responses` format. LLM Pool translates them for each provider. Keep arguments and results as strings, including any shortening applied by the tool. |
 | `rounds` | One entry per model call, numbered from 1. `assistant_message` is a zero-based index into `messages`. Omit the index if the round produced no message. |
 | `rounds[].status` | A finished round is `completed`, `interrupted`, `timeout` or `failed`. The turn can still succeed after a round times out. |
-| `rounds[].tools` | Requested calls in model order. Each has `call_id` and `name`. Record `outcome`, result truncation and `files` when known. Set `unknown` to true for an unrecognized name in a rejected batch so Minimal can use `unknown_tool`. |
-| `rounds[].activity` | Visible tool events in emission order. Each carries the round, tool name, call ID (`id`) and status. Search events can include the query and numbered sources. |
+| `rounds[].tools` | One entry per requested call in model order. Each has `call_id` and `name`. Record `outcome`, `truncated`, `files`, `wait_ms` and `run_ms` when known. |
+| `rounds[].metrics` | Available token counts, context window, timings and token rate under LLM Pool’s field names. Omit missing measurements. |
 | `rounds[].reasoning` | The retained reasoning for this round, with its original byte count. |
 | `reasoning_truncated` | True if the retention limit removed reasoning anywhere in this turn. |
 
-Record timing and token counts per round when available. LLM Pool
-translates messages for each provider.
-
-Preserve call order even when tools finish out of order. Match calls,
-results, outcomes and activity by round number and call ID together.
+Match each call to its result and tool row by round number and call ID.
 OmniChat rejects a repeated ID within a turn. If a later round reuses
 an ID, show its rejected call separately from the earlier result.
 Keep unfinished calls visible without inventing results. A failed round
@@ -141,6 +137,53 @@ database and request IDs, system instructions, generated clock and
 upload notices, raw provider errors, developer traces and file contents
 stored outside the conversation. Tool results and messages can
 themselves quote files.
+
+### Tool outcomes and timing
+
+Stream progress to the browser. Keep `waiting` and `started` out of the
+record. Turn and round `status` describe the reply and model call.
+Derive each final tool row from `outcome` both live and on reload.
+
+| Tool outcome | Final row |
+| --- | --- |
+| `succeeded` | Done |
+| `exit N` | Done with the Bash exit code |
+| `failed` | Failed |
+| `cancelled` | Cancelled |
+| No outcome when the turn ends | Interrupted |
+
+Set `truncated` for both shortened output and a program stopped at its
+output limit. Shortening alone leaves the outcome unchanged. A forced
+stop at the limit counts as `failed` in the row, the failure count and
+Minimal. Set `unknown` to true for an unrecognized tool in a rejected
+batch so Minimal can use `unknown_tool`.
+
+Keep the effective web search `query` with the call. It includes the
+language and any date filter OmniChat applied. Read the validated search
+arguments from `messages`. Preserve a safe error message for failed
+calls even when the model received no result.
+
+Use one `ChatTurn` method to read sources from matched `web_search`
+results in `messages`. Return only `number`, `title` and `url` for each
+source. Keep summaries in the tool result. A search error or an empty
+result contributes no sources.
+
+Use that method for both the browser and `Conversation.next_source`.
+Start at 1 in a chat without sources. Otherwise use the highest source
+number across all recorded turns plus one, including failed and
+interrupted turns in every context mode.
+
+Measure elapsed time with a monotonic clock inside each tool. Parallel
+calls can finish before the controller collects their results.
+
+| Tool | `wait_ms` | `run_ms` |
+| --- | --- | --- |
+| Python and Bash | From the start of the task to Sandbox Pool admission, including the chat lock and file loading | From admission through transfer, execution, cleanup and saving any output |
+| Web search | Omit | From the start of the search to its return or failure |
+
+Omit unmeasured intervals. A call that fails before admission can have
+a wait time only. Sandbox Pool’s own `queue_ms` and `execution_ms` cover
+different intervals.
 
 ### Model context
 
@@ -228,7 +271,7 @@ JSON escaping and database overhead.
 
 | Status | Chat and `chat.json` | Automatic history for the next turn |
 | --- | --- | --- |
-| `completed` | Keep the answer and activity | Apply the selected mode |
+| `completed` | Keep the answer and tool records | Apply the selected mode |
 | `interrupted` | Keep the retained work and mark it stopped | Apply the mode and append the interruption marker |
 | `failed` | Keep the question, available partial work and safe error code | Omit the entire turn, including the question |
 
@@ -245,10 +288,8 @@ history. With the sandbox experiment enabled, tools can still read it.
 
 Replay only calls with matching outcomes and results. In Full and
 Placeholder, join adjacent assistant text within a turn wherever no
-replayable tool pair separates the rounds. Mark unfinished calls in
-activity. Show a requested call that never started as `interrupted` both
-live and on reload. A stop before any visible answer or tool outcome
-leaves no turn.
+replayable tool pair separates the rounds. A stop before any visible
+answer or tool outcome leaves no turn.
 
 Record file publication separately from the tool's exit status. Report
 a change only after the file store confirms that output paths or contents
@@ -287,6 +328,11 @@ process as unconfirmed.
 | Stopped before any text or outcome | Restore the draft once the attempt ends. Warn if files may have changed. |
 | Ended without saving the turn | Report the unsaved reply and known or possible file changes, including on reconnect. |
 | Unknown ID after restart or other uncertainty | Show “Unconfirmed”. Never resend automatically or assume no file changed. |
+
+Use the same code to rebuild tool rows after a disconnect and when
+reopening a chat. Replace each row with its saved display details.
+Applying the same turn twice must leave one copy of each search,
+source and error. Recovery needs no count of live events.
 
 When restoring a draft, keep its uploaded filenames. Retry with a new
 request ID and reuse those uploads. A failed turn contributes no question
@@ -404,8 +450,7 @@ intact. Delete them with the chat.
 
 Return the same turn ID in the live outcome and on reload. Ordinary
 chat and recovery responses carry visible text, status, safe errors,
-file notices and visible tool activity. Keep source numbers unique
-across a chat, including saved failures. Only the current turn's sources
+file notices and visible tool details. Only the current turn’s sources
 can label its citations. Keep stored programs, raw results and reasoning
 out of these responses.
 
@@ -428,7 +473,7 @@ tool access. Show limits only where they apply.
 
 **Temporary Chat.** Keep the guest and tab-key checks. Keep session
 data off disk and clear it when the session ends. Count messages,
-arguments, results, activity and metadata once against the 4 MiB
+arguments, results and metadata once against the 4 MiB
 conversation budget. Charge streamed reasoning once even when retention
 keeps less. Count completion-only reasoning once. If a result or the
 terminal record cannot fit, report an unsaved limit error. Keep any
@@ -457,6 +502,10 @@ run the sandbox experiment.
 
 ## Implementation phases
 
+**First deployment.** Wait until phase 2b has passed review and merged.
+With OmniChat stopped, provision an empty database and matching empty
+chat file tree once, outside application startup.
+
 ### 1. Store ordered turns and build model context
 
 Implement the schema and `ChatTurn` for saved and temporary chats.
@@ -464,10 +513,6 @@ Store tool arguments and results in every mode from the first write.
 Build text and voice requests from the same ordered messages. Include
 the start time, attached filenames, turn status, recovery, file notices
 and the public storage notice.
-
-Provision the empty database and matching empty chat file tree once
-during deployment, with OmniChat stopped. Keep that operation outside
-application startup.
 
 Test all modes, None → Full → None, restart and model switches. Check
 mixed batches, unfinished calls, failed tools followed by success,
@@ -490,6 +535,24 @@ multibyte characters, gaps across rounds and a failed final stream.
 Compare model requests before and after retention. Check a temporary
 session that fills during finalization or after a parallel call has
 published a file.
+
+### 2b. Store final tool outcomes and timings
+
+Remove `rounds[].activity` from saved and temporary turns. Keep live
+progress events. Build the browser’s final tool rows from `tools` and
+the matching messages. Replace event replay on recovery. Measure
+[tool timings](#tool-outcomes-and-timing) in OmniChat. Sandbox Pool
+needs no changes.
+
+Disconnect before and after each live event. Compare recovery, reload
+and the uninterrupted reply, including source labels, errors and file
+notices. Test reused call IDs across rounds, calls that never start,
+Stop, shortened output, a program stopped at the output limit and a
+nonzero Bash exit. Finish parallel searches in reverse order and check
+each duration. After a search returns source 1, fail the reply and
+reopen the chat. The next search must start at 2. Check that browser
+source lists omit summaries. Recheck both storage budgets and verify
+that model requests stay unchanged.
 
 ### 3. Serialize chat.json and test its use
 
@@ -577,9 +640,13 @@ checks even when they take more code than expected.
 | --- | ---: | ---: | ---: | ---: |
 | 1. Ordered turns and model context | +170 to +230 | +40 to +75 | 0 | +210 to +305 |
 | 2. Complete tool and reasoning records | +65 to +110 | 0 | 0 | +65 to +110 |
+| 2b. Final tool outcomes and timings | −5 to +20 | −20 to +10 | 0 | −25 to +30 |
 | 3. Serialize and test `chat.json` | +10 to +30 | 0 | 0 | +10 to +30 |
 | 4. Read-only sandbox mount | +45 to +85 | 0 to +10 | +30 to +60 | +75 to +155 |
-| **All phases** | **+290 to +455** | **+40 to +85** | **+30 to +60** | **+360 to +600** |
+| **All phases** | **+285 to +475** | **+20 to +95** | **+30 to +60** | **+335 to +630** |
+
+The original estimate was +360 to +600 LOC before phase 2b. Phase 2b
+adds timing and removes event storage and replay.
 
 Recovery, voice and file notices account for much of phase 1. Phase 2
 adds bounded reasoning and round metadata. Phase 3 assumes the stored
@@ -597,6 +664,7 @@ changes separately so they do not count against a phase's estimate.
 | --- | ---: | ---: | ---: | ---: | --- |
 | 0. Baseline | 3,824 | 2,659 | 1,801 | 8,284 | [OmniChat `99e1b1f`](https://github.com/Bobcat/omni-chat/commit/99e1b1ff0ea5a3c3fe1d86cebd9f18ae5ae12eaa) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
 | 1. Ordered turns and model context | 4,023 (+199) | 2,708 (+49) | 1,801 (0) | 8,532 (+248) | [OmniChat `cbc94ce`](https://github.com/Bobcat/omni-chat/commit/cbc94ce584dc10cc146a795b872f6e1b3ecd1c73) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
-| 2. Complete tool and reasoning records | | | | | |
+| 2. Complete tool and reasoning records | 4,097 (+74) | 2,708 (0) | 1,801 (0) | 8,606 (+74) | [OmniChat `f040047`](https://github.com/Bobcat/omni-chat/commit/f0400472ee0de0c3839ece7ff520d4cd2ffd211b) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
+| 2b. Final tool outcomes and timings | | | | | |
 | 3. Serialize and test `chat.json` | | | | | |
 | 4. Read-only sandbox mount | | | | | |
