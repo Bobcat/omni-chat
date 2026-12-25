@@ -155,6 +155,45 @@ class OrderedTurnTests(ChatFixture):
         app.state.chat_store = ChatStore(self.store.path)
         self.assertEqual(self.client.post(self.status).json(), {"state": "unsaved", "files": "changed", "turns": []})
 
+    def test_stop_retries_unsaved_status_after_two_failed_writes(self):
+        self.runner.run.return_value = ProgramResult("", output=(Entry("output/x", b"report", 1),))
+        end = self.store.end_attempt
+        attempts = []
+
+        def fail_first_update(*args):
+            attempts.append(args)
+            if len(attempts) == 1:
+                raise sqlite3.OperationalError("locked")
+            end(*args)
+
+        async def exercise():
+            waiting = asyncio.Event()
+
+            async def stream(messages, **kwargs):
+                if messages[-1]["role"] == "user":
+                    yield [PYTHON]
+                    return
+                waiting.set()
+                await asyncio.Event().wait()
+
+            async with httpx.AsyncClient(base_url=LOCAL, headers=dict(self.client.headers),
+                                         transport=httpx.ASGITransport(app=app)) as client:
+                with patch.object(app.state.llm_pool, "stream_reply", stream):
+                    post = asyncio.create_task(client.post(f"{self.path}/messages", json=self.body))
+                    try:
+                        await asyncio.wait_for(waiting.wait(), 2)
+                    finally:
+                        post.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await post
+
+        with patch.object(self.store, "save_turn", side_effect=sqlite3.OperationalError("locked")), \
+                patch.object(self.store, "end_attempt", fail_first_update), self.assertLogs("app.main", level="ERROR"):
+            asyncio.run(exercise())
+        self.assertEqual(self.client.post(self.status).json(), {"state": "unsaved", "files": "changed", "turns": []})
+        self.assertIn("already complete", self.send()["message"])
+        self.runner.run.assert_awaited_once()
+
     def test_unconfirmed_when_both_writes_fail(self):
         self.replies.append(response("Done."))
         with patch.object(self.store, "save_turn", side_effect=sqlite3.OperationalError("disk full")), \
@@ -168,8 +207,10 @@ class OrderedTurnTests(ChatFixture):
         self.replies.append(response("Done."))
         with patch.object(self.store, "save_turn", side_effect=sqlite3.OperationalError("disk full")), \
                 self.assertLogs("app.main", level="ERROR"):
-            self.assertTrue(self.send()["unsaved"])
-        self.assertEqual(self.client.post(self.status).json(), {"state": "unsaved", "turns": []})
+            terminal = self.send()
+        self.assertTrue(terminal["unsaved"])
+        self.assertEqual(terminal["files"], "unchanged")
+        self.assertEqual(self.client.post(self.status).json(), {"state": "unsaved", "files": "unchanged", "turns": []})
         self.assertFalse(self.client.get(self.path).json()["turns"])
         self.assertIn("already complete", self.send()["message"])
         with self.store._connect() as db:
@@ -243,7 +284,24 @@ class OrderedTurnTests(ChatFixture):
             self.assertEqual((turn.status, turn.assistant, turn.id), ("failed", "Heard.", events[-1]["turn_id"]))
             self.assertNotIn("provider detail", repr(turn))
 
+            def fail_save(turn):
+                raise PoolError("Storage full.")
+
+            chat.save_turn = fail_save
+            events = [event async for event in chat.reply(SimpleNamespace(stream_reply=stream), "Hi",
+                                                            spoken=True, response_id="voice")]
+            self.assertTrue(events[-1]["unsaved"])
+            self.assertEqual((events[-1]["response_id"], events[-1]["text"]), ("voice", "Heard."))
+            self.assertIsNone(chat.playback)
+
         asyncio.run(exercise())
+
+    def test_converter_reports_leftover_backup_after_commit(self):
+        backup = self.store.path.with_name(self.store.path.name + ".before-transcript")
+        backup.write_bytes(b"earlier database")
+        with self.assertRaisesRegex(FileExistsError, "before-transcript"):
+            upgrade(self.store.path)
+        self.assertEqual(backup.read_bytes(), b"earlier database")
 
     def test_offline_conversion_rolls_back_and_preserves_partial_history(self):
         call = {"number": 1, "calls": [PYTHON], "text_length": 6, "separator_length": 2, "results": []}

@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Iterable
-from contextlib import aclosing, suppress
+from contextlib import aclosing
 import json
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -111,6 +111,7 @@ class Conversation:
         request_id: str | None = None,
         uploads: list[str] | None = None,
         charge: Callable[[object], None] | None = None,
+        on_unsaved_stop: Callable[[str], None] | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
         if self._reply_done is not None or self.playback is not None:
             yield {"type": "error", "message": "A reply is already in progress."}
@@ -270,10 +271,10 @@ class Conversation:
 
                 def record(call_id, payload, outcome):
                     content = json.dumps(payload, ensure_ascii=False)
-                    if charge:
-                        charge(content)
                     results[call_id] = content
                     outcomes[call_id] = outcome
+                    if charge:
+                        charge(content)
 
                 def finish(activity, handler):
                     call_id = activity["id"]
@@ -378,8 +379,12 @@ class Conversation:
             if turn.rounds and turn.rounds[-1]["status"] == "running":
                 turn.rounds[-1]["status"] = "interrupted"
             if response_id is None and not discard_on_stop:
-                with suppress(PoolError):
+                try:
                     self._commit(turn)
+                except PoolError:
+                    # Cancellation has no terminal event to carry the failed save.
+                    if on_unsaved_stop:
+                        on_unsaved_stop(turn.files or "unchanged")
             raise
         except (PoolError, TimeoutError) as exc:
             turn.status = "failed"
@@ -399,7 +404,7 @@ class Conversation:
 
         try:
             if terminal.get("code") == "temporary_limit":
-                terminal["unsaved"] = True
+                terminal.update(unsaved=True, files=turn.files or "unchanged")
             elif response_id is None:
                 self._commit(turn)
             elif turn.status == "failed":
@@ -411,7 +416,9 @@ class Conversation:
                 terminal.update(code=turn.error_code, files=turn.files)
         except PoolError as exc:
             terminal = {"type": "error", "message": str(exc), "code": getattr(exc, "code", "save_failed"),
-                        "unsaved": True, "files": turn.files}
+                        "unsaved": True, "files": turn.files or "unchanged"}
+            if response_id is not None:
+                terminal.update(response_id=response_id, text=turn.assistant)
         if pool_trace:
             yield {"type": "pool_trace", "exchanges": pool_trace}
         yield terminal

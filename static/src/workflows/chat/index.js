@@ -529,35 +529,39 @@ export function mountChat(root, onHistoryChange) {
         session.playback.clear(event.response_id);
         if (!sending) setStatus("Speech synthesis failed.", true);
         break;
-      case "error":
-        if (voiceReply) {
-          if (!input.value.trim()) input.value = voiceReply.user.text.data;
+      case "error": {
+        const failed = event.response_id && session.playbackReply?.responseId === event.response_id
+          ? session.playbackReply : voiceReply;
+        if (event.response_id && failed?.responseId !== event.response_id) break;
+        if (failed) {
+          if (!input.value.trim()) input.value = failed.user.text.data;
           if (event.turn_id != null || event.unsaved) {
-            if (event.text != null) voiceReply.reply.text.data = event.text;
-            showOutcome(voiceReply.reply, { status: "failed", error_code: event.code, id: event.turn_id,
+            if (event.text != null) failed.reply.text.data = event.text;
+            showOutcome(failed.reply, { status: "failed", error_code: event.code, id: event.turn_id,
               files: event.files, unsaved: event.unsaved, message: event.message });
-            appendReplySources(voiceReply.reply);
-            finishVoiceMessage(voiceReply.reply);
+            if (voiceReply === failed) appendReplySources(failed.reply);
+            finishVoiceMessage(failed.reply);
             onHistoryChange(conversationId);
-          } else if (hasReplyActivity(voiceReply.reply)) {
-            interruptToolCalls(voiceReply.reply);
-            voiceReply.reply.text.data = "";
-            finishReplyActivity(voiceReply.reply, "Failed");
+          } else if (hasReplyActivity(failed.reply)) {
+            interruptToolCalls(failed.reply);
+            failed.reply.text.data = "";
+            finishReplyActivity(failed.reply, "Failed");
           } else {
-            finishReplyActivity(voiceReply.reply);
-            voiceReply.user.message.remove();
-            voiceReply.reply.message.remove();
+            finishReplyActivity(failed.reply);
+            failed.user.message.remove();
+            failed.reply.message.remove();
           }
-          if (session.playbackReply === voiceReply) {
-            session.playback.clear(voiceReply.responseId);
-            voiceReply.confirm(false);
+          if (session.playbackReply === failed) {
+            session.playback.clear(failed.responseId);
+            failed.confirm(Boolean(event.unsaved));
             session.playbackReply = null;
           }
-          voiceReply = null;
+          if (voiceReply === failed) voiceReply = null;
         }
         if (event.turn_id == null && !event.unsaved) setStatus(event.message, true);
         updateAction();
         break;
+      }
       case "voice_error":
         stopVoice(event.message, true);
         break;
@@ -814,7 +818,6 @@ export function mountChat(root, onHistoryChange) {
       }
       if (error.turn_id != null || error.unsaved || hasReplyActivity(reply)) {
         const limitExceeded = error.code === "context_limit_exceeded" || error.code === "temporary_limit";
-        if (error.turn_id != null || error.unsaved) uploads.clear();
         updateReply(() => {
           renderAnswer();
           showOutcome(reply, { status: "failed", id: error.turn_id, error_code: error.code,

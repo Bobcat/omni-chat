@@ -240,12 +240,18 @@ class VoiceSession:
     async def _commit_playback(
         self, response_id: str, *, interrupted: bool, text_only: bool = False,
     ) -> None:
+        playback = self.conversation.playback
+        if playback is None or playback.response_id != response_id:
+            return
         try:
             turn = self.conversation.finish_playback(
                 response_id, interrupted=interrupted, text_only=text_only
             )
         except PoolError as exc:
-            await self._send({"type": "error", "message": str(exc), "unsaved": True})
+            await self._send({
+                "type": "error", "message": str(exc), "unsaved": True, "response_id": response_id,
+                "text": playback.turn.assistant, "files": playback.turn.files or "unchanged",
+            })
             return
         if turn is not None:
             await self._send({

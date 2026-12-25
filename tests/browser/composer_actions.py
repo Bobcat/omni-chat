@@ -213,6 +213,10 @@ window.fetch = (input, options) => {
         return;
       }
       push({type: 'delta', text: 'Partial reply'});
+      window.failReply = (error) => {
+        push({type: 'error', message: 'Save failed.', ...error});
+        controller.close();
+      };
       window.completeReply = () => {
         push({type: 'delta', text: ' **Done**.'});
         push({type: 'context_usage', used: 8192, limit: 32768, model: currentModel});
@@ -557,6 +561,31 @@ def check_composer(browser, url, mobile):
     expect(assistant.last).to_have_attribute("data-turn-id", "41")
     expect(assistant.last.locator(".message-text a")).to_have_attribute(
         "href", "/api/conversations/composer-test/output/voice.txt")
+
+    socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-3", "text": "Spoken", "audio": True}))
+    socket.send(json.dumps({"type": "delta", "text": "Spoken answer."}))
+    socket.send(json.dumps({"type": "done"}))
+    socket.send(json.dumps({"type": "audio_end", "response_id": "voice-3"}))
+    expect(action).to_have_accessible_name("Stop listening")
+    failed_reply = assistant.filter(has_text="Spoken answer.")
+    if mobile:
+        # A typed send can already be waiting for playback to settle.
+        draft.fill("Type after playback")
+        action.click()
+        expect(draft).not_to_be_editable()
+    socket.send(json.dumps({"type": "error", "response_id": "voice-3", "message": "Storage full.",
+                            "unsaved": True, "files": "changed", "text": "Spoken answer."}))
+    expect(failed_reply.locator(".reply-notice")).to_have_text(
+        "This reply could not be saved. Storage full. File changes were saved."
+    )
+    if not mobile:
+        draft.fill("Type after playback")
+        action.click()
+    expect(assistant.last.locator(".message-text")).to_have_text("Partial reply")
+    assert page.evaluate("window.lastMessage.text") == "Type after playback"
+    page.evaluate("window.completeReply()")
+    expect(draft).to_be_editable()
+    expect(action).to_have_accessible_name("Stop listening")
     action.click()
     expect(action).to_have_accessible_name("Start voice chat")
     expect(language).to_have_js_property("hidden", mobile)
@@ -1108,12 +1137,23 @@ def check_uploads(browser, url, mobile):
         assert all(c[2] == "application/octet-stream" for c in calls[1:-1])
         assert calls[-2][0].endswith("/input/two.csv?replace=true")
         assert all("replace" not in c[0] for c in calls[1:-2])
+        for error in ({"turn_id": 25, "code": "timeout"}, {"unsaved": True, "files": "unchanged"}):
+            previous = page.evaluate("window.lastMessage.request_id")
+            page.evaluate("error => window.failReply(error)", error)
+            expect(draft).to_have_value("Total per product")
+            expect(page.locator("#uploads li[data-saved]")).to_have_count(2)
+            if error.get("unsaved"):
+                expect(page.locator(".reply-notice").last).to_have_text("This reply could not be saved. Save failed.")
+            send.click()
+            page.wait_for_function("id => window.lastMessage.request_id !== id", arg=previous)
+            assert page.evaluate("window.lastMessage.uploads") == ["café + A.csv", "two.csv"]
+            assert page.evaluate("writes.filter(Array.isArray).length") == 6
         page.evaluate("window.completeReply()")
         expect(rows).to_have_count(0)
         draft.fill("Follow-up")
         send.click()
-        expect(page.locator(".message.assistant")).to_have_count(2)
-        expect(page.get_by_text("Partial reply", exact=True)).to_be_visible()
+        expect(page.locator(".message.assistant")).to_have_count(4)
+        expect(page.locator(".message.assistant").last.locator(".message-text")).to_have_text("Partial reply")
         assert page.evaluate("window.lastMessage.text") == "Follow-up"
         assert "uploads" not in page.evaluate("window.lastMessage")
     finally:

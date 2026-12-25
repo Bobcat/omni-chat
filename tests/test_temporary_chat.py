@@ -640,6 +640,21 @@ class TemporaryChatTests(ChatFixture):
                 if mode == "placeholder":
                     self.key = self.start()
 
+    def test_limit_on_tool_result_reports_files_published_before_the_limit(self):
+        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        request_id = str(uuid4())
+        self.runner.run.return_value = ProgramResult("x" * 2048, output=(Entry("output/x", b"report", 1),))
+        self.offer_calls({"id": "p", "type": "function",
+                          "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}})
+        limits = LIMITS.model_copy(update={"temporary_content_bytes": 1024})
+        with patch("app.conversation.temporary.LIMITS", limits):
+            event = json.loads(self.send(request_id=request_id).text.splitlines()[-1])
+        self.assertEqual((event["code"], event["files"]), ("temporary_limit", "changed"))
+        status = self.post("status", headers={"X-Reply-Id": request_id}).json()
+        self.assertEqual((status["state"], status["files"]), ("unsaved", "changed"))
+        self.assertFalse(self.registry.sessions[self.key].chat.turns)
+        self.assertEqual(self.registry.sessions[self.key].files["output/x"].data, b"report")
+
     def test_terminal_limit_preserves_published_files_and_prevents_replay(self):
         self.registry.options = self.registry.options.model_copy(update={"python": True})
         session = self.registry.sessions[self.key]
@@ -670,8 +685,12 @@ class TemporaryChatTests(ChatFixture):
         self.replies.append('event: response.output_text.delta\ndata: {"delta": "' + "é" * 100 +
                             '"}\nevent: response.completed\ndata: {}\n')
         with patch("app.conversation.temporary.LIMITS", limits):
-            events = [json.loads(line) for line in self.send().text.splitlines()]
+            request_id = str(uuid4())
+            events = [json.loads(line) for line in self.send(request_id=request_id).text.splitlines()]
         self.assertEqual(events[-1]["code"], "temporary_limit")
+        self.assertEqual(events[-1]["files"], "unchanged")
+        result = self.post("status", headers={"X-Reply-Id": request_id}).json()
+        self.assertEqual((result["state"], result["files"]), ("unsaved", "unchanged"))
         self.assertFalse(self.registry.sessions[self.key].chat.turns)
         self.assert_empty_store()
 

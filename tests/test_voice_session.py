@@ -115,6 +115,23 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         [turn] = chat.turns
         self.assertEqual((turn.user, turn.assistant), ("Leg het uit.", "Eerst dit. Daarna dat."))
 
+    async def test_unsaved_playback_reports_the_matching_reply_and_file_changes(self):
+        socket, pool, chat = await self.start_reply()
+
+        def fail(turn):
+            raise PoolError("Storage full.")
+
+        chat.save_turn = fail
+        chat.playback.turn.tool_outcomes.append({"name": "run_python", "outcome": "succeeded", "files": "changed"})
+        pool.continue_reply.set()
+        await socket.wait_for("done")
+        error = await socket.wait_for("error")
+        self.assertEqual(error["response_id"], "reply")
+        self.assertTrue(error["unsaved"])
+        self.assertEqual((error["files"], error["text"]), ("changed", "Eerst dit. Daarna dat."))
+        self.assertIsNone(chat.playback)
+        self.assertFalse(chat.turns)
+
     async def test_interrupted_text_is_kept_after_tts_failure(self):
         socket, pool, chat = await self.start_reply()
         self.assertFalse(pool.continue_reply.is_set())

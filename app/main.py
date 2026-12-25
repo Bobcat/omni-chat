@@ -389,7 +389,8 @@ def live_chat(state, owner: str, conversation_id: UUID, model: str | None) -> Co
         except (sqlite3.Error, ChatLimit) as exc:
             if turn.request_id:
                 try:
-                    state.chat_store.end_attempt(str(conversation_id), turn.request_id, "unsaved", turn.files)
+                    state.chat_store.end_attempt(str(conversation_id), turn.request_id, "unsaved",
+                                                 turn.files or "unchanged")
                 except sqlite3.Error:
                     logger.exception("Could not record an unsaved reply")
             if isinstance(exc, ChatLimit):
@@ -736,10 +737,16 @@ async def send_message(
                 yield json.dumps({"type": "error", "message": "This reply is active or already complete."}) + "\n"
                 return
         remaining = "unconfirmed"
+        publication = None
+
+        def unsaved_stop(files: str) -> None:
+            nonlocal remaining, publication
+            remaining, publication = "unsaved", files
+
         try:
             async with aclosing(conversation.reply(
                 state.llm_pool, text, handlers=reply_tools(request, owner, conversation, chat_id=chat["id"]),
-                request_id=request_id, uploads=uploads, public=public,
+                request_id=request_id, uploads=uploads, public=public, on_unsaved_stop=unsaved_stop,
                 controls=controls, trace_pool=direct_local and "dev" in request.query_params,
             )) as events:
                 async for event in events:
@@ -747,13 +754,13 @@ async def send_message(
                         remaining = None  # The save already consumed or settled the claim.
                     yield json.dumps(event, ensure_ascii=False) + "\n"
         except (asyncio.CancelledError, GeneratorExit):
-            if remaining:
+            if remaining == "unconfirmed":
                 remaining = "stopped"
             raise
         finally:
             if request_id and remaining:
                 try:
-                    state.chat_store.end_attempt(chat_id, request_id, remaining)
+                    state.chat_store.end_attempt(chat_id, request_id, remaining, publication)
                 except sqlite3.Error:
                     logger.exception("Could not close the reply attempt")
 

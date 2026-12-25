@@ -51,12 +51,16 @@ def upgrade(path: Path) -> None:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
         columns = {r["name"] for r in db.execute("PRAGMA table_info(turns)")}
-        if "messages" in columns:
-            verify(db)
-            return
-        if not {"user_text", "assistant_text", "interrupted"} <= columns:
+        converted = "messages" in columns
+        if not converted and not {"user_text", "assistant_text", "interrupted"} <= columns:
             raise ValueError("Unrecognized chat database.")
         verify(db)
+        if backup.exists():
+            raise FileExistsError(
+                f"Backup still present at {backup}. Check the database and backup before removing it and retrying."
+            )
+        if converted:
+            return
         backup.touch(mode=0o600, exist_ok=False)
         with closing(sqlite3.connect(backup)) as copy:
             db.backup(copy)
@@ -93,4 +97,7 @@ def upgrade(path: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path)
-    upgrade(parser.parse_args().database)
+    try:
+        upgrade(parser.parse_args().database)
+    except FileExistsError as exc:
+        parser.error(str(exc))
