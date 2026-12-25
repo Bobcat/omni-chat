@@ -225,7 +225,8 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             follow_up_events = [event async for event in conversation.reply(
                 SimpleNamespace(stream_reply=follow_up), "An unrelated question.", handlers=[RunPython(runner, owner="guest")],
             )]
-        self.assertNotIn(reasoning, repr(conversation.turns))
+        self.assertEqual(saved[0].rounds[0]["reasoning"]["head"], reasoning)
+        self.assertNotIn(reasoning, repr(saved[0].for_browser()))
         self.assertEqual(requested, ["print(111)", "print(222)"])
         activity = [event for event in events if event["type"] == "tool_call"]
         self.assertEqual([event["status"] for event in activity], ["waiting", "waiting", "started", "completed", "started", "completed"])

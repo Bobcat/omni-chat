@@ -160,7 +160,8 @@ class OrderedTurnTests(ChatFixture):
         [record] = self.store.turns(self.owner, self.chat_id)
         self.assertEqual([m["role"] for m in record.messages], ["user", "assistant", "tool", "assistant"])
         self.assertEqual([r["status"] for r in record.rounds], ["completed", "failed"])
-        self.assertNotRegex(repr(record), "private reasoning|secret")
+        self.assertEqual(record.rounds[0]["reasoning"]["head"], "private reasoning")
+        self.assertNotIn("secret", repr(record))
         for mode in ("none", "minimal", "placeholder", "full"):
             self.assertEqual(record.history(mode), [])
         self.assertIn("already complete", self.send()["message"])
@@ -338,6 +339,40 @@ class OrderedTurnTests(ChatFixture):
             db.execute("UPDATE guests SET expires_at=0")
         self.assertEqual(self.client.post(self.status).status_code, 404)
 
+    def test_public_budget_includes_retained_reasoning_on_a_failed_reply(self):
+        headers = {"Host": "chat.example.test", "X-Forwarded-Proto": "https", "Origin": PUBLIC}
+        self.replies.append(response(reasoning_text="é" * 600, finish_reason="length"))
+        limits = LIMITS.model_copy(update={"public_guest_turn_bytes": 1100})
+        with patch("app.conversation.store.LIMITS", limits):
+            failed = self.send(headers=headers)
+        self.assertIn("storage is full", failed["message"])
+        self.assertTrue(failed["unsaved"])
+        self.assertEqual(self.client.post(self.status).json()["state"], "unsaved")
+        self.assertEqual(self.store.turns(self.owner, self.chat_id), [])
+
+    def test_stop_after_partial_text_freezes_the_reasoning_before_the_save(self):
+        saved = []
+
+        async def exercise():
+            async def stream(*args, **kwargs):
+                yield {"type": "reasoning_delta", "text": "é"}
+                yield "Visible"
+                yield "Never reached"
+
+            chat = Conversation(save_turn=lambda turn: saved.append(json.loads(turn.to_json())))
+            events = chat.reply(SimpleNamespace(stream_reply=stream), "Hi", controls={"thinking": "disabled"})
+            async for event in events:
+                if event["type"] == "delta":
+                    await events.aclose()
+                    break
+
+        asyncio.run(exercise())
+        [turn] = saved
+        self.assertEqual(turn["status"], "interrupted")
+        self.assertEqual(turn["thinking"], "disabled")
+        self.assertEqual(turn["rounds"][0]["reasoning"], {"original_bytes": 2, "head": "é", "tail": ""})
+        self.assertEqual(turn["messages"][-1]["content"], "Visible")
+
     def test_limit_applies_across_public_chats_and_includes_failed_requests(self):
         headers = {"Host": "chat.example.test", "X-Forwarded-Proto": "https", "Origin": PUBLIC}
         self.body["text"] = "é" * 250
@@ -384,7 +419,8 @@ class OrderedTurnTests(ChatFixture):
         self.assertEqual(set(row.keys()), {"chat_id", "request_id", "id", "record"})
         self.assertEqual((row["request_id"], row["id"]), (self.key, terminal["turn_id"]))
         record = json.loads(row["record"])
-        self.assertEqual(set(record), {"created_at", "uploads", "model", "mode", "status", "messages", "rounds"})
+        self.assertEqual(set(record), {"created_at", "uploads", "model", "mode", "status", "messages", "rounds",
+                                       "reasoning_truncated"})
         self.assertIsNotNone(datetime.fromisoformat(record["created_at"]).utcoffset())
         self.assertIn(record["created_at"], self.requests[0]["messages"][0]["content"])
         self.assertEqual(record["uploads"], [])

@@ -92,7 +92,7 @@ class ToolHistoryTests(ChatFixture):
                     self.assertEqual(db.execute("SELECT count(*) FROM turns").fetchone()[0], 0)
 
     @patch(MODE, "full")
-    def test_local_reasoning_stays_with_each_tool_round_only_until_the_next_turn(self):
+    def test_local_reasoning_is_saved_per_round_and_only_sent_during_the_active_turn(self):
         chat = self.chat()
         second = {**PYTHON, "id": "p2"}
         self.replies.extend([
@@ -110,14 +110,19 @@ class ToolHistoryTests(ChatFixture):
         ])
         self.assertEqual([m["tool_call_id"] for m in active[3::2]], ["p", "p2"])
         with self.store._connect() as db:
-            self.assertNotIn(b"step.", db.execute("SELECT record FROM turns").fetchone()[0])
+            record = json.loads(db.execute("SELECT record FROM turns").fetchone()[0])
+        self.assertEqual([step.get("reasoning") for step in record["rounds"]], [
+            {"original_bytes": 11, "head": "First step.", "tail": ""},
+            {"original_bytes": 12, "head": "Second step.", "tail": ""}, None,
+        ])
+        self.assertNotIn("step.", self.client.get(chat).text)
         app.state.conversations.clear()
         history = self.ask(chat, "Next.", "OK")
         self.assertEqual([m["tool_calls"] for m in history if "tool_calls" in m], [[PYTHON], [second]])
         self.assertNotIn("reasoning_content", json.dumps(history))
         self.assertNotIn("step.", json.dumps(history))
 
-    def test_multiple_rounds_keep_exact_pairs_without_reasoning_and_respect_mode_changes(self):
+    def test_multiple_rounds_replay_exact_pairs_without_reasoning_and_respect_mode_changes(self):
         chat = self.chat()
         app.state.bash_enabled = True
         self.runner.run.side_effect = [
@@ -139,7 +144,9 @@ class ToolHistoryTests(ChatFixture):
         self.assertEqual([msg["content"] for msg in exchanges if msg["role"] == "assistant"],
                          ["Checking.\n\nOne.", "Retrying."])
         with self.store._connect() as db:
-            self.assertNotIn(b"internal thoughts", db.execute("SELECT record FROM turns").fetchone()[0])
+            record = json.loads(db.execute("SELECT record FROM turns").fetchone()[0])
+        self.assertEqual(record["rounds"][0]["reasoning"]["head"], "internal thoughts")
+        self.assertNotIn("internal thoughts", repr(record["messages"]))
         for mode in ("placeholder", "none", "minimal", "full"):
             app.state.conversations.clear()
             with patch(MODE, mode):

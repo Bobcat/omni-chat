@@ -9,7 +9,7 @@ from typing import Any
 from app import prompts
 from app.config import LIMITS, TOOL_HISTORY_MODE
 from app.conversation.instructions import reply_instructions
-from app.conversation.model import ChatTurn
+from app.conversation.model import ChatTurn, TurnReasoning
 from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
 from app.upstreams.llm.client import LLMPool, PoolError
 
@@ -119,7 +119,10 @@ class Conversation:
         mode = TOOL_HISTORY_MODE
         messages = self._model_history(mode)
         interrupted = any(turn.status == "interrupted" for turn in self.turns)
-        turn = ChatTurn([user], self.model, uploads=list(uploads or ()), request_id=request_id, mode=mode, public=public)
+        controls = controls or {}
+        turn = ChatTurn([user], self.model, uploads=list(uploads or ()), request_id=request_id, mode=mode,
+                        public=public, thinking=controls.get("reasoning_effort") or controls.get("thinking"))
+        reasoning = TurnReasoning()
         context = prompts.DEFAULT_TURN_CLOCK_TEMPLATE.format(clock=turn.created_at)
         if uploads:
             context += prompts.UPLOAD_NOTICE + "".join(f"\n- /input/{name}" for name in uploads)
@@ -170,7 +173,7 @@ class Conversation:
                 round_number += 1
                 step = {"number": round_number, "status": "running"}
                 turn.rounds.append(step)
-                streamed_reasoning = False
+                metrics = {}
                 yield {"type": "model_round", "round": round_number}
                 upstream = pool.stream_reply(
                     messages,
@@ -180,7 +183,8 @@ class Conversation:
                         spoken=spoken, interrupted=interrupted, tools_closed=tools_closed,
                         handlers=handlers,
                     ),
-                    **(controls or {}),
+                    round_metrics=metrics,
+                    **controls,
                     **stream_options,
                 )
                 try:
@@ -198,12 +202,14 @@ class Conversation:
                             if isinstance(chunk, dict):
                                 if chunk["type"] == "model_reasoning":
                                     round_reasoning = chunk["text"]
-                                    if charge and not streamed_reasoning:
-                                        charge(round_reasoning, reasoning=True)
+                                    if "reasoning" not in step:
+                                        if charge:
+                                            charge(round_reasoning)
+                                        reasoning.add(step, round_reasoning)
                                 elif chunk["type"] == "reasoning_delta":
                                     if charge:
-                                        charge(chunk["text"], reasoning=True)
-                                    streamed_reasoning = True
+                                        charge(chunk["text"])
+                                    reasoning.add(step, chunk["text"])
                                     yield {**chunk, "round": round_number}
                                 else:
                                     yield chunk
@@ -220,6 +226,8 @@ class Conversation:
                     tools_closed = True
                     continue
                 finally:
+                    if metrics:
+                        step["metrics"] = metrics
                     round_text = "".join(round_chunks)
                     if calls or round_text:
                         step["assistant_message"] = len(turn.messages)
@@ -278,6 +286,7 @@ class Conversation:
                     content = json.dumps(payload, ensure_ascii=False)
                     results[tool["call_id"]] = content
                     tool["outcome"] = outcome
+                    tool["truncated"] = bool(payload.get("truncated"))
                     if charge:
                         charge(content)
 
@@ -366,6 +375,7 @@ class Conversation:
                 raise PoolError("The model returned an empty reply.")
             terminal = {"type": "done"}
         except (asyncio.CancelledError, GeneratorExit):
+            reasoning.finish(turn)
             turn.status = "interrupted"
             if turn.rounds and turn.rounds[-1]["status"] == "running":
                 turn.rounds[-1]["status"] = "interrupted"
@@ -397,6 +407,7 @@ class Conversation:
             self._reply_done = None
             self.last_activity = monotonic()
 
+        reasoning.finish(turn)
         try:
             if terminal.get("code") == "temporary_limit":
                 terminal.update(unsaved=True, files=turn.files or "unchanged")

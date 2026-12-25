@@ -38,7 +38,7 @@ class Session:
         self.expires = monotonic() + LIMITS.temporary_idle_s
         self.replacement = token_urlsafe(24)
 
-    def charge(self, value: object, *, reasoning: bool = False) -> None:
+    def charge(self, value: object) -> None:
         if self.closed:
             raise asyncio.CancelledError
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -47,8 +47,7 @@ class Session:
             self.limit_reached = True
             raise SessionFull(f"Temporary Chat reached its {LIMITS.temporary_content_bytes:,} byte limit.")
         self.used += amount
-        if not reasoning:
-            self.streamed += amount
+        self.streamed += amount
 
     @property
     def writing(self) -> bool:
@@ -76,8 +75,12 @@ class Session:
         if self.closed:
             raise asyncio.CancelledError
         assert turn.request_id is not None
-        # Replace provisional charges with the exact encoded record. Reasoning stays charged.
+        # Replace provisional charges with the record, keeping omitted reasoning charged.
         self.used -= self.streamed
+        if turn.reasoning_truncated:
+            for step in turn.rounds:
+                if part := step.get("reasoning"):
+                    self.used += part["original_bytes"] - len((part["head"] + part["tail"]).encode("utf-8"))
         try:
             self.charge(turn.to_json())
         except SessionFull:

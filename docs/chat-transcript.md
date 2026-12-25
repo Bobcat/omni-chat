@@ -72,6 +72,7 @@ the Python program from round 1, its result and the answer from round 2.
       "uploads": [],
       "model": "muse-glimmer-1.5-30b-nvfp4-vllm-serve",
       "mode": "none",
+      "thinking": "high",
       "status": "completed",
       "messages": [
         {"role": "user", "content": "Calculate 100 times 10 with Python."},
@@ -94,9 +95,10 @@ the Python program from round 1, its result and the answer from round 2.
           "number": 1,
           "status": "completed",
           "assistant_message": 1,
+          "metrics": {"engine_prompt_tokens": 721, "engine_output_tokens": 47, "pool_total_wall_ms": 612.5},
           "reasoning": {"original_bytes": 11, "head": "Use Python.", "tail": ""},
           "tools": [
-            {"call_id": "c1", "name": "run_python", "outcome": "succeeded", "files": "unchanged"}
+            {"call_id": "c1", "name": "run_python", "outcome": "succeeded", "truncated": false, "files": "unchanged"}
           ],
           "activity": [
             {"type": "tool_call", "round": 1, "id": "c1", "name": "run_python", "status": "waiting"},
@@ -116,18 +118,16 @@ the Python program from round 1, its result and the answer from round 2.
 | --- | --- |
 | `created_at` | Server time at the start of this turn in ISO 8601 format with its UTC offset. The turn clock uses the same timestamp. |
 | `uploads` | Validated input filenames attached to this message, in order, or `[]`. A later replacement leaves the name in this record. The record keeps no file versions. |
-| `model`, `mode`, `thinking` | Model and context mode at the start of the turn, plus the thinking setting when known. |
+| `model`, `mode`, `thinking` | Model and context mode at the start of the turn, plus the resolved `reasoning_effort` or `thinking` value sent to LLM Pool when known. |
 | `status`, `error_code` | Turn outcome and any safe error code, such as `timeout` or `context_limit_exceeded`. |
-| `messages` | Messages in LLM Pool's `POST /v1/responses` format. Keep arguments and results as strings, including any shortening applied by the tool. |
+| `messages` | Messages in LLM Pool's `POST /v1/responses` format. LLM Pool translates them for each provider. Keep arguments and results as strings, including any shortening applied by the tool. |
 | `rounds` | One entry per model call, numbered from 1. `assistant_message` is a zero-based index into `messages`. Omit the index if the round produced no message. |
 | `rounds[].status` | A finished round is `completed`, `interrupted`, `timeout` or `failed`. The turn can still succeed after a round times out. |
-| `rounds[].tools` | Requested calls in model order. Each has `call_id` and `name`. Record `outcome`, result truncation and `files` when known. Set `unknown` to true for an unrecognized name in a rejected batch so Minimal can use `unknown_tool`. |
+| `rounds[].tools` | Requested calls in model order. Each has `call_id` and `name`. Record `outcome`, `truncated` and `files` when known. `truncated` indicates that the tool shortened the result or stopped at its output limit. Set `unknown` to true for an unrecognized name in a rejected batch so Minimal can use `unknown_tool`. |
 | `rounds[].activity` | Visible tool events in emission order. Each carries the round, tool name, call ID (`id`) and status. Search events can include the query and numbered sources. |
+| `rounds[].metrics` | Available token counts, context window, timings and token rate under LLM Pool’s field names. Omit missing measurements. |
 | `rounds[].reasoning` | The retained reasoning for this round, with its original byte count. |
 | `reasoning_truncated` | True if the retention limit removed reasoning anywhere in this turn. |
-
-Record timing and token counts per round when available. LLM Pool
-translates messages for each provider.
 
 Preserve call order even when tools finish out of order. Match calls,
 results, outcomes and activity by round number and call ID together.

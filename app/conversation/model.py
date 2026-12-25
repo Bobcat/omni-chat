@@ -13,6 +13,8 @@ class ChatTurn:
     created_at: str = field(default_factory=lambda: datetime.now().astimezone().isoformat(timespec="seconds"))
     uploads: list[str] = field(default_factory=list)
     mode: str = "none"
+    thinking: str | None = None
+    reasoning_truncated: bool = False
     status: Literal["completed", "interrupted", "failed"] = "completed"
     id: int | None = None
     request_id: str | None = None
@@ -23,7 +25,10 @@ class ChatTurn:
     def to_json(self) -> str:
         record = {"created_at": self.created_at, "uploads": self.uploads,
                   "model": self.model, "mode": self.mode, "status": self.status,
-                  "messages": self.messages, "rounds": self.rounds}
+                  "messages": self.messages, "rounds": self.rounds,
+                  "reasoning_truncated": self.reasoning_truncated}
+        if self.thinking is not None:
+            record["thinking"] = self.thinking
         if self.error_code:
             record["error_code"] = self.error_code
         return json.dumps(record, ensure_ascii=False, separators=(",", ":"))
@@ -90,3 +95,44 @@ class ChatTurn:
             text = f"[Tools used: {summary}]\n\n{text}"
         history.append({"role": "assistant", "content": text})
         return history
+
+
+class TurnReasoning:
+    """Keep the first and last 32 KiB across all model rounds."""
+
+    HALF = 32 * 1024
+
+    def __init__(self):
+        self.head = bytearray()
+        self.tail = bytearray()
+        self.total = 0
+
+    def add(self, step: dict, text: str) -> None:
+        if not text:
+            return
+        data = text.encode("utf-8")
+        step.setdefault("reasoning", {"original_bytes": 0})["original_bytes"] += len(data)
+        self.total += len(data)
+        take = min(len(data), self.HALF - len(self.head))
+        self.head.extend(data[:take])
+        suffix = data[max(take, len(data) - self.HALF):]
+        del self.tail[:max(0, len(self.tail) + len(suffix) - self.HALF)]
+        self.tail.extend(suffix)
+
+    def finish(self, turn: ChatTurn) -> None:
+        turn.reasoning_truncated = self.total > 2 * self.HALF
+        tail_start = self.total - len(self.tail)
+        start = 0
+        for step in turn.rounds:
+            if "reasoning" not in step:
+                continue
+            record = step["reasoning"]
+            end = start + record["original_bytes"]
+            head = self.head[start:end]
+            tail = self.tail[max(0, start - tail_start):max(0, end - tail_start)]
+            # Rejoin intact rounds before decoding. Only the two cut points can split a character.
+            if len(head) + len(tail) == record["original_bytes"]:
+                head.extend(tail)
+                tail.clear()
+            record.update(head=head.decode("utf-8", "ignore"), tail=tail.decode("utf-8", "ignore"))
+            start = end
