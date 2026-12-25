@@ -18,7 +18,8 @@ from .files import Entry, MAX_WIRE, read_output, request_parts
 
 _SOCKET = Path("/run/sandbox-pool/pool.sock")
 _MAX_TIMEOUT_MS = 300_000
-_STORAGE = "volatile-v1"
+_STORAGE = "volatile-v2"
+MAX_CHAT_BYTES = 8 << 20
 MAX_CODE_BYTES = LIMITS.code_bytes
 MAX_STDOUT_BYTES = 16 * 1024
 MAX_STDERR_BYTES = 4 * 1024
@@ -136,7 +137,7 @@ class SandboxPool:
 
     async def run(
         self, deadline: float, *, fairness_key: str, code: str, profile: str = "python",
-        files: tuple[Entry, ...] = (), public: bool = False,
+        files: tuple[Entry, ...] = (), public: bool = False, chat_json: bytes | None = None,
         on_admitted: Callable[[], None] | None = None,
     ) -> ProgramResult:
         if profile not in ("python", "bash"):
@@ -144,6 +145,8 @@ class SandboxPool:
         name = "Python" if profile == "python" else "Bash"
         if not isinstance(code, str) or not valid_code(code):
             raise SandboxError(f"Invalid {name} code for this profile.")
+        if chat_json is not None and (not isinstance(chat_json, bytes) or not 0 < len(chat_json) <= MAX_CHAT_BYTES):
+            raise ValueError("Invalid chat snapshot")
         if not self.available:
             raise SandboxError("Sandbox Pool is unavailable. Try again.", reason="unavailable")
         if not _FAIRNESS_KEY.fullmatch(fairness_key):
@@ -154,7 +157,7 @@ class SandboxPool:
         source_bytes = code.encode("utf-8")
         parts = request_parts(files)
         header = {"run_id": run_id, "profile": profile, "access": "public" if public else "local",
-                  "fairness_key": fairness_key,
+                  "fairness_key": fairness_key, "chat_size": len(chat_json) if chat_json else 0,
                   "storage": _STORAGE, "program_size": len(source_bytes), "files_size": sum(map(len, parts))}
         try:
             async with asyncio.timeout_at(deadline), ipc.connect(self.path, self.service_uid) as peer:
@@ -170,6 +173,8 @@ class SandboxPool:
                 await loop.sock_sendall(peer, source_bytes)
                 for part in parts:
                     await loop.sock_sendall(peer, part)
+                if chat_json:
+                    await loop.sock_sendall(peer, chat_json)
                 result = await self._receive(peer, run_id)
                 _raise_failure(result, name)
                 return await _program_result(peer, result, files)

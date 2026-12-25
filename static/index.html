@@ -246,7 +246,7 @@
     <div class="dialog-body">
       <h3>Regular chats</h3>
       <p>OmniChat saves your chats, uploaded files and generated files on the server.
-        This includes failed requests and partial replies. Failed turns stay out of later model requests.
+        This includes failed requests and partial replies. OmniChat skips failed turns when building the model’s conversation history.
         After {{GUEST_RETENTION}} of inactivity, OmniChat deletes all your saved chats and their files.
         Use × to delete a chat and its files at any time.</p>
       <p class="privacy-detail">Sending a message, uploading a file or downloading a file in any regular chat
@@ -264,6 +264,9 @@
       <p class="privacy-detail">Copies you download stay on your device.
         If the server misses the signal that you closed the tab, the inactivity timer still applies.
         Technical records such as request times may remain.</p>
+      <p id="chat-json-access" hidden>In regular and temporary chats, Python and Bash can read the entire
+        recorded conversation up to 8 MiB, including failed turns, tool results and saved reasoning.
+        The model can quote these details or copy them into files. Larger chats have no such file.</p>
       <h3>Voice chat</h3>
       <p>OmniChat deletes the audio after processing.</p>
       <h3>Web search</h3>

@@ -27,6 +27,19 @@ CHAT_FILE_INSTRUCTIONS = (
     " If it reports \"files\": \"unknown\", check the files before assuming a save succeeded."
     "\nTo offer a download, write [Download](<attachment:/output/filename>)."
 )
+CHAT_JSON_INSTRUCTIONS = """
+
+A read-only file /chat.json contains the full recorded conversation
+in chronological order, including the current user message and
+completed rounds of the current turn.
+
+The file preserves the original conversation without compaction.
+It may contain tool calls, tool results and reasoning that are
+absent from your current context."""
+CHAT_JSON_TOO_LARGE = """
+
+The file /chat.json is unavailable because the recorded
+conversation exceeds the 8 MiB limit."""
 DEFAULT_VOICE_INSTRUCTIONS = (
     " Your reply will be spoken aloud. Start with the answer and use natural spoken "
     "sentences in plain text. Only the label of a download link is spoken. "

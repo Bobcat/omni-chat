@@ -26,7 +26,8 @@ from starlette.requests import ClientDisconnect, HTTPConnection
 from starlette.types import Receive, Scope, Send
 
 from app.config import (
-    LIMITS, LOOPBACK_PORT, TemporaryChatOptions, VoiceSettings, load_deepseek_key, load_public_origin, load_settings,
+    LIMITS, LOOPBACK_PORT, SANDBOX_CHAT_JSON, TemporaryChatOptions, VoiceSettings, load_deepseek_key,
+    load_public_origin, load_settings,
 )
 from app.conversation.controller import Conversation
 from app.conversation.live_voice import VOICE_LANGUAGE_PATTERN, VoiceSession
@@ -273,6 +274,8 @@ def home(request: Request) -> HTMLResponse:
         html = html.replace('data-public-chat="0"', 'data-public-chat="1"')
         limit = f"Saved turns share a {LIMITS.public_guest_turn_bytes / 1048576:g} MiB limit per guest, separate from file storage."
     if files_enabled(request):
+        if SANDBOX_CHAT_JSON:
+            html = html.replace('id="chat-json-access" hidden', 'id="chat-json-access"')
         html = html.replace('data-files="0"', 'data-files="1"')
     days = LIMITS.guest_days
     seconds = LIMITS.temporary_idle_s
