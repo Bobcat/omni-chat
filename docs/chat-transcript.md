@@ -567,6 +567,9 @@ that model requests stay unchanged.
 
 ### 3. Serialize chat.json and test its use
 
+See [the phase 3 experiments](chat-json-experiments.md) for the questions,
+results, controls for unnecessary lookups and commands to repeat the tests.
+
 Write one turn or the whole chat from the same records. Compare a
 single turn with its element in the complete JSON after reload and
 in Temporary Chat. Check all statuses, source numbers, truncation,
