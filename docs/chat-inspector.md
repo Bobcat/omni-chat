@@ -78,7 +78,7 @@ technology. Selecting a different reply updates the open panel.
 │  Activity · 3 tool calls           │                                          │
 │  Er staat € 91.763,57 open.        │ Turn    [Request]    Response            │
 │                                    │                                          │
-│        Welke categorie staat       │ Tool access to /chat.json                │
+│        Welke categorie staat       │ Transcript access                        │
 │        bovenaan?                   │ On · Available · 184,320 bytes           │
 │                                    │                                          │
 │ ▌Hardware, met € 27.438,45.        │ ▸ System prompt            ▸ Tools (3)   │
@@ -103,10 +103,10 @@ mode. Keep the selected reply when switching tabs in the same chat.
 | Request | Selected fields from the actual outbound request | Instructions, ordered messages, tool definitions and model settings for this round |
 | Response | Selected fields from the incoming stream | Returned text, reasoning when supplied, structured calls, finish reason, usage and timing for this round |
 
-Open **Request · Round 1** when a capture exists. After reopening a
-chat, open **Turn** and mark the other views **Trace unavailable**.
-The same applies to a saved spoken turn. Text requests can supply a
-live capture. Voice uses the existing playback and storage rules.
+Offer Inspect once the reply ends, including after Stop or failure.
+Open **Request · Round 1** for a captured text reply. Mark missing
+rounds as gaps. For a reopened chat or a saved spoken turn, open
+**Turn** and mark the other views **Trace unavailable**.
 
 Keep Inspect available when a reply has no answer text. Place it next
 to the failure or activity row. If saving failed but a capture arrived,
@@ -118,7 +118,8 @@ turn's data.
 incomplete calls, known outcomes, file changes and any gaps in retained
 reasoning. Read the stored record even when the current history mode
 is None. The [reasoning limit](chat-transcript.md#reasoning) applies
-to the saved turn. A live response can contain more.
+to the saved turn. A live response can contain more. Opening Turn from
+Response 5 scrolls to round 5. Switching back keeps that round selected.
 
 **Request** and **Response** share a round selector. Preserve the
 selected side and the expanded state of System prompt and Tools as the
@@ -142,15 +143,20 @@ Suppose Python ran `print(100 * 10)` in round 1 and the model answered
 
 ```text
 Request 1    User asks for the row count. Python is offered.
-Response 1   Assistant calls run_python with ID c1 and the program.
+Response 1   Assistant returns reasoning_text and calls run_python as c1.
 Turn         OmniChat executes c1 and records {"stdout":"1000\n"}.
-Request 2    The assistant call and the tool result for c1 are present.
+Request 2    Assistant carries reasoning_content and c1, followed by its result.
 Response 2   Assistant answers “Dat zijn 1.000 rijen.”
 ```
 
 The result belongs to the tool execution. It first reaches the model
 in Request 2. If the user stopped after the call, Turn can contain a
 result that no subsequent request ever carried.
+
+In Request, show `reasoning_content` under the assistant message that
+carried it. Preserve it in raw views and exports. Turn stores retained
+reasoning separately in `rounds[].reasoning`. A later turn's Full history
+can include the call and result without this reasoning.
 
 Keep **System prompt** and **Tools (n)** above the message list. The
 count is the number of definitions offered in that request. A separate
@@ -203,8 +209,8 @@ applies one explicit field list before sending anything to the browser.
 
 | Source | Keep |
 | --- | --- |
-| Request | Model, instructions, messages, offered tools, decoding settings, thinking or reasoning effort, streaming and parallel-call settings when present |
-| Response | Text and reasoning deltas, completion text or reasoning when supplied, structured calls, finish reason and the existing [round metrics](chat-transcript.md#the-chatjson-format) |
+| Request | Model, instructions, ordered messages including assistant `reasoning_content`, offered tools, decoding settings, thinking or reasoning effort, streaming and parallel-call settings when present |
+| Response | Unfiltered output text, reasoning text, structured calls, finish reason and the existing [round metrics](chat-transcript.md#the-chatjson-format) |
 | Inspection metadata | Round number, history mode, transcript preference and availability, known message boundaries, completion state and safe error code |
 
 Preserve the model-facing strings, including JSON strings in arguments
@@ -215,23 +221,25 @@ error already sent as part of a tool result belongs to that result.
 If a capture cannot be decoded, mark it incomplete. Never substitute
 the original transport log.
 
-The readable Response joins text fragments in order. When a completion
-repeats streamed reasoning, show the reasoning once. A failed stream
-may have returned only a prefix. Identify it as partial. Preserve the
-distinction between a prepared request, a response received and a
-failure before any response.
+**One response per round.** Use the text, reasoning and calls from
+`response.completed` and the filtered metrics already collected for
+the round. For a field with only streamed text, join its fragments in
+order. Keep each field once. Discard the stream boundaries. If the
+stream ends early, keep the prefix received and mark it partial.
+Distinguish a prepared request, a response received and a failure before
+any response.
 
-Keep annotations outside the payload. A `trace.json` download contains
-an `exchanges` array in round order. Each response event uses the stream
-event name as its `type`. This excerpt shows one exchange from round 2
-of the row-count example. The tools have closed. The excerpt omits
-`instructions`, which includes the clock in this request.
+A `trace.json` download contains an `exchanges` array in round order.
+Keep annotations outside the model payload. This excerpt shows round 2
+after tools closed. It omits `instructions`, which includes the clock
+for this request.
 
 ```json
 {
   "round": 2,
   "metadata": {
     "mode": "minimal",
+    "state": "completed",
     "transcript_access": true,
     "transcript": {"state": "no_eligible_tools"}
   },
@@ -241,6 +249,7 @@ of the row-count example. The tools have closed. The excerpt omits
       {
         "role": "assistant",
         "content": "",
+        "reasoning_content": "Use Python.",
         "tool_calls": [
           {
             "id": "c1",
@@ -253,10 +262,8 @@ of the row-count example. The tools have closed. The excerpt omits
     ]
   },
   "response": {
-    "events": [
-      {"type": "response.output_text.delta", "delta": "Dat zijn 1.000 rijen."},
-      {"type": "response.completed", "finish_reason": "stop"}
-    ]
+    "output_text": "Dat zijn 1.000 rijen.",
+    "finish_reason": "stop"
   }
 }
 ```
@@ -267,21 +274,37 @@ chat ID and request ID. When the server confirms the save, use the
 returned turn ID to fetch Turn. Two identical questions in the same
 chat must still open their own exchanges.
 
-Keep captures in memory for the open chat. Never put them in SQLite,
-`chat.json`, browser storage or logs. Release the server copy when the
-request ends. Render only the selected content. Clear the selection
-and captures on chat change and discard late responses.
+**Delivery.** Send one exchange over the existing reply stream when
+each model call ends, before waiting for its tools. A Stop or disconnect
+can leave earlier rounds available. Mark missing data explicitly. Never
+reconstruct a missing exchange from a saved turn or a status response.
 
-The current stream delivers its trace near the end of the reply. A
-disconnect or Stop can prevent delivery. A saved turn remains useful
-in that case. Status recovery must never fabricate the missing exchange.
+Send the complete message list for round 1. For later rounds, omit
+the preceding list only when it matches the start of the new list
+exactly, after message merging and field selection. Send the number
+of reused messages with the remainder. Always send the current round's
+other fields in full. Instructions and tools can change independently.
 
-A long request can repeat most of a chat in several rounds. Bound the
-server capture per turn and browser retention per open chat. Measure
-representative traces in phase 1 and record the chosen byte budgets
-before enabling capture. If the next complete exchange cannot fit,
-mark the gap. Evict the oldest traces first in the browser. Losing
-inspection data must never fail a reply or alter the model request.
+For example, Request 2 above can reuse one user message. The browser
+receives the assistant and tool messages and shows all three. Reuse
+requires the immediately preceding round of the same request and a
+matching message count. On a changed prefix, a skipped round or any
+uncertainty, the server sends the whole list. If the browser lacks the
+required base, mark a gap until it receives a complete list. Raw views,
+copies and downloads use the expanded messages. The pool always receives
+the full request.
+
+**Memory limits.** In phase 2, measure long chats and set byte budgets
+per exchange on the server and per open chat in the browser. Bound the
+expanded exchange before transfer. Release the server capture after
+each send. The browser can share unchanged messages across rounds.
+Keep the selected trace while the panel is open. Evict other traces
+oldest first. If an exchange still cannot fit, mark a gap. Never exceed
+the budget, fail a reply or alter a model request for inspection.
+
+Keep traces in memory only. Exclude them from SQLite, `chat.json`,
+browser storage and logs. Render only the selected content. Clear the
+selection and traces on chat change and discard late responses.
 
 **Raw JSON and downloads.** Make the export scope visible beside the
 actions. In Turn, Raw JSON, Copy JSON and Download JSON use the same
@@ -334,9 +357,9 @@ Browser defaults                       Saved with this chat
 chats page in the mobile settings sheet. Use “New chats only. Existing
 chats keep their settings.” Store the pair per browser origin. Local
 and public URLs have separate browser storage. Until the user saves
-a preference, use the server's `tool_history_mode` and start access
-On only when the server and profile permit it. The current deployment
-starts at **None + On**.
+a preference, use the server's `tool_history_mode` and default Transcript
+access to **On** on both profiles. The current deployment starts at
+**None + On**.
 
 **Chat settings.** Replace the sidebar × with an options button named
 “Options for [chat title]”. Opening it leaves the active chat in place.
@@ -356,10 +379,10 @@ Reuse the controls and field descriptions across both layouts.
 1. Copy the pair into SQLite when the server creates the saved chat.
    An empty composer can exist before a chat ID does. Changing defaults
    never edits a chat that already has an ID.
-2. Seed existing chats once from the previous server settings during
-   the schema update. Preserve existing turns and files. Keep this
-   upgrade outside normal startup. Older turns keep their recorded
-   mode and show **Unknown** for metadata they never recorded.
+2. Seed existing chats once with the server's `tool_history_mode` and
+   **On**, even when access is blocked. Run the schema update outside
+   normal startup. Preserve turns and files. Older turns keep their
+   recorded mode and show **Unknown** for missing metadata.
 3. At the start of **each** saved text or voice turn, read the chat's
    current pair once. Read it again for the next utterance on the same
    voice connection. A save from another tab cannot change a running
@@ -372,13 +395,14 @@ Reuse the controls and field descriptions across both layouts.
    reasoning, interruption, failure and result-shortening rules. The
    model never receives Inspector metadata as extra prompt text.
 
-The browser can request less access than the server permits. It cannot
-grant access. When the server or profile blocks access, disable the
-switch, explain why and preserve the saved preference. Keep
-`sandbox_chat_json` as the server-wide upper bound. Turning access Off
-leaves ordinary uploads, generated files, saved records and inspection
-available. Turning it back On also makes turns recorded while Off
-eligible for later snapshots.
+When the server or profile blocks access, disable the switch, explain
+why and preserve the preference. With `sandbox_chat_json` disabled, an
+On preference shows **Unavailable · server**. When permission returns,
+On takes effect and an explicit Off stays Off.
+
+Turning access Off leaves ordinary uploads, generated files, saved
+records and inspection available. Turning it back On also makes turns
+recorded while Off eligible for later snapshots.
 
 ### Transcript availability in each round
 
@@ -433,36 +457,41 @@ An unsaved reply has no stored turn to delete.
 >
 > Cancel · Delete
 
-Send the identity of the selected turn. Check the owner, expiry and
-idle state again on the server. Serialize the operation with admission
-of new turns and with file changes. An active reply, voice connection,
-pending playback or a send already claimed blocks deletion. In one
-transaction, verify the expected turn is still last and delete only
-that record. Return a conflict when the chat changed. Refresh the
-selection and require a new confirmation.
+Include the same `files` status on live completion, recovery and reopen.
+For `changed`, add “This turn changed files.” For `unknown`, add “This
+turn may have changed files.” Deletion cannot restore overwritten files.
 
-A stale tab must never delete a replacement turn. The current SQLite
-`INTEGER PRIMARY KEY` can reuse the largest ID after deletion. Use
-non-reused turn IDs for saved chats, for example `AUTOINCREMENT`, and
-preserve existing IDs during the schema update. Display turn numbers
-by conversation order. Keep database IDs out of `turn.json`.
+Send the selected turn ID. Recheck owner, expiry and idle state on the
+server. Serialize deletion with new turns and file changes. An active
+reply, voice connection, pending playback or claimed send blocks it.
+In one transaction, check that the expected ID is still the last
+nonempty turn and set only its `record` to the empty BLOB `X''`. On a
+conflict, refresh the selection and require a new confirmation.
 
-For a deleted browser turn, keep its request ID sealed against late
-retries under the existing [recovery rules](chat-transcript.md#recovery-and-retries).
-Keep no message content in that marker. Charge it to the existing
-attempt budget. A delayed POST with the old ID must never run tools
-again. A deliberate repeat gets a new ID.
+Keeping the row prevents SQLite from reusing its ID and preserves the
+unique chat and request ID pair. No message content remains in the row.
+Skip empty records in history, inspection and exports. Keep counting
+128 bytes per row against the storage quota. Deleting the chat removes
+these rows too. Number visible turns by conversation order.
 
-After commit, remove the turn from the live conversation before another
-reply starts. Discard its inspection data and any pending fetch for it.
-Recompute the visible conversation from the remaining turns. A future
-request and a future `/chat.json` must both omit the deleted turn.
+Check empty rows when claiming a request ID or [recovering a reply](chat-transcript.md#recovery-and-retries).
+Reject a late POST with that ID before tools can run. Return `deleted`
+without a turn on a status lookup. A reconnecting tab reports that the
+turn was deleted elsewhere and file changes remain. It leaves the draft
+alone. A deliberate repeat gets a new request ID.
 
-Restore the question into an empty composer. Preserve any draft and
-pending uploads. Never resend or re-upload automatically. Files keep
-their current contents, including overwrites and any copies of earlier
-chat data. Deletion cannot recall a download or a capture already
-delivered to another tab.
+After commit, remove the turn from live history before another reply
+starts. Discard its inspection data and pending fetches. Redraw the
+remaining turns without resetting the composer. Omit the deleted turn
+from future requests and `/chat.json`. Copies already in files, downloads
+or another tab can survive.
+
+Return the question and `uploads` to the deleting tab. If the composer
+has neither text nor pending files, restore both together. Mark the
+attachments as already saved. On a deliberate send, submit their names
+and recheck the current uploads. A replaced name refers to the current
+file. Never resend or re-upload automatically. Leave an existing draft
+and its attachments untouched.
 
 Allow repeated deletion down to zero turns. Keep the empty chat, its
 model, both settings and its files. Clear its derived title when the
@@ -482,12 +511,17 @@ A turn's upload names describe what the user attached then. The Files
 tab shows what is on disk now. It can contain `/input/chat.json` or
 `/output/chat.json`. The reserved `/chat.json` and `/tmp/` never appear.
 
-Fetch names and sizes on open. Refresh an open list after uploads,
-published tool writes and uncertain file outcomes. Refresh on return
-to the tab. Ignore late responses from a previously selected chat.
-Read directory metadata under the chat lock without loading file
-contents. Recheck access and open the current file at download time.
-If it disappeared, refresh the list and explain why.
+Fetch names and sizes on open. Show **Loading files…** while waiting
+and keep any earlier list for this chat visible. Show the empty state
+for a saved chat only after a successful empty listing. A tool can
+hold the chat lock while it queues and runs. The browser needs no lock
+status or polling. Reading Turn and viewing a capture use no file lock.
+
+Refresh on return, after uploads and after changed or uncertain tool
+writes. Ignore late responses from another chat. Read metadata under
+the existing chat lock without loading file contents. Recheck access
+and open the current file at download time. If it disappeared, refresh
+the list and explain why.
 
 Reuse the [output download protections](persistent-chat-filesystem.md#downloads)
 for input downloads. Keep ownership, path validation, regular-file
@@ -510,10 +544,10 @@ In the table below, `…` stands for `/api/conversations/{chat_id}`.
 | --- | --- |
 | Discover defaults | Add the defaults for saved chats and the effective access restrictions to `GET /api/models`. Keep preference and permission separate. |
 | Create a saved chat | `POST /api/conversations` accepts the initial pair with the selected model. Return the saved pair on creation and reopen. |
-| Inspect a text exchange | The existing `POST …/messages?dev` stream carries the selected exchanges beside the normal reply events. Keep the regular stream unchanged. |
+| Inspect a text exchange | `POST …/messages?dev` sends one selected exchange per model call. Ordinary sends carry no trace. |
 | Inspect a saved turn | `GET …/turns/{turn_id}` returns one owned turn. Avoid sending all records when opening a chat or its settings. |
 | Edit this chat | `GET …/settings` reads the pair for a sidebar entry. `PUT …/settings` validates and saves both values together. |
-| Delete last turn | `DELETE …/turns/{turn_id}` succeeds only for the expected last turn in an idle chat. |
+| Delete last turn | `DELETE …/turns/{turn_id}` requires the expected last turn in an idle chat. Return its question and upload names on success. |
 | List files | `GET …/files` returns metadata for both trees. |
 | Download a file | Add `GET …/input/{name}` beside the existing `GET …/output/{path}`. |
 
@@ -554,8 +588,9 @@ For a manual check, use the local `uitgaven_1000.csv` test fixture.
    trace before deleting the follow-up. The reference is **Hardware,
    28 invoices totaling € 27.438,45**.
 3. Check Files, switch access On and repeat the question. Repeat each
-   pair for Minimal, Placeholder and Full. If a run changed the files,
-   restore the fixture before comparing runs.
+   pair for Minimal, Placeholder and Full. If a run changed files or the
+   outcome is uncertain, restart the comparison in a new chat from
+   step 1. Deleting the follow-up leaves `/output/` as it is.
 
 The [earlier transcript experiments](chat-json-experiments.md) also
 provide controls where the answer is already visible. Count unnecessary
@@ -573,61 +608,68 @@ This project needs no new model tool.
 Review this design before implementation. Each phase delivers a usable
 change on both profiles. Check its box after approval and merge.
 
-- [ ] **1. Desktop Request and Response** — inspect a captured text reply.
-- [ ] **2. Saved Turn** — inspect the record after reopening a chat.
+- [ ] **1. Saved Turn** — inspect a stored reply on desktop, even after reopening.
+- [ ] **2. Desktop Request and Response** — follow a captured text reply by round.
 - [ ] **3. Chat settings** — choose both values for new and existing chats.
 - [ ] **4. Transcript status** — explain availability in each round.
 - [ ] **5. Delete last turn** — repeat a question against the same history.
 - [ ] **6. Files** — list and download current inputs and outputs.
 
-### 1. Desktop Request and Response
+### 1. Saved Turn
 
-Replace the inline trace with the desktop panel. Apply the server field
-selection on both profiles from the start. Add round navigation, prompt
-and tool expansion, ordered messages, readable responses, metrics, raw
-views, copy and trace download. Keep saved turns unchanged. Update the
-privacy explanation.
+Build the desktop panel around one owned record fetched on demand.
+Render stored messages, calls, outcomes, reasoning and round metrics.
+Use `ChatTurn.to_json(pretty=True)` for `turn.json`, raw viewing and
+copying. Update Privacy & data. Offer Turn on both profiles with `?dev`.
+Keep the existing inline trace local until phase 2 replaces it.
 
-Check local and public sessions with and without `?dev`. Compare the
-capture with the request and response from a controlled pool. Test
-separate and merged system messages, reused call IDs in earlier turns,
-parallel calls, repeated reasoning, partial output, missing metrics,
-HTTP errors and no answer text. Inject extra fields and sensitive
-transport values. Check that they never reach the browser or a download.
+Compare the download with the matching `turns[i]`. Reopen after restart.
+Check saved voice turns, interrupted playback, shortened results,
+reasoning gaps, errors, incomplete calls and replies without answer text.
+Test stale fetches, another guest, a turn from another chat and expiry.
+Ordinary history must still use the browser summary.
 
-Measure capture size and peak memory on long chats. Exercise eviction,
-Stop, disconnect, reload, switching chats and resizing. Test keyboard
+Check desktop and narrow screens with and without `?dev`. Test keyboard
 navigation, long code, hostile markup, focus and independent scrolling.
-An ordinary send must have the same model payload with inspection on
-and off.
 
-### 2. Saved Turn
+### 2. Desktop Request and Response
 
-Fetch one owned record on demand. Add Turn and `turn.json`. Reuse the
-message, tool and metric rendering from phase 1. Handle saved voice
-turns, failed saves and missing traces.
+Reuse the panel and renderers from phase 1. Add round navigation,
+prompt and tool expansion, compact responses and `trace.json`. Apply
+the same field selection on both profiles. Replace the inline viewer
+and remove its `hasPoolTrace` branches, duplicate `diagnostic` on tool
+events and reads of raw error bodies for tracing. Keep model-facing
+tool results and HTTP 400 handling for context-limit errors.
 
-Compare the download with the matching `turns[i]`. Verify reasoning
-gaps, errors, incomplete calls, shortened results and interrupted
-playback. Reopen after restart. Test a stale fetch, a different guest,
-a turn from another chat and an expired owner. Check that ordinary
-history still uses the browser summary.
+Compare the expanded requests with a controlled pool. Test separate
+and merged system messages, `reasoning_content`, repeated call IDs
+across turns, parallel calls, HTTP errors, partial streams and missing
+metrics. Verify that only desktop `?dev` requests ask for a trace.
+Check changed prefixes, a missing round and a full list after a gap.
+Verify a repeated completion appears once. Switch from Response 5
+to Turn and back. Check Stop, disconnect, failed saves and reload.
+
+Measure long chats before setting the byte budgets. Test eviction
+while reading an older trace, changing chats and resizing. Check
+that injected transport secrets and unknown fields stay out of both
+the browser and downloads. The model payload must be identical with
+inspection on and off.
 
 ### 3. Chat settings
 
 Add the browser defaults, sidebar menu, per-chat persistence and the
 shared controls. Apply the pair at the start of each text and voice
-turn. Prepare the one-time schema update for existing chats and stable
-turn IDs. Check it on a copy of the preceding schema. Preserve chat
-ownership, existing IDs, attempts and files. Document the deployment
-step in the PR. No reset of the live store.
+turn. The one-time schema update adds only the two settings columns
+to `chats`. Test on a copy of the preceding schema. Preserve ownership,
+turns, IDs, attempts and files. Document the deployment step in the PR.
 
 Create A under None + On. Change the defaults to Minimal + Off and
 create B. Change only A's mode to Full. After reload and a model switch,
-expect A to use Full + On and B to use Minimal + Off. Test Cancel, a
-mobile Back action, disabled access, two tabs and two utterances over
-one voice connection. Run the eight combinations with a fixed result.
-Check that Temporary Chat still follows its existing rules.
+expect A to use Full + On and B to use Minimal + Off. Create and
+upgrade chats while access is blocked. Restore permission and verify
+that On takes effect and explicit Off survives. Test Cancel, mobile
+Back, two tabs and two utterances on one voice connection. Run the
+eight combinations with a fixed result. Keep Temporary Chat unchanged.
 
 ### 4. Transcript status
 
@@ -644,20 +686,26 @@ a result recorded while Off.
 
 ### 5. Delete last turn
 
-Add confirmation, the conditional delete and draft restoration. Keep
-the saved record, live history, recovery and selected reply consistent.
+Add conditional deletion and draft restoration. Reuse the message loop
+from `replaceConversation` without its composer, upload or voice reset.
+Check both file warnings on live and reopened replies.
 
 Race deletion with another tab, an upload, playback and a late send.
-Delete, replace, then try the stale delete again. Verify a sealed request
-ID cannot run twice. Delete down to zero turns, reopen the empty chat
-and send again. Preserve files, pending input and settings. Check the
-next request, source labels and `/chat.json` for stale turn content.
+Delete, replace, then try the stale delete again. Verify `deleted` on
+reconnect, no automatic draft restoration in that tab and no duplicate
+execution. Repeat a question with `report.pdf`. Check the upload notice
+and confirm that no file bytes are sent again.
+
+Delete down to zero, including a voice turn without a request ID.
+Reopen and send again. Preserve drafts, files and settings. Check the
+next request, source labels, Inspector and `/chat.json` for stale data.
 
 ### 6. Files
 
 Add the folder button, current file list and input downloads. Reuse the
 desktop panel and support the mobile file dialog. Complete the manual
-comparison with the invoice fixture.
+comparison with the invoice fixture. Hold the lock during a listing
+and verify the loading state and the previous list during refresh.
 
 Test a full tree without reading file bodies for the listing, nested
 outputs, empty replacements, missing files, duplicate names across
@@ -701,25 +749,27 @@ Sandbox Pool and excluded CSS and HTML, so its grand total differs.
 ### Estimated changes
 
 Each range is the **net change** from the preceding phase. Keep these
-estimates fixed. Discuss the diff as it approaches an upper bound.
-Check for duplicate renderers, repeated state or avoidable API fields
-before adding more code. Keep access and recovery checks intact.
+estimates fixed once implementation starts. Discuss the diff as it
+approaches an upper bound. Look for duplicate renderers, repeated state
+or avoidable API fields. Keep access and recovery checks intact.
 
 | Phase | Python Δ | JavaScript Δ | CSS Δ | HTML Δ | Total Δ |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1. Desktop Request and Response | +65 to +125 | +155 to +265 | +100 to +175 | +16 to +32 | +336 to +597 |
-| 2. Saved Turn | +20 to +40 | +55 to +95 | +12 to +26 | 0 to +5 | +87 to +166 |
-| 3. Chat settings | +55 to +95 | +95 to +160 | +45 to +85 | +26 to +48 | +221 to +388 |
+| 1. Saved Turn | +20 to +40 | +110 to +180 | +72 to +126 | +12 to +25 | +214 to +371 |
+| 2. Desktop Request and Response | +55 to +105 | +75 to +130 | +40 to +75 | +4 to +12 | +174 to +322 |
+| 3. Chat settings | +50 to +85 | +95 to +160 | +45 to +85 | +26 to +48 | +216 to +378 |
 | 4. Transcript status | +18 to +40 | +12 to +25 | +4 to +12 | 0 to +4 | +34 to +81 |
-| 5. Delete last turn | +35 to +65 | +35 to +60 | +10 to +24 | +8 to +16 | +88 to +165 |
+| 5. Delete last turn | +35 to +60 | +40 to +70 | +10 to +24 | +8 to +16 | +93 to +170 |
 | 6. Files | +55 to +95 | +45 to +85 | +35 to +65 | +8 to +20 | +143 to +265 |
-| **All phases** | **+248 to +460** | **+397 to +690** | **+206 to +387** | **+58 to +125** | **+909 to +1,662** |
+| **All phases** | **+233 to +425** | **+377 to +650** | **+206 to +387** | **+58 to +125** | **+874 to +1,587** |
 
-Python and JavaScript account for **+645 to +1,150** lines. The first
-phase includes the common public and local field selection, removes
-the old inline viewer and builds the panel reused by later phases.
-The biggest uncertainties are response presentation and the layout
-on smaller screens.
+Python and JavaScript account for **+610 to +1,075** lines. Before
+design review the total estimate was +909 to +1,662 across all four
+columns. The panel and shared rendering now fall in phase 1. Phase 2
+reuses them and drops the stream event list. Keeping empty rows avoids
+a table rebuild in phase 3 and a separate deletion marker in phase 5.
+The estimate includes restoring saved attachments and showing file
+warnings.
 
 ### Measured totals
 
@@ -729,8 +779,8 @@ net changes in parentheses. Link the code commits used for the count.
 | Phase | Python LOC | JavaScript LOC | CSS LOC | HTML LOC | Total LOC | Commit hashes |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | 0. Baseline | 4,209 | 2,719 | 1,612 | 285 | 8,825 | [OmniChat `66017ad`](https://github.com/Bobcat/omni-chat/commit/66017ad5999ca95dc9b2bcd88b1637b7f31257ae) |
-| 1. Desktop Request and Response | | | | | | |
-| 2. Saved Turn | | | | | | |
+| 1. Saved Turn | | | | | | |
+| 2. Desktop Request and Response | | | | | | |
 | 3. Chat settings | | | | | | |
 | 4. Transcript status | | | | | | |
 | 5. Delete last turn | | | | | | |
