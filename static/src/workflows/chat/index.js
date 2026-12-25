@@ -12,7 +12,7 @@ import { modelLabel, modelPicker } from "./model-picker.js";
 import { appendPoolTrace } from "./pool-trace.js";
 import {
   appendReplySources, finishReplyActivity, hasReplyActivity, interruptToolCalls,
-  startReplyActivity, updateReplyActivity, updateToolCall,
+  restoreToolCalls, startReplyActivity, updateReplyActivity, updateToolCall,
 } from "./tool-activity.js";
 
 function appendMessageCopy(message, value) {
@@ -320,10 +320,21 @@ export function mountChat(root, onHistoryChange) {
     label.classList.remove("visually-hidden");
   }
 
-  function showOutcome(reply, { status, files, error_code, id, unsaved, message }) {
+  function replyNotice(reply, message) {
+    const notice = document.createElement("p");
+    notice.className = "reply-notice";
+    notice.setAttribute("role", "status");
+    notice.textContent = message;
+    reply.message.append(notice);
+  }
+
+  function showOutcome(reply, { status, files, error_code, id, unsaved, message, answer_truncated }) {
     if (id != null) reply.message.dataset.turnId = id;
     const failed = status === "failed" || unsaved;
-    if (!failed && status !== "interrupted") return;
+    if (!failed && status !== "interrupted") {
+      if (answer_truncated) replyNotice(reply, "The answer was cut short because the model reached its output limit.");
+      return;
+    }
     interruptToolCalls(reply);
     const label = failed ? "Failed" : "Interrupted";
     finishReplyActivity(reply, label);
@@ -344,13 +355,7 @@ export function mountChat(root, onHistoryChange) {
     }
     if (files === "changed") notes.push("File changes were saved.");
     if (files === "unknown" || (unsaved && !files)) notes.push("Files may have changed.");
-    if (notes.length) {
-      const notice = document.createElement("p");
-      notice.className = "reply-notice";
-      notice.setAttribute("role", "status");
-      notice.textContent = notes.join(" ");
-      reply.message.append(notice);
-    }
+    if (notes.length) replyNotice(reply, notes.join(" "));
   }
 
   function setStatus(text, error = false) {
@@ -460,7 +465,7 @@ export function mountChat(root, onHistoryChange) {
         break;
       case "done":
         if (voiceReply) updateReply(() => {
-          showOutcome(voiceReply.reply, { id: event.turn_id });
+          showOutcome(voiceReply.reply, { id: event.turn_id, answer_truncated: event.answer_truncated });
           finishReplyActivity(voiceReply.reply);
           appendReplySources(voiceReply.reply);
           if (!session.playbackReply) finishVoiceMessage(voiceReply.reply);
@@ -488,38 +493,37 @@ export function mountChat(root, onHistoryChange) {
         session.playback.resume(event.response_id);
         if (!sending && session.playback.format) setStatus("Speaking · mic on");
         break;
-      case "interrupted": {
-        const reply = session.playbackReply;
-        if (reply?.responseId === event.response_id) {
+      case "interrupted":
+      case "playback_committed": {
+        const reply = session.playbackReply ?? voiceReply;
+        if (reply?.responseId !== event.response_id) break;
+        const turn = event.turn;
+        if (turn) {
+          if (session.playbackReply) session.playback.clear(event.response_id);
+          reply.reply.text.data = turn.assistant;
+          if (voiceReply === reply) {
+            restoreToolCalls(reply.reply, turn.tool_activity);
+            appendReplySources(reply.reply);
+            voiceReply = null;
+          }
+          showOutcome(reply.reply, turn);
+          if (turn.status === "interrupted" && !turn.assistant.trim() && !hasReplyActivity(reply.reply)) {
+            reply.reply.message.remove();
+          } else {
+            updateReply(() => finishVoiceMessage(reply.reply));
+          }
+          reply.confirm?.(true);
+          session.playbackReply = null;
+          onHistoryChange(conversationId);
+        } else if (session.playbackReply) {
           if (!reply.finishing) {
             reply.finishing = true;
             const playedThrough = session.playback.stop(event.response_id) ?? 0;
             sendPlaybackReport(session, "playback_stopped", event.response_id, playedThrough);
           }
-        } else if (voiceReply?.responseId === event.response_id) {
+        } else {
           finishInterruptedReply();
         }
-        if (!sending) setStatus("Listening…");
-        updateAction();
-        break;
-      }
-      case "playback_committed": {
-        const reply = session.playbackReply;
-        if (reply?.responseId !== event.response_id) break;
-        session.playback.clear(event.response_id);
-        reply.reply.text.data = event.text;
-        showOutcome(reply.reply, { id: event.turn_id, status: event.interrupted ? "interrupted" : "completed",
-          files: event.files });
-        if (event.interrupted) {
-          if (!event.text.trim() && !hasReplyActivity(reply.reply)) {
-            reply.reply.message.remove();
-          }
-        }
-        updateReply(() => finishVoiceMessage(reply.reply));
-        if (voiceReply === reply) voiceReply = null;
-        reply.confirm(true);
-        session.playbackReply = null;
-        onHistoryChange(conversationId);
         if (!sending && !status.classList.contains("error")) setStatus("Listening…");
         updateAction();
         break;
@@ -697,7 +701,6 @@ export function mountChat(root, onHistoryChange) {
     let answer = "";
     let id = null;
     let requestId = null;
-    let toolEvents = 0;
     let renderFrame = null;
     const renderAnswer = () => {
       const download = session?.files ? (parts) => temporary.saveFile(session, parts) : null;
@@ -727,9 +730,8 @@ export function mountChat(root, onHistoryChange) {
         session, currentModel(), names)) {
         request.signal.throwIfAborted();
         if (event.type === "done") {
-          showOutcome(reply, { id: event.turn_id });
+          showOutcome(reply, { id: event.turn_id, answer_truncated: event.answer_truncated });
         } else if (event.type === "tool_call") {
-          toolEvents += 1;
           updateReply(() => updateToolCall(reply, event));
           if (answer && event.sources?.length) renderFrame ??= requestAnimationFrame(renderReply);
         } else if (event.type === "model_round" || event.type === "reasoning_delta") {
@@ -800,7 +802,7 @@ export function mountChat(root, onHistoryChange) {
           uploads.clear();
           answer = turn.assistant;
           updateReply(() => {
-            for (const event of turn.tool_activity.slice(toolEvents)) updateToolCall(reply, event);
+            restoreToolCalls(reply, turn.tool_activity);
             renderAnswer();
             if (turn.status === "completed") finishReplyActivity(reply);
             showOutcome(reply, turn);
@@ -889,7 +891,7 @@ export function mountChat(root, onHistoryChange) {
       if (turn.status !== "failed" && !turn.assistant && !turn.tool_activity.length) continue;
       const reply = appendMessage(messages, "assistant", "");
       reply.content.classList.add("message-markdown");
-      for (const event of turn.tool_activity) updateToolCall(reply, event);
+      restoreToolCalls(reply, turn.tool_activity);
       reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant, id, null, reply.activity?.sources));
       showOutcome(reply, turn);
       appendReplySources(reply);

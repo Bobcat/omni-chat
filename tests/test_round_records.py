@@ -2,12 +2,14 @@ import asyncio
 import json
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from app.conversation.controller import Conversation
 from app.conversation.model import ChatTurn, TurnReasoning
 from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, app
-from app.upstreams.sandbox.client import ProgramResult
+from app.upstreams.sandbox.client import ProgramResult, SandboxError
+from app.upstreams.sandbox.files import Entry
 from test_chat_tools import ChatFixture
 from test_tool_history import BASH, MODE, PYTHON, response
 
@@ -120,7 +122,39 @@ class RoundRecordTests(ChatFixture):
         turn = self.restored()
         self.assertEqual(turn.status, "failed")
         self.assertEqual(turn.rounds[0]["reasoning"]["head"], "No room left.")
+        self.assertEqual(turn.rounds[0]["finish_reason"], "length")
+        self.assertNotIn("answer_truncated", turn.for_browser())
         self.assertFalse(turn.history("full"))
+
+    def test_output_limit_after_text_is_recorded_without_changing_the_answer(self):
+        key = str(uuid4())
+        self.replies.append(response("Part of an answer.", finish_reason="length"))
+        reply = self.client.post(self.path + "/messages", json={"text": "Question", "request_id": key})
+        events = [json.loads(line) for line in reply.text.splitlines()]
+        self.assertEqual([e["type"] for e in events], ["model_round", "delta", "done"])
+        self.assertTrue(events[-1]["answer_truncated"])
+        app.state.conversations.clear()
+        [saved] = self.client.get(self.path).json()["turns"]
+        [recovered] = self.client.post(f"{self.path}/replies/{key}/status").json()["turns"]
+        self.assertEqual(recovered, saved)
+        self.assertTrue(saved["answer_truncated"])
+        turn = self.restored()
+        self.assertEqual(turn.status, "completed")
+        self.assertEqual(turn.rounds[0]["finish_reason"], "length")
+        self.assertEqual(turn.assistant, "Part of an answer.")
+        self.assertNotIn("finish_reason", repr([turn.for_browser(), turn.history("full")]))
+        self.assertNotIn("answer_truncated", turn.to_json())
+        self.replies.append(response("Rest of the answer.", finish_reason="stop"))
+        follow_up = self.client.post(self.path + "/messages", json={"text": "Continue."})
+        self.assertNotIn("answer_truncated", follow_up.text)
+        self.assertEqual(self.requests[-1]["messages"][1], {"role": "assistant", "content": "Part of an answer."})
+
+    def test_only_the_last_round_can_mark_an_answer_as_shortened(self):
+        self.replies.extend([response("Checking.", finish_reason="length", tool_calls=[PYTHON]),
+                             response("Finished.", finish_reason="stop")])
+        stream = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertNotIn("answer_truncated", stream.text)
+        self.assertNotIn("answer_truncated", self.restored().for_browser())
 
     def test_saves_only_reported_numeric_measurements_with_the_resolved_thinking_level(self):
         metrics = {"engine_prompt_tokens": 12, "engine_output_tokens": 5, "engine_context_window": 4096,
@@ -128,8 +162,8 @@ class RoundRecordTests(ChatFixture):
         invalid = {"engine_cached_prompt_tokens": True, "engine_queue_wait_ms": -2, "engine_total_wall_ms": "3",
                    "gpu_generate_total_ms": float("inf"), "engine_tokens_per_second": None, "trace": "private"}
         self.replies.extend([
-            event("metrics", metrics={**metrics, **invalid}) + response(tool_calls=[PYTHON]),
-            response("Done."),
+            event("metrics", metrics={**metrics, **invalid}) + response(tool_calls=[PYTHON], finish_reason="tool_calls"),
+            response("Done.", finish_reason="private text"),
         ])
         controls = {"reasoning_default": "xhigh", "reasoning_efforts": ["none", "xhigh"], "thinking_modes": [],
                     "max_output_tokens": 8192, "ordered_system_messages": True}
@@ -139,6 +173,8 @@ class RoundRecordTests(ChatFixture):
         self.assertEqual([request["reasoning_effort"] for request in self.requests], ["xhigh", "xhigh"])
         self.assertEqual(turn.thinking, "xhigh")
         self.assertEqual(turn.rounds[0]["metrics"], metrics)
+        self.assertEqual(turn.rounds[0]["finish_reason"], "tool_calls")
+        self.assertNotIn("finish_reason", turn.rounds[1])
         self.assertNotIn("metrics", turn.rounds[1])
         self.assertNotIn("private", turn.to_json())
         self.assertNotIn("pool_total_wall_ms", stream.text + self.client.get(self.path).text)
@@ -161,6 +197,46 @@ class RoundRecordTests(ChatFixture):
         self.assertEqual(turn.rounds[0]["metrics"], metrics)
         self.assertEqual(turn.rounds[0]["reasoning"]["head"], "Thinking.")
 
+    def test_tool_timing_includes_file_load_and_save_on_each_side_of_admission(self):
+        now = 0
+
+        async def load():
+            nonlocal now
+            now += 0.1
+            return ()
+
+        async def run(deadline, *, on_admitted, **kwargs):
+            nonlocal now
+            now += 0.042
+            on_admitted()
+            now += 0.8
+            return ProgramResult("", output=(Entry("output/x", b"report", 1),))
+
+        async def save(previous, output):
+            nonlocal now
+            now += 0.023
+
+        self.runner.run.side_effect = run
+        self.offer_calls(PYTHON)
+        with (patch("app.tools.contract.monotonic", lambda: now),
+              patch("app.tools.run_python.monotonic", lambda: now),
+              patch("app.files.ChatFiles.load", side_effect=load),
+              patch("app.files.ChatFiles.save", side_effect=save)):
+            self.client.post(self.path + "/messages", json={"text": "Question"})
+        [tool] = self.restored().tool_outcomes
+        self.assertEqual((tool["wait_ms"], tool["run_ms"], tool["files"]), (142, 823, "changed"))
+
+    def test_refusal_before_admission_records_only_wait_time(self):
+        self.runner.run.side_effect = SandboxError("Queue full.")
+        self.offer_calls(PYTHON)
+        with patch("app.tools.contract.monotonic", side_effect=[100, 100.25]):
+            self.client.post(self.path + "/messages", json={"text": "Question"})
+        turn = self.restored()
+        [tool] = turn.tool_outcomes
+        self.assertEqual((tool["outcome"], tool["wait_ms"]), ("failed", 250))
+        self.assertNotIn("run_ms", tool)
+        self.assertEqual(turn.tool_activity[0]["error"], "Queue full.")
+
     def test_shortened_result_and_error_round_trip_by_call_id(self):
         app.state.bash_enabled = True
         self.runner.run.side_effect = [
@@ -174,5 +250,9 @@ class RoundRecordTests(ChatFixture):
         self.assertEqual([(t["call_id"], t["outcome"], t["truncated"]) for t in turn.tool_outcomes],
                          [("b", "failed", True), ("p", "failed", False)])
         self.assertTrue(json.loads(turn.messages[2]["content"])["stopped"])
+        stopped, error = turn.tool_activity
+        self.assertEqual((stopped["status"], stopped["truncated"], stopped["stopped"]), ("failed", True, True))
+        self.assertEqual(error["status"], "failed")
+        self.assertNotIn("detail", repr(turn.for_browser()))
         self.assertIn("error", json.loads(turn.messages[3]["content"]))
         self.assertEqual(turn.history("full"), turn.messages)

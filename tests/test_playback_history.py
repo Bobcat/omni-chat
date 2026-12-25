@@ -53,7 +53,7 @@ class PlaybackHistoryTests(unittest.IsolatedAsyncioTestCase):
             "type": "playback_stopped", "response_id": "first", "played_through": 0,
         })
         self.assertIsNone(self.session.stopping_response_id)
-        self.assertEqual(self.socket.events[-1]["text"], "Eerst dit.")
+        self.assertEqual(self.socket.events[-1]["turn"]["assistant"], "Eerst dit.")
         self.assertEqual(self.chat.turns[-1].assistant, "Eerst dit.")
 
         async for _ in self.chat.reply(self.pool, "Even wachten."):
@@ -70,7 +70,7 @@ class PlaybackHistoryTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertIsNone(self.session.response_id)
         self.assertEqual(self.chat.turns[-1].assistant, "Eerst dit. Daarna dat.")
-        self.assertFalse(self.socket.events[-1]["interrupted"])
+        self.assertEqual(self.socket.events[-1]["turn"]["status"], "completed")
         async for _ in self.chat.reply(self.pool, "Dank je."):
             pass
         self.assertNotIn(DEFAULT_INTERRUPTION_INSTRUCTIONS, self.pool.calls[-1][-1])

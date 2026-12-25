@@ -1,6 +1,7 @@
-from asyncio import Event
+from asyncio import Future
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from time import monotonic
 from typing import Any, Protocol
 
 
@@ -20,7 +21,6 @@ class MalformedToolArguments(ToolError):
 @dataclass(frozen=True)
 class Completed:
     payload: dict[str, Any]
-    activity: dict[str, Any] = field(default_factory=dict)
     outcome: str = "succeeded"
 
 
@@ -28,8 +28,21 @@ class Completed:
 class PreparedCall:
     run: Callable[[float], Awaitable[Any]]
     activity: dict[str, Any] = field(default_factory=dict)
-    ready: Event | None = None
+    ready: Future[float] | None = None
     publication: str | None = None
+
+    async def timed_run(self, deadline: float, tool: dict) -> Any:
+        start = monotonic()
+        try:
+            return await self.run(deadline)
+        finally:
+            end = monotonic()
+            if self.ready is not None:
+                admitted = self.ready.result() if self.ready.done() else end
+                tool["wait_ms"] = round(1000 * (admitted - start))
+                start = admitted
+            if self.ready is None or self.ready.done():
+                tool["run_ms"] = round(1000 * (end - start))
 
 
 class ReplyTool(Protocol):

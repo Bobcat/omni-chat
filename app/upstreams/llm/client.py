@@ -150,7 +150,7 @@ class LLMPool:
         allow_remote: bool = False,
         trace: list[dict[str, Any]] | None = None,
         with_context_usage: bool = False,
-        round_metrics: dict[str, int | float] | None = None,
+        round_details: dict[str, Any] | None = None,
     ) -> AsyncGenerator[str | dict[str, Any] | list[dict[str, Any]], None]:
         model = model or self.model
         if allow_remote and not self.is_remote_chat_model(model):
@@ -238,7 +238,7 @@ class LLMPool:
                             if delta:
                                 yield {"type": "reasoning_delta", "text": delta}
                         elif event == "response.metrics" and (
-                            with_context_usage or exchange is not None or round_metrics is not None
+                            with_context_usage or exchange is not None or round_details is not None
                         ):
                             data = json.loads(line.removeprefix("data:"))
                             metrics = data.get("metrics") if isinstance(data, dict) else None
@@ -246,8 +246,8 @@ class LLMPool:
                                 continue
                             if exchange is not None:
                                 exchange["metrics"] = metrics
-                            if round_metrics is not None:
-                                round_metrics.update(_round_metrics(metrics))
+                            if round_details is not None and (values := _round_metrics(metrics)):
+                                round_details["metrics"] = values
                             if not with_context_usage:
                                 continue
                             prompt = metrics.get("engine_prompt_tokens")
@@ -259,6 +259,9 @@ class LLMPool:
                             completed = json.loads(line.removeprefix("data:"))
                             if not isinstance(completed, dict):
                                 raise PoolError("llm-pool sent an invalid completion.")
+                            reason = completed.get("finish_reason")
+                            if round_details is not None and reason in ("stop", "length", "tool_calls", "cancelled"):
+                                round_details["finish_reason"] = reason
                             reasoning = completed.get("reasoning_text")
                             if isinstance(reasoning, str):
                                 yield {"type": "model_reasoning", "text": reasoning}

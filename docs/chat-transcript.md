@@ -95,6 +95,7 @@ the Python program from round 1, its result and the answer from round 2.
           "number": 1,
           "status": "completed",
           "assistant_message": 1,
+          "finish_reason": "tool_calls",
           "metrics": {"engine_prompt_tokens": 721, "engine_output_tokens": 47, "pool_total_wall_ms": 612.5},
           "reasoning": {"original_bytes": 11, "head": "Use Python.", "tail": ""},
           "tools": [
@@ -104,7 +105,7 @@ the Python program from round 1, its result and the answer from round 2.
             }
           ]
         },
-        {"number": 2, "status": "completed", "assistant_message": 3}
+        {"number": 2, "status": "completed", "assistant_message": 3, "finish_reason": "stop"}
       ],
       "reasoning_truncated": false
     }
@@ -121,6 +122,7 @@ the Python program from round 1, its result and the answer from round 2.
 | `messages` | Messages in LLM Pool's `POST /v1/responses` format. LLM Pool translates them for each provider. Keep arguments and results as strings, including any shortening applied by the tool. |
 | `rounds` | One entry per model call, numbered from 1. `assistant_message` is a zero-based index into `messages`. Omit the index if the round produced no message. |
 | `rounds[].status` | A finished round is `completed`, `interrupted`, `timeout` or `failed`. The turn can still succeed after a round times out. |
+| `rounds[].finish_reason` | LLM Pool’s reported `stop`, `length`, `tool_calls` or `cancelled` value. Omit other or missing values. A round can be `completed` with `length` if the answer reached its output limit after producing text. |
 | `rounds[].tools` | One entry per requested call in model order. Each has `call_id` and `name`. Record `outcome`, `truncated`, `files`, `wait_ms` and `run_ms` when known. |
 | `rounds[].metrics` | Available token counts, context window, timings and token rate under LLM Pool’s field names. Omit missing measurements. |
 | `rounds[].reasoning` | The retained reasoning for this round, with its original byte count. |
@@ -275,6 +277,12 @@ JSON escaping and database overhead.
 | `interrupted` | Keep the retained work and mark it stopped | Apply the mode and append the interruption marker |
 | `failed` | Keep the question, available partial work and safe error code | Omit the entire turn, including the question |
 
+When a completed turn’s final round ends with `length` after visible
+answer text, show a short output-limit notice below the answer. Derive
+it from that round on completion, recovery and reload. For spoken audio,
+wait for playback confirmation. Keep the notice out of the answer,
+copied text, stored record and model history.
+
 A failed or timed-out tool can lead to a completed turn if the model
 recovers. When a timeout ends the reply, record `error_code` as `timeout`.
 If any assistant text or tool outcome survives, mark the turn
@@ -331,8 +339,10 @@ process as unconfirmed.
 
 Use the same code to rebuild tool rows after a disconnect and when
 reopening a chat. Replace each row with its saved display details.
-Applying the same turn twice must leave one copy of each search,
-source and error. Recovery needs no count of live events.
+Use the final tool rows when voice playback ends or the user interrupts
+a spoken turn without speech synthesis. A later call can finish while
+an earlier one is still waiting. Applying the same turn
+twice must leave one copy of each search, source and error.
 
 When restoring a draft, keep its uploaded filenames. Retry with a new
 request ID and reuse those uploads. A failed turn contributes no question
@@ -541,8 +551,9 @@ published a file.
 Remove `rounds[].activity` from saved and temporary turns. Keep live
 progress events. Build the browser’s final tool rows from `tools` and
 the matching messages. Replace event replay on recovery. Measure
-[tool timings](#tool-outcomes-and-timing) in OmniChat. Sandbox Pool
-needs no changes.
+[tool timings](#tool-outcomes-and-timing) in OmniChat. Record the model’s
+`finish_reason` separately from the tool outcomes. Sandbox Pool needs
+no changes.
 
 Disconnect before and after each live event. Compare recovery, reload
 and the uninterrupted reply, including source labels, errors and file
@@ -665,6 +676,9 @@ changes separately so they do not count against a phase's estimate.
 | 0. Baseline | 3,824 | 2,659 | 1,801 | 8,284 | [OmniChat `99e1b1f`](https://github.com/Bobcat/omni-chat/commit/99e1b1ff0ea5a3c3fe1d86cebd9f18ae5ae12eaa) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
 | 1. Ordered turns and model context | 4,023 (+199) | 2,708 (+49) | 1,801 (0) | 8,532 (+248) | [OmniChat `cbc94ce`](https://github.com/Bobcat/omni-chat/commit/cbc94ce584dc10cc146a795b872f6e1b3ecd1c73) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
 | 2. Complete tool and reasoning records | 4,097 (+74) | 2,708 (0) | 1,801 (0) | 8,606 (+74) | [OmniChat `f040047`](https://github.com/Bobcat/omni-chat/commit/f0400472ee0de0c3839ece7ff520d4cd2ffd211b) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
-| 2b. Final tool outcomes and timings | | | | | |
+| 2b. Final tool outcomes and timings | 4,135 (+38) | 2,719 (+11) | 1,801 (0) | 8,655 (+49) | OmniChat [reviewed `c29f47a`](https://github.com/Bobcat/omni-chat/commit/c29f47a55ad6a3f8e9a1ee479d1763205bbcff39) and [voice fix `3f9367c`](https://github.com/Bobcat/omni-chat/commit/3f9367ce5688fcba323a8dc06454dfaccbc7667b) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
 | 3. Serialize and test `chat.json` | | | | | |
 | 4. Read-only sandbox mount | | | | | |
+
+Phase 2b added 28 lines before review. The output-limit notice and
+consistent results after stopping a spoken reply added another 21.
