@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +14,7 @@ from app.conversation.store import ChatStore
 from app.conversation.temporary import Session
 from app.conversation.tool_selection import select_reply_tools
 from app.files import TemporaryFiles
-from app.upstreams.sandbox.client import MAX_CHAT_BYTES, ProgramResult
+from app.upstreams.sandbox.client import MAX_CHAT_BYTES, ProgramResult, SandboxError
 from app.upstreams.sandbox.files import Entry
 from evals.eval_chat_json import CASES, HINT, NOTICE, PATH, fixture, trial
 from test_tool_history import BASH, MODE, PYTHON, SEARCH
@@ -214,17 +215,42 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all("/chat.json" not in p and len(t) == 2 for p, t, _ in self.requests))
         self.assertTrue(all(data is None for data, _ in self.received))
 
-    async def test_expiry_while_waiting_prevents_transfer_and_unlocks_chat(self):
-        async def expire(*args, on_admitted, **kwargs):
-            self.assertTrue(self.files.lock.locked())
-            self.files.owned = lambda: False
+    async def test_failed_calls_release_chat_and_file_bytes_before_the_next_round(self):
+        released = []
+
+        class Payload(bytes):
+            def __del__(self):
+                released.append(self.decode())
+
+        async def load():
+            return (Entry("input/test", Payload(b"files"), 0),)
+
+        async def fail(*args, on_admitted, **kwargs):
             on_admitted()
-            self.fail("Snapshot transfer after expiry")
-        with patch.object(self, "capture", expire):
-            await self.ask(records())
-        self.assertIn("Cannot read the files for this chat", self.requests[-1][2])
-        self.assertFalse(self.files.lock.locked())
-        self.assertEqual(self.received, [])
+            if kwargs["profile"] == "python":
+                raise SandboxError("Disconnected", reason="disconnect")
+            raise TimeoutError
+
+        async def stream(messages, *, round_details, **kwargs):
+            number = round_details["number"]
+            self.assertCountEqual(released, ["chat", "files"] * (number - 1))
+            if number <= 2:
+                yield [PYTHON if number == 1 else BASH]
+            else:
+                yield "OK"
+
+        if gc.isenabled():
+            gc.disable()
+            self.addCleanup(gc.enable)
+        with (
+            patch.object(ChatJSON, "render", lambda writer, turn: Payload(b"chat")),
+            patch.object(self.files, "load", load),
+            patch.object(self, "capture", fail),
+            patch.object(self, "stream_reply", stream),
+        ):
+            turn = await self.ask([])
+        self.assertEqual([tool["outcome"] for tool in turn.tool_outcomes], ["failed", "failed"])
+        self.assertCountEqual(released, ["chat", "files"] * 2 + ["chat"])
 
     async def test_no_snapshot_on_final_round_without_file_tools(self):
         class LastCall:

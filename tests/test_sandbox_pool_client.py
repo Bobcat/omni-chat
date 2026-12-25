@@ -15,6 +15,7 @@ from starlette.requests import Request
 
 from app.conversation.controller import Conversation
 from app.conversation.store import ChatStore
+from app.files import TemporaryFiles
 from app.main import GUEST_COOKIE, app, is_direct_local_request
 from app.tools.bash import Bash
 from app.tools.contract import MalformedToolArguments, ToolError
@@ -561,6 +562,36 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                                           fairness_key="guest", on_admitted=admitted.set)
                     self.assertEqual(error.exception.reason, reason)
                     self.assertFalse(admitted.is_set())
+
+    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", True)
+    async def test_expiry_during_admission_sends_no_program_files_or_chat(self):
+        access = TemporaryFiles({"input/test": Entry("input/test", b"private", 0)}, lambda: True)
+
+        async def respond(reader, writer):
+            request = await receive(reader)
+            self.assertGreater(request["chat_size"], 0)
+            self.assertGreater(request["files_size"], 0)
+            self.assertTrue(access.lock.locked())
+            access.owned = lambda: False
+            writer.write(frame({"run_id": request["run_id"], "status": "admitted", "storage": "volatile-v2"}))
+            await writer.drain()
+            self.assertEqual(await reader.read(), b"")
+
+        async def stream(messages, **kwargs):
+            if messages[-1]["role"] == "user":
+                yield CALL
+            else:
+                error = json.loads(messages[-1]["content"])["error"]
+                self.assertEqual(error, "Sandbox Pool did not return a valid Python result.")
+                yield "OK"
+
+        async with self.listen(respond) as runner:
+            handler = RunPython(runner, owner="guest", files=access)
+            async for event in Conversation().reply(SimpleNamespace(stream_reply=stream), "Run", handlers=[handler]):
+                pass
+        self.assertEqual(event["type"], "done")
+        self.assertFalse(access.lock.locked())
+
 
     async def test_missing_or_incompatible_storage_never_receives_content(self):
         for profile in ("python", "bash"):

@@ -4,6 +4,7 @@ from contextlib import aclosing
 import json
 from dataclasses import dataclass, field
 from time import monotonic
+from traceback import clear_frames
 from typing import Any
 
 from app import prompts
@@ -291,6 +292,11 @@ class Conversation:
                     try:
                         result = handler.finish(tasks[call_id].result())
                     except ToolError as exc:
+                        # Finished calls can retain the chat and file snapshots through chained tracebacks.
+                        error = exc
+                        while error is not None:
+                            clear_frames(error.__traceback__)
+                            error = error.__context__
                         payload = {"error": str(exc)}
                         if exc.diagnostic is not None:
                             payload["diagnostic"] = exc.diagnostic
