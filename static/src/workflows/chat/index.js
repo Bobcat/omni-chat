@@ -493,41 +493,37 @@ export function mountChat(root, onHistoryChange) {
         session.playback.resume(event.response_id);
         if (!sending && session.playback.format) setStatus("Speaking · mic on");
         break;
-      case "interrupted": {
-        const reply = session.playbackReply;
-        if (reply?.responseId === event.response_id) {
+      case "interrupted":
+      case "playback_committed": {
+        const reply = session.playbackReply ?? voiceReply;
+        if (reply?.responseId !== event.response_id) break;
+        const turn = event.turn;
+        if (turn) {
+          if (session.playbackReply) session.playback.clear(event.response_id);
+          reply.reply.text.data = turn.assistant;
+          if (voiceReply === reply) {
+            restoreToolCalls(reply.reply, turn.tool_activity);
+            appendReplySources(reply.reply);
+            voiceReply = null;
+          }
+          showOutcome(reply.reply, turn);
+          if (turn.status === "interrupted" && !turn.assistant.trim() && !hasReplyActivity(reply.reply)) {
+            reply.reply.message.remove();
+          } else {
+            updateReply(() => finishVoiceMessage(reply.reply));
+          }
+          reply.confirm?.(true);
+          session.playbackReply = null;
+          onHistoryChange(conversationId);
+        } else if (session.playbackReply) {
           if (!reply.finishing) {
             reply.finishing = true;
             const playedThrough = session.playback.stop(event.response_id) ?? 0;
             sendPlaybackReport(session, "playback_stopped", event.response_id, playedThrough);
           }
-        } else if (voiceReply?.responseId === event.response_id) {
+        } else {
           finishInterruptedReply();
         }
-        if (!sending) setStatus("Listening…");
-        updateAction();
-        break;
-      }
-      case "playback_committed": {
-        const reply = session.playbackReply;
-        if (reply?.responseId !== event.response_id) break;
-        session.playback.clear(event.response_id);
-        reply.reply.text.data = event.text;
-        if (voiceReply === reply) {
-          restoreToolCalls(reply.reply, event.tool_activity);
-          appendReplySources(reply.reply);
-          voiceReply = null;
-        }
-        showOutcome(reply.reply, { id: event.turn_id, status: event.interrupted ? "interrupted" : "completed",
-          files: event.files, answer_truncated: event.answer_truncated });
-        if (event.interrupted && !event.text.trim() && !hasReplyActivity(reply.reply)) {
-          reply.reply.message.remove();
-        } else {
-          updateReply(() => finishVoiceMessage(reply.reply));
-        }
-        reply.confirm(true);
-        session.playbackReply = null;
-        onHistoryChange(conversationId);
         if (!sending && !status.classList.contains("error")) setStatus("Listening…");
         updateAction();
         break;

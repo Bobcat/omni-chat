@@ -807,10 +807,12 @@ class ConversationRoutesTests(unittest.TestCase):
                 self.assertFalse(socket.receive_json()["audio"])
                 self.assertEqual(socket.receive_json(), {"type": "model_round", "round": 1})
                 self.assertEqual(socket.receive_json(), {"type": "delta", "text": "Eerst dit."})
-                self.assertEqual(socket.receive_json()["type"], "interrupted")
+                event = socket.receive_json()
+                self.assertEqual(event["type"], "interrupted")
 
         self.conversations.clear()
         [turn] = self.client.get(path).json()["turns"]
+        self.assertEqual(event["turn"], turn)
         self.assertEqual(turn["status"], "interrupted")
         self.assertEqual(turn["assistant"], "Eerst dit.")
         self.assertEqual(self.client.post(f"{path}/messages", json={"text": "Ga door."}).status_code, 200)

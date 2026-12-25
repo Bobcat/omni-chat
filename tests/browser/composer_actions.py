@@ -589,10 +589,11 @@ def check_composer(browser, url, mobile):
     socket.send(json.dumps({"type": "audio_end", "response_id": "voice-2"}))
     expect(action).to_have_accessible_name("Stop listening")
     expect(assistant.last.locator(".reply-notice")).to_have_count(0)
-    socket.send(json.dumps({"type": "playback_committed", "response_id": "voice-2", "turn_id": 41,
-                            "interrupted": False, "answer_truncated": True,
-                            "tool_activity": [{**lookup, **query, **results, "status": "completed"}],
-                            "text": "[Download](<attachment:/output/voice.txt>)"}))
+    search_row = {**lookup, **query, **results, "status": "completed"}
+    socket.send(json.dumps({"type": "playback_committed", "response_id": "voice-2", "turn": {
+        "id": 41, "status": "completed", "answer_truncated": True, "tool_activity": [search_row],
+        "assistant": "[Download](<attachment:/output/voice.txt>)",
+    }}))
     expect(assistant.last.locator(".reply-notice")).to_have_text(
         "The answer was cut short because the model reached its output limit."
     )
@@ -609,11 +610,34 @@ def check_composer(browser, url, mobile):
     rows = assistant.last.locator("tbody tr td:last-child")
     expect(rows).to_have_text(["Running…", "Waiting for sandbox…"])
     socket.send(json.dumps({"type": "interrupted", "response_id": "mixed"}))
-    socket.send(json.dumps({"type": "playback_committed", "response_id": "mixed", "turn_id": 42,
-                            "interrupted": True, "text": "", "files": "changed",
-                            "tool_activity": [{**lookup, "status": "interrupted"}, {**program, "status": "completed"}]}))
+    turn = {"id": 42, "status": "interrupted", "assistant": "", "files": "changed",
+            "tool_activity": [{**lookup, "status": "interrupted"}, {**program, "status": "completed"}]}
+    socket.send(json.dumps({"type": "playback_committed", "response_id": "mixed", "turn": turn}))
     expect(rows).to_have_text(["Interrupted", "Done"])
     expect(assistant.last.locator(".reply-notice")).to_have_text("File changes were saved.")
+
+    for saved in (True, False):
+        response_id = f"no-tts-{saved}"
+        socket.send(json.dumps({"type": "spoken_turn", "response_id": response_id, "text": "No audio", "audio": False}))
+        socket.send(json.dumps({**lookup, "status": "started", **query}))
+        socket.send(json.dumps({**program, "status": "waiting"}))
+        expect(rows).to_have_text(["Running…", "Waiting for sandbox…"])
+        final = {**turn, "id": 43 if saved else 44, "files": "changed" if saved else "unknown",
+                 "tool_activity": [search_row, {**program, "status": "completed" if saved else "cancelled"}]}
+        socket.send(json.dumps({"type": "interrupted", "response_id": response_id, "turn": final}))
+        expect(action).to_have_accessible_name("Stop listening")
+        expect(rows).to_have_text(["1 result", "Done" if saved else "Cancelled"])
+        expect(assistant.last).to_have_attribute("data-turn-id", str(final["id"]))
+        expect(assistant.last.locator('ol[aria-label="Sources"] a')).to_have_text(["News"])
+        expect(assistant.last.locator(".reply-notice")).to_have_text(
+            "File changes were saved." if saved else "Files may have changed."
+        )
+
+    socket.send(json.dumps({"type": "spoken_turn", "response_id": "full", "text": "Storage test", "audio": False}))
+    socket.send(json.dumps({"type": "error", "response_id": "full", "unsaved": True, "files": "changed"}))
+    expect(assistant.last.locator(".reply-notice")).to_have_text("This reply could not be saved. File changes were saved.")
+    expect(draft).to_have_value("Storage test")
+    draft.clear()
 
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-3", "text": "Spoken", "audio": True}))
     socket.send(json.dumps({"type": "delta", "text": "Spoken answer."}))

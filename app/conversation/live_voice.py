@@ -84,6 +84,7 @@ class VoiceSession:
         self.reply: asyncio.Task[bool] | None = None
         self.response_id: str | None = None
         self.stopping_response_id: str | None = None
+        self.stop_result: dict = {}
         self.overlap = bytearray()
         self.audio_started = False
         self.paused = False
@@ -255,22 +256,25 @@ class VoiceSession:
             return
         if turn is not None:
             await self._send({
-                "type": "playback_committed", "response_id": response_id, "turn_id": turn.id,
-                "interrupted": interrupted, "text": turn.assistant, "files": turn.files,
-                "tool_activity": turn.tool_activity, **turn.answer_notice(),
+                "type": "playback_committed", "response_id": response_id, "turn": turn.for_browser(),
             })
 
     async def _interrupt(self) -> None:
         response_id = self.response_id
+        event = {"type": "interrupted", "response_id": response_id}
         if self.tts is not None:
             self.stopping_response_id = response_id
         self._clear_response()
         if self.reply is not None:
             self.reply.cancel()
-        await self._send({"type": "interrupted", "response_id": response_id})
+        if self.tts is not None:
+            await self._send(event)
         if self.reply is not None:
             await asyncio.gather(self.reply, return_exceptions=True)
             self.reply = None
+        if self.tts is None:
+            await self._send({**event, **self.stop_result})
+            self.stop_result.clear()
 
     def _clear_response(self) -> None:
         self.response_id = None
@@ -347,6 +351,8 @@ class VoiceSession:
             replies = self.conversation.reply(
                 self.llm, text, spoken=True, response_id=response_id if speech is not None else None,
                 controls=self.controls, handlers=handlers, public=self.public,
+                on_saved_stop=lambda turn: self.stop_result.update(turn=turn.for_browser()),
+                on_unsaved_stop=lambda files: self.stop_result.update(type="error", unsaved=True, files=files),
             )
             async with aclosing(replies) as events:
                 async for event in events:

@@ -57,15 +57,16 @@ class Conversation:
     def _model_history(self, mode: str) -> list[dict[str, Any]]:
         return [message for turn in self.turns for message in turn.history(mode)]
 
-    def _commit(self, turn: ChatTurn) -> None:
+    def _commit(self, turn: ChatTurn) -> bool:
         if turn.status == "interrupted" or turn.error_code == "timeout":
             if turn.assistant.strip() or turn.tool_outcomes:
                 turn.status = "interrupted"
             elif turn.status == "interrupted":
-                return
+                return False
         if self.save_turn is not None:
             self.save_turn(turn)
         self.turns.append(turn)
+        return True
 
     def mark_played(self, response_id: str, segment: int) -> None:
         playback = self.playback
@@ -108,6 +109,7 @@ class Conversation:
         request_id: str | None = None,
         uploads: list[str] | None = None,
         charge: Callable[..., None] | None = None,
+        on_saved_stop: Callable[[ChatTurn], None] | None = None,
         on_unsaved_stop: Callable[[str], None] | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
         if self._reply_done is not None or self.playback is not None:
@@ -360,7 +362,8 @@ class Conversation:
                 on_unsaved_stop(turn.files or "unchanged")
             elif response_id is None and not discard_on_stop:
                 try:
-                    self._commit(turn)
+                    if self._commit(turn) and on_saved_stop:
+                        on_saved_stop(turn)
                 except PoolError:
                     # Cancellation has no terminal event to carry the failed save.
                     if on_unsaved_stop:
