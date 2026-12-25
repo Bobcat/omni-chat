@@ -152,6 +152,10 @@ async def main(args):
                        reasoning_defaults=settings["reasoning_defaults"],
                        use_recommended_decoding=settings["use_recommended_decoding"])
         controls = await reply_controls(pool, model, args.thinking, args.effort, include_remote=args.allow_remote)
+        if args.visible_only:
+            for i in range(len(CASES)):
+                print(json.dumps(await trial(pool, runner, controls, i, "visible")), flush=True)
+            return
         if args.hint_test:
             for i in range(len(CASES)):
                 for condition in ("file", "visible"):
@@ -173,6 +177,7 @@ if __name__ == "__main__":
     parser.add_argument("--allow-remote", action="store_true", help="Allow the selected configured remote model")
     run = parser.add_mutually_exclusive_group()
     run.add_argument("--file-only", action="store_true", help="Repeat the two conditions with the file")
+    run.add_argument("--visible-only", action="store_true", help="Test unnecessary lookups without a hint")
     run.add_argument("--hint-test", action="store_true", help="Pair neutral and hinted prompts with hidden and visible codes")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--thinking", choices=("enabled", "disabled"))

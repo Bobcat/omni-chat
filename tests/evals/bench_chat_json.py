@@ -1,4 +1,4 @@
-"""Time the phase 3 writer with 400 synthetic records near the sandbox limit."""
+"""Time the phase 3 writer on synthetic chats near the sandbox limit."""
 
 import asyncio
 import json
@@ -25,6 +25,25 @@ def sample():
     return history, ChatTurn([{"role": "user", "content": "Nog eens?"}], "local")
 
 
+def tool_turn(size):
+    messages = [{"role": "user", "content": "Maak het bestand."}]
+    rounds = []
+    for i in range(8):
+        call = {"id": str(i), "type": "function", "function": {
+            "name": "run_python", "arguments": json.dumps({"code": f"print('x' * {size})"})}}
+        rounds.append({"number": i + 1, "assistant_message": len(messages), "status": "completed",
+                       "finish_reason": "tool_calls", "tools": [{
+                           "call_id": str(i), "name": "run_python", "outcome": "succeeded",
+                           "files": "unchanged", "truncated": False, "wait_ms": 4, "run_ms": 11}]})
+        messages.extend([
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": str(i), "content": json.dumps({"stdout": "x" * size})},
+        ])
+    rounds.append({"number": 9, "assistant_message": len(messages), "status": "completed", "finish_reason": "stop"})
+    messages.append({"role": "assistant", "content": "Klaar."})
+    return ChatTurn(messages, "local", rounds=rounds)
+
+
 async def measure(fn, threaded):
     # A timer due after 1 ms reports how late it ran, including the final tick.
     worst = 0
@@ -43,12 +62,12 @@ async def measure(fn, threaded):
     return data, elapsed, worst * 1000
 
 
-async def main():
-    history, active = sample()
-    expected = json.dumps({"turns": [turn.record() for turn in history]
-                           + [{**active.record(), "status": "in_progress"}]}, indent=1, ensure_ascii=False).encode()
-    assert len(expected) <= LIMIT
-    print(f"{len(expected):,} bytes")
+async def benchmark(history, active):
+    turns = [json.loads(turn.to_json()) for turn in history]
+    turns.append({**json.loads(active.to_json()), "status": "in_progress"})
+    expected = json.dumps({"turns": turns}, indent=1, ensure_ascii=False).encode()
+    assert 8_250_000 <= len(expected) <= LIMIT
+    print(f"{len(history)} completed turns, {len(expected):,} bytes")
     writer = ChatJSON(history, limit=LIMIT)
     for name, fn in [
         ("rebuild", lambda: ChatJSON(history, limit=LIMIT).render(active)),
@@ -64,6 +83,14 @@ async def main():
                     lags.append(lag)
             print(name, "thread" if threaded else "inline", f"median {median(times):.2f} ms",
                   f"median peak delay {median(lags):.2f} ms, worst {max(lags):.2f} ms")
+
+
+async def main():
+    history, active = sample()
+    await benchmark(history, active)
+    for size, count in [(4096, 214), (200, 1080)]:
+        print(f"8 calls per turn, {size} bytes of stdout per call")
+        await benchmark([tool_turn(size) for _ in range(count)], active)
 
 
 if __name__ == "__main__":
