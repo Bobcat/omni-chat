@@ -325,8 +325,8 @@ class Conversation:
                         if not tasks[call_id].done():
                             await asyncio.wait((tasks[call_id],))
                         yield finish(activity, handler)
-                except (asyncio.CancelledError, GeneratorExit):
-                    # A later task can already have a result while we wait for the first.
+                except (asyncio.CancelledError, GeneratorExit, PoolError):
+                    # Later calls may already have published files when an earlier result exceeds the limit.
                     for activity, handler, prepared, _ in batch:
                         call_id = activity["id"]
                         task = tasks.get(call_id)
@@ -341,7 +341,6 @@ class Conversation:
                                 remember_tool({**activity, "status": "failed", "error": error})
                         except PoolError:
                             discard_on_stop = True
-                            break
                     raise
                 finally:
                     for activity, _, prepared, _ in batch:

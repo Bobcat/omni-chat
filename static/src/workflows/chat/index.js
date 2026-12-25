@@ -559,6 +559,7 @@ export function mountChat(root, onHistoryChange) {
           if (voiceReply === failed) voiceReply = null;
         }
         if (event.turn_id == null && !event.unsaved) setStatus(event.message, true);
+        else if (!sending && !status.classList.contains("error")) setStatus("Listening…");
         updateAction();
         break;
       }

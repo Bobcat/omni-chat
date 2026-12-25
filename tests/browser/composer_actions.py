@@ -564,6 +564,11 @@ def check_composer(browser, url, mobile):
 
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-3", "text": "Spoken", "audio": True}))
     socket.send(json.dumps({"type": "delta", "text": "Spoken answer."}))
+    socket.send(json.dumps({"type": "audio_format", "response_id": "voice-3", "segment": 1,
+                            "rate": 16000, "channels": 1}))
+    socket.send(bytes(3200))  # 100 ms of silent PCM16 through the browser's audio queue
+    socket.send(json.dumps({"type": "audio_segment_end", "response_id": "voice-3", "segment": 1}))
+    expect(page.locator("#chat-status")).to_have_text("Speaking · mic on")
     socket.send(json.dumps({"type": "done"}))
     socket.send(json.dumps({"type": "audio_end", "response_id": "voice-3"}))
     expect(action).to_have_accessible_name("Stop listening")
@@ -579,6 +584,7 @@ def check_composer(browser, url, mobile):
         "This reply could not be saved. Storage full. File changes were saved."
     )
     if not mobile:
+        expect(page.locator("#chat-status")).to_have_text("Listening…")
         draft.fill("Type after playback")
         action.click()
     expect(assistant.last.locator(".message-text")).to_have_text("Partial reply")

@@ -17,7 +17,7 @@ from app import prompts
 from app.config import CONFIG_DIR, LIMITS, Limits, TemporaryChatOptions
 from app.conversation.store import ChatStore
 from app.conversation.temporary import TemporaryChats
-from app.tools.web_search import WebSearch
+from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.sandbox.client import ProgramResult
 from app.upstreams.sandbox.files import Entry
 from app.main import GUEST_COOKIE, TemporaryDownload, app
@@ -654,6 +654,35 @@ class TemporaryChatTests(ChatFixture):
         self.assertEqual((status["state"], status["files"]), ("unsaved", "changed"))
         self.assertFalse(self.registry.sessions[self.key].chat.turns)
         self.assertEqual(self.registry.sessions[self.key].files["output/x"].data, b"report")
+
+    def test_search_over_limit_reports_a_later_call_that_already_saved_its_output(self):
+        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        session = self.registry.sessions[self.key]
+        request_id = str(uuid4())
+        self.runner.run.return_value = ProgramResult("", output=(Entry("output/x", b"report", 1),))
+
+        async def search(request):
+            async with asyncio.timeout(2):
+                while "output/x" not in session.files:
+                    await asyncio.sleep(0)
+            return [SearchResult("Result", "https://example.test/", "x" * 2048)]
+
+        app.state.web_search = WebSearch(None)
+        app.state.web_search.search = search
+        self.offer_calls(
+            {"id": "s", "type": "function", "function": {
+                "name": "web_search", "arguments": '{"query":"weather","language":"en"}',
+            }},
+            {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}},
+        )
+        limits = LIMITS.model_copy(update={"temporary_content_bytes": 1024})
+        with patch("app.conversation.temporary.LIMITS", limits):
+            event = json.loads(self.send(request_id=request_id).text.splitlines()[-1])
+        self.assertEqual(session.files["output/x"].data, b"report")
+        self.assertEqual((event["code"], event["files"]), ("temporary_limit", "changed"))
+        status = self.post("status", headers={"X-Reply-Id": request_id}).json()
+        self.assertEqual((status["state"], status["files"]), ("unsaved", "changed"))
+        self.assertFalse(session.chat.turns)
 
     def test_terminal_limit_preserves_published_files_and_prevents_replay(self):
         self.registry.options = self.registry.options.model_copy(update={"python": True})
