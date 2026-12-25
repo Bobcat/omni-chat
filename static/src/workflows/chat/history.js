@@ -78,12 +78,12 @@ export function mountChatHistory(root, { selectChat, openChat, newChat }) {
     }
   }
 
-  async function refresh(id = activeId) {
+  async function refresh(id = activeId, { afterReply = false } = {}) {
     const version = ++refreshVersion;
     activeId = id;
     render();
     try {
-      const entries = await listConversations();
+      const entries = await listConversations(afterReply ? id : null);
       if (version !== refreshVersion) return;
       chats = entries;
       render();

@@ -1,8 +1,5 @@
 import asyncio
-from contextlib import ExitStack, closing, contextmanager
-import fcntl
-import os
-import stat
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -22,43 +19,12 @@ from app.files import ChatFiles, FileQuota, recover_files, remove_chat_files
 GUEST_AGE_S = LIMITS.guest_days * 86400
 
 
-@contextmanager
-def lock_store(database: Path):
-    with ExitStack() as stack:
-        database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        directory = database.parent.lstat()
-        if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.geteuid()
-                or directory.st_mode & 0o077):
-            raise RuntimeError(
-                f"OmniChat rejected {database.parent}. "
-                "Choose a private database directory owned by the service user (mode 0700)."
-            )
-        lock = os.open(database.with_name(database.name + ".lock"),
-                       os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-        stack.callback(os.close, lock)
-        info = os.fstat(lock)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-            raise RuntimeError("The chat store lock must be a private regular file owned by OmniChat.")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise RuntimeError("Another OmniChat process already owns this store.") from exc
-        yield
-
-
-class ChatLimit(Exception):
-    pass
-
-
 class ChatStore:
     def __init__(self, path: Path):
         self.path = path
         self.quota = FileQuota()
         self._file_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         with self._connect() as db:
-            columns = {column["name"] for column in db.execute("PRAGMA table_info(turns)")}
-            if columns and "messages" not in columns:
-                raise RuntimeError("Stop OmniChat and run python -m app.conversation.upgrade on the chat database.")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS guests (
                     id TEXT PRIMARY KEY,
@@ -69,7 +35,6 @@ class ChatStore:
                     id TEXT PRIMARY KEY,
                     owner_id TEXT NOT NULL REFERENCES guests(id),
                     title TEXT,
-                    model TEXT,
                     updated_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS chats_owner_updated
@@ -77,28 +42,25 @@ class ChatStore:
                 CREATE TABLE IF NOT EXISTS turns (
                     id INTEGER PRIMARY KEY,
                     chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
-                    messages TEXT NOT NULL,
+                    user_text TEXT NOT NULL,
+                    assistant_text TEXT NOT NULL,
                     model TEXT NOT NULL,
-                    mode TEXT,
-                    status TEXT NOT NULL,
-                    error_code TEXT,
                     tool_activity TEXT NOT NULL,
-                    tool_outcomes TEXT NOT NULL,
-                    rounds TEXT NOT NULL,
-                    request_id TEXT
+                    interrupted INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS turns_chat ON turns(chat_id, id);
-                CREATE INDEX IF NOT EXISTS turns_request ON turns(chat_id, request_id);
-                CREATE TABLE IF NOT EXISTS attempts (
-                    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
-                    request_id TEXT NOT NULL,
-                    state TEXT NOT NULL,
-                    files TEXT,
-                    PRIMARY KEY (chat_id, request_id)
-                );
-                UPDATE attempts SET state = 'unconfirmed' WHERE state = 'running';
                 CREATE TABLE IF NOT EXISTS pending_file_deletions (chat_id TEXT PRIMARY KEY);
             """)
+            columns = {column["name"] for column in db.execute("PRAGMA table_info(chats)")}
+            if "model" not in columns:
+                db.execute("ALTER TABLE chats ADD COLUMN model TEXT")
+            columns = {column["name"] for column in db.execute("PRAGMA table_info(turns)")}
+            if "request_id" not in columns:
+                db.execute("ALTER TABLE turns ADD COLUMN request_id TEXT")
+            if "tool_outcomes" not in columns:
+                db.execute("ALTER TABLE turns ADD COLUMN tool_outcomes TEXT NOT NULL DEFAULT '[]'")
+            if "tool_rounds" not in columns:
+                db.execute("ALTER TABLE turns ADD COLUMN tool_rounds TEXT NOT NULL DEFAULT '[]'")
             pending = db.execute("SELECT chat_id FROM pending_file_deletions").fetchall()
             owners = dict(db.execute("SELECT id, owner_id FROM chats"))
             owners.update((row["chat_id"], "") for row in pending)
@@ -217,93 +179,39 @@ class ChatStore:
             )
             return bool(result.rowcount)
 
-    @staticmethod
-    def _turn(row: sqlite3.Row) -> ChatTurn:
-        return ChatTurn(
-            messages=json.loads(row["messages"]), model=row["model"], mode=row["mode"],
-            tool_activity=json.loads(row["tool_activity"]), id=row["id"], request_id=row["request_id"],
-            status=row["status"], error_code=row["error_code"], tool_outcomes=json.loads(row["tool_outcomes"]),
-            rounds=json.loads(row["rounds"]),
-        )
-
     def turns(self, owner_id: str, chat_id: str) -> list[ChatTurn]:
         with self._connect() as db:
-            return [self._turn(row) for row in db.execute("""
-                SELECT turns.* FROM turns JOIN chats ON chats.id = turns.chat_id
-                WHERE chats.owner_id = ? AND chats.id = ? ORDER BY turns.id
-            """, (owner_id, chat_id))]
-
-    @staticmethod
-    def _require_owner(db, owner: str, chat_id: str) -> None:
-        if not db.execute("""
-            SELECT 1 FROM chats JOIN guests ON owner_id = guests.id
-            WHERE chats.id = ? AND owner_id = ? AND expires_at > ?
-        """, (chat_id, owner, int(time()))).fetchone():
-            raise sqlite3.IntegrityError("Chat no longer exists.")
-
-    @staticmethod
-    def _check_limit(db, owner: str) -> None:
-        # Count UTF-8 bytes of the stored fields. Reserve space for each outstanding or sealed ID.
-        size = db.execute("""
-            SELECT COALESCE(SUM(length(CAST(messages AS BLOB)) + length(CAST(tool_activity AS BLOB))
-                + length(CAST(tool_outcomes AS BLOB)) + length(CAST(rounds AS BLOB))
-                + length(CAST(turns.model AS BLOB)) + 128), 0)
-            FROM turns JOIN chats ON chats.id = turns.chat_id WHERE owner_id = ?
-        """, (owner,)).fetchone()[0]
-        size += 128 * db.execute("""
-            SELECT COUNT(*) FROM attempts JOIN chats ON chats.id = attempts.chat_id WHERE owner_id = ?
-        """, (owner,)).fetchone()[0]
-        if size > LIMITS.public_guest_turn_bytes:
-            raise ChatLimit("Saved chat storage is full. Delete a chat to free space.")
-
-    def attempt(self, owner: str, chat_id: str, key: str, *, public: bool, seal: str | None = None) -> dict:
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            self._require_owner(db, owner, chat_id)
-            pair = (chat_id, key)
-            saved = db.execute("SELECT * FROM turns WHERE chat_id=? AND request_id=? ORDER BY id DESC LIMIT 1",
-                               pair).fetchone()
-            if saved:
-                return {"state": "saved", "turns": [self._turn(saved).for_browser()] if seal else []}
-            row = db.execute("SELECT state, files FROM attempts WHERE chat_id=? AND request_id=?", pair).fetchone()
-            if row:
-                outcome = {"state": row["state"], "turns": []}
-                if row["files"]:
-                    outcome["files"] = row["files"]
-                return outcome
-            db.execute("INSERT INTO attempts (chat_id, request_id, state) VALUES (?,?,?)", (*pair, seal or "running"))
-            if public:
-                self._check_limit(db, owner)
-            return {"state": seal or "claimed", "turns": []}
-
-    def end_attempt(self, chat_id: str, key: str, state: str, files: str | None = None) -> None:
-        with self._connect() as db:
-            db.execute("UPDATE attempts SET state=?, files=? WHERE chat_id=? AND request_id=? AND state='running'",
-                       (state, files, chat_id, key))
+            return [
+                ChatTurn(
+                    row["user_text"], row["assistant_text"], row["model"],
+                    json.loads(row["tool_activity"]),
+                    bool(row["interrupted"]), row["id"], row["request_id"],
+                    json.loads(row["tool_outcomes"]), json.loads(row["tool_rounds"]),
+                )
+                for row in db.execute("""
+                    SELECT turns.* FROM turns JOIN chats ON chats.id = turns.chat_id
+                    WHERE chats.owner_id = ? AND chats.id = ? ORDER BY turns.id
+                """, (owner_id, chat_id))
+            ]
 
     def save_turn(self, owner_id: str, chat_id: str, turn: ChatTurn) -> None:
-        def encode(value):
-            return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
         with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            self._require_owner(db, owner_id, chat_id)
-            if turn.request_id and not db.execute("""
-                DELETE FROM attempts WHERE chat_id=? AND request_id=? AND state='running'
-            """, (chat_id, turn.request_id)).rowcount:
-                raise sqlite3.IntegrityError("Reply was not claimed.")
             title = " ".join(turn.user.split())[:LIMITS.chat_title_chars]
-            db.execute("UPDATE chats SET title = COALESCE(title, ?), updated_at = ? WHERE id = ?",
-                       (title, datetime.now(timezone.utc).isoformat(), chat_id))
-            cursor = db.execute("""
-                INSERT INTO turns (chat_id, messages, model, mode, status, error_code, tool_activity,
-                                   request_id, tool_outcomes, rounds)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (chat_id, encode(turn.messages), turn.model, turn.mode, turn.status, turn.error_code,
-                  encode(turn.tool_activity), turn.request_id, encode(turn.tool_outcomes), encode(turn.rounds)))
-            if turn.public:
-                self._check_limit(db, owner_id)
-        turn.id = cursor.lastrowid
+            updated = db.execute("""
+                UPDATE chats SET title = COALESCE(title, ?), updated_at = ?
+                WHERE owner_id = ? AND id = ?
+            """, (title, datetime.now(timezone.utc).isoformat(), owner_id, chat_id))
+            if not updated.rowcount:
+                raise sqlite3.IntegrityError("Chat no longer exists.")
+            db.execute("""
+                INSERT INTO turns (chat_id, user_text, assistant_text, model, tool_activity,
+                                   interrupted, request_id, tool_outcomes, tool_rounds)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                chat_id, turn.user, turn.assistant, turn.model,
+                json.dumps(turn.tool_activity, ensure_ascii=False), turn.interrupted, turn.request_id,
+                json.dumps(turn.tool_outcomes), json.dumps(turn.tool_rounds, ensure_ascii=False),
+            ))
 
     def delete_chat(self, owner_id: str, chat_id: str) -> bool:
         with self._connect() as db:

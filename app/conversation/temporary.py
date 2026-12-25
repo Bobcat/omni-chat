@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import aclosing, contextmanager
+from dataclasses import replace
 import json
 from secrets import token_urlsafe
 from time import monotonic, time
@@ -26,8 +27,7 @@ class Session:
         self.started = time()
         self.touch()
         self.chat = Conversation(save_turn=self.save_turn)
-        self.turns: dict[str, ChatTurn | dict[str, str]] = {}
-        self.limit_reached = False
+        self.turns: dict[str, ChatTurn | None] = {}
         self.files: dict[str, Entry] = {}
         self.used = 0
         self.writer: asyncio.Task | None = None
@@ -44,7 +44,6 @@ class Session:
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         amount = len(text.encode("utf-8"))
         if self.used + amount > LIMITS.temporary_content_bytes:
-            self.limit_reached = True
             raise SessionFull(f"Temporary Chat reached its {LIMITS.temporary_content_bytes:,} byte limit.")
         self.used += amount
 
@@ -74,55 +73,30 @@ class Session:
         if self.closed:
             raise asyncio.CancelledError
         assert turn.request_id is not None
-        # Text, calls, results, reasoning and activity were charged while streaming.
-        try:
-            self.charge([turn.mode, turn.status, turn.error_code, turn.rounds, turn.tool_outcomes])
-        except SessionFull:
-            self.turns[turn.request_id] = {"state": "unsaved", "files": turn.files or "unchanged"}
-            raise
-        turn.id = len(self.chat.turns) + 1
-        self.turns[turn.request_id] = turn
+        if turn.tool_outcomes:
+            self.charge(turn.tool_outcomes)
+        self.turns[turn.request_id] = replace(turn, id=len(self.turns))
 
     async def reply(self, pool: LLMPool, *, model: str, text: str, request_id: str, controls: dict,
                     handlers: list[ReplyTool], uploads: list[str] | None = None) -> AsyncIterator[dict]:
-        self.limit_reached = False
-        # Reserve the terminal state even if the answer fills the rest of the session.
-        self.charge({"text": text, "request_id": request_id, "model": model,
-                     "state": "unconfirmed", "files": "unknown"})
-        attempt = {"state": "running"}
-        self.turns[request_id] = attempt
-        self.touch()
         self.chat.model = model
-        state = "unconfirmed"
-        try:
-            async with aclosing(self.chat.reply(
-                pool, text, handlers=handlers, request_id=request_id, controls=controls, charge=self.charge, uploads=uploads,
-            )) as events:
-                async for event in events:
-                    if self.closed:
-                        return
-                    if event.get("unsaved"):
-                        attempt["files"] = event["files"]
-                    yield event
-        except (asyncio.CancelledError, GeneratorExit):
-            state = "stopped"
-            raise
-        finally:
-            if self.turns.get(request_id) is attempt:
-                attempt["state"] = "unsaved" if self.limit_reached else state
+        async with aclosing(self.chat.reply(
+            pool, text, handlers=handlers, request_id=request_id, controls=controls, charge=self.charge, uploads=uploads,
+        )) as events:
+            async for event in events:
+                if self.closed:
+                    return
+                yield event
 
     def outcome(self, request_id: str) -> dict:
+        # A status check can overtake a cancelled POST. Seal confirmed absences
+        # before the browser restores the draft so a late POST cannot start it.
         if request_id not in self.turns:
-            # Seal the ID before restoring the draft so a late POST cannot start it.
-            try:
-                self.charge([request_id, "unstarted"])
-            except SessionFull:
-                return {"state": "unconfirmed", "turns": []}
-            self.turns[request_id] = {"state": "unstarted"}
-        turn = self.turns[request_id]
-        if isinstance(turn, ChatTurn):
-            return {"state": "saved", "turns": [turn.for_browser()]}
-        return {**turn, "turns": []}
+            if self.used + len(request_id) <= LIMITS.temporary_content_bytes:
+                self.charge(request_id)
+                self.turns[request_id] = None
+        turn = self.turns.get(request_id)
+        return {"turns": [turn.for_browser()] if turn else []}
 
 
 class TemporaryChats:

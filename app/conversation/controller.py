@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Iterable
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 import json
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -10,7 +10,7 @@ from typing import Any
 from app import prompts
 from app.config import LIMITS, TOOL_HISTORY_MODE
 from app.conversation.instructions import reply_instructions
-from app.conversation.model import ChatTurn, ToolOutcome
+from app.conversation.model import ChatTurn, ToolOutcome, ToolRound
 from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
 from app.upstreams.llm.client import LLMPool, PoolError
 
@@ -22,11 +22,15 @@ FINAL_REPLY_RESERVE_S = LIMITS.final_reply_reserve_s
 @dataclass
 class SpokenReply:
     response_id: str
-    turn: ChatTurn
+    user: dict[str, str]
+    tool_activity: list[dict[str, Any]]
+    tool_outcomes: list[ToolOutcome]
+    tool_rounds: list[ToolRound]
     segments: list[tuple[int, str]] = field(default_factory=list)
     played_through: int = 0
     audio_finished: bool = False
     audio_failed: bool = False
+    text_chunks: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -61,11 +65,38 @@ class Conversation:
         return highest + 1
 
     def _model_history(self, mode: str) -> list[dict[str, Any]]:
-        return [message for turn in self.turns for message in turn.history(mode)]
+        messages = []
+        for turn in self.turns:
+            messages.append({"role": "user", "content": turn.user})
+            text = turn.assistant
+            if mode in ("full", "placeholder"):
+                outcomes = iter(turn.tool_outcomes)
+                for batch in turn.tool_rounds:
+                    size = batch["text_length"]
+                    messages.append({"role": "assistant", "content": text[:size], "tool_calls": batch["calls"]})
+                    text = text[size + batch["separator_length"]:]
+                    for index, call in enumerate(batch["calls"]):
+                        status = next(outcomes)["outcome"]
+                        content = (batch["results"][index] if mode == "full" and batch["results"]
+                                   else prompts.TOOL_PLACEHOLDER.format(status=status))
+                        messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
+            if turn.interrupted:
+                text = f"{text.rstrip()}\n\n{prompts.INTERRUPTED_MARKER}".strip()
+            if mode == "minimal" and turn.tool_outcomes:
+                summary = ", ".join(f"{item['name']} ({item['outcome']})" for item in turn.tool_outcomes)
+                text = f"[Tools used: {summary}]\n\n{text}"
+            messages.append({"role": "assistant", "content": text})
+        return messages
 
-    def _commit(self, turn: ChatTurn) -> None:
-        if turn.status == "interrupted" and not turn.assistant.strip() and not turn.tool_outcomes:
+    def _commit(
+        self, user: str, assistant: str, activity: list[dict[str, Any]], outcomes: list[ToolOutcome],
+        rounds: list[ToolRound], *,
+        interrupted: bool = False, request_id: str | None = None,
+    ) -> None:
+        if interrupted and not assistant.strip() and not outcomes:
             return
+        turn = ChatTurn(user, assistant, self.model, activity, interrupted,
+                        request_id=request_id, tool_outcomes=outcomes, tool_rounds=rounds)
         if self.save_turn is not None:
             self.save_turn(turn)
         self.turns.append(turn)
@@ -80,22 +111,22 @@ class Conversation:
 
     def finish_playback(
         self, response_id: str | None, *, interrupted: bool, text_only: bool = False,
-    ) -> ChatTurn | None:
+    ) -> str | None:
         playback = self.playback
         if playback is None or playback.response_id != response_id:
             return None
-        self.playback = None
-        turn = playback.turn
-        if not (text_only or playback.audio_failed):
+        if text_only or playback.audio_failed:
+            text = "".join(playback.text_chunks)
+        else:
             played = playback.segments[:playback.played_through]
-            for step in turn.rounds:
-                if "message" in step:
-                    spoken = " ".join(piece for number, piece in played if number == step["number"])
-                    turn.messages[step["message"]]["content"] = spoken
-        if interrupted and turn.status != "failed":
-            turn.status = "interrupted"
-        self._commit(turn)
-        return turn
+            text = " ".join(piece for _, piece in played)
+            for batch in playback.tool_rounds:
+                spoken = " ".join(piece for number, piece in played if number == batch["number"])
+                batch.update(text_length=len(spoken), separator_length=int(bool(spoken)))
+        self.playback = None
+        self._commit(playback.user["content"], text, playback.tool_activity, playback.tool_outcomes,
+                     playback.tool_rounds, interrupted=interrupted)
+        return text
 
     async def reply(
         self,
@@ -106,12 +137,10 @@ class Conversation:
         response_id: str | None = None,
         handlers: Iterable[ReplyTool] = (),
         controls: dict[str, str | bool | int] | None = None,
-        public: bool = False,
         trace_pool: bool = False,
         request_id: str | None = None,
         uploads: list[str] | None = None,
         charge: Callable[[object], None] | None = None,
-        on_unsaved_stop: Callable[[str], None] | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
         if self._reply_done is not None or self.playback is not None:
             yield {"type": "error", "message": "A reply is already in progress."}
@@ -121,7 +150,7 @@ class Conversation:
         user = {"role": "user", "content": text}
         mode = TOOL_HISTORY_MODE
         messages = self._model_history(mode)
-        interrupted = any(turn.status == "interrupted" for turn in self.turns)
+        interrupted = any(turn.interrupted for turn in self.turns)
         clock = datetime.now().astimezone().isoformat(timespec="seconds")
         context = prompts.DEFAULT_TURN_CLOCK_TEMPLATE.format(clock=clock)
         if uploads:
@@ -130,7 +159,10 @@ class Conversation:
             {"role": "system", "content": context},
             user,
         ])
-        turn = ChatTurn([user], self.model, request_id=request_id, mode=mode, public=public)
+        chunks = []
+        tool_activity: list[dict[str, Any]] = []
+        tool_outcomes: list[ToolOutcome] = []
+        tool_rounds: list[ToolRound] = []
         discard_on_stop = False
         pool_trace: list[dict[str, Any]] = []
         stream_options: dict[str, Any] = {"trace": pool_trace} if trace_pool else {}
@@ -140,11 +172,11 @@ class Conversation:
         def remember_tool(event: dict[str, Any]) -> dict[str, Any]:
             if charge:
                 charge(event)
-            turn.tool_activity.append(event)
+            tool_activity.append(event)
             return event
 
         if response_id is not None:
-            self.playback = SpokenReply(response_id, turn)
+            self.playback = SpokenReply(response_id, user, tool_activity, tool_outcomes, tool_rounds, text_chunks=chunks)
         handlers = {handler.definition["function"]["name"]: handler for handler in handlers}
         try:
             loop = asyncio.get_running_loop()
@@ -164,9 +196,6 @@ class Conversation:
                 round_chunks = []
                 round_reasoning = None
                 round_number += 1
-                step = {"number": round_number, "status": "running"}
-                turn.rounds.append(step)
-                streamed_reasoning = False
                 yield {"type": "model_round", "round": round_number}
                 upstream = pool.stream_reply(
                     messages,
@@ -194,10 +223,7 @@ class Conversation:
                             if isinstance(chunk, dict):
                                 if chunk["type"] == "model_reasoning":
                                     round_reasoning = chunk["text"]
-                                    if charge and not streamed_reasoning:
-                                        charge(round_reasoning)
                                 elif chunk["type"] == "reasoning_delta":
-                                    streamed_reasoning = True
                                     yield {**chunk, "round": round_number}
                                 else:
                                     yield chunk
@@ -206,31 +232,24 @@ class Conversation:
                                 calls = chunk
                                 break
                             round_chunks.append(chunk)
+                            chunks.append(chunk)
                             yield {"type": "delta", "text": chunk}
                 except TimeoutError:
                     if deadline is None or not tools or round_chunks or loop.time() >= deadline:
                         raise
-                    step["status"] = "timeout"
                     tools_closed = True
                     continue
-                finally:
-                    round_text = "".join(round_chunks)
-                    if calls or round_text:
-                        step["message"] = len(turn.messages)
-                        turn.messages.append({"role": "assistant", "content": round_text})
 
                 if not calls:
-                    step["status"] = "completed"
                     break
+                round_text = "".join(round_chunks)
                 if round_text.strip():
+                    if charge:
+                        charge("\n\n")
+                    chunks.append("\n\n")
                     yield {"type": "delta", "text": "\n\n"}
 
                 parsed_calls = [self._tool_call(call) for call in calls]
-                if mode in ("full", "placeholder"):
-                    turn.messages[-1]["tool_calls"] = [
-                        {"id": key, "type": "function", "function": {"name": name, "arguments": arguments}}
-                        for key, name, arguments in parsed_calls
-                    ]
                 reject_batch = any(name not in offered for _, name, _ in parsed_calls)
                 if reject_batch:
                     if not seen_ids or tools_closed:
@@ -251,9 +270,6 @@ class Conversation:
                     try:
                         prepared = handler.prepare(arguments)
                     except MalformedToolArguments as exc:
-                        turn.tool_outcomes.append(ToolOutcome(
-                            name=name, call_id=call_id, round=round_number, outcome="failed",
-                        ))
                         yield remember_tool({**activity, "status": "failed", "error": str(exc)})
                         raise PoolError(str(exc)) from exc
                     except ToolError as exc:
@@ -271,10 +287,10 @@ class Conversation:
 
                 def record(call_id, payload, outcome):
                     content = json.dumps(payload, ensure_ascii=False)
-                    results[call_id] = content
-                    outcomes[call_id] = outcome
                     if charge:
                         charge(content)
+                    results[call_id] = content
+                    outcomes[call_id] = outcome
 
                 def finish(activity, handler):
                     call_id = activity["id"]
@@ -325,42 +341,45 @@ class Conversation:
                         if not tasks[call_id].done():
                             await asyncio.wait((tasks[call_id],))
                         yield finish(activity, handler)
-                except (asyncio.CancelledError, GeneratorExit, PoolError):
-                    # Later calls may already have published files when an earlier result exceeds the limit.
+                except (asyncio.CancelledError, GeneratorExit):
+                    # A later task can already have a result while we wait for the first.
                     for activity, handler, prepared, _ in batch:
                         call_id = activity["id"]
                         task = tasks.get(call_id)
                         if call_id in results or task is None:
                             continue
-                        try:
-                            if task.done() and not task.cancelled():
+                        if task.done() and not task.cancelled():
+                            try:
                                 finish(activity, handler)
-                            elif prepared.publication == "unknown":
-                                error = "Tool call was cancelled."
-                                record(call_id, {"error": error, "files": "unknown"}, "cancelled")
-                                remember_tool({**activity, "status": "failed", "error": error})
-                        except PoolError:
-                            discard_on_stop = True
+                            except PoolError:
+                                discard_on_stop = True
+                                break
+                        elif prepared.save_started is not None and prepared.save_started.is_set():
+                            error = "Tool call was cancelled."
+                            record(call_id, {"error": error, "files": "unknown"}, "cancelled")
+                            remember_tool({**activity, "status": "failed", "error": error})
                     raise
                 finally:
-                    for activity, _, prepared, _ in batch:
-                        key, name = activity["id"], activity["name"]
-                        if key not in results:
-                            continue
-                        outcome = ToolOutcome(name=name if name in handlers else "unknown_tool",
-                                              call_id=key, round=round_number, outcome=outcomes[key])
-                        if prepared and prepared.publication:
-                            outcome["files"] = prepared.publication
-                        turn.tool_outcomes.append(outcome)
-                        if mode == "full":
-                            turn.messages.append({"role": "tool", "tool_call_id": key, "content": results[key]})
+                    pairs = [call for call in parsed_calls if call[0] in results]
+                    tool_outcomes.extend(
+                        ToolOutcome(name=name if name in handlers else "unknown_tool", outcome=outcomes[call_id])
+                        for call_id, name, _ in pairs
+                    )
+                    if pairs and mode in ("placeholder", "full"):
+                        tool_rounds.append(ToolRound(
+                            number=round_number, text_length=len(round_text),
+                            separator_length=2 if round_text.strip() else 0,
+                            calls=[{"id": call_id, "type": "function",
+                                    "function": {"name": name, "arguments": arguments}}
+                                   for call_id, name, arguments in pairs],
+                            results=[results[call_id] for call_id, _, _ in pairs] if mode == "full" else [],
+                        ))
                     if tasks:
                         for task in tasks.values():
                             if not task.done():
                                 task.cancel()
                         await asyncio.gather(*tasks.values(), return_exceptions=True)
 
-                step["status"] = "completed"
                 messages.append({
                     "role": "assistant", "content": round_text, "tool_calls": calls,
                     **({"reasoning_content": round_reasoning} if round_reasoning is not None else {}),
@@ -370,28 +389,21 @@ class Conversation:
                     "content": results[call["id"]],
                 } for call in calls)
 
-            if not turn.assistant.strip():
+            reply = "".join(chunks)
+            if not reply.strip():
                 raise PoolError("The model returned an empty reply.")
+            if response_id is None:
+                self._commit(text, reply, tool_activity, tool_outcomes, tool_rounds, request_id=request_id)
             terminal = {"type": "done"}
         except (asyncio.CancelledError, GeneratorExit):
-            turn.status = "interrupted"
-            if turn.rounds and turn.rounds[-1]["status"] == "running":
-                turn.rounds[-1]["status"] = "interrupted"
             if response_id is None and not discard_on_stop:
-                try:
-                    self._commit(turn)
-                except PoolError:
-                    # Cancellation has no terminal event to carry the failed save.
-                    if on_unsaved_stop:
-                        on_unsaved_stop(turn.files or "unchanged")
+                with suppress(PoolError):
+                    self._commit(text, "".join(chunks), tool_activity, tool_outcomes, tool_rounds,
+                                 interrupted=True, request_id=request_id)
             raise
         except (PoolError, TimeoutError) as exc:
-            turn.status = "failed"
-            if turn.rounds:
-                turn.rounds[-1]["status"] = "failed"
-            turn.error_code = ("timeout" if isinstance(exc, TimeoutError)
-                               else "context_limit_exceeded" if getattr(exc, "code", None) == "context_limit_exceeded"
-                               else "model_error")
+            if response_id is not None:
+                self.playback = None
             message = "The reply took too long." if isinstance(exc, TimeoutError) else str(exc)
             terminal = {"type": "error", "message": message}
             if code := getattr(exc, "code", None):
@@ -401,23 +413,6 @@ class Conversation:
             self._reply_done = None
             self.last_activity = monotonic()
 
-        try:
-            if terminal.get("code") == "temporary_limit":
-                terminal.update(unsaved=True, files=turn.files or "unchanged")
-            elif response_id is None:
-                self._commit(turn)
-            elif turn.status == "failed":
-                self.finish_playback(response_id, interrupted=False)
-                terminal["text"] = turn.assistant
-            if turn.id is not None:
-                terminal["turn_id"] = turn.id
-            if turn.status == "failed" and turn.id is not None:
-                terminal.update(code=turn.error_code, files=turn.files)
-        except PoolError as exc:
-            terminal = {"type": "error", "message": str(exc), "code": getattr(exc, "code", "save_failed"),
-                        "unsaved": True, "files": turn.files or "unchanged"}
-            if response_id is not None:
-                terminal.update(response_id=response_id, text=turn.assistant)
         if pool_trace:
             yield {"type": "pool_trace", "exchanges": pool_trace}
         yield terminal

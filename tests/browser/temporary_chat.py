@@ -58,7 +58,7 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
                 if unconfirmed:
                     unconfirmed = False
                     return route.fulfill(status=503, json={"detail": "Connection lost"})
-                return route.fulfill(json={"busy": False, "state": "stopped", "turns": []})
+                return route.fulfill(json={"busy": False, "turns": []})
             return route.fulfill(json={"busy": False, "idle_s": 1800})
         if path == "/api/temporary/end":
             return route.fulfill(status=204)
@@ -278,7 +278,7 @@ def exercise_public(page, url, mobile, calls):
     page.route(url, lambda route: route.fulfill(content_type="text/html", body=html))
     start = ("POST", "/api/temporary/start")
     page.add_init_script("""if (!localStorage.getItem('omni-chat.hide-privacy-notice'))
-        localStorage.setItem('omni-chat.hide-privacy-notice', '3');""")
+        localStorage.setItem('omni-chat.hide-privacy-notice', '2');""")
     page.goto(url)
     privacy = page.locator("#privacy-notice")
     toggle = page.locator("#temporary-toggle")

@@ -17,7 +17,7 @@ from app import prompts
 from app.config import CONFIG_DIR, LIMITS, Limits, TemporaryChatOptions
 from app.conversation.store import ChatStore
 from app.conversation.temporary import TemporaryChats
-from app.tools.web_search import SearchResult, WebSearch
+from app.tools.web_search import WebSearch
 from app.upstreams.sandbox.client import ProgramResult
 from app.upstreams.sandbox.files import Entry
 from app.main import GUEST_COOKIE, TemporaryDownload, app
@@ -325,11 +325,10 @@ class TemporaryChatTests(ChatFixture):
                     self.assertFalse(result["busy"])
                     if partial:
                         [turn] = result["turns"]
-                        self.assertEqual(turn["status"], "interrupted")
+                        self.assertTrue(turn["interrupted"])
                         self.assertEqual(turn["assistant"], partial)
                     else:
                         self.assertEqual(result["turns"], [])
-                        self.assertEqual(result["state"], "stopped")
 
         session = self.registry.sessions[self.key]
         asyncio.run(stop(""))
@@ -640,86 +639,13 @@ class TemporaryChatTests(ChatFixture):
                 if mode == "placeholder":
                     self.key = self.start()
 
-    def test_limit_on_tool_result_reports_files_published_before_the_limit(self):
-        self.registry.options = self.registry.options.model_copy(update={"python": True})
-        request_id = str(uuid4())
-        self.runner.run.return_value = ProgramResult("x" * 2048, output=(Entry("output/x", b"report", 1),))
-        self.offer_calls({"id": "p", "type": "function",
-                          "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}})
-        limits = LIMITS.model_copy(update={"temporary_content_bytes": 1024})
-        with patch("app.conversation.temporary.LIMITS", limits):
-            event = json.loads(self.send(request_id=request_id).text.splitlines()[-1])
-        self.assertEqual((event["code"], event["files"]), ("temporary_limit", "changed"))
-        status = self.post("status", headers={"X-Reply-Id": request_id}).json()
-        self.assertEqual((status["state"], status["files"]), ("unsaved", "changed"))
-        self.assertFalse(self.registry.sessions[self.key].chat.turns)
-        self.assertEqual(self.registry.sessions[self.key].files["output/x"].data, b"report")
-
-    def test_search_over_limit_reports_a_later_call_that_already_saved_its_output(self):
-        self.registry.options = self.registry.options.model_copy(update={"python": True})
-        session = self.registry.sessions[self.key]
-        request_id = str(uuid4())
-        self.runner.run.return_value = ProgramResult("", output=(Entry("output/x", b"report", 1),))
-
-        async def search(request):
-            async with asyncio.timeout(2):
-                while "output/x" not in session.files:
-                    await asyncio.sleep(0)
-            return [SearchResult("Result", "https://example.test/", "x" * 2048)]
-
-        app.state.web_search = WebSearch(None)
-        app.state.web_search.search = search
-        self.offer_calls(
-            {"id": "s", "type": "function", "function": {
-                "name": "web_search", "arguments": '{"query":"weather","language":"en"}',
-            }},
-            {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}},
-        )
-        limits = LIMITS.model_copy(update={"temporary_content_bytes": 1024})
-        with patch("app.conversation.temporary.LIMITS", limits):
-            event = json.loads(self.send(request_id=request_id).text.splitlines()[-1])
-        self.assertEqual(session.files["output/x"].data, b"report")
-        self.assertEqual((event["code"], event["files"]), ("temporary_limit", "changed"))
-        status = self.post("status", headers={"X-Reply-Id": request_id}).json()
-        self.assertEqual((status["state"], status["files"]), ("unsaved", "changed"))
-        self.assertFalse(session.chat.turns)
-
-    def test_terminal_limit_preserves_published_files_and_prevents_replay(self):
-        self.registry.options = self.registry.options.model_copy(update={"python": True})
-        session = self.registry.sessions[self.key]
-        request_id = str(uuid4())
-        self.runner.run.return_value = ProgramResult("", output=(Entry("output/x", b"report", 1),))
-        self.offer_calls({"id": "p", "type": "function",
-                          "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}})
-
-        def fill_before_save(turn):
-            session.used = LIMITS.temporary_content_bytes
-            session.save_turn(turn)
-
-        with patch.object(session.chat, "save_turn", fill_before_save):
-            terminal = json.loads(self.send(request_id=request_id).text.splitlines()[-1])
-        self.assertEqual(terminal["code"], "temporary_limit")
-        self.assertTrue(terminal["unsaved"])
-        self.assertEqual(terminal["files"], "changed")
-        status = self.post("status", headers={"X-Reply-Id": request_id}).json()
-        self.assertEqual((status["state"], status["turns"], status["files"]), ("unsaved", [], "changed"))
-        self.assertFalse(session.chat.turns)
-        self.assertIn("already complete", self.send(request_id=request_id).text)
-        self.runner.run.assert_awaited_once()
-        self.assertEqual(session.files["output/x"].data, b"report")
-        self.assert_empty_store()
-
     def test_stream_over_limit_does_not_commit_half_a_turn(self):
         limits = LIMITS.model_copy(update={"temporary_content_bytes": 200})
         self.replies.append('event: response.output_text.delta\ndata: {"delta": "' + "é" * 100 +
                             '"}\nevent: response.completed\ndata: {}\n')
         with patch("app.conversation.temporary.LIMITS", limits):
-            request_id = str(uuid4())
-            events = [json.loads(line) for line in self.send(request_id=request_id).text.splitlines()]
+            events = [json.loads(line) for line in self.send().text.splitlines()]
         self.assertEqual(events[-1]["code"], "temporary_limit")
-        self.assertEqual(events[-1]["files"], "unchanged")
-        result = self.post("status", headers={"X-Reply-Id": request_id}).json()
-        self.assertEqual((result["state"], result["files"]), ("unsaved", "unchanged"))
         self.assertFalse(self.registry.sessions[self.key].chat.turns)
         self.assert_empty_store()
 

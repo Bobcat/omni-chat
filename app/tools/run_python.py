@@ -68,6 +68,7 @@ class RunPython(ReplyTool):
                 or not isinstance(code := fields[0][1], str) or not valid_code(code)):
             raise MalformedToolArguments(self._argument_error)
         ready = asyncio.Event()
+        save_started = asyncio.Event()
 
         def admitted() -> None:
             if self.files:
@@ -85,23 +86,18 @@ class RunPython(ReplyTool):
                     if (self.files and result.output is not None and result.exit_code is not None
                             and not result.stop_reason and not result.files_error):
                         try:
-                            before = {e.path: e.data for e in snapshot if e.path.startswith("output/")}
-                            changed = before != {e.path: e.data for e in result.output}
-                            prepared.publication = "unknown"
+                            save_started.set()
                             await self.files.save(snapshot, result.output)
-                            prepared.publication = "changed" if changed else "unchanged"
                         except UploadLimit:
-                            prepared.publication = "discarded"
                             return replace(result, output=None, files_error="quota")
                         except ValueError:
-                            prepared.publication = "discarded"
                             return replace(result, output=None, files_error="invalid_tree")
                         except OSError:
                             return replace(result, output=None, files_error="unknown")
                     return replace(result, output=None)
             except TimeoutError:
                 status = "discarded: deadline" if self.files and ready.is_set() else None
-                if prepared.publication == "unknown":
+                if save_started.is_set():
                     status = "unknown"
                 raise ToolError(f"{self._name} did not complete before the reply deadline.", files=status) from None
             except SandboxError as exc:
@@ -110,8 +106,7 @@ class RunPython(ReplyTool):
             except (OSError, ValueError):
                 raise ToolError("Cannot read the files for this chat.") from None
 
-        prepared = PreparedCall(run, ready=ready)
-        return prepared
+        return PreparedCall(run, ready=ready, save_started=save_started)
 
     def finish(self, result: ProgramResult) -> Completed:
         reason = result.files_error or result.stop_reason

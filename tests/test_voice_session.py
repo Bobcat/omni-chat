@@ -115,23 +115,6 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         [turn] = chat.turns
         self.assertEqual((turn.user, turn.assistant), ("Leg het uit.", "Eerst dit. Daarna dat."))
 
-    async def test_unsaved_playback_reports_the_matching_reply_and_file_changes(self):
-        socket, pool, chat = await self.start_reply()
-
-        def fail(turn):
-            raise PoolError("Storage full.")
-
-        chat.save_turn = fail
-        chat.playback.turn.tool_outcomes.append({"name": "run_python", "outcome": "succeeded", "files": "changed"})
-        pool.continue_reply.set()
-        await socket.wait_for("done")
-        error = await socket.wait_for("error")
-        self.assertEqual(error["response_id"], "reply")
-        self.assertTrue(error["unsaved"])
-        self.assertEqual((error["files"], error["text"]), ("changed", "Eerst dit. Daarna dat."))
-        self.assertIsNone(chat.playback)
-        self.assertFalse(chat.turns)
-
     async def test_interrupted_text_is_kept_after_tts_failure(self):
         socket, pool, chat = await self.start_reply()
         self.assertFalse(pool.continue_reply.is_set())
@@ -148,18 +131,14 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         [turn] = chat.turns
         self.assertEqual((turn.user, turn.assistant), ("Leg het uit.", "Eerst dit. "))
 
-    async def test_failed_spoken_reply_commits_visible_text_once_after_tts_failure(self):
+    async def test_failed_spoken_reply_is_not_committed(self):
         socket, pool, chat = await self.start_reply(fail=True)
         pool.continue_reply.set()
         error = await socket.wait_for("error")
         self.assertEqual(error["message"], "Model offline.")
-        self.assertEqual(error["text"], "Eerst dit. ")
-        [turn] = chat.turns
-        self.assertEqual((turn.status, turn.assistant), ("failed", "Eerst dit. "))
-        self.assertEqual(chat._model_history("none"), [])
+        await socket.wait_for("playback_committed")
+        self.assertEqual(chat.turns, [])
         self.assertIsNone(chat.playback)
-        self.assertIsNone(chat.finish_playback("reply", interrupted=True))
-        self.assertEqual(chat.turns, [turn])
 
     async def test_barge_in_cancels_parallel_searches_sandbox_and_speech(self):
         queries = ("weer", "wedstrijd")

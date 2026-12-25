@@ -24,12 +24,12 @@ class Completed:
     outcome: str = "succeeded"
 
 
-@dataclass
+@dataclass(frozen=True)
 class PreparedCall:
     run: Callable[[float], Awaitable[Any]]
     activity: dict[str, Any] = field(default_factory=dict)
     ready: Event | None = None
-    publication: str | None = None
+    save_started: Event | None = None
 
 
 class ReplyTool(Protocol):

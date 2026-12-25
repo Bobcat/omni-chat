@@ -1,11 +1,13 @@
 import asyncio
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
+import fcntl
 from hashlib import blake2s
 import logging
 import json
 import os
 from pathlib import Path
 import sqlite3
+import stat
 from time import monotonic
 from typing import BinaryIO, Literal
 from urllib.parse import quote, unquote_to_bytes
@@ -30,7 +32,7 @@ from app.conversation.controller import Conversation
 from app.conversation.live_voice import VOICE_LANGUAGE_PATTERN, VoiceSession
 from app.conversation.model import ChatTurn
 from app.conversation.model_switch import ModelSwitch, ModelSwitchError, loadable_models
-from app.conversation.store import GUEST_AGE_S, ChatLimit, ChatStore, lock_store
+from app.conversation.store import GUEST_AGE_S, ChatStore
 from app.conversation.temporary import Session, SessionFull, TemporaryChats
 from app.conversation.tool_selection import select_reply_tools
 from app.files import ChatFiles, InvalidUploadName, TemporaryFiles, UploadLimit
@@ -52,7 +54,6 @@ CHAT_CONTENT_SECURITY_POLICY = (
 CONVERSATION_IDLE_S = LIMITS.conversation_idle_s
 MAX_MESSAGE_CHARS = LIMITS.message_chars
 GUEST_COOKIE = "__Host-omnichat-guest"
-INSTANCE_ID = uuid4().hex
 logger = logging.getLogger(__name__)
 
 
@@ -213,7 +214,24 @@ async def lifespan(app: FastAPI):
         static = STATIC_DIR.resolve()
         if database.is_relative_to(static) or static.is_relative_to(database.parent / "files"):
             raise RuntimeError("The chat store and its files must stay outside the static directory.")
-        stack.enter_context(lock_store(database))
+        database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory = database.parent.lstat()
+        if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.geteuid()
+                or directory.st_mode & 0o077):
+            raise RuntimeError(
+                f"OmniChat rejected {database.parent}. "
+                "Choose a private database directory owned by the service user (mode 0700)."
+            )
+        lock = os.open(database.with_name(database.name + ".lock"),
+                       os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        stack.callback(os.close, lock)
+        info = os.fstat(lock)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise RuntimeError("The chat store lock must be a private regular file owned by OmniChat.")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("Another OmniChat process already owns this store.") from exc
         app.state.chat_store = ChatStore(database)
         await expire_saved_chats(app.state)
         app.state.temporary = None
@@ -258,8 +276,6 @@ def home(request: Request) -> HTMLResponse:
     amount, unit = (seconds, "second") if seconds % 60 else (seconds // 60, "minute")
     return HTMLResponse(
         html.replace("{{MESSAGE_CHARS}}", str(MAX_MESSAGE_CHARS))
-        .replace("{{INSTANCE_ID}}", INSTANCE_ID)
-        .replace("{{TURN_LIMIT}}", f"{LIMITS.public_guest_turn_bytes / 1048576:g} MiB")
         .replace("{{GUEST_RETENTION}}", f"{days} day{'s' if days != 1 else ''}")
         .replace("{{TEMPORARY_IDLE}}", f"{amount} {unit}{'s' if amount != 1 else ''}")
         .replace("/static/", f"/assets/{revision.hexdigest()}/"),
@@ -386,15 +402,7 @@ def live_chat(state, owner: str, conversation_id: UUID, model: str | None) -> Co
     def save_turn(turn: ChatTurn) -> None:
         try:
             state.chat_store.save_turn(owner, str(conversation_id), turn)
-        except (sqlite3.Error, ChatLimit) as exc:
-            if turn.request_id:
-                try:
-                    state.chat_store.end_attempt(str(conversation_id), turn.request_id, "unsaved",
-                                                 turn.files or "unchanged")
-                except sqlite3.Error:
-                    logger.exception("Could not record an unsaved reply")
-            if isinstance(exc, ChatLimit):
-                raise PoolError(str(exc)) from exc
+        except sqlite3.Error as exc:
             logger.exception("Could not save an OmniChat turn")
             raise PoolError("The reply could not be saved.") from exc
 
@@ -502,37 +510,22 @@ async def reply_controls(
 
 
 @app.get("/api/conversations")
-async def list_conversations(request: Request, response: Response) -> list[dict]:
+async def list_conversations(request: Request, response: Response, after_reply: UUID | None = None) -> list[dict]:
     response.headers["Cache-Control"] = "no-store"
-    owner = guest_owner(request)
-    return request.app.state.chat_store.list_chats(owner) if owner else []
-
-
-@app.post("/api/conversations/{conversation_id}/replies/{request_id}/status")
-async def reply_status(conversation_id: UUID, request_id: UUID, request: Request, response: Response) -> dict:
-    require_same_origin(request)
-    owner, chat = require_chat(request, conversation_id)
-    response.headers["Cache-Control"] = "no-store"
-    state = request.app.state
-    # A missing ID on a different server instance cannot prove that nothing ran.
-    seal = "unstarted" if request.headers.get("x-chat-instance") == INSTANCE_ID else "unconfirmed"
-    public = not is_direct_local_request(request)
-    try:
-        outcome = state.chat_store.attempt(owner, chat["id"], str(request_id), public=public, seal=seal)
-        conversation = state.conversations.get(conversation_id)
-        if outcome["state"] == "running" and conversation is not None:
+    if after_reply is None:
+        owner = guest_owner(request)
+        if owner is None:
+            return []
+    else:
+        # Stop closes the stream before the interrupted turn has necessarily been saved.
+        owner, _ = require_chat(request, after_reply)
+        conversation = request.app.state.conversations.get(after_reply)
+        if conversation is not None:
             try:
                 await asyncio.wait_for(conversation.wait_for_reply(), timeout=LIMITS.reply_settle_s)
             except TimeoutError:
-                return outcome
-            require_chat(request, conversation_id)
-            outcome = state.chat_store.attempt(owner, chat["id"], str(request_id), public=public, seal=seal)
-        # No worker remains. Even the attempt update can fail on a full disk.
-        if outcome["state"] == "running":
-            return {"state": "unconfirmed", "turns": []}
-        return outcome
-    except (ChatLimit, sqlite3.Error):
-        return {"state": "unconfirmed", "turns": []}
+                raise HTTPException(409, "The previous reply is still finishing.") from None
+    return request.app.state.chat_store.list_chats(owner)
 
 
 @app.post("/api/conversations", status_code=201)
@@ -723,46 +716,13 @@ async def send_message(
         if conversation.model != model:
             yield json.dumps({"type": "error", "message": "The selected model changed. Send the message again."}) + "\n"
             return
-        public = not direct_local
-        if request_id:
-            try:
-                claim = state.chat_store.attempt(owner, chat_id, request_id, public=public)
-            except ChatLimit as exc:
-                yield json.dumps({"type": "error", "message": str(exc)}) + "\n"
-                return
-            except sqlite3.Error:
-                yield json.dumps({"type": "error", "message": "The reply could not be started."}) + "\n"
-                return
-            if claim["state"] != "claimed":
-                yield json.dumps({"type": "error", "message": "This reply is active or already complete."}) + "\n"
-                return
-        remaining = "unconfirmed"
-        publication = None
-
-        def unsaved_stop(files: str) -> None:
-            nonlocal remaining, publication
-            remaining, publication = "unsaved", files
-
-        try:
-            async with aclosing(conversation.reply(
-                state.llm_pool, text, handlers=reply_tools(request, owner, conversation, chat_id=chat["id"]),
-                request_id=request_id, uploads=uploads, public=public, on_unsaved_stop=unsaved_stop,
-                controls=controls, trace_pool=direct_local and "dev" in request.query_params,
-            )) as events:
-                async for event in events:
-                    if event.get("turn_id") is not None or event.get("unsaved"):
-                        remaining = None  # The save already consumed or settled the claim.
-                    yield json.dumps(event, ensure_ascii=False) + "\n"
-        except (asyncio.CancelledError, GeneratorExit):
-            if remaining == "unconfirmed":
-                remaining = "stopped"
-            raise
-        finally:
-            if request_id and remaining:
-                try:
-                    state.chat_store.end_attempt(chat_id, request_id, remaining, publication)
-                except sqlite3.Error:
-                    logger.exception("Could not close the reply attempt")
+        async with aclosing(conversation.reply(
+            state.llm_pool, text, handlers=reply_tools(request, owner, conversation, chat_id=chat["id"]),
+            request_id=request_id, uploads=uploads,
+            controls=controls, trace_pool=direct_local and "dev" in request.query_params,
+        )) as events:
+            async for event in events:
+                yield json.dumps(event, ensure_ascii=False) + "\n"
 
     response = ReplyResponse(
         lines(),
@@ -832,7 +792,7 @@ async def voice_session(
         session = VoiceSession(
             socket, conversation, state.asr_pool, state.llm_pool, settings, state.tts_pool,
             language=None if language == "auto" else language or settings.language,
-            controls=controls, tools_for_reply=spoken_tools, public=not is_direct_local_request(socket),
+            controls=controls, tools_for_reply=spoken_tools,
         )
         await session.run()
     except WebSocketDisconnect:
@@ -980,8 +940,6 @@ async def temporary_status(request: Request) -> Response:
     session = temporary_session(request)
     request_id = request.headers.get("x-reply-id")
     result = {"idle_s": max(0, session.expires - monotonic()), "busy": session.writing}
-    if request_id and session.writing:
-        result["state"] = "running"
     if request_id and not session.writing:
         try:
             request_id = str(UUID(request_id))
@@ -1050,6 +1008,9 @@ async def temporary_message(request: Request) -> Response:
                 if controls.get("allow_remote"):
                     raise HTTPException(403, "Temporary Chat requires a local model.")
                 temporary_session(request)
+                session.charge({"text": text, "request_id": request_id, "model": message.model})
+                session.turns[request_id] = None
+                session.touch()
                 async with aclosing(session.reply(
                     state.llm_pool, model=message.model, text=text, request_id=request_id, controls=controls,
                     handlers=reply_tools(request, session.owner, session.chat, temporary=options, files=files),
