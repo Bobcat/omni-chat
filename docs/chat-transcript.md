@@ -56,13 +56,20 @@ in session memory. Both use the same request builder and JSON writer.
 order. Generate it on demand from the chat records. Each element uses
 the same fields whether requested alone or as part of the chat.
 
-In this example the context mode is None. The record still contains
+Write `chat.json` and `turn.json` with `indent=1` and `ensure_ascii=False`.
+A search with `grep` can then match a question or filename on its own
+line, including words such as “één”. A single long string can still
+exceed the sandbox output limit. SQLite can keep compact JSON.
+
+This example condenses the formatting. The mode is None. The record contains
 the Python program from round 1, its result and the answer from round 2.
 
 ```json
 {
   "turns": [
     {
+      "created_at": "2026-12-25T14:32:18+01:00",
+      "uploads": [],
       "model": "muse-glimmer-1.5-30b-nvfp4-vllm-serve",
       "mode": "none",
       "status": "completed",
@@ -89,7 +96,12 @@ the Python program from round 1, its result and the answer from round 2.
           "assistant_message": 1,
           "reasoning": {"original_bytes": 11, "head": "Use Python.", "tail": ""},
           "tools": [
-            {"call_id": "c1", "outcome": "succeeded", "files": "unchanged"}
+            {"call_id": "c1", "name": "run_python", "outcome": "succeeded", "files": "unchanged"}
+          ],
+          "activity": [
+            {"type": "tool_call", "round": 1, "id": "c1", "name": "run_python", "status": "waiting"},
+            {"type": "tool_call", "round": 1, "id": "c1", "name": "run_python", "status": "started"},
+            {"type": "tool_call", "round": 1, "id": "c1", "name": "run_python", "status": "completed"}
           ]
         },
         {"number": 2, "status": "completed", "assistant_message": 3}
@@ -102,26 +114,33 @@ the Python program from round 1, its result and the answer from round 2.
 
 | Field | Meaning |
 | --- | --- |
+| `created_at` | Server time at the start of this turn in ISO 8601 format with its UTC offset. The turn clock uses the same timestamp. |
+| `uploads` | Validated input filenames attached to this message, in order, or `[]`. A later replacement leaves the name in this record. The record keeps no file versions. |
 | `model`, `mode`, `thinking` | Model and context mode at the start of the turn, plus the thinking setting when known. |
-| `status`, `error_code` | Turn outcome and, on failure, a safe code such as `context_limit_exceeded`. |
+| `status`, `error_code` | Turn outcome and any safe error code, such as `timeout` or `context_limit_exceeded`. |
 | `messages` | Messages in LLM Pool's `POST /v1/responses` format. Keep arguments and results as strings, including any shortening applied by the tool. |
 | `rounds` | One entry per model call, numbered from 1. `assistant_message` is a zero-based index into `messages`. Omit the index if the round produced no message. |
-| `rounds[].tools` | Call IDs, outcomes, result truncation, file changes and any visible activity such as search terms and numbered sources. |
+| `rounds[].status` | A finished round is `completed`, `interrupted`, `timeout` or `failed`. The turn can still succeed after a round times out. |
+| `rounds[].tools` | Requested calls in model order. Each has `call_id` and `name`. Record `outcome`, result truncation and `files` when known. Set `unknown` to true for an unrecognized name in a rejected batch so Minimal can use `unknown_tool`. |
+| `rounds[].activity` | Visible tool events in emission order. Each carries the round, tool name, call ID (`id`) and status. Search events can include the query and numbered sources. |
 | `rounds[].reasoning` | The retained reasoning for this round, with its original byte count. |
 | `reasoning_truncated` | True if the retention limit removed reasoning anywhere in this turn. |
 
 Record timing and token counts per round when available. LLM Pool
 translates messages for each provider.
 
-Preserve call order even when tools finish out of order. Match results
-and outcomes by call ID within the turn. Keep a requested but unfinished
-call visible without inventing a result. A failed round can contain
-reasoning even when it produced no assistant message.
+Preserve call order even when tools finish out of order. Match calls,
+results, outcomes and activity by round number and call ID together.
+OmniChat rejects a repeated ID within a turn. If a later round reuses
+an ID, show its rejected call separately from the earlier result.
+Keep unfinished calls visible without inventing results. A failed round
+can contain reasoning even when it produced no assistant message.
 
 Include failed and interrupted turns. Exclude guest credentials,
-database and request IDs, system instructions, clock and upload notices,
-raw provider errors, developer traces and file contents stored outside
-the conversation. Tool results and messages can themselves quote files.
+database and request IDs, system instructions, generated clock and
+upload notices, raw provider errors, developer traces and file contents
+stored outside the conversation. Tool results and messages can
+themselves quote files.
 
 ### Model context
 
@@ -213,16 +232,23 @@ JSON escaping and database overhead.
 | `interrupted` | Keep the retained work and mark it stopped | Apply the mode and append the interruption marker |
 | `failed` | Keep the question, available partial work and safe error code | Omit the entire turn, including the question |
 
-A failed tool can lead to a completed turn if the model recovers.
-A timeout, rejected call or context overflow that ends the turn is a
-failure. Explain that future requests will omit the failed turn from
-automatic history. With the sandbox experiment enabled, tools can
-still read it.
+A failed or timed-out tool can lead to a completed turn if the model
+recovers. When a timeout ends the reply, record `error_code` as `timeout`.
+If any assistant text or tool outcome survives, mark the turn
+`interrupted` so the user can ask to continue. For audio, decide after
+applying playback acknowledgements. With no retained work, mark the
+turn `failed` and restore the draft.
+
+A rejected call or context overflow that ends the turn is a failure.
+Explain that future requests will omit the failed turn from automatic
+history. With the sandbox experiment enabled, tools can still read it.
 
 Replay only calls with matching outcomes and results. In Full and
 Placeholder, join adjacent assistant text within a turn wherever no
 replayable tool pair separates the rounds. Mark unfinished calls in
-activity. A stop before any visible answer or tool outcome leaves no turn.
+activity. Show a requested call that never started as `interrupted` both
+live and on reload. A stop before any visible answer or tool outcome
+leaves no turn.
 
 Record file publication separately from the tool's exit status. Report
 a change only after the file store confirms that output paths or contents
@@ -294,8 +320,11 @@ turn ends with the user's question.
 When enabled, use the chat export writer once before each model round
 that offers Python or Bash. Stop encoding as soon as the UTF-8 snapshot
 exceeds **8 MiB** (8,388,608 bytes). Use the size to select the prompt.
-Reuse the same bytes for all authorized calls in the batch. Release them
-when the round ends, even if the model calls no tools.
+Encode the completed history once per user turn. In each round, combine
+that prefix with the latest active turn and count all formatting bytes
+toward the limit. Reuse the same snapshot for all authorized calls in
+that batch. Release the snapshot when the round ends and the prefix
+when the turn ends. Keep the prefix within the same 8 MiB bound.
 
 ```mermaid
 sequenceDiagram
@@ -407,10 +436,17 @@ published files and their status. Never save a partial turn.
 
 ### Separate projects
 
-- **Chat export** will deliver `chat.json` to the owner.
+- **Chat export** will let the owner download `chat.json`.
 - **Turn inspector** will request one turn on demand. Check ownership,
   prevent caching and render content as inert text. Use the same JSON
   object as `turns[i]`, without transferring the rest of the chat.
+  Offer it for download as `turn.json`.
+- **Live request inspector** will use the existing local developer trace
+  for regular text chats. Offer `trace.json` for a single turn, with the
+  actual instructions, messages, tools and settings sent to LLM Pool
+  per round and the responses OmniChat received. Provider-side
+  transformations happen downstream. Keep the trace out of SQLite
+  and `chat.json`. It is unavailable after reload.
 - **Context mode selector** will let the user choose the mode for the
   next turn.
 - **Compaction** will manage how much earlier history fits in a model
@@ -426,7 +462,8 @@ run the sandbox experiment.
 Implement the schema and `ChatTurn` for saved and temporary chats.
 Store tool arguments and results in every mode from the first write.
 Build text and voice requests from the same ordered messages. Include
-turn status, recovery, file notices and the public storage notice.
+the start time, attached filenames, turn status, recovery, file notices
+and the public storage notice.
 
 Provision the empty database and matching empty chat file tree once
 during deployment, with OmniChat stopped. Keep that operation outside
@@ -434,7 +471,9 @@ application startup.
 
 Test all modes, None → Full → None, restart and model switches. Check
 mixed batches, unfinished calls, failed tools followed by success,
-timeouts before text, early Stop, playback cleanup and failed saves.
+timeouts before and after useful work, early Stop, playback cleanup
+and failed saves. Check that the timestamp matches the turn clock and
+that upload names survive reload without replaying the upload notice.
 Race a late POST with recovery. Test duplicate IDs, disconnects, expiry,
 deletion and restart during a tool call. Verify live and restored IDs,
 file notices, retry attachments and the absence of duplicate questions.
@@ -459,7 +498,10 @@ single turn with its element in the complete JSON after reload and
 in Temporary Chat. Check all statuses, source numbers, truncation,
 missing measurements and call IDs. Verify that changing the context
 mode leaves prior JSON records unchanged. Check that internal fields
-never appear. This phase needs no browser endpoint.
+never appear. Check UTF-8 search results and measure serialization
+near 8 MiB, including the time spent on the event loop. Verify that
+later rounds reuse the completed history. This phase needs no browser
+endpoint.
 
 Use a test script and about ten synthetic chats. Give each task a
 checkable answer that depends on a previous tool result absent from
@@ -554,7 +596,7 @@ changes separately so they do not count against a phase's estimate.
 | Phase | Backend LOC | Frontend LOC | Sandbox LOC | Total LOC | Commit hashes |
 | --- | ---: | ---: | ---: | ---: | --- |
 | 0. Baseline | 3,824 | 2,659 | 1,801 | 8,284 | [OmniChat `99e1b1f`](https://github.com/Bobcat/omni-chat/commit/99e1b1ff0ea5a3c3fe1d86cebd9f18ae5ae12eaa) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
-| 1. Ordered turns and model context | | | | | |
+| 1. Ordered turns and model context | 4,023 (+199) | 2,708 (+49) | 1,801 (0) | 8,532 (+248) | [OmniChat `cbc94ce`](https://github.com/Bobcat/omni-chat/commit/cbc94ce584dc10cc146a795b872f6e1b3ecd1c73) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
 | 2. Complete tool and reasoning records | | | | | |
 | 3. Serialize and test `chat.json` | | | | | |
 | 4. Read-only sandbox mount | | | | | |

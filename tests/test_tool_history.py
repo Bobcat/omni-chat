@@ -11,7 +11,7 @@ from app.conversation.controller import Conversation
 from app.conversation.store import ChatStore
 from app.conversation.temporary import Session
 from app.conversation.tool_selection import select_reply_tools
-from app.main import GUEST_COOKIE, app
+from app.main import app
 from app.tools.contract import ToolError
 from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
@@ -67,12 +67,11 @@ class ToolHistoryTests(ChatFixture):
                 ]
                 self.assertEqual(active[-2:], pair)
                 with self.store._connect() as db:
-                    raw = db.execute("SELECT tool_rounds FROM turns ORDER BY id DESC LIMIT 1").fetchone()[0]
-                self.assertEqual("print(100 * 10)" in raw, mode in ("placeholder", "full"))
-                self.assertEqual("stdout" in raw, mode == "full")
+                    raw = db.execute("SELECT record FROM turns ORDER BY id DESC LIMIT 1").fetchone()[0]
+                self.assertEqual(json.loads(raw)["messages"][1:3], pair)
                 turn = self.client.get(chat).json()["turns"][0]
                 self.assertEqual(turn["assistant"], "1000")
-                self.assertNotRegex(json.dumps(turn), "tool_rounds|tool_outcomes|stdout|print")
+                self.assertNotRegex(json.dumps(turn), "tool_calls|rounds|stdout|print")
                 expected = [{"role": "user", "content": "100 × 10?"}]
                 if mode == "placeholder":
                     pair[1]["content"] = "[Tool succeeded. Result omitted.]"
@@ -111,7 +110,7 @@ class ToolHistoryTests(ChatFixture):
         ])
         self.assertEqual([m["tool_call_id"] for m in active[3::2]], ["p", "p2"])
         with self.store._connect() as db:
-            self.assertNotIn("step.", db.execute("SELECT tool_rounds FROM turns").fetchone()[0])
+            self.assertNotIn(b"step.", db.execute("SELECT record FROM turns").fetchone()[0])
         app.state.conversations.clear()
         history = self.ask(chat, "Next.", "OK")
         self.assertEqual([m["tool_calls"] for m in history if "tool_calls" in m], [[PYTHON], [second]])
@@ -140,7 +139,7 @@ class ToolHistoryTests(ChatFixture):
         self.assertEqual([msg["content"] for msg in exchanges if msg["role"] == "assistant"],
                          ["Checking.\n\nOne.", "Retrying."])
         with self.store._connect() as db:
-            self.assertNotIn("internal thoughts", db.execute("SELECT tool_rounds FROM turns").fetchone()[0])
+            self.assertNotIn(b"internal thoughts", db.execute("SELECT record FROM turns").fetchone()[0])
         for mode in ("placeholder", "none", "minimal", "full"):
             app.state.conversations.clear()
             with patch(MODE, mode):
@@ -158,20 +157,22 @@ class ToolHistoryTests(ChatFixture):
                 self.assertEqual(history[1:6], expected)
                 self.assertEqual(history[6], {"role": "assistant", "content": "Done."})
 
-    def test_full_cannot_recover_results_or_calls_that_were_never_saved(self):
+    def test_none_full_none_reuses_the_original_exchange_after_restart_and_model_change(self):
         chat = self.chat()
-        for mode in ("minimal", "placeholder"):
-            with patch(MODE, mode):
-                self.replies.append(response(tool_calls=[PYTHON]))
-                self.ask(chat, mode, "OK")
+        with patch(MODE, "none"):
+            self.replies.append(response("Working.", tool_calls=[PYTHON]))
+            pair = self.ask(chat, "First.", "Done.")[2:]
         app.state.conversations.clear()
+        app.state.chat_store = ChatStore(self.store.path)
         with patch(MODE, "full"):
+            self.assertEqual(self.client.put(f"{chat}/model", json={"model": "remote"}).status_code, 204)
             self.assertEqual(self.ask(chat, "Why?", "OK")[:-2], [
-                {"role": "user", "content": "minimal"}, {"role": "assistant", "content": "OK"},
-                {"role": "user", "content": "placeholder"},
-                {"role": "assistant", "content": "", "tool_calls": [PYTHON]},
-                {"role": "tool", "tool_call_id": "p", "content": "[Tool succeeded. Result omitted.]"},
-                {"role": "assistant", "content": "OK"},
+                {"role": "user", "content": "First."}, *pair, {"role": "assistant", "content": "Done."},
+            ])
+        with patch(MODE, "none"):
+            self.assertEqual(self.ask(chat, "Again.", "OK")[:-2], [
+                {"role": "user", "content": "First."}, {"role": "assistant", "content": "Working.\n\nDone."},
+                {"role": "user", "content": "Why?"}, {"role": "assistant", "content": "OK"},
             ])
 
     def test_source_numbers_continue_across_restore_but_each_reply_lists_only_its_sources(self):
@@ -197,20 +198,26 @@ class ToolHistoryTests(ChatFixture):
                 self.assertEqual(saved["tool_activity"], [])
                 self.assertEqual(saved["assistant"], "Copied [1], array[1].")
 
-    def test_existing_source_numbers_and_old_list_positions_are_reserved_after_restart(self):
+    @patch(MODE, "full")
+    def test_failed_search_turn_reserves_source_numbers_but_stays_out_of_history(self):
         chat = self.chat()
-        self.ask(chat, "First.", "Previously [2].")
-        self.ask(chat, "Next.", "Previously [7].")
-        source = {"title": "Earlier", "url": "https://old.test/"}
-        with self.store._connect() as db:
-            db.execute("UPDATE turns SET tool_activity = ?", (json.dumps([{"sources": [source, source]}]),))
-        owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
-        chat_id = chat.rsplit("/", 1)[1]
-        self.assertEqual(Conversation(self.store.turns(owner, chat_id)).next_source, 3)
-        with self.store._connect() as db:
-            numbered = [{"sources": [{**source, "number": 7}]}]
-            db.execute("UPDATE turns SET tool_activity = ? WHERE user_text = 'Next.'", (json.dumps(numbered),))
-        self.assertEqual(Conversation(self.store.turns(owner, chat_id)).next_source, 8)
+        search = app.state.web_search = WebSearch(None)
+        search.search = AsyncMock(side_effect=[
+            [SearchResult("Old", "https://old.test/", "First excerpt")],
+            [SearchResult("New", "https://new.test/", "Second excerpt")],
+        ])
+        self.replies.extend([response(tool_calls=[SEARCH]), 'event: response.failed\ndata: {}\n'])
+        self.client.post(f"{chat}/messages", json={"text": "First question"})
+        app.state.conversations.clear()
+        app.state.chat_store = ChatStore(self.store.path)
+        self.replies.append(response(tool_calls=[SEARCH]))
+        active = self.ask(chat, "Another question", "Result [2].")
+        self.assertNotRegex(json.dumps(active), "First question|old.test|First excerpt")
+        self.assertEqual(json.loads(active[-1]["content"])["results"][0]["number"], 2)
+        failed, current = self.client.get(chat).json()["turns"]
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["tool_activity"][-1]["sources"][0]["number"], 1)
+        self.assertEqual(current["tool_activity"][-1]["sources"][0]["number"], 2)
 
     def test_number_only_answer_live_restored_and_after_switching_models(self):
         self.runner.run.return_value = ProgramResult("1000\n")
@@ -263,13 +270,13 @@ class ToolHistoryTests(ChatFixture):
         ])
         self.assertNotIn("[Tools used:", json.dumps(active))
         with self.store._connect() as db:
-            outcomes = json.loads(db.execute("SELECT tool_outcomes FROM turns").fetchone()[0])
-            db.execute("UPDATE turns SET tool_activity = '[]'")
-        self.assertEqual(outcomes, [
-            {"name": name, "outcome": status} for name, status in (
+            rounds = json.loads(db.execute("SELECT record FROM turns").fetchone()[0])["rounds"]
+        outcomes = [tool for step in rounds for tool in step.get("tools", ())]
+        self.assertEqual([o["call_id"] for o in outcomes], ["p", "s", "b", "p2", "b2"])
+        self.assertEqual([len(step.get("tools", ())) for step in rounds], [3, 2, 0])
+        self.assertEqual([(o["name"], o["outcome"]) for o in outcomes], [
                 ("run_python", "failed"), ("web_search", "cancelled"), ("bash", "exit 7"),
                 ("run_python", "succeeded"), ("bash", "cancelled"),
-            )
         ])
         for restore in (False, True):
             if restore:
@@ -326,7 +333,45 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
                 yield "OK"
 
             events = [event async for event in chat.reply(SimpleNamespace(stream_reply=stream_reply), "Next.")]
-            self.assertEqual(events[-1], {"type": "done"})
+            self.assertEqual(events[-1]["type"], "done")
+            self.assertEqual(events[-1].get("turn_id"), chat.turns[-1].id)
+
+    async def test_stop_between_model_and_tool_preserves_request_without_inventing_a_result(self):
+        async def stream_reply(*args, **kwargs):
+            yield "Checking."
+            yield [PYTHON]
+
+        handlers = select_reply_tools(None, owner=self.owner, runner=self.runner)
+        events = self.chat.reply(SimpleNamespace(stream_reply=stream_reply), "Start.", handlers=handlers)
+        async for event in events:
+            if event.get("text") == "\n\n":
+                await events.aclose()
+                break
+        self.runner.run.assert_not_awaited()
+        [turn] = self.store.turns(self.owner, "chat")
+        self.assertEqual(turn.messages[-1]["tool_calls"], [PYTHON])
+        self.assertEqual(turn.tool_activity[0]["status"], "interrupted")
+        for mode in ("full", "placeholder", "minimal", "none"):
+            self.assertEqual(turn.history(mode)[1:], [
+                {"role": "assistant", "content": "Checking.\n\n[Reply interrupted]"},
+            ])
+
+    async def test_repeated_id_cannot_claim_a_previous_round_result_on_stop(self):
+        async def stream_reply(messages, **kwargs):
+            if messages[-1]["role"] == "tool":
+                yield "Checking again."
+            yield [PYTHON]
+
+        handlers = select_reply_tools(None, owner=self.owner, runner=self.runner)
+        events = self.chat.reply(SimpleNamespace(stream_reply=stream_reply), "Start.", handlers=handlers)
+        async for event in events:
+            if event.get("text") == "\n\n":
+                await events.aclose()
+                break
+        self.runner.run.assert_awaited_once()
+        [turn] = self.store.turns(self.owner, "chat")
+        self.assertEqual(turn.status, "failed")
+        self.assertFalse(turn.history("full"))
 
     async def test_stop_with_later_results_and_first_call_still_waiting(self):
         with patch(MODE, "full"):
@@ -367,8 +412,11 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await pending
         [turn] = self.store.turns(self.owner, "chat")
-        self.assertTrue(turn.interrupted)
+        self.assertEqual(turn.status, "interrupted")
         self.assertEqual(turn.assistant, "")
+        self.assertEqual(turn.messages[1]["tool_calls"], [SEARCH, PYTHON, BASH])
+        self.assertNotIn("outcome", turn.rounds[0]["tools"][0])
+        self.assertEqual([m["tool_call_id"] for m in turn.messages[2:]], ["p", "b"])
         self.assertEqual(self.chat._model_history("none")[1]["content"], prompts.INTERRUPTED_MARKER)
 
     async def test_temporary_limit_during_stop_preserves_cancellation_and_generator_close(self):
@@ -404,7 +452,9 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
                         pending.cancel()
                         with self.assertRaises(asyncio.CancelledError):
                             await pending
-                    self.assertFalse(session.chat.active or session.chat.turns or session.turns)
+                    self.assertFalse(session.chat.active or session.chat.turns)
+                    outcome = session.outcome("r")
+                    self.assertEqual((outcome["state"], outcome["turns"]), ("unsaved", []))
 
     async def stop_voice(self, played):
         async def stream_reply(messages, **kwargs):
@@ -454,7 +504,7 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
                 {"role": "assistant", "content": "[Reply interrupted]"},
             ])
 
-    async def test_timeout_after_a_completed_call_does_not_commit(self):
+    async def test_timeout_after_a_completed_call_keeps_the_exchange_for_continuation(self):
         async def stream_reply(messages, **kwargs):
             if messages[-1]["role"] == "user":
                 yield [PYTHON]
@@ -464,4 +514,13 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         handlers = select_reply_tools(None, owner=self.owner, runner=self.runner)
         events = [e async for e in self.chat.reply(SimpleNamespace(stream_reply=stream_reply), "Start.", handlers=handlers)]
         self.assertEqual(events[-1]["type"], "error")
-        self.assertFalse(self.chat.turns or self.store.turns(self.owner, "chat"))
+        [turn] = self.store.turns(self.owner, "chat")
+        self.assertEqual((turn.status, turn.error_code), ("interrupted", "timeout"))
+        self.assertEqual(events[-1]["turn_status"], "interrupted")
+        self.assertEqual(turn.id, events[-1]["turn_id"])
+        self.assertEqual(turn.tool_outcomes[0]["outcome"], "succeeded")
+        for mode in ("none", "minimal", "placeholder", "full"):
+            history = Conversation([turn])._model_history(mode)
+            self.assertEqual(history[0]["content"], "Start.")
+            self.assertTrue(history[-1]["content"].endswith(prompts.INTERRUPTED_MARKER))
+            self.assertEqual(len(history), 4 if mode in ("full", "placeholder") else 2)

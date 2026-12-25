@@ -107,7 +107,10 @@ class ChatToolTests(ChatFixture):
             self.offer_calls(*programs)
         self.assertIn('"type": "done"', self.client.post(f"{self.chat()}/messages", json={"text": "Calculate."}).text)
         chat = self.chat()
-        self.assertEqual(list(self.voice_replies(chat, turns=2)), [{"type": "done"}] * 2)
+        events = list(self.voice_replies(chat, turns=2))
+        self.assertEqual(events, [{"type": "done", "turn_id": turn["id"]}
+                                  for turn in self.client.get(chat).json()["turns"]])
+        self.assertEqual(len(events), 2)
         text, after_search, final = self.requests[:3]
         self.assertEqual([tool["function"]["name"] for tool in text["tools"]], ["web_search", "run_python", "bash"])
         self.assertEqual(text["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
@@ -142,7 +145,9 @@ class ChatToolTests(ChatFixture):
                 db.execute("UPDATE guests SET expires_at = 1100")
             sync = chat + "/voice/cookie"
             self.assertIn("Max-Age=100", self.client.post(sync).headers["set-cookie"])
-            self.assertEqual(list(self.voice_replies(chat, headers=headers)), [{"type": "done"}])
+            [event] = self.voice_replies(chat, headers=headers)
+            self.assertEqual(event["type"], "done")
+            self.assertIsInstance(event["turn_id"], int)
             self.assertTrue(self.runner.run.await_args.kwargs["public"])
             self.assertFalse(self.requests[0]["allow_remote"])
             with patch("app.conversation.store.time", return_value=1005):
@@ -158,7 +163,9 @@ class ChatToolTests(ChatFixture):
                     call = {"id": "denied", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
                     self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': [call]})}\n")
                     [error] = self.voice_replies(chat, origin=origin, headers=headers)
-                    self.assertEqual(error, {"type": "error", "message": "llm-pool requested an unavailable tool."})
+                    self.assertEqual(error["type"], "error")
+                    self.assertEqual(error["code"], "model_error")
+                    self.assertEqual(error["message"], "llm-pool requested an unavailable tool.")
                     self.assertEqual([t["function"]["name"] for t in self.requests[-1]["tools"]], ["web_search"])
                     self.assertNotIn(prompts.CHAT_FILE_INSTRUCTIONS, self.requests[-1]["instructions"])
         self.runner.run.assert_not_awaited()
@@ -179,7 +186,7 @@ class ChatToolTests(ChatFixture):
                     self.offer_calls(*calls)
                     response = self.client.post(f"{chat}/messages", json={"text": "Calculate."})
                     events = [json.loads(line) for line in response.text.splitlines()]
-                    self.assertEqual(events[-1], {"type": "done"})
+                    self.assertEqual(events[-1], {"type": "done", "turn_id": self.client.get(chat).json()["turns"][-1]["id"]})
                     activity = [event for event in events if event["type"] == "tool_call"]
                     ids = [call["id"] for call in calls]
                     self.assertEqual([event["id"] for event in activity if event["status"] == "completed"], ids)
@@ -209,7 +216,7 @@ class ChatToolTests(ChatFixture):
         ])
         response = self.client.post(f"{chat}/messages", json={"text": "Calculate."})
         events = [json.loads(line) for line in response.text.splitlines()]
-        self.assertEqual(events[-1], {"type": "done"})
+        self.assertEqual(events[-1], {"type": "done", "turn_id": self.client.get(chat).json()["turns"][-1]["id"]})
         live = [event for event in events if event["type"] == "tool_call"]
         self.assertEqual([event["name"] for event in live if event["status"] == "failed"], names)
         self.runner.run.assert_awaited_once()
@@ -313,7 +320,7 @@ class ChatToolTests(ChatFixture):
         events = [json.loads(line) for line in response.text.splitlines()]
         self.assertIn({"type": "tool_call", "id": "bash", "name": "bash",
                        "round": 1, "status": "completed"}, events)
-        self.assertEqual(events[-1], {"type": "done"})
+        self.assertEqual(events[-1], {"type": "done", "turn_id": self.client.get(chat).json()["turns"][-1]["id"]})
         self.assertEqual(self.runner.run.await_args.kwargs["code"], command)
         self.assertEqual(json.loads(self.requests[-1]["messages"][-1]["content"]),
                          {"stdout": "out", "stderr": "err", "exit_code": 41})
@@ -340,7 +347,7 @@ class ChatToolTests(ChatFixture):
             events = [json.loads(line) for line in self.client.post(f"{chat}/messages?dev", json={
                 "text": "Run the checks.",
             }).text.splitlines()]
-        self.assertEqual(events[-1], {"type": "done"})
+        self.assertEqual(events[-1], {"type": "done", "turn_id": self.client.get(chat).json()["turns"][-1]["id"]})
         self.assertEqual(self.runner.run.await_count, 8)
         self.assertIn({"type": "tool_call", "id": "call-0", "name": "run_python",
                        "round": 1, "status": "completed", "truncated": True, "stopped": False}, events)

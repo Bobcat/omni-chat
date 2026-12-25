@@ -73,7 +73,7 @@ async def evaluate(pool, case, controls=None):
         base_url="https://search.example", transport=httpx.MockTransport(search)
     ) as search_client:
         history = iter(case.get("history", []))
-        conversation = Conversation([ChatTurn(user["content"], answer["content"], "", [])
+        conversation = Conversation([ChatTurn([user, answer], "")
                                      for user, answer in zip(history, history, strict=True)])
         runner = None
         if case.get("local_tools"):
@@ -82,7 +82,7 @@ async def evaluate(pool, case, controls=None):
             runner.run.side_effect = SandboxError(message)
         handlers = select_reply_tools(WebSearch(search_client), owner="eval", runner=runner, allow_bash=True)
         with (
-            patch("app.conversation.controller.datetime") as clock,
+            patch("app.conversation.model.datetime") as clock,
             patch("app.tools.web_search.date", wraps=date) as search_date,
         ):
             clock.now.return_value.astimezone.return_value = CLOCK

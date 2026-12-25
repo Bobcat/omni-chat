@@ -16,7 +16,7 @@
   <script defer src="/static/vendor/katex-0.19.1/katex.min.js"></script>
   <script type="module" src="/static/src/app.js"></script>
 </head>
-<body data-public-chat="0" data-files="0">
+<body data-public-chat="0" data-files="0" data-instance="{{INSTANCE_ID}}">
   <div class="app-container">
     <aside id="sidebar" class="sidebar" aria-label="Main navigation">
       <div class="sidebar-header">
@@ -246,13 +246,15 @@
     <div class="dialog-body">
       <h3>Regular chats</h3>
       <p>OmniChat saves your chats, uploaded files and generated files on the server.
+        This includes failed requests and partial replies. Failed turns stay out of later model requests.
         After {{GUEST_RETENTION}} of inactivity, OmniChat deletes all your saved chats and their files.
         Use × to delete a chat and its files at any time.</p>
       <p class="privacy-detail">Sending a message, uploading a file or downloading a file in any regular chat
         restarts the period for all your saved chats. Temporary Chat leaves this period unchanged.
         Clearing your browser cookies removes your access. Your data stays on the server until the period ends.</p>
-      <p class="privacy-detail">OmniChat saves messages, replies and tool activity. Depending on the server
-        settings, this can include complete programs and tool results. A model you select later can
+      <p class="privacy-detail">{{TURN_LIMIT}}
+        OmniChat saves tool calls, including programs and their results.
+        A tool can save files even if the reply fails. A model you select later can
         receive this history and work with the chat’s files. Copies you download stay on your device.</p>
       <h3>Temporary Chat</h3>
       <p>OmniChat keeps messages and files in memory for this session. Access ends when you close

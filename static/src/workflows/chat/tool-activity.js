@@ -51,7 +51,7 @@ function replyActivity(reply) {
   reply.content.before(details);
   reply.activity = {
     details, summary, label, elapsed, preview, timeline, calls: new Map(), rounds: new Map(),
-    sources: new Map(), sourcePosition: 0,
+    sources: new Map(),
   };
   return reply.activity;
 }
@@ -221,14 +221,15 @@ export function appendReplySources(reply) {
 
 export function updateToolCall(reply, event) {
   const activity = replyActivity(reply);
-  let call = activity.calls.get(event.id);
+  const { round = 1, id, name } = event;
+  const key = `${round}:${id}`;
+  let call = activity.calls.get(key);
   if (!call) {
-    const round = activityRound(activity, event.round ?? 1);
-    const row = toolRows(round).insertRow();
-    const label = event.name === "web_search" ? "Web search" : event.name;
+    const row = toolRows(activityRound(activity, round)).insertRow();
+    const label = name === "web_search" ? "Web search" : name;
     row.insertCell().textContent = label;
-    call = { name: event.name, label, input: row.insertCell(), statusCell: row.insertCell() };
-    activity.calls.set(event.id, call);
+    call = { round, id, name, label, input: row.insertCell(), statusCell: row.insertCell() };
+    activity.calls.set(key, call);
   }
 
   if (event.arguments) {
@@ -251,8 +252,6 @@ export function updateToolCall(reply, event) {
   if (call.name === "web_search" && event.sources) {
     const sources = [];
     for (const { number, title, url } of event.sources) {
-      // Older replies numbered sources by position across all searches, including skipped URLs.
-      activity.sourcePosition += 1;
       let link;
       try {
         link = new URL(url);
@@ -261,7 +260,7 @@ export function updateToolCall(reply, event) {
       }
       if (!["http:", "https:"].includes(link.protocol)) continue;
       const source = {
-        number: number ?? activity.sourcePosition, title, url: link.href, site: link.hostname.replace(/^www\./, ""),
+        number, title, url: link.href, site: link.hostname.replace(/^www\./, ""),
       };
       activity.sources.set(source.number, source);
       sources.push(source);
@@ -287,9 +286,9 @@ export function updateToolCall(reply, event) {
 
 export function interruptToolCalls(reply) {
   if (!reply.activity) return;
-  for (const [id, call] of reply.activity.calls) {
+  for (const call of reply.activity.calls.values()) {
     if (call.status === "started" || call.status === "waiting") {
-      updateToolCall(reply, { id, status: "interrupted" });
+      updateToolCall(reply, { round: call.round, id: call.id, status: "interrupted" });
     }
   }
 }

@@ -32,10 +32,15 @@ export async function createConversation(model) {
   return response.json();
 }
 
-export async function listConversations(afterReply) {
-  const query = afterReply ? "?" + new URLSearchParams({ after_reply: afterReply }) : "";
-  const response = await request("/api/conversations" + query, {
-    signal: afterReply ? AbortSignal.timeout(6000) : undefined,
+export async function listConversations() {
+  const response = await request("/api/conversations");
+  return response.json();
+}
+
+export async function replyStatus(id, requestId) {
+  const response = await request(`/api/conversations/${id}/replies/${requestId}/status`, {
+    method: "POST", signal: AbortSignal.timeout(6000),
+    headers: { "X-Chat-Instance": document.body.dataset.instance },
   });
   return response.json();
 }
@@ -108,10 +113,14 @@ export async function* streamMessage(conversationId, text, requestId, signal, co
         const event = JSON.parse(buffered.slice(0, newline));
         buffered = buffered.slice(newline + 1);
         if (event.type === "done") {
+          yield event;
           return;
         }
         if (event.type === "error") {
-          throw Object.assign(new Error(event.message), { code: event.code });
+          throw Object.assign(new Error(event.message), {
+            code: event.code, turn_id: event.turn_id, turn_status: event.turn_status,
+            files: event.files, unsaved: event.unsaved,
+          });
         }
         if (["delta", "model_round", "reasoning_delta", "tool_call", "context_usage"].includes(event.type)
             || (dev && event.type === "pool_trace")) {

@@ -216,10 +216,12 @@ class PublicFileTests(ChatFixture):
         self.assertFalse(self.directory.exists())
         self.assertEqual(self.client.get(other + "/output/x").content, b"kept")
 
-    def test_retention_notice_uses_both_server_settings_before_models_load(self):
-        with patch("app.main.LIMITS", SimpleNamespace(guest_days=1, temporary_idle_s=90)):
+    def test_retention_notice_uses_server_settings_before_models_load(self):
+        with patch("app.main.LIMITS", SimpleNamespace(guest_days=1, temporary_idle_s=90, public_guest_turn_bytes=2**20)):
             html = self.client.get("/").text
         self.assertIn("After 1 day of inactivity", html)
+        self.assertIn("Saved turns share a 1 MiB limit", html)
+        self.assertIn("Failed turns stay out of later model requests", html)
         self.assertIn('id="privacy-idle">90 seconds', html)
         self.assertNotIn("no automatic deletion", html)
 
@@ -385,6 +387,12 @@ class UploadTests(ChatFixture):
             self.assertEqual(json.dumps(request).count("Files uploaded with"), 1)
             self.assertNotIn("A,20", json.dumps(request))
         self.assertEqual(self.requests[0]["messages"][:2], self.requests[1]["messages"][:2])
+        with self.store._connect() as db:
+            record = json.loads(db.execute("SELECT record FROM turns").fetchone()[0])
+        self.assertEqual(record["uploads"], list(data))
+        self.assertIn(record["created_at"], notice["content"])
+        self.assertNotIn("Files uploaded with", json.dumps(record))
+        self.assertNotIn("A,20", json.dumps(record))
         actual = self.runner.run.await_args.kwargs["files"]
         self.assertEqual({e.path: e.data for e in actual}, {"input/" + name: body for name, body in data.items()})
         self.assertEqual(self.client.get(self.url + "/output/totalen.csv").content, b"A,42\n")
@@ -907,9 +915,12 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(await self.access.load(), ())
                         continue
                     turn, = conversation.turns
-                    self.assertTrue(turn.interrupted)
-                    self.assertEqual(turn.tool_outcomes, [{"name": "run_python", "outcome": "cancelled"}])
-                    self.assertEqual(json.loads(turn.tool_rounds[0]["results"][0])["files"], "unknown")
+                    self.assertEqual(turn.status, "interrupted")
+                    [tool] = turn.tool_outcomes
+                    self.assertEqual((tool["call_id"], tool["outcome"], tool["files"]),
+                                     (PYTHON["id"], "cancelled", "unknown"))
+                    self.assertEqual(turn.messages[-1]["tool_calls"], [PYTHON])
+                    self.assertNotIn("tool_calls", turn.history("full")[-1])
                     self.assertCountEqual(await self.access.load(), NEW)
                     await self.access.save(NEW, ())
 
