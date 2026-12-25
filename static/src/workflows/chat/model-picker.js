@@ -4,6 +4,7 @@ const REASONING_LABELS = new Map([
 ]);
 
 export const modelLabel = (name, display) => display[name]?.display_name || name;
+export const reasoningLabel = value => REASONING_LABELS.get(value) ?? value;
 
 export function modelPicker(form, onSelectModel) {
   const trigger = form.querySelector("#chat-model");
@@ -131,7 +132,7 @@ export function modelPicker(form, onSelectModel) {
     if (!values.includes(effort)) {
       effort = values.includes(controls?.reasoning_default) ? controls.reasoning_default : values[0];
     }
-    const effortLabel = REASONING_LABELS.get(effort) ?? effort;
+    const effortLabel = reasoningLabel(effort);
     const name = current ? modelLabel(current, state.display) : "Model";
     label.textContent = current && !state.loaded.includes(current) ? `${name} (unavailable)`
       : values.length ? `${name} · ${effortLabel}` : name;
@@ -150,7 +151,7 @@ export function modelPicker(form, onSelectModel) {
     if (values.length) {
       const effortGroup = group(efforts.length ? "Reasoning effort" : "Thinking");
       for (const value of values) {
-        const label = REASONING_LABELS.get(value) ?? value;
+        const label = reasoningLabel(value);
         effortGroup.append(row(`effort:${value}`, label, value === effort, () => {
           effort = value;
           render(state);

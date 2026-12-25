@@ -17,7 +17,7 @@ from starlette.websockets import WebSocketDisconnect
 from app import prompts
 from app.config import CONFIG_DIR, load_public_origin
 from app.conversation.controller import Conversation
-from app.conversation.model import ChatTurn
+from app.conversation.model import ChatJSON, ChatTurn
 from app.conversation.store import ChatStore
 from app.main import CONVERSATION_IDLE_S, GUEST_COOKIE, MAX_MESSAGE_CHARS, app
 from app.prompts import INTERRUPTED_MARKER
@@ -551,6 +551,64 @@ class ConversationRoutesTests(unittest.TestCase):
                 self.assertEqual(reopened.status_code, 200)
         self.assertEqual(self.conversations[active].voice_connections, 0)
         self.assertGreater(self.conversations[active].last_activity, cutoff)
+
+    def test_inspect_one_saved_turn_on_both_profiles_without_renewal(self):
+        public = "https://chat.example.com"
+        with patch.dict(app.state._state, {"public_origin": public}):
+            for origin in ("http://127.0.0.1:8016", public):
+                client = self.enterContext(closing(TestClient(
+                    app, base_url=origin, headers={"Origin": origin}, client=("127.0.0.1", 52900),
+                )))
+                chat = self.new_chat(client)
+                client.headers["Cookie"] = f"{GUEST_COOKIE}={client.cookies[GUEST_COOKIE]}"
+                if origin == public:
+                    client.headers["X-Forwarded-Proto"] = "https"
+                path = f"/api/conversations/{chat}"
+                for text in ("Another turn.", "één. Zoek dit op."):
+                    response = client.post(path + "/messages", json={"text": text, "request_id": str(uuid4())})
+                    self.assertEqual(response.status_code, 200)
+                turns = self.conversations[chat].turns
+                expected = json.loads(ChatJSON(turns).render())["turns"][1]
+                self.assertEqual(expected["messages"][2]["role"], "tool")
+                self.conversations.clear()
+                app.state.chat_store = ChatStore(self.db)
+                history = client.get(path).json()["turns"]
+                self.assertNotIn("messages", history[1])
+                self.assertNotIn("rounds", history[1])
+                with patch.object(ChatStore, "turns", side_effect=AssertionError), patch.object(
+                    ChatStore, "renew", side_effect=AssertionError,
+                ):
+                    response = client.get(f"{path}/turns/{history[1]['id']}")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), expected)
+                self.assertEqual(response.text, json.dumps(expected, ensure_ascii=False, indent=1))
+                self.assertEqual(response.headers["content-type"], "application/json")
+                self.assertEqual(response.headers["cache-control"], "no-store")
+                self.assertEqual(response.headers["x-content-type-options"], "nosniff")
+                self.assertNotIn("set-cookie", response.headers)
+                self.assertNotIn(chat, self.conversations)
+
+    def test_inspection_requires_current_owner_and_matching_chat(self):
+        chat, other_chat = self.new_chat(), self.new_chat()
+        other = self.browser()
+        self.new_chat(other)
+        path = f"/api/conversations/{chat}"
+        self.client.post(path + "/messages", json={"text": "Private text."})
+        turn_id = self.conversations[chat].turns[0].id
+        url = f"{path}/turns/{turn_id}"
+        denied = [
+            other.get(url + "?dev"), self.browser().get(url),
+            self.client.get(f"/api/conversations/{other_chat}/turns/{turn_id}"),
+            self.client.get(path + "/turns/0"), self.client.get(f"{path}/turns/{2**63}"),
+        ]
+        with patch("app.conversation.store.time", return_value=2**40):
+            denied.append(self.client.get(url))
+        self.client.delete(path)
+        denied.append(self.client.get(url))
+        for response in denied:
+            self.assertEqual(response.status_code, 404)
+            self.assertEqual(response.json(), {"detail": "Chat not found."})
+            self.assertEqual(response.headers["cache-control"], "no-store")
 
     def test_guest_cookie_is_issued_by_server(self):
         self.assertEqual(self.client.get("/api/conversations").json(), [])

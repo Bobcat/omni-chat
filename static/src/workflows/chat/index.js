@@ -10,18 +10,16 @@ import { languagePicker } from "./language-picker.js";
 import { renderAssistantMarkdown } from "./markdown.js";
 import { modelLabel, modelPicker } from "./model-picker.js";
 import { appendPoolTrace } from "./pool-trace.js";
+import { mountInspector } from "./inspector.js";
 import {
   appendReplySources, finishReplyActivity, hasReplyActivity, interruptToolCalls,
   restoreToolCalls, startReplyActivity, updateReplyActivity, updateToolCall,
 } from "./tool-activity.js";
 
-function appendMessageCopy(message, value) {
-  if (!value.trim()) return;
+function copyButton(label, value, iconOnly = false) {
   const button = document.createElement("button");
   button.type = "button";
-  button.className = "message-copy";
-  const label = message.classList.contains("user") ? "Copy message" : "Copy response";
-  button.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+  if (iconOnly) button.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
     stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M7 16H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v2"/>
     <rect x="7" y="7" width="14" height="14" rx="3"/>
@@ -30,6 +28,7 @@ function appendMessageCopy(message, value) {
     <path d="m5 12 4 4L19 6"/>
   </svg>`;
   function setLabel(text) {
+    if (!iconOnly) button.textContent = text;
     button.setAttribute("aria-label", text);
     button.title = text;
   }
@@ -50,6 +49,14 @@ function appendMessageCopy(message, value) {
       setLabel(label);
     }, 1400);
   });
+  return button;
+}
+
+function appendMessageCopy(message, value) {
+  if (!value.trim()) return;
+  const label = message.classList.contains("user") ? "Copy message" : "Copy response";
+  const button = copyButton(label, value, true);
+  button.className = "message-copy";
   message.append(button);
 }
 
@@ -105,6 +112,7 @@ export function mountChat(root, onHistoryChange) {
   let lockedModel = null;
   let modelControls = {};
   let modelDisplay = {};
+  const inspector = dev ? mountInspector(root, { display: () => modelDisplay, mobile, copyButton }) : null;
   let readingModels;
   let modelChangeVersion = null;
   let loadingModel = null;
@@ -376,13 +384,18 @@ export function mountChat(root, onHistoryChange) {
     updateAction();
   }
 
+  function appendReplyActions(reply, text) {
+    appendMessageCopy(reply.message, text);
+    if (reply.message.dataset.turnId && !temporary.session) inspector?.add(reply.message, conversationId);
+  }
+
   function finishVoiceMessage(reply) {
     const text = reply.text.data;
     if (text.includes("attachment:/output/")) {
       reply.content.classList.add("message-markdown");
       reply.content.replaceChildren(renderAssistantMarkdown(text, conversationId));
     }
-    appendMessageCopy(reply.message, text);
+    appendReplyActions(reply, text);
   }
 
   function finishInterruptedReply() {
@@ -756,7 +769,7 @@ export function mountChat(root, onHistoryChange) {
       updateReply(() => {
         finishReplyActivity(reply);
         appendReplySources(reply);
-        appendMessageCopy(reply.message, answer);
+        appendReplyActions(reply, answer);
       });
       if (!session) onHistoryChange(id);
       setStatus(voice?.ready ? "Listening…" : "");
@@ -807,7 +820,7 @@ export function mountChat(root, onHistoryChange) {
             if (turn.status === "completed") finishReplyActivity(reply);
             showOutcome(reply, turn);
             appendReplySources(reply);
-            appendMessageCopy(reply.message, answer);
+            appendReplyActions(reply, answer);
           });
           setStatus(voice?.ready ? "Listening…" : "");
           return;
@@ -828,7 +841,7 @@ export function mountChat(root, onHistoryChange) {
           showOutcome(reply, { status: error.turn_status ?? "failed", id: error.turn_id, error_code: error.code,
             files: error.files, unsaved: error.unsaved, message: error.message });
           appendReplySources(reply);
-          appendMessageCopy(reply.message, answer);
+          appendReplyActions(reply, answer);
           if (reply.hasPoolTrace && !limitExceeded) {
             const details = document.createElement("p");
             details.className = "reply-debug-error";
@@ -864,6 +877,7 @@ export function mountChat(root, onHistoryChange) {
   });
 
   function replaceConversation(id, turns, model) {
+    inspector?.clear();
     chatVersion += 1;
     started = id !== null;
     ended = false;
@@ -895,7 +909,7 @@ export function mountChat(root, onHistoryChange) {
       reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant, id, null, reply.activity?.sources));
       showOutcome(reply, turn);
       appendReplySources(reply);
-      appendMessageCopy(reply.message, turn.assistant);
+      appendReplyActions(reply, turn.assistant);
     }
     log.scrollTop = log.scrollHeight;
     onHistoryChange(id);

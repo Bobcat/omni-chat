@@ -191,6 +191,17 @@ class ChatStore:
                 WHERE chats.owner_id = ? AND chats.id = ? ORDER BY turns.id
             """, (owner_id, chat_id))]
 
+    def turn(self, owner_id: str, chat_id: str, turn_id: int) -> ChatTurn | None:
+        if not 0 < turn_id < 2**63:
+            return None
+        with self._connect() as db:
+            row = db.execute("""
+                SELECT turns.* FROM turns JOIN chats ON chats.id = turns.chat_id
+                JOIN guests ON guests.id = chats.owner_id
+                WHERE guests.id = ? AND guests.expires_at > ? AND chats.id = ? AND turns.id = ?
+            """, (owner_id, int(time()), chat_id, turn_id)).fetchone()
+        return self._turn(row) if row else None
+
     @staticmethod
     def _require_owner(db, owner: str, chat_id: str) -> None:
         if not db.execute("""

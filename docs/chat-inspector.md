@@ -611,7 +611,7 @@ This project needs no new model tool.
 Review this design before implementation. Each phase delivers a usable
 change on both profiles. Check its box after approval and merge.
 
-- [ ] **1. Saved Turn** — inspect a stored reply on desktop, even after reopening.
+- [x] **1. Saved Turn** — inspect a stored reply on desktop, even after reopening.
 - [ ] **2. Desktop Request and Response** — follow a captured text reply by round.
 - [ ] **3. Chat settings** — choose both values for new and existing chats.
 - [ ] **4. Transcript status** — explain availability in each round.
@@ -784,7 +784,7 @@ net changes in parentheses. Link the code commits used for the count.
 | Phase | Python LOC | JavaScript LOC | CSS LOC | HTML LOC | Total LOC | Commit hashes |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | 0. Baseline | 4,209 | 2,719 | 1,612 | 285 | 8,825 | [OmniChat `66017ad`](https://github.com/Bobcat/omni-chat/commit/66017ad5999ca95dc9b2bcd88b1637b7f31257ae) |
-| 1. Saved Turn | | | | | | |
+| 1. Saved Turn | 4,227 (+18) | 2,899 (+180) | 1,713 (+101) | 300 (+15) | 9,139 (+314) | [Saved Turn `8c7cad6`](https://github.com/Bobcat/omni-chat/commit/8c7cad62f4147b4e2a9ed6b0a7a07e36aa6584bd) · [Review fixes `ddcf20e`](https://github.com/Bobcat/omni-chat/commit/ddcf20e9ffeb76ea3b6101a13d406a4b85af9433) |
 | 2. Desktop Request and Response | | | | | | |
 | 3. Chat settings | | | | | | |
 | 4. Transcript status | | | | | | |
