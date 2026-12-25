@@ -596,7 +596,7 @@ changes separately so they do not count against a phase's estimate.
 | Phase | Backend LOC | Frontend LOC | Sandbox LOC | Total LOC | Commit hashes |
 | --- | ---: | ---: | ---: | ---: | --- |
 | 0. Baseline | 3,824 | 2,659 | 1,801 | 8,284 | [OmniChat `99e1b1f`](https://github.com/Bobcat/omni-chat/commit/99e1b1ff0ea5a3c3fe1d86cebd9f18ae5ae12eaa) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
-| 1. Ordered turns and model context | | | | | |
+| 1. Ordered turns and model context | 4,023 (+199) | 2,708 (+49) | 1,801 (0) | 8,532 (+248) | [OmniChat `cbc94ce`](https://github.com/Bobcat/omni-chat/commit/cbc94ce584dc10cc146a795b872f6e1b3ecd1c73) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
 | 2. Complete tool and reasoning records | | | | | |
 | 3. Serialize and test `chat.json` | | | | | |
 | 4. Read-only sandbox mount | | | | | |
