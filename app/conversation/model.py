@@ -84,11 +84,19 @@ class ChatTurn:
         states = {item.get("files") for item in self.tool_outcomes}
         return "unknown" if "unknown" in states else "changed" if "changed" in states else None
 
+    def answer_notice(self) -> dict[str, bool]:
+        last = self.rounds[-1] if self.rounds else {}
+        index = last.get("assistant_message")
+        if (self.status == "completed" and last.get("finish_reason") == "length"
+                and index is not None and self.messages[index]["content"].strip()):
+            return {"answer_truncated": True}
+        return {}
+
     def for_browser(self) -> dict[str, Any]:
         return {
             "user": self.user, "assistant": self.assistant, "model": self.model,
             "tool_activity": self.tool_activity, "status": self.status, "error_code": self.error_code,
-            "id": self.id, "request_id": self.request_id, "files": self.files,
+            "id": self.id, "request_id": self.request_id, "files": self.files, **self.answer_notice(),
         }
 
     def history(self, mode: str) -> list[dict[str, Any]]:

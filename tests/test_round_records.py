@@ -2,6 +2,7 @@ import asyncio
 import json
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from app.conversation.controller import Conversation
 from app.conversation.model import ChatTurn, TurnReasoning
@@ -122,16 +123,38 @@ class RoundRecordTests(ChatFixture):
         self.assertEqual(turn.status, "failed")
         self.assertEqual(turn.rounds[0]["reasoning"]["head"], "No room left.")
         self.assertEqual(turn.rounds[0]["finish_reason"], "length")
+        self.assertNotIn("answer_truncated", turn.for_browser())
         self.assertFalse(turn.history("full"))
 
     def test_output_limit_after_text_is_recorded_without_changing_the_answer(self):
+        key = str(uuid4())
         self.replies.append(response("Part of an answer.", finish_reason="length"))
-        self.client.post(self.path + "/messages", json={"text": "Question"})
+        reply = self.client.post(self.path + "/messages", json={"text": "Question", "request_id": key})
+        events = [json.loads(line) for line in reply.text.splitlines()]
+        self.assertEqual([e["type"] for e in events], ["model_round", "delta", "done"])
+        self.assertTrue(events[-1]["answer_truncated"])
+        app.state.conversations.clear()
+        [saved] = self.client.get(self.path).json()["turns"]
+        [recovered] = self.client.post(f"{self.path}/replies/{key}/status").json()["turns"]
+        self.assertEqual(recovered, saved)
+        self.assertTrue(saved["answer_truncated"])
         turn = self.restored()
         self.assertEqual(turn.status, "completed")
         self.assertEqual(turn.rounds[0]["finish_reason"], "length")
         self.assertEqual(turn.assistant, "Part of an answer.")
         self.assertNotIn("finish_reason", repr([turn.for_browser(), turn.history("full")]))
+        self.assertNotIn("answer_truncated", turn.to_json())
+        self.replies.append(response("Rest of the answer.", finish_reason="stop"))
+        follow_up = self.client.post(self.path + "/messages", json={"text": "Continue."})
+        self.assertNotIn("answer_truncated", follow_up.text)
+        self.assertEqual(self.requests[-1]["messages"][1], {"role": "assistant", "content": "Part of an answer."})
+
+    def test_only_the_last_round_can_mark_an_answer_as_shortened(self):
+        self.replies.extend([response("Checking.", finish_reason="length", tool_calls=[PYTHON]),
+                             response("Finished.", finish_reason="stop")])
+        stream = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertNotIn("answer_truncated", stream.text)
+        self.assertNotIn("answer_truncated", self.restored().for_browser())
 
     def test_saves_only_reported_numeric_measurements_with_the_resolved_thinking_level(self):
         metrics = {"engine_prompt_tokens": 12, "engine_output_tokens": 5, "engine_context_window": 4096,

@@ -320,10 +320,21 @@ export function mountChat(root, onHistoryChange) {
     label.classList.remove("visually-hidden");
   }
 
-  function showOutcome(reply, { status, files, error_code, id, unsaved, message }) {
+  function replyNotice(reply, message) {
+    const notice = document.createElement("p");
+    notice.className = "reply-notice";
+    notice.setAttribute("role", "status");
+    notice.textContent = message;
+    reply.message.append(notice);
+  }
+
+  function showOutcome(reply, { status, files, error_code, id, unsaved, message, answer_truncated }) {
     if (id != null) reply.message.dataset.turnId = id;
     const failed = status === "failed" || unsaved;
-    if (!failed && status !== "interrupted") return;
+    if (!failed && status !== "interrupted") {
+      if (answer_truncated) replyNotice(reply, "The answer was cut short because the model reached its output limit.");
+      return;
+    }
     interruptToolCalls(reply);
     const label = failed ? "Failed" : "Interrupted";
     finishReplyActivity(reply, label);
@@ -344,13 +355,7 @@ export function mountChat(root, onHistoryChange) {
     }
     if (files === "changed") notes.push("File changes were saved.");
     if (files === "unknown" || (unsaved && !files)) notes.push("Files may have changed.");
-    if (notes.length) {
-      const notice = document.createElement("p");
-      notice.className = "reply-notice";
-      notice.setAttribute("role", "status");
-      notice.textContent = notes.join(" ");
-      reply.message.append(notice);
-    }
+    if (notes.length) replyNotice(reply, notes.join(" "));
   }
 
   function setStatus(text, error = false) {
@@ -460,7 +465,7 @@ export function mountChat(root, onHistoryChange) {
         break;
       case "done":
         if (voiceReply) updateReply(() => {
-          showOutcome(voiceReply.reply, { id: event.turn_id });
+          showOutcome(voiceReply.reply, { id: event.turn_id, answer_truncated: event.answer_truncated });
           finishReplyActivity(voiceReply.reply);
           appendReplySources(voiceReply.reply);
           if (!session.playbackReply) finishVoiceMessage(voiceReply.reply);
@@ -508,15 +513,18 @@ export function mountChat(root, onHistoryChange) {
         if (reply?.responseId !== event.response_id) break;
         session.playback.clear(event.response_id);
         reply.reply.text.data = event.text;
-        showOutcome(reply.reply, { id: event.turn_id, status: event.interrupted ? "interrupted" : "completed",
-          files: event.files });
-        if (event.interrupted) {
-          if (!event.text.trim() && !hasReplyActivity(reply.reply)) {
-            reply.reply.message.remove();
-          }
+        if (voiceReply === reply) {
+          restoreToolCalls(reply.reply, event.tool_activity);
+          appendReplySources(reply.reply);
+          voiceReply = null;
         }
-        updateReply(() => finishVoiceMessage(reply.reply));
-        if (voiceReply === reply) voiceReply = null;
+        showOutcome(reply.reply, { id: event.turn_id, status: event.interrupted ? "interrupted" : "completed",
+          files: event.files, answer_truncated: event.answer_truncated });
+        if (event.interrupted && !event.text.trim() && !hasReplyActivity(reply.reply)) {
+          reply.reply.message.remove();
+        } else {
+          updateReply(() => finishVoiceMessage(reply.reply));
+        }
         reply.confirm(true);
         session.playbackReply = null;
         onHistoryChange(conversationId);
@@ -726,7 +734,7 @@ export function mountChat(root, onHistoryChange) {
         session, currentModel(), names)) {
         request.signal.throwIfAborted();
         if (event.type === "done") {
-          showOutcome(reply, { id: event.turn_id });
+          showOutcome(reply, { id: event.turn_id, answer_truncated: event.answer_truncated });
         } else if (event.type === "tool_call") {
           updateReply(() => updateToolCall(reply, event));
           if (answer && event.sources?.length) renderFrame ??= requestAnimationFrame(renderReply);

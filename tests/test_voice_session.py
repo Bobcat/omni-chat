@@ -9,8 +9,12 @@ import grpc
 from app.conversation.controller import Conversation
 from app.conversation.live_voice import VoiceSession
 from app.conversation.tool_selection import select_reply_tools
+from app.files import TemporaryFiles
 from app.tools.web_search import WebSearch
 from app.upstreams.llm.client import PoolError
+from app.upstreams.sandbox.client import ProgramResult
+from app.upstreams.sandbox.files import Entry
+from test_tool_history import PYTHON, SEARCH
 from app.upstreams.tts.proto import tts_pb2
 
 
@@ -160,6 +164,62 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(chat.playback)
         self.assertIsNone(chat.finish_playback("reply", interrupted=True))
         self.assertEqual(chat.turns, [turn])
+
+    async def test_playback_reports_the_limit_only_after_the_answer_was_played(self):
+        class Pool:
+            async def stream_reply(self, messages, *, round_details, **kwargs):
+                yield "Part of an answer."
+                round_details["finish_reason"] = "length"
+
+        class Speech:
+            async def speak(self, text, consumer):
+                yield tts_pb2.SynthesisEvent(audio_chunk=tts_pb2.AudioChunk(pcm=b"\\x01\\x00"))
+
+        for interrupted in (False, True):
+            socket, chat = TestSocket(), Conversation()
+            settings = SimpleNamespace(turn_silence_ms=560, interrupt_ms=560)
+            session = VoiceSession(socket, chat, None, Pool(), settings, Speech())
+            await session._reply("Question", "v")
+            self.assertNotIn("answer_truncated", await socket.wait_for("done"))
+            chat.mark_played("v", 1)
+            await session._commit_playback("v", interrupted=interrupted)
+            event = await socket.wait_for("playback_committed")
+            self.assertEqual(event.get("answer_truncated", False), not interrupted)
+            self.assertEqual(event.get("answer_truncated"), chat.turns[0].for_browser().get("answer_truncated"))
+
+    async def test_interrupted_playback_reports_a_later_program_that_already_saved(self):
+        class Pool:
+            async def stream_reply(self, *args, **kwargs):
+                yield [SEARCH, PYTHON]
+
+        async def search(request):
+            await asyncio.Event().wait()
+
+        async def run(deadline, *, on_admitted, **kwargs):
+            on_admitted()
+            return ProgramResult("hidden stdout", output=(Entry("output/x", b"report", 1),))
+
+        socket, chat = TestSocket(), Conversation()
+        files = {}
+        handlers = select_reply_tools(SimpleNamespace(search=search, prepare=WebSearch.prepare), owner="guest",
+                                      runner=SimpleNamespace(available=True, run=run),
+                                      files=TemporaryFiles(files, lambda: True))
+        session = VoiceSession(socket, chat, None, Pool(), SimpleNamespace(turn_silence_ms=560, interrupt_ms=560),
+                               FailingSpeech(), tools_for_reply=lambda: handlers)
+        session.response_id = "v"
+        session.reply = asyncio.create_task(session._reply("Question", "v"))
+        try:
+            async with asyncio.timeout(2):
+                while "output/x" not in files:
+                    await asyncio.sleep(0)
+        finally:
+            await session._interrupt()
+        await session._control({"type": "playback_stopped", "response_id": "v", "played_through": 0})
+        event = await socket.wait_for("playback_committed")
+        self.assertEqual(event["files"], "changed")
+        self.assertEqual(event["tool_activity"], chat.turns[0].for_browser()["tool_activity"])
+        self.assertEqual([row["status"] for row in event["tool_activity"]], ["interrupted", "completed"])
+        self.assertNotIn("hidden stdout", repr(event))
 
     async def test_barge_in_cancels_parallel_searches_sandbox_and_speech(self):
         queries = ("weer", "wedstrijd")

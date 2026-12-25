@@ -390,6 +390,7 @@ class Conversation:
                 terminal.update(unsaved=True, files=turn.files or "unchanged")
             elif response_id is None:
                 self._commit(turn)
+                terminal.update(turn.answer_notice())
             elif turn.status == "failed":
                 self.finish_playback(response_id, interrupted=False)
                 terminal["text"] = turn.assistant

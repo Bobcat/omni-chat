@@ -166,6 +166,16 @@ window.fetch = (input, options) => {
     };
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
+      if (user === 'Cut short' || user === 'Recover cut short') {
+        const turn = {id: savedTurns.length + 1, request_id, user, assistant: 'An unfinished sentence',
+                      tool_activity: [], status: 'completed', answer_truncated: true};
+        savedTurns.push(turn);
+        window.savedSearchTurns = [turn];
+        push({type: 'delta', text: turn.assistant});
+        if (user === 'Cut short') push({type: 'done', turn_id: turn.id, answer_truncated: true});
+        controller.close();
+        return;
+      }
       if (window.lastMessage.text === 'Test reasoning') {
         push({type: 'model_round', round: 1});
         window.pushActivity = push;
@@ -563,17 +573,47 @@ def check_composer(browser, url, mobile):
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-2", "text": "Spoken again", "audio": True}))
     expect(action).to_have_accessible_name("Stop reply")
     page.evaluate("document.body.dataset.files = '1'")
+    lookup = {"type": "tool_call", "round": 1, "id": "s", "name": "web_search"}
+    query = {"query": "news lang:en", "arguments": {"query": "news", "language": "en"}}
+    results = {"sources": [{"number": 1, "title": "News", "url": "https://news.example/"}]}
+    socket.send(json.dumps({**lookup, "status": "started", **query}))
+    socket.send(json.dumps({**lookup, "status": "completed", **results}))
     socket.send(json.dumps({"type": "delta", "text": "[Download](<attachment:/output/voice.txt>)"}))
     socket.send(json.dumps({"type": "done"}))
     expect(action).to_have_accessible_name("Stop reply")
     page.wait_for_function("window.voiceCookies === 2")
+    expect(assistant.last.locator('ol[aria-label="Sources"] a')).to_have_text(["News"])
+    assistant.last.locator(".tool-activity > summary").click()
+    assistant.last.locator("tbody details > summary").click()
+    expect(assistant.last.locator("tbody details")).to_have_js_property("open", True)
     socket.send(json.dumps({"type": "audio_end", "response_id": "voice-2"}))
     expect(action).to_have_accessible_name("Stop listening")
+    expect(assistant.last.locator(".reply-notice")).to_have_count(0)
     socket.send(json.dumps({"type": "playback_committed", "response_id": "voice-2", "turn_id": 41,
-                            "interrupted": False, "text": "[Download](<attachment:/output/voice.txt>)"}))
+                            "interrupted": False, "answer_truncated": True,
+                            "tool_activity": [{**lookup, **query, **results, "status": "completed"}],
+                            "text": "[Download](<attachment:/output/voice.txt>)"}))
+    expect(assistant.last.locator(".reply-notice")).to_have_text(
+        "The answer was cut short because the model reached its output limit."
+    )
     expect(assistant.last).to_have_attribute("data-turn-id", "41")
+    expect(assistant.last.locator("tbody details")).to_have_js_property("open", True)
+    expect(assistant.last.locator('ol[aria-label="Sources"] a')).to_have_count(1)
     expect(assistant.last.locator(".message-text a")).to_have_attribute(
         "href", "/api/conversations/composer-test/output/voice.txt")
+
+    socket.send(json.dumps({"type": "spoken_turn", "response_id": "mixed", "text": "Run tools", "audio": True}))
+    program = {"type": "tool_call", "round": 1, "id": "p", "name": "run_python"}
+    socket.send(json.dumps({**lookup, "status": "started"}))
+    socket.send(json.dumps({**program, "status": "waiting"}))
+    rows = assistant.last.locator("tbody tr td:last-child")
+    expect(rows).to_have_text(["Running…", "Waiting for sandbox…"])
+    socket.send(json.dumps({"type": "interrupted", "response_id": "mixed"}))
+    socket.send(json.dumps({"type": "playback_committed", "response_id": "mixed", "turn_id": 42,
+                            "interrupted": True, "text": "", "files": "changed",
+                            "tool_activity": [{**lookup, "status": "interrupted"}, {**program, "status": "completed"}]}))
+    expect(rows).to_have_text(["Interrupted", "Done"])
+    expect(assistant.last.locator(".reply-notice")).to_have_text("File changes were saved.")
 
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-3", "text": "Spoken", "audio": True}))
     socket.send(json.dumps({"type": "delta", "text": "Spoken answer."}))
@@ -998,6 +1038,16 @@ def check_reply_activity(browser, url, mobile):
         expect(page.get_by_text("Four outcomes.", exact=True)).to_be_visible()
         expect(statuses).to_have_text(labels)
         expect(summary).to_contain_text("4 tool calls · 1 failed")
+        expect(page.locator(".message.assistant").last.locator(".reply-notice")).to_have_count(0)
+
+        notice = "The answer was cut short because the model reached its output limit."
+        reply = page.locator(".message.assistant").last
+        for prompt in ("Cut short", "Recover cut short"):
+            draft.fill(prompt)
+            action.click()
+            expect(reply.locator(".reply-notice")).to_have_text(notice)
+            expect(reply.locator(".message-text")).to_have_text("An unfinished sentence")
+            expect(draft).to_have_value("")
 
         draft.fill("Test reasoning")
         action.click()
@@ -1013,6 +1063,12 @@ def check_reply_activity(browser, url, mobile):
         page.evaluate("window.failWait = true; window.dropReply()")
         expect(summary).to_contain_text("Unconfirmed")
         expect(draft).to_have_value("")
+        if mobile:
+            page.locator("#sidebar-toggle").click()
+        page.get_by_role("button", name="Saved local", exact=True).click()
+        expect(page.locator(".message.assistant")).to_have_count(1)
+        expect(reply.locator(".reply-notice")).to_have_text(notice)
+        expect(reply.locator(".message-text")).to_have_text("An unfinished sentence")
     finally:
         page.close()
 

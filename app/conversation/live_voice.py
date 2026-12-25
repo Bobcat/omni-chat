@@ -257,6 +257,7 @@ class VoiceSession:
             await self._send({
                 "type": "playback_committed", "response_id": response_id, "turn_id": turn.id,
                 "interrupted": interrupted, "text": turn.assistant, "files": turn.files,
+                "tool_activity": turn.tool_activity, **turn.answer_notice(),
             })
 
     async def _interrupt(self) -> None:

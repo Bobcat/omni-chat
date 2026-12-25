@@ -277,6 +277,12 @@ JSON escaping and database overhead.
 | `interrupted` | Keep the retained work and mark it stopped | Apply the mode and append the interruption marker |
 | `failed` | Keep the question, available partial work and safe error code | Omit the entire turn, including the question |
 
+When a completed turn’s final round ends with `length` after visible
+answer text, show a short output-limit notice below the answer. Derive
+it from that round on completion, recovery and reload. For spoken audio,
+wait for playback confirmation. Keep the notice out of the answer,
+copied text, stored record and model history.
+
 A failed or timed-out tool can lead to a completed turn if the model
 recovers. When a timeout ends the reply, record `error_code` as `timeout`.
 If any assistant text or tool outcome survives, mark the turn
@@ -333,8 +339,9 @@ process as unconfirmed.
 
 Use the same code to rebuild tool rows after a disconnect and when
 reopening a chat. Replace each row with its saved display details.
-Applying the same turn twice must leave one copy of each search,
-source and error. Recovery needs no count of live events.
+Use the final tool rows when voice playback ends too. A later call can
+finish while an earlier one is still waiting. Applying the same turn
+twice must leave one copy of each search, source and error.
 
 When restoring a draft, keep its uploaded filenames. Retry with a new
 request ID and reuse those uploads. A failed turn contributes no question
