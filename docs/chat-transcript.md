@@ -274,18 +274,27 @@ deleted chat.
 
 ### Read-only /chat.json in the sandbox
 
-**Experiment.** Test whether models discover and use the file without
-advice. One server setting, `sandbox_chat_json`, enables it for authorized
+First test whether models discover and use the file in synthetic chats
+[using the existing input directory](#3-serialize-chatjson-and-test-its-use).
+Only add the dedicated mount if the comparison justifies it.
+
+One server setting, `sandbox_chat_json`, enables the mount for authorized
 Python and Bash calls. Default it to `false` in `config/settings.json`.
-Use `config/local.json` for a local override. With the experiment off,
-omit the file and its instructions. Keep the same tools either way.
+Use `config/local.json` for a local override. When disabled, skip
+serialization and omit both the file and its instructions. Keep the
+same tools either way.
 
 When enabled, give every call the complete recorded chat, even in None.
 Include failed turns, original tool results and retained reasoning.
 The question and completed rounds of the active turn appear in one
-final entry with `status` set to `in_progress`. Take the snapshot just
-before the model round that requests the tools. The first snapshot of
-the turn ends with the user's question.
+final entry with `status` set to `in_progress`. The first snapshot of the
+turn ends with the user's question.
+
+When enabled, use the chat export writer once before each model round
+that offers Python or Bash. Stop encoding as soon as the UTF-8 snapshot
+exceeds **8 MiB** (8,388,608 bytes). Use the size to select the prompt.
+Reuse the same bytes for all authorized calls in the batch. Release them
+when the round ends, even if the model calls no tools.
 
 ```mermaid
 sequenceDiagram
@@ -329,26 +338,33 @@ It may contain tool calls, tool results and reasoning that are
 absent from your current context.
 ```
 
+If the snapshot exceeds 8 MiB, omit the file entirely and replace the
+text above with this notice.
+
+```text
+The file /chat.json is unavailable because the recorded
+conversation exceeds the 8 MiB limit.
+```
+
 Keep the schema, examples and suggestions for use out of the prompt
-and tool descriptions. Compare the same tasks with the setting on and
-off. Record success, output tokens, tool calls and elapsed time.
+and tool descriptions.
 
 #### Transfer and isolation
 
-Use the same JSON writer as for a complete chat. Check the encoded
-size before advertising the file. Create it only for an authorized
-call. Keep `/chat.json` separate from `/input/chat.json`, `/output/`,
-download routes and permanent storage. Mount it read-only for the
-lifetime of the call. Discard it with the sandbox.
+Mount `/chat.json` read-only for the lifetime of an authorized call.
+Keep it separate from `/input/chat.json`, `/output/`, download routes
+and permanent storage. Discard the mount with the sandbox.
 
-The [64 MiB allowance](persistent-chat-filesystem.md#storage-and-transfer-limits)
-for input and output can already be full. Budget separate transfer and
-staging space for the JSON. Recheck ownership under the chat lock.
-Declare presence and byte length at admission. Send bytes only after
-the authenticated pool confirms admission and volatile storage.
-Reject a protocol mismatch. If the file exceeds its limit, omit the
-entire file and replace the availability text with a short size notice.
-Never trim the JSON or evict user files to make it fit.
+Reserve the 8 MiB separately from the
+[64 MiB allowance](persistent-chat-filesystem.md#storage-and-transfer-limits)
+for input and output. The pool's 160 MiB staging area has about
+15.5 MiB left after two maximum transfers, the program and the control
+reserve. Include the snapshot length in the admission check. Never
+trim the JSON or evict user files to make it fit.
+
+Recheck ownership under the chat lock. Declare presence and byte length
+at admission. Send bytes only after the authenticated pool confirms
+admission and volatile storage. Reject a protocol mismatch.
 
 ### Retention and access
 
@@ -368,14 +384,9 @@ programs, results, reasoning and failed turns. A model can return
 excerpts through a tool or copy the file to `/output/`. Disabling the
 experiment stops future mounts. It leaves copies in chat files intact.
 
-**Remote models.** On the direct local listener, identify the remote
-model and disclose its effective access before its first text or voice
-request, including after restore or a switch. The provider receives
-conversation text and the active loop. Placeholder and Full can also
-send earlier programs automatically. Full sends their results.
-When the experiment is enabled, explain that a remote model can request
-earlier content through tools even in None. Public and temporary chats
-use local models only.
+**Model access.** Public and temporary chats use local models only.
+Remote models are available only in regular chats on the direct local
+listener.
 
 **Public storage.** File quotas do not bound SQLite. Before deploying
 with public access enabled, confirm the guest budget for complete turns
@@ -414,7 +425,7 @@ run the sandbox experiment.
 Implement the schema and `ChatTurn` for saved and temporary chats.
 Store tool arguments and results in every mode from the first write.
 Build text and voice requests from the same ordered messages. Include
-turn status, recovery, file notices and the privacy changes.
+turn status, recovery, file notices and the public storage notice.
 
 Provision the empty database and matching empty chat file tree once
 during deployment, with OmniChat stopped. Keep that operation outside
@@ -440,7 +451,7 @@ Compare model requests before and after retention. Check a temporary
 session that fills during finalization or after a parallel call has
 published a file.
 
-### 3. Serialize chat.json
+### 3. Serialize chat.json and test its use
 
 Write one turn or the whole chat from the same records. Compare a
 single turn with its element in the complete JSON after reload and
@@ -449,19 +460,43 @@ missing measurements and call IDs. Verify that changing the context
 mode leaves prior JSON records unchanged. Check that internal fields
 never appear. This phase needs no browser endpoint.
 
-### 4. Run the sandbox experiment
+Use a test script and about ten synthetic chats. Give each task a
+checkable answer that depends on a previous tool result absent from
+the visible conversation. Start each run with the same chat and files.
+Keep model settings and budgets fixed across three conditions.
 
-Add the switch, prompt and read-only mount for both tools. Agree the
-separate byte limit and staging budget with Sandbox Pool before
-implementation. Verify prompt and file presence together. Compare bytes
-inside both sandboxes across rounds, parallel calls and chat modes.
-In None, verify that a tool can read a previous result that the model
-request omitted.
+| Earlier turns in the model request | File available to Python and Bash |
+| --- | --- |
+| None | No |
+| None | Yes, at `/input/.chat/chat.json` |
+| Full | No |
 
-Test disabled access, a full user filesystem, an oversized chat,
-a write attempt, an upload named `chat.json`, two guests with identical
-filenames, expiry, cancellation and a protocol mismatch. Check
-disclosure before remote use and compare tasks with the experiment off.
+Use the existing read-only input directory for the trial. Include the
+directory entry before the file in the transfer. Keep the fixtures
+within the existing file quota. Change only the path in the file
+instructions. Give no hints in the task. This test needs no change
+to Sandbox Pool.
+
+Compare correct answers and output tokens first. Record file use,
+input tokens, tool calls and elapsed time. Repeat across models.
+Before the trial, define the minimum gain over None and the cost
+acceptable relative to Full. Review the results before phase 4.
+If the file adds no repeatable value, stop here and keep the writer
+for export and inspection.
+
+### 4. Add the dedicated sandbox mount if the trial warrants it
+
+Add the switch, prompt and read-only `/chat.json` mount for both tools.
+Verify that the prompt matches file availability at exactly 8 MiB
+and one byte over. Check that each eligible round encodes at most once.
+Compare bytes inside both sandboxes across rounds, parallel calls and
+chat modes. In None, verify that a tool can read a previous result that
+the model request omitted.
+
+Test disabled access, a full user filesystem, a write attempt, an upload
+named `chat.json`, two guests with identical filenames, expiry,
+cancellation and a protocol mismatch. Repeat the phase 3 comparison
+with the dedicated mount.
 
 ### Pull requests and reviews
 
@@ -496,14 +531,15 @@ checks even when they take more code than expected.
 | --- | ---: | ---: | ---: | ---: |
 | 1. Ordered turns and model context | +170 to +230 | +40 to +75 | 0 | +210 to +305 |
 | 2. Complete tool and reasoning records | +65 to +110 | 0 | 0 | +65 to +110 |
-| 3. Serialize `chat.json` | +10 to +30 | 0 | 0 | +10 to +30 |
-| 4. Sandbox experiment | +45 to +85 | 0 to +10 | +30 to +60 | +75 to +155 |
+| 3. Serialize and test `chat.json` | +10 to +30 | 0 | 0 | +10 to +30 |
+| 4. Optional sandbox mount | +45 to +85 | 0 to +10 | +30 to +60 | +75 to +155 |
 | **All phases** | **+290 to +455** | **+40 to +85** | **+30 to +60** | **+360 to +600** |
 
 Recovery, voice and file notices account for much of phase 1. Phase 2
 adds bounded reasoning and round metadata. Phase 3 assumes the stored
-turn already has the right shape. Phase 4 reuses the authenticated socket
-and existing sandbox lifecycle.
+turn already has the right shape. Its test script is excluded from LOC.
+The first three phases total **+285 to +445 LOC**. The all-phases
+estimate includes the optional mount in phase 4.
 
 ### Measured totals
 
@@ -517,5 +553,5 @@ changes separately so they do not count against a phase's estimate.
 | 0. Baseline | 3,824 | 2,659 | 1,801 | 8,284 | [OmniChat `99e1b1f`](https://github.com/Bobcat/omni-chat/commit/99e1b1ff0ea5a3c3fe1d86cebd9f18ae5ae12eaa) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
 | 1. Ordered turns and model context | | | | | |
 | 2. Complete tool and reasoning records | | | | | |
-| 3. Serialize `chat.json` | | | | | |
-| 4. Sandbox experiment | | | | | |
+| 3. Serialize and test `chat.json` | | | | | |
+| 4. Optional sandbox mount | | | | | |
