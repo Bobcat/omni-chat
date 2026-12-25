@@ -376,9 +376,9 @@ turn ends with the user's question.
 When enabled, use the chat export writer once before each model round
 that offers Python or Bash. Stop encoding as soon as the UTF-8 snapshot
 exceeds **8 MiB** (8,388,608 bytes). Use the size to select the prompt.
-Encode the completed history once per user turn. In each round, combine
-that prefix with the latest active turn and count all formatting bytes
-toward the limit. Reuse the same snapshot for all authorized calls in
+Encode the completed history once per user turn in a worker thread.
+In each round, combine that prefix with the latest active turn. Count
+all formatting bytes toward the limit. Reuse the same snapshot for all authorized calls in
 that batch. Release the snapshot when the round ends and the prefix
 when the turn ends. Keep the prefix within the same 8 MiB bound.
 
@@ -621,6 +621,32 @@ named `chat.json`, two guests with identical filenames, expiry,
 cancellation and a protocol mismatch. Repeat the phase 3 comparison
 with the dedicated mount.
 
+#### Rollout and checks
+
+OmniChat and Sandbox Pool both require `volatile-v2`, even with the
+mount disabled. The header uses `chat_size` in bytes. Zero means absent.
+The chat bytes follow the program and file records on the same socket.
+
+1. Pause new jobs and drain the pool. Check that the v2 client gets
+   `not_admitted: invalid` from the old pool before sending content.
+2. Install the matching Sandbox Pool launcher. Run its live checks
+   before restoring application traffic. Both profiles must read
+   `/chat.json` beside a full-size upload named `chat.json` and reject
+   writes. Check that a later job without a chat sees no mount.
+3. From the new OmniChat checkout run
+   `PYTHONPATH=. python tests/evals/check_chat_mount.py`. It uses
+   synthetic chats and fixed calls with no model requests. It compares
+   what both tools read with the bytes sent in two batches per mode.
+   Repeat the [model experiments](chat-json-experiments.md#repeat-the-experiment)
+   with the new mount. Keep those results separate from phase 3.
+4. Before starting the new app, follow the empty-database cutover and
+   confirm the public retention budget. Set `sandbox_chat_json` to
+   `true` in `config/local.json` for rollout. Check the privacy notice,
+   saved chats and Temporary Chat. Resume traffic after verification.
+
+To stop providing the mount, disable the setting and restart OmniChat.
+A protocol rollback requires both matching versions with traffic paused.
+
 ### Pull requests and reviews
 
 Review this design before implementation. Start each phase on a
@@ -681,7 +707,11 @@ changes separately so they do not count against a phase's estimate.
 | 2. Complete tool and reasoning records | 4,097 (+74) | 2,708 (0) | 1,801 (0) | 8,606 (+74) | [OmniChat `f040047`](https://github.com/Bobcat/omni-chat/commit/f0400472ee0de0c3839ece7ff520d4cd2ffd211b) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
 | 2b. Final tool outcomes and timings | 4,135 (+38) | 2,719 (+11) | 1,801 (0) | 8,655 (+49) | OmniChat [reviewed `c29f47a`](https://github.com/Bobcat/omni-chat/commit/c29f47a55ad6a3f8e9a1ee479d1763205bbcff39) and [voice fix `3f9367c`](https://github.com/Bobcat/omni-chat/commit/3f9367ce5688fcba323a8dc06454dfaccbc7667b) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
 | 3. Serialize and test `chat.json` | 4,165 (+30) | 2,719 (0) | 1,801 (0) | 8,685 (+30) | [OmniChat `8d245fb`](https://github.com/Bobcat/omni-chat/commit/8d245fb8aeef0ed8c74a6978b9a3a4c4912d4f17) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
-| 4. Read-only sandbox mount | | | | | |
+| 4. Read-only sandbox mount | 4,209 (+44) | 2,719 (0) | 1,821 (+20) | 8,749 (+64) | OmniChat [reviewed `ea58f93`](https://github.com/Bobcat/omni-chat/commit/ea58f9313c3801cf323876f30d52de9e2f088d4b) and [memory fix `55cdfba`](https://github.com/Bobcat/omni-chat/commit/55cdfba2c9b43d4f87010ed977f95a2ef5ff5944) · [Sandbox Pool `2173c83`](https://github.com/Bobcat/sandbox-pool/commit/2173c83d0d5da1aed7da7239b88d6abbebe9e67a) |
 
 Phase 2b added 28 lines before review. The output-limit notice and
 consistent results after stopping a spoken reply added another 21.
+
+Phase 4 added 64 lines, including five for releasing snapshots after a
+failed call. Across all phases, production code grew by 465 lines against
+an estimate of 335 to 630.

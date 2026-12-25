@@ -15,6 +15,7 @@ from starlette.requests import Request
 
 from app.conversation.controller import Conversation
 from app.conversation.store import ChatStore
+from app.files import TemporaryFiles
 from app.main import GUEST_COOKIE, app, is_direct_local_request
 from app.tools.bash import Bash
 from app.tools.contract import MalformedToolArguments, ToolError
@@ -178,10 +179,10 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             request = await receive(reader)
             self.assertEqual(request["profile"], "python")
             self.assertNotIn("program", request)
-            self.assertEqual(request["storage"], "volatile-v1")
+            self.assertEqual(request["storage"], "volatile-v2")
             with self.assertRaises(TimeoutError):
                 await asyncio.wait_for(reader.read(1), .01)
-            writer.write(frame({"run_id": request["run_id"], "status": "admitted", "storage": "volatile-v1"}))
+            writer.write(frame({"run_id": request["run_id"], "status": "admitted", "storage": "volatile-v2"}))
             await writer.drain()
             requested.append((await reader.readexactly(request["program_size"])).decode())
             writer.write(frame({"run_id": request["run_id"], **program_reply(expected[len(requested) - 1])}))
@@ -408,21 +409,24 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.upstreams.sandbox.client.pwd.getpwnam", side_effect=KeyError):
             self.assertIsNone(SandboxPool.configured())
 
-    async def transfer(self, previous, fields, data=b"", profile="python"):
+    async def transfer(self, previous, fields, data=b"", profile="python", chat=None):
         async def respond(reader, writer):
             request = await receive(reader)
             self.assertEqual(request["profile"], profile)
             self.assertEqual(request["fairness_key"], "owner")
             snapshot = b"".join(files.request_parts(previous))
             self.assertEqual(request["files_size"], len(snapshot))
+            self.assertEqual(request["chat_size"], len(chat or b""))
             self.assertNotIn("input/", repr(request))
             with self.assertRaises(TimeoutError):
                 await asyncio.wait_for(reader.read(1), .01)
             run = {"run_id": request["run_id"]}
-            writer.write(frame({**run, "status": "admitted", "storage": "volatile-v1"}))
+            writer.write(frame({**run, "status": "admitted", "storage": "volatile-v2"}))
             await writer.drain()
             self.assertEqual(await reader.readexactly(request["program_size"]), CODE.encode())
             self.assertEqual(await reader.readexactly(len(snapshot)), snapshot)
+            if chat:
+                self.assertEqual(await reader.readexactly(len(chat)), chat)
             reply = program_reply("kept", "warning", 1)
             del reply["files_size"]
             writer.write(frame({**run, **reply, **fields}) + data)
@@ -430,7 +434,17 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.listen(respond) as sandbox:
             return await sandbox.run(asyncio.get_running_loop().time() + 2, profile=profile, code=CODE,
-                                     fairness_key="owner", files=previous)
+                                     fairness_key="owner", files=previous, chat_json=chat)
+
+    async def test_chat_snapshot_has_its_own_budget_and_follows_the_file_records(self):
+        chat = b"{}" + b" " * ((8 << 20) - 2)
+        for profile in ("python", "bash"):
+            result = await self.transfer((Entry("input/chat.json", b"upload", 0),),
+                                         {"files_size": 0}, profile=profile, chat=chat)
+            self.assertEqual(result.output, ())
+        for invalid in (b"", chat + b" ", "invalid"):
+            with self.assertRaisesRegex(ValueError, "chat snapshot"):
+                await SandboxPool(Path("unused"), 1).run(0, code=CODE, fairness_key="owner", chat_json=invalid)
 
     async def test_both_profiles_receive_files_after_admission_and_return_the_new_tree(self):
         previous = (Entry("input/Q&A.pdf", b"\0\xff", 123), Entry("output/previous", b"old", 0))
@@ -516,8 +530,8 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(TimeoutError):
                 await asyncio.wait_for(reader.read(1), .01)
             self.assertNotIn("program", request)
-            self.assertEqual(request["storage"], "volatile-v1")
-            writer.write(frame({"run_id": request["run_id"], "status": "admitted", "storage": "volatile-v1"}))
+            self.assertEqual(request["storage"], "volatile-v2")
+            writer.write(frame({"run_id": request["run_id"], "status": "admitted", "storage": "volatile-v2"}))
             await writer.drain()
             program = "echo café".encode()
             self.assertEqual(request["program_size"], len(program))
@@ -549,18 +563,48 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(error.exception.reason, reason)
                     self.assertFalse(admitted.is_set())
 
+    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", True)
+    async def test_expiry_during_admission_sends_no_program_files_or_chat(self):
+        access = TemporaryFiles({"input/test": Entry("input/test", b"private", 0)}, lambda: True)
+
+        async def respond(reader, writer):
+            request = await receive(reader)
+            self.assertGreater(request["chat_size"], 0)
+            self.assertGreater(request["files_size"], 0)
+            self.assertTrue(access.lock.locked())
+            access.owned = lambda: False
+            writer.write(frame({"run_id": request["run_id"], "status": "admitted", "storage": "volatile-v2"}))
+            await writer.drain()
+            self.assertEqual(await reader.read(), b"")
+
+        async def stream(messages, **kwargs):
+            if messages[-1]["role"] == "user":
+                yield CALL
+            else:
+                error = json.loads(messages[-1]["content"])["error"]
+                self.assertEqual(error, "Sandbox Pool did not return a valid Python result.")
+                yield "OK"
+
+        async with self.listen(respond) as runner:
+            handler = RunPython(runner, owner="guest", files=access)
+            async for event in Conversation().reply(SimpleNamespace(stream_reply=stream), "Run", handlers=[handler]):
+                pass
+        self.assertEqual(event["type"], "done")
+        self.assertFalse(access.lock.locked())
+
+
     async def test_missing_or_incompatible_storage_never_receives_content(self):
         for profile in ("python", "bash"):
-            for extra in ({}, {"storage": "disk"}, {"storage": "volatile-v2"},
-                          {"storage": "volatile-v1", "run_id": "wrong"},
-                          {"storage": "volatile-v1", "unverified": True}):
+            for extra in ({}, {"storage": "disk"}, {"storage": "volatile-v1"},
+                          {"storage": "volatile-v2", "run_id": "wrong"},
+                          {"storage": "volatile-v2", "unverified": True}):
                 admitted = Mock()
 
                 async def respond(reader, writer):
                     request = await receive(reader)
                     self.assertEqual(request.keys(), {"run_id", "profile", "access", "fairness_key",
-                                                     "storage", "program_size", "files_size", "timeout_ms"})
-                    self.assertEqual(request["storage"], "volatile-v1")
+                                                     "storage", "program_size", "files_size", "chat_size", "timeout_ms"})
+                    self.assertEqual(request["storage"], "volatile-v2")
                     self.assertNotIn("secret", json.dumps(request))
                     writer.write(frame({"run_id": request["run_id"], "status": "admitted", **extra}))
                     await writer.drain()
@@ -571,7 +615,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                         deadline = asyncio.get_running_loop().time() + 2
                         with self.assertRaises(SandboxError):
                             await sandbox.run(deadline, profile=profile, code="secret", fairness_key="guest",
-                                              files=(Entry("input/secret", b"secret bytes", 0),),
+                                              files=(Entry("input/secret", b"secret bytes", 0),), chat_json=b"secret turn",
                                               on_admitted=admitted)
                     admitted.assert_not_called()
 
@@ -579,7 +623,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         async def respond(reader, writer):
             request = await receive(reader)
             body = json.dumps({"run_id": request["run_id"], "status": "admitted", "storage": "disk"})
-            body = (body[:-1] + ', "storage": "volatile-v1"}').encode()
+            body = (body[:-1] + ', "storage": "volatile-v2"}').encode()
             writer.write(LENGTH.pack(len(body)) + body)
             await writer.drain()
             self.assertEqual(await reader.read(), b"")
@@ -608,7 +652,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             async def respond(reader, writer):
                 request = await receive(reader)
                 run_id = request["run_id"]
-                writer.write(frame({"run_id": run_id, "status": "admitted", "storage": "volatile-v1"}))
+                writer.write(frame({"run_id": run_id, "status": "admitted", "storage": "volatile-v2"}))
                 await writer.drain()
                 self.assertEqual(await reader.readexactly(request["program_size"]), CODE.encode())
                 writer.write(frame({"run_id": run_id, **reply}))

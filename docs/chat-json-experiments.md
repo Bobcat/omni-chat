@@ -345,6 +345,13 @@ also cover one byte over the limit.
 
 ## Repeat the experiment
 
+The tables above describe phase 3. Its [original test script](https://github.com/Bobcat/omni-chat/blob/8d245fb8aeef0ed8c74a6978b9a3a4c4912d4f17/tests/evals/eval_chat_json.py)
+used a file in the input directory. The current script uses the
+[phase 4 mount](chat-transcript.md#rollout-and-checks) at `/chat.json`.
+It sets the switch inside the test process for each condition. Keep
+the questions and controls unchanged and record the path and versions
+alongside each run.
+
 Use the repository root, an environment with the OmniChat dependencies,
 LLM Pool on `127.0.0.1:8011` and the authenticated Sandbox Pool. The
 script never loads or unloads models. Select a model already available in

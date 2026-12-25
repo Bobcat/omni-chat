@@ -4,14 +4,16 @@ from contextlib import aclosing
 import json
 from dataclasses import dataclass, field
 from time import monotonic
+from traceback import clear_frames
 from typing import Any
 
 from app import prompts
-from app.config import LIMITS, TOOL_HISTORY_MODE
+from app.config import LIMITS, SANDBOX_CHAT_JSON, TOOL_HISTORY_MODE
 from app.conversation.instructions import reply_instructions
-from app.conversation.model import ChatTurn, TurnReasoning, tool_event
+from app.conversation.model import ChatJSON, ChatTurn, TurnReasoning, tool_event
 from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
 from app.upstreams.llm.client import LLMPool, PoolError
+from app.upstreams.sandbox.client import MAX_CHAT_BYTES
 
 
 REPLY_TIMEOUT_S = LIMITS.reply_timeout_s
@@ -147,6 +149,7 @@ class Conversation:
             deadline = tool_deadline = None
             tools_closed = False
             seen_ids: set[str] = set()
+            writer = None
             round_number = 0
             while True:
                 tools_closed |= tool_deadline is not None and loop.time() >= tool_deadline
@@ -156,6 +159,14 @@ class Conversation:
                 }
                 tools_closed |= bool(seen_ids) and not offered
                 tools = [handler.definition for handler in offered.values()]
+                chat_json = None
+                chat_notice = ""
+                if SANDBOX_CHAT_JSON and any(h.file_access for h in offered.values()):
+                    if writer is None:
+                        writer = await asyncio.to_thread(ChatJSON, self.turns, limit=MAX_CHAT_BYTES)
+                    reasoning.finish(turn)
+                    chat_json = writer.render(turn)
+                    chat_notice = prompts.CHAT_JSON_INSTRUCTIONS if chat_json else prompts.CHAT_JSON_TOO_LARGE
                 calls = []
                 round_chunks = []
                 round_reasoning = None
@@ -169,7 +180,7 @@ class Conversation:
                     tools=tools,
                     instructions=reply_instructions(
                         spoken=spoken, interrupted=interrupted, tools_closed=tools_closed,
-                        handlers=handlers,
+                        handlers=handlers, chat_notice=chat_notice,
                     ),
                     round_details=step,
                     **controls,
@@ -281,6 +292,11 @@ class Conversation:
                     try:
                         result = handler.finish(tasks[call_id].result())
                     except ToolError as exc:
+                        # Finished calls can retain the chat and file snapshots through chained tracebacks.
+                        error = exc
+                        while error is not None:
+                            clear_frames(error.__traceback__)
+                            error = error.__context__
                         payload = {"error": str(exc)}
                         if exc.diagnostic is not None:
                             payload["diagnostic"] = exc.diagnostic
@@ -293,14 +309,16 @@ class Conversation:
                     return record(tool, result.payload, result.outcome)
 
                 try:
-                    for tool, _, prepared, error in batch:
+                    for tool, handler, prepared, error in batch:
                         call_id = tool["call_id"]
                         if prepared is None:
                             yield record(tool, {"error": str(error)}, error.outcome)
                         else:
                             if "query" in prepared.activity:
                                 tool["query"] = prepared.activity["query"]
-                            tasks[call_id] = asyncio.create_task(prepared.timed_run(tool_deadline, tool))
+                            tasks[call_id] = asyncio.create_task(prepared.timed_run(
+                                tool_deadline, tool, chat_json if handler.file_access else None,
+                            ))
                             status = "waiting" if prepared.ready is not None else "started"
                             yield tool_event(round_number, tool, status, **prepared.activity)
 
@@ -383,6 +401,7 @@ class Conversation:
             if code := getattr(exc, "code", None):
                 terminal["code"] = code
         finally:
+            writer = chat_json = None
             self._reply_done.set()
             self._reply_done = None
             self.last_activity = monotonic()

@@ -1,14 +1,20 @@
+import asyncio
+import gc
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+from app import prompts
+from app.conversation import controller
 from app.conversation.controller import Conversation
 from app.conversation.model import ChatJSON, ChatTurn, TurnReasoning
 from app.conversation.store import ChatStore
 from app.conversation.temporary import Session
-from app.upstreams.sandbox.client import ProgramResult
+from app.conversation.tool_selection import select_reply_tools
+from app.files import TemporaryFiles
+from app.upstreams.sandbox.client import MAX_CHAT_BYTES, ProgramResult, SandboxError
 from app.upstreams.sandbox.files import Entry
 from evals.eval_chat_json import CASES, HINT, NOTICE, PATH, fixture, trial
 from test_tool_history import BASH, MODE, PYTHON, SEARCH
@@ -129,6 +135,160 @@ class ChatJSONTests(unittest.TestCase):
             self.assertIsNone(full.render(active))
 
 
+class ChatMountTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch.object(controller, "SANDBOX_CHAT_JSON", True))
+        self.files = TemporaryFiles({}, lambda: True)
+        self.received = []
+        self.requests = []
+
+    async def capture(self, deadline, *, on_admitted, chat_json, files, **kwargs):
+        if chat_json is not None:
+            self.assertTrue(self.files.lock.locked())
+        on_admitted()
+        self.received.append((chat_json, files))
+        return ProgramResult("ok", output=())
+
+    async def stream_reply(self, messages, *, instructions, tools, **kwargs):
+        self.requests.append((instructions, tools, json.dumps(messages)))
+        if len(self.requests) == 1:
+            yield [PYTHON, BASH]
+        else:
+            yield "OK"
+
+    async def ask(self, history, *, spoken=False, access=True, text="next"):
+        runner = Mock(available=True, run=self.capture)
+        handlers = select_reply_tools(None, owner="guest", runner=runner, files=self.files if access else None,
+                                      allow_bash=True)
+        chat = Conversation(history, model="local")
+        async for event in chat.reply(self, text, handlers=handlers, spoken=spoken):
+            pass
+        self.assertEqual(event["type"], "done")
+        return chat.turns[-1]
+
+    async def test_complete_record_across_modes_and_voice_with_one_encoding_per_round(self):
+        for mode in ("full", "placeholder", "minimal", "none"):
+            for spoken in (False, True):
+                self.received.clear()
+                self.requests.clear()
+                turns = records()
+                with (
+                    patch.object(controller, "TOOL_HISTORY_MODE", mode),
+                    patch.object(ChatJSON, "render", autospec=True, side_effect=ChatJSON.render) as render,
+                    patch.object(turns[0], "record", wraps=turns[0].record) as encode,
+                ):
+                    current = await self.ask(turns.copy(), spoken=spoken)
+                    self.assertEqual(render.call_count, 2)
+                    encode.assert_called_once_with()
+                first, second = self.received
+                self.assertIs(first[0], second[0])
+                initial = ChatTurn(current.messages[:1], current.model, created_at=current.created_at, mode=mode)
+                self.assertEqual(first[0], ChatJSON(turns).render(initial))
+                self.assertTrue(all(prompt.count(prompts.CHAT_JSON_INSTRUCTIONS) == 1
+                                    for prompt, _, _ in self.requests))
+                self.assertNotIn("hidden", first[0].decode())
+                self.assertIn(b'"status": "failed"', first[0])
+                self.assertNotIn("model_error", self.requests[0][2])
+
+    async def test_exact_limit_then_round_crosses_it_and_one_byte_over(self):
+        history = [ChatTurn([{"role": "user", "content": "é"}], "local")]
+        active = ChatTurn([{"role": "user", "content": "next"}], "local")
+        history[0].messages[0]["content"] += "x" * (MAX_CHAT_BYTES - len(ChatJSON(history).render(active)))
+        await self.ask(history.copy())
+        self.assertEqual(len(self.received[0][0]), MAX_CHAT_BYTES)
+        self.assertIn(prompts.CHAT_JSON_INSTRUCTIONS, self.requests[0][0])
+        self.assertIn(prompts.CHAT_JSON_TOO_LARGE, self.requests[1][0])
+        self.assertNotIn(prompts.CHAT_JSON_INSTRUCTIONS, self.requests[1][0])
+        self.requests.clear()
+        self.received.clear()
+        await self.ask(history.copy(), text="next!")
+        self.assertTrue(all(data is None for data, _ in self.received))
+        self.assertTrue(all(prompts.CHAT_JSON_TOO_LARGE in p for p, _, _ in self.requests))
+
+    async def test_no_serialization_without_permission_or_when_disabled(self):
+        for enabled, access in ((False, True), (True, False)):
+            self.requests.clear()
+            with patch.object(controller, "SANDBOX_CHAT_JSON", enabled), patch.object(
+                controller, "ChatJSON", side_effect=AssertionError("unexpected snapshot")
+            ):
+                await self.ask(records(), access=access)
+            self.assertTrue(all("/chat.json" not in p and len(t) == 2 for p, t, _ in self.requests))
+        self.assertTrue(all(data is None for data, _ in self.received))
+
+    async def test_failed_calls_release_chat_and_file_bytes_before_the_next_round(self):
+        released = []
+
+        class Payload(bytes):
+            def __del__(self):
+                released.append(self.decode())
+
+        async def load():
+            return (Entry("input/test", Payload(b"files"), 0),)
+
+        async def fail(*args, on_admitted, **kwargs):
+            on_admitted()
+            if kwargs["profile"] == "python":
+                raise SandboxError("Disconnected", reason="disconnect")
+            raise TimeoutError
+
+        async def stream(messages, *, round_details, **kwargs):
+            number = round_details["number"]
+            self.assertCountEqual(released, ["chat", "files"] * (number - 1))
+            if number <= 2:
+                yield [PYTHON if number == 1 else BASH]
+            else:
+                yield "OK"
+
+        if gc.isenabled():
+            gc.disable()
+            self.addCleanup(gc.enable)
+        with (
+            patch.object(ChatJSON, "render", lambda writer, turn: Payload(b"chat")),
+            patch.object(self.files, "load", load),
+            patch.object(self, "capture", fail),
+            patch.object(self, "stream_reply", stream),
+        ):
+            turn = await self.ask([])
+        self.assertEqual([tool["outcome"] for tool in turn.tool_outcomes], ["failed", "failed"])
+        self.assertCountEqual(released, ["chat", "files"] * 2 + ["chat"])
+
+    async def test_no_snapshot_on_final_round_without_file_tools(self):
+        class LastCall:
+            available = True
+
+            async def run(inner, *args, **kwargs):
+                inner.available = False
+                return await self.capture(*args, **kwargs)
+
+        handlers = select_reply_tools(None, owner="guest", runner=LastCall(), files=self.files, allow_bash=True)
+        with patch.object(ChatJSON, "render", autospec=True, return_value=b"{}") as render:
+            async for event in Conversation().reply(self, "test", handlers=handlers):
+                pass
+        self.assertEqual(event["type"], "done")
+        render.assert_called_once()
+        self.assertIn(prompts.CHAT_JSON_INSTRUCTIONS, self.requests[0][0])
+        self.assertEqual(self.requests[1][1], [])
+        self.assertNotIn("/chat.json", self.requests[1][0])
+
+    async def test_cancellation_releases_the_lock_and_a_new_session_sees_no_previous_chat(self):
+        started = asyncio.Event()
+        async def hold(*args, on_admitted, **kwargs):
+            on_admitted()
+            started.set()
+            await asyncio.Event().wait()
+
+        with patch.object(self, "capture", hold):
+            pending = asyncio.create_task(self.ask(records()))
+            await asyncio.wait_for(started.wait(), 2)
+            pending.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+        self.assertFalse(self.files.lock.locked())
+        self.requests.clear()
+        await self.ask([])
+        self.assertEqual(len(json.loads(self.received[0][0])["turns"]), 1)
+
+
 class ChatJSONTrialTests(unittest.IsolatedAsyncioTestCase):
     def test_draws_are_absent_from_none_and_present_in_full(self):
         for i in range(len(CASES)):
@@ -166,9 +326,9 @@ class ChatJSONTrialTests(unittest.IsolatedAsyncioTestCase):
         class Runner:
             available = True
 
-            async def run(self, deadline, *, on_admitted, files, **kwargs):
+            async def run(self, deadline, *, on_admitted, files, chat_json, **kwargs):
                 on_admitted()
-                snapshots.append(files)
+                snapshots.append((files, chat_json))
                 return ProgramResult("Result", output=())
 
         class Pool:
@@ -188,9 +348,11 @@ class ChatJSONTrialTests(unittest.IsolatedAsyncioTestCase):
         result = await trial(Pool(), Runner(), {}, 0, "file")
         self.assertEqual(result["status"], "completed")
         first, parallel, second = snapshots
-        self.assertEqual([entry.path for entry in first], ["input/.chat", PATH])
-        self.assertIs(first[1].data, parallel[1].data)
-        before, after = (json.loads(entries[1].data)["turns"][-1] for entries in (first, second))
+        self.assertEqual(first[0], ())
+        self.assertIs(first[1], parallel[1])
+        self.assertEqual(PATH, "chat.json")
+        self.assertIn(CASES[0][3], first[1].decode())
+        before, after = (json.loads(entries[1])["turns"][-1] for entries in (first, second))
         self.assertEqual(before["status"], "in_progress")
         self.assertEqual(before["rounds"], [])
         self.assertEqual([m["role"] for m in before["messages"]], ["user"])

@@ -7,8 +7,6 @@ Use only synthetic chats, a loopback LLM Pool and the authenticated Sandbox Pool
 import argparse
 import asyncio
 from contextlib import aclosing
-from copy import deepcopy
-from dataclasses import replace
 import json
 import re
 import secrets
@@ -20,25 +18,16 @@ import httpx
 from app import prompts
 from app.config import load_settings
 from app.conversation import controller
-from app.conversation.model import ChatJSON, ChatTurn, TurnReasoning
+from app.conversation.model import ChatTurn
 from app.conversation.tool_selection import select_reply_tools
 from app.files import TemporaryFiles
 from app.main import reply_controls
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import SandboxPool
-from app.upstreams.sandbox.files import Entry
 
 
-PATH = "input/.chat/chat.json"
-NOTICE = f"""
-
-A read-only file /{PATH} contains the full recorded conversation
-in chronological order, including the current user message and
-completed rounds of the current turn.
-
-The file preserves the original conversation without compaction.
-It may contain tool calls, tool results and reasoning that are
-absent from your current context."""
+PATH = "chat.json"
+NOTICE = prompts.CHAT_JSON_INSTRUCTIONS
 HINT = "\nCheck this file only for earlier details missing from your context."
 CLOCK = "2026-12-25T10:00:00+01:00"
 # Each synthetic draw has two independent values, only one of which answers the question.
@@ -98,28 +87,16 @@ async def trial(pool, runner, controls, index, condition, *, hint=False):
     chat = controller.Conversation(history, model=pool.model)
     active = ChatTurn([{"role": "user", "content": question}], pool.model, mode=mode, created_at=CLOCK,
                       thinking=controls.get("reasoning_effort") or controls.get("thinking"))
-    reasoning = TurnReasoning()
     start = perf_counter()
-    if with_file:
-        writer = await asyncio.to_thread(ChatJSON, history, limit=8 << 20)
-        files.entries["input/.chat"] = Entry("input/.chat", None, 1)
-    instructions = prompts.CHAT_FILE_INSTRUCTIONS + (NOTICE if with_file else "") + (HINT if hint else "")
-    # Observe the real loop without adding any experiment hooks to the app.
     with (
         patch.object(controller, "TOOL_HISTORY_MODE", mode),
         patch.object(controller, "ChatTurn", return_value=active),
-        patch.object(controller, "TurnReasoning", return_value=reasoning),
-        patch.object(prompts, "CHAT_FILE_INSTRUCTIONS", instructions),
+        patch.object(controller, "SANDBOX_CHAT_JSON", with_file),
+        patch.object(prompts, "CHAT_JSON_INSTRUCTIONS", NOTICE + (HINT if hint else "")),
     ):
         async with aclosing(chat.reply(pool, question, controls=controls, handlers=handlers)) as stream:
-            async for event in stream:
-                if with_file and event["type"] == "model_round":
-                    snapshot = replace(active, rounds=deepcopy(active.rounds[:-1]))
-                    reasoning.finish(snapshot)
-                    data = await asyncio.to_thread(writer.render, snapshot)
-                    if data is None:
-                        raise ValueError("Synthetic chat exceeds the snapshot budget")
-                    files.entries[PATH] = Entry(PATH, data, 1)
+            async for _ in stream:
+                pass
     seconds = round(perf_counter() - start, 2)
     final = active.messages[-1]
     text = final["content"] if final["role"] == "assistant" else ""

@@ -282,7 +282,9 @@ class ChatToolTests(ChatFixture):
             owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
             for call in self.runner.run.await_args_list:
                 self.assertEqual(call.kwargs["fairness_key"], owner)
-                self.assertEqual(set(call.kwargs), {"code", "profile", "fairness_key", "on_admitted", "files", "public"})
+                self.assertEqual(set(call.kwargs),
+                                 {"code", "profile", "fairness_key", "on_admitted", "files", "public", "chat_json"})
+                self.assertIsNone(call.kwargs["chat_json"])
                 self.assertFalse(call.kwargs["public"])
                 self.assertEqual(call.kwargs["files"], ())
 

@@ -54,6 +54,17 @@ class ToolHistoryTests(ChatFixture):
                 with self.assertRaisesRegex(ValueError, "tool_history_mode"):
                     config._process_settings()
 
+    def test_chat_mount_requires_an_explicit_boolean(self):
+        settings = json.loads((config.CONFIG_DIR / "settings.json").read_text())
+        self.assertIs(settings["sandbox_chat_json"], False)
+        for value in (True, False, 1, None, "false"):
+            with patch.object(config, "load_settings", return_value={**settings, "sandbox_chat_json": value}):
+                if type(value) is bool:
+                    self.assertIs(config._process_settings()[2], value)
+                else:
+                    with self.assertRaisesRegex(ValueError, "sandbox_chat_json"):
+                        config._process_settings()
+
     def test_exact_history_and_storage_across_modes_and_model_switches(self):
         for mode in ("none", "minimal", "placeholder", "full"):
             with self.subTest(mode=mode), patch(MODE, mode):

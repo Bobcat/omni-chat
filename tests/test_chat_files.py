@@ -216,12 +216,40 @@ class PublicFileTests(ChatFixture):
         self.assertFalse(self.directory.exists())
         self.assertEqual(self.client.get(other + "/output/x").content, b"kept")
 
+    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", True)
+    def test_each_guest_gets_only_their_own_snapshot_after_reload(self):
+        for i in range(2):
+            if i:
+                self.client.cookies.clear()
+                del self.client.headers["cookie"]
+            url = self.chat()
+            upload = f"upload-{i}".encode()
+            self.assertEqual(self.client.put(url + "/input/chat.json", content=upload).status_code, 200)
+            self.offer_calls(PYTHON)
+            self.runner.run.return_value = ProgramResult(f"private-{i}", output=())
+            self.client.post(url + "/messages", json={"text": f"first-{i}"})
+            app.state.conversations.clear()
+            self.send(url, b"saved")
+            args = self.runner.run.await_args.kwargs
+            self.assertTrue(args["public"])
+            self.assertEqual([(e.path, e.data) for e in args["files"]], [("input/chat.json", upload)])
+            self.assertIn(f"private-{i}", args["chat_json"].decode())
+            self.assertNotIn(f"private-{1-i}", args["chat_json"].decode())
+            self.assertNotIn("private-", str(self.requests[-2]["messages"]))
+            self.assertEqual(self.client.get(url + "/output/chat.json").status_code, 404)
+            self.assertEqual(self.client.get(url + "/chat.json").status_code, 404)
+
     def test_retention_notice_uses_server_settings_before_models_load(self):
         with patch("app.main.LIMITS", SimpleNamespace(guest_days=1, temporary_idle_s=90, public_guest_turn_bytes=2**20)):
             html = self.client.get("/").text
         self.assertIn("After 1 day of inactivity", html)
         self.assertIn("Saved turns share a 1 MiB limit", html)
-        self.assertIn("Failed turns stay out of later model requests", html)
+        self.assertIn("OmniChat skips failed turns", html)
+        self.assertIn('id="chat-json-access" hidden', html)
+        with patch("app.main.SANDBOX_CHAT_JSON", True):
+            self.assertIn('id="chat-json-access">', self.client.get("/").text)
+            with patch.object(app.state, "public_files", False):
+                self.assertIn('id="chat-json-access" hidden', self.client.get("/").text)
         self.assertIn('id="privacy-idle">90 seconds', html)
         self.assertNotIn("no automatic deletion", html)
 

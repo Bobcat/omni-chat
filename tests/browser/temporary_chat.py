@@ -275,15 +275,18 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
 def exercise_public(page, url, mobile, calls):
     # Serve the local shell as a public page without contacting a public host.
     html = page.request.get(url).text().replace('data-public-chat="0"', 'data-public-chat="1"')
+    html = html.replace('data-files="0"', 'data-files="1"')
+    html = html.replace('id="chat-json-access" hidden', 'id="chat-json-access"')
     page.route(url, lambda route: route.fulfill(content_type="text/html", body=html))
     start = ("POST", "/api/temporary/start")
     page.add_init_script("""if (!localStorage.getItem('omni-chat.hide-privacy-notice'))
-        localStorage.setItem('omni-chat.hide-privacy-notice', '4');""")
+        localStorage.setItem('omni-chat.hide-privacy-notice', '5');""")
     page.goto(url)
     privacy = page.locator("#privacy-notice")
     toggle = page.locator("#temporary-toggle")
     details = privacy.locator(".privacy-detail").first
     expect(privacy).to_be_visible()
+    expect(privacy.locator("#chat-json-access")).to_be_visible()
     expect(privacy.locator("#privacy-idle")).to_contain_text("30 minutes")
     expect(privacy.get_by_text("After 365 days of inactivity", exact=False)).to_be_visible()
     expect(privacy.get_by_text("Your connection")).to_have_count(0)
