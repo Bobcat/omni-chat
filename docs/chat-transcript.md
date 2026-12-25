@@ -707,7 +707,11 @@ changes separately so they do not count against a phase's estimate.
 | 2. Complete tool and reasoning records | 4,097 (+74) | 2,708 (0) | 1,801 (0) | 8,606 (+74) | [OmniChat `f040047`](https://github.com/Bobcat/omni-chat/commit/f0400472ee0de0c3839ece7ff520d4cd2ffd211b) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
 | 2b. Final tool outcomes and timings | 4,135 (+38) | 2,719 (+11) | 1,801 (0) | 8,655 (+49) | OmniChat [reviewed `c29f47a`](https://github.com/Bobcat/omni-chat/commit/c29f47a55ad6a3f8e9a1ee479d1763205bbcff39) and [voice fix `3f9367c`](https://github.com/Bobcat/omni-chat/commit/3f9367ce5688fcba323a8dc06454dfaccbc7667b) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
 | 3. Serialize and test `chat.json` | 4,165 (+30) | 2,719 (0) | 1,801 (0) | 8,685 (+30) | [OmniChat `8d245fb`](https://github.com/Bobcat/omni-chat/commit/8d245fb8aeef0ed8c74a6978b9a3a4c4912d4f17) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
-| 4. Read-only sandbox mount | | | | | |
+| 4. Read-only sandbox mount | 4,209 (+44) | 2,719 (0) | 1,821 (+20) | 8,749 (+64) | OmniChat [reviewed `ea58f93`](https://github.com/Bobcat/omni-chat/commit/ea58f9313c3801cf323876f30d52de9e2f088d4b) and [memory fix `55cdfba`](https://github.com/Bobcat/omni-chat/commit/55cdfba2c9b43d4f87010ed977f95a2ef5ff5944) · [Sandbox Pool `2173c83`](https://github.com/Bobcat/sandbox-pool/commit/2173c83d0d5da1aed7da7239b88d6abbebe9e67a) |
 
 Phase 2b added 28 lines before review. The output-limit notice and
 consistent results after stopping a spoken reply added another 21.
+
+Phase 4 added 64 lines, including five for releasing snapshots after a
+failed call. Across all phases, production code grew by 465 lines against
+an estimate of 335 to 630.
