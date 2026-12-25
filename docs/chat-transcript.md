@@ -274,13 +274,14 @@ deleted chat.
 
 ### Read-only /chat.json in the sandbox
 
-First test whether models discover and use the file in synthetic chats
-[using the existing input directory](#3-serialize-chatjson-and-test-its-use).
-Only add the dedicated mount if the comparison justifies it.
+In phase 3, [test the file with synthetic chats](#3-serialize-chatjson-and-test-its-use)
+through the existing input directory. In phase 4, deploy the dedicated
+mount. An explicit request to look up the first turn should work even
+when a model rarely consults the file on its own.
 
 One server setting, `sandbox_chat_json`, enables the mount for authorized
 Python and Bash calls. Default it to `false` in `config/settings.json`.
-Use `config/local.json` for a local override. When disabled, skip
+Enable it at rollout through `config/local.json`. When disabled, skip
 serialization and omit both the file and its instructions. Keep the
 same tools either way.
 
@@ -477,14 +478,17 @@ within the existing file quota. Change only the path in the file
 instructions. Give no hints in the task. This test needs no change
 to Sandbox Pool.
 
-Compare correct answers and output tokens first. Record file use,
-input tokens, tool calls and elapsed time. Repeat across models.
-Before the trial, define the minimum gain over None and the cost
-acceptable relative to Full. Review the results before phase 4.
-If the file adds no repeatable value, stop here and keep the writer
-for export and inspection.
+Include a question about the first turn of a long chat. In a separate
+run with the file available, explicitly ask the model to consult it.
+Report spontaneous and requested use separately. Keep the system
+prompt neutral in both runs.
 
-### 4. Add the dedicated sandbox mount if the trial warrants it
+Compare correct answers and output tokens first. Record file use,
+input tokens, tool calls and elapsed time. Keep the fixtures so we
+can repeat the comparison with future models. These results establish
+a baseline for phase 4.
+
+### 4. Deploy the read-only sandbox mount
 
 Add the switch, prompt and read-only `/chat.json` mount for both tools.
 Verify that the prompt matches file availability at exactly 8 MiB
@@ -532,14 +536,13 @@ checks even when they take more code than expected.
 | 1. Ordered turns and model context | +170 to +230 | +40 to +75 | 0 | +210 to +305 |
 | 2. Complete tool and reasoning records | +65 to +110 | 0 | 0 | +65 to +110 |
 | 3. Serialize and test `chat.json` | +10 to +30 | 0 | 0 | +10 to +30 |
-| 4. Optional sandbox mount | +45 to +85 | 0 to +10 | +30 to +60 | +75 to +155 |
+| 4. Read-only sandbox mount | +45 to +85 | 0 to +10 | +30 to +60 | +75 to +155 |
 | **All phases** | **+290 to +455** | **+40 to +85** | **+30 to +60** | **+360 to +600** |
 
 Recovery, voice and file notices account for much of phase 1. Phase 2
 adds bounded reasoning and round metadata. Phase 3 assumes the stored
 turn already has the right shape. Its test script is excluded from LOC.
-The first three phases total **+285 to +445 LOC**. The all-phases
-estimate includes the optional mount in phase 4.
+Phase 4 reuses the authenticated socket and sandbox lifecycle.
 
 ### Measured totals
 
@@ -554,4 +557,4 @@ changes separately so they do not count against a phase's estimate.
 | 1. Ordered turns and model context | | | | | |
 | 2. Complete tool and reasoning records | | | | | |
 | 3. Serialize and test `chat.json` | | | | | |
-| 4. Optional sandbox mount | | | | | |
+| 4. Read-only sandbox mount | | | | | |
