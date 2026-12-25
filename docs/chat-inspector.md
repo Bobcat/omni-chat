@@ -93,9 +93,10 @@ technology. Selecting a different reply updates the open panel.
 └────────────────────────────────────┴──────────────────────────────────────────┘
 ```
 
-The sketch uses illustrative values. Hide the Files tab until Files is
-available. Opening Files alone requires no selected reply or developer
-mode. Keep the selected reply when switching tabs in the same chat.
+The sketch uses illustrative values. Show only Turn in phase 1. Add
+Request and Response in phase 2 and Files in phase 6. Opening Files
+requires no selected reply or developer mode. Keep the selected reply
+when switching tabs in the same chat.
 
 | View | Source | What the user can inspect |
 | --- | --- | --- |
@@ -274,10 +275,12 @@ chat ID and request ID. When the server confirms the save, use the
 returned turn ID to fetch Turn. Two identical questions in the same
 chat must still open their own exchanges.
 
-**Delivery.** Send one exchange over the existing reply stream when
-each model call ends, before waiting for its tools. A Stop or disconnect
-can leave earlier rounds available. Mark missing data explicitly. Never
-reconstruct a missing exchange from a saved turn or a status response.
+**Delivery.** When each model call ends, record the assistant message
+and its tool calls on the turn before sending the exchange over the
+reply stream. A Stop during delivery must leave the same calls on the
+turn as a Stop with inspection off. Earlier rounds can survive a Stop
+or disconnect. Mark gaps explicitly. Never reconstruct a missing
+exchange from a saved turn or a status response.
 
 Send the complete message list for round 1. For later rounds, omit
 the preceding list only when it matches the start of the new list
@@ -621,7 +624,8 @@ Build the desktop panel around one owned record fetched on demand.
 Render stored messages, calls, outcomes, reasoning and round metrics.
 Use `ChatTurn.to_json(pretty=True)` for `turn.json`, raw viewing and
 copying. Update Privacy & data. Offer Turn on both profiles with `?dev`.
-Keep the existing inline trace local until phase 2 replaces it.
+Keep the existing inline trace local until phase 2 replaces it. Hide
+Request and Response entirely in phase 1, including “Trace unavailable”.
 
 Compare the download with the matching `turns[i]`. Reopen after restart.
 Check saved voice turns, interrupted playback, shortened results,
@@ -647,7 +651,8 @@ across turns, parallel calls, HTTP errors, partial streams and missing
 metrics. Verify that only desktop `?dev` requests ask for a trace.
 Check changed prefixes, a missing round and a full list after a gap.
 Verify a repeated completion appears once. Switch from Response 5
-to Turn and back. Check Stop, disconnect, failed saves and reload.
+to Turn and back. Stop during exchange delivery and check the recorded
+calls. Test disconnect, failed saves and reload.
 
 Measure long chats before setting the byte budgets. Test eviction
 while reading an older trace, changing chats and resizing. Check
