@@ -37,7 +37,7 @@ class ChatTurn:
     error_code: str | None = None
     rounds: list[dict[str, Any]] = field(default_factory=list)
 
-    def to_json(self) -> str:
+    def record(self) -> dict[str, Any]:
         record = {"created_at": self.created_at, "uploads": self.uploads,
                   "model": self.model, "mode": self.mode, "status": self.status,
                   "messages": self.messages, "rounds": self.rounds,
@@ -46,7 +46,11 @@ class ChatTurn:
             record["thinking"] = self.thinking
         if self.error_code:
             record["error_code"] = self.error_code
-        return json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        return record
+
+    def to_json(self, *, pretty: bool = False) -> str:
+        return json.dumps(self.record(), ensure_ascii=False, indent=1 if pretty else None,
+                          separators=None if pretty else (",", ":"))
 
     @property
     def tool_outcomes(self) -> list[dict[str, Any]]:
@@ -133,6 +137,39 @@ class ChatTurn:
             text = f"[Tools used: {summary}]\n\n{text}"
         history.append({"role": "assistant", "content": text})
         return history
+
+
+class ChatJSON:
+    """Encode completed turns once, then add the current turn at each round boundary."""
+
+    _start, _end = b'{\n "turns": [', b'\n ]\n}'
+
+    def __init__(self, turns: list[ChatTurn], *, limit: int | None = None):
+        self.limit = limit
+        self._prefix = bytearray(self._start)
+        for turn in turns:
+            if not self._append(self._prefix, turn.record()):
+                self._prefix = None
+                break
+
+    def _append(self, data: bytearray, record: dict, offset: int = 0) -> bool:
+        data.extend(b'\n  ' if offset + len(data) == len(self._start) else b',\n  ')
+        for part in json.JSONEncoder(ensure_ascii=False, indent=1).iterencode(record):
+            chunk = part.replace("\n", "\n  ").encode()
+            if self.limit is not None and offset + len(data) + len(chunk) + len(self._end) > self.limit:
+                return False
+            data.extend(chunk)
+        return True
+
+    def render(self, active: ChatTurn | None = None) -> bytes | None:
+        if self._prefix is None:
+            return None
+        tail = bytearray()
+        if active and not self._append(tail, {**active.record(), "status": "in_progress"}, len(self._prefix)):
+            return None
+        tail.extend(b']\n}' if not tail and self._prefix == self._start else self._end)
+        size = len(self._prefix) + len(tail)
+        return b"".join((self._prefix, tail)) if self.limit is None or size <= self.limit else None
 
 
 class TurnReasoning:
