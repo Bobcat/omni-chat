@@ -520,7 +520,7 @@ export function mountChat(root, onHistoryChange) {
             voiceReply = null;
           }
           showOutcome(reply.reply, turn);
-          if (!inspector && turn.status === "interrupted" && !turn.assistant.trim() && !hasReplyActivity(reply.reply)) {
+          if (turn.status === "interrupted" && !turn.assistant.trim() && !hasReplyActivity(reply.reply)) {
             reply.reply.message.remove();
           } else {
             updateReply(() => finishVoiceMessage(reply.reply));
@@ -902,7 +902,7 @@ export function mountChat(root, onHistoryChange) {
     messages.replaceChildren();
     for (const turn of turns) {
       appendMessage(messages, "user", turn.user);
-      if (!inspector && turn.status !== "failed" && !turn.assistant && !turn.tool_activity.length) continue;
+      if (turn.status !== "failed" && !turn.assistant && !turn.tool_activity.length) continue;
       const reply = appendMessage(messages, "assistant", "");
       reply.content.classList.add("message-markdown");
       restoreToolCalls(reply, turn.tool_activity);

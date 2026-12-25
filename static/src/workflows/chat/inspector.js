@@ -14,9 +14,10 @@ function section(title, text, kind) {
   return details;
 }
 
-function readableJSON(value, field) {
+function readableArguments({ name, arguments: value }) {
   try {
     const data = JSON.parse(value);
+    const field = name === "run_python" ? "code" : name === "bash" ? "command" : null;
     if (field && typeof data?.[field] === "string" && Object.keys(data).length === 1) return data[field];
     return JSON.stringify(data, null, 2);
   } catch {
@@ -24,12 +25,16 @@ function readableJSON(value, field) {
   }
 }
 
+function resultText(content) {
+  const { stdout, stderr, ...rest } = JSON.parse(content);
+  const metadata = Object.keys(rest).length && JSON.stringify(rest, null, 2);
+  return [stdout, stderr && `stderr\n${stderr}`, metadata].filter(Boolean).join("\n\n") || "No output";
+}
+
 function showCall(call, tool, result) {
-  const { name, arguments: args } = call.function;
-  const labels = [name, tool.outcome ?? "interrupted"];
+  const labels = [call.function.name, tool.outcome ?? "interrupted"];
   if (tool.truncated) labels.push("output shortened");
-  const field = name === "run_python" ? "code" : name === "bash" ? "command" : null;
-  const row = section(labels.join(" · "), readableJSON(args, field), "turn-tool");
+  const row = section(labels.join(" · "), readableArguments(call.function), "turn-tool");
   const facts = [call.id];
   if (tool.wait_ms != null) facts.push(`Wait ${tool.wait_ms} ms`);
   if (tool.run_ms != null) facts.push(`Run ${tool.run_ms} ms`);
@@ -37,7 +42,7 @@ function showCall(call, tool, result) {
   row.append(element("small", facts.join(" · ")));
   if (tool.query) row.append(element("p", tool.query));
   if (tool.error) row.append(element("p", tool.error));
-  if (result) row.append(section("Tool result", readableJSON(result.content, "stdout")));
+  if (result) row.append(section("Tool result", resultText(result.content)));
   else row.append(element("p", "No result recorded"));
   return row;
 }
@@ -81,7 +86,7 @@ function showTurn(turn, display) {
   date.title = turn.created_at;
   const status = element("span", turn.status, "turn-status");
   status.dataset.status = turn.status;
-  const config = [`Tool history · ${turn.mode}`, `Thinking · ${reasoningLabel(turn.thinking) ?? "Unknown"}`];
+  const config = [`Tool history · ${turn.mode}`, `Thinking · ${reasoningLabel(turn.thinking) ?? "Default"}`];
   body.append(status, model, date, element("small", config.join("   /   ")));
   if (turn.error_code) body.append(element("p", turn.error_code.replaceAll("_", " ")));
   const question = element("section");
@@ -101,10 +106,9 @@ export function mountInspector(root, { display, mobile, copyButton }) {
   const download = actions.querySelector("a");
   let selected, pending;
 
-  function clear() {
+  function clear(restoreFocus = false) {
     pending?.abort();
     selected?.setAttribute("aria-expanded", "false");
-    selected = null;
     actions.replaceChildren(raw, download);
     raw.onclick = null;
     raw.setAttribute("aria-pressed", "false");
@@ -112,6 +116,8 @@ export function mountInspector(root, { display, mobile, copyButton }) {
     download.removeAttribute("href");
     actions.hidden = panel.hidden = true;
     scroll.replaceChildren();
+    if (restoreFocus) selected?.focus();
+    selected = null;
   }
 
   async function inspect(button, chatId, turnId) {
@@ -145,16 +151,13 @@ export function mountInspector(root, { display, mobile, copyButton }) {
     }
   }
 
-  close.onclick = () => {
-    const opener = selected;
-    clear();
-    opener.focus();
-    opener.scrollIntoView({ block: "nearest" });
-  };
+  close.onclick = () => clear(true);
   document.addEventListener("keydown", event => {
-    if (selected && event.key === "Escape" && !document.querySelector("dialog[open]")) close.click();
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+    if (selected && !root.hidden && !document.querySelector("dialog[open]")) clear(true);
   });
   new ResizeObserver(([entry]) => {
+    if (root.hidden) return;
     const fits = !mobile.matches && entry.contentRect.width >= 760;
     root.toggleAttribute("data-inspect", fits);
     if (!fits && selected) clear();

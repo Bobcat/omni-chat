@@ -66,7 +66,8 @@ def check_voice(browser, url):
     ))
     page.route("**/voice/cookie", lambda r: r.fulfill(status=204))
     page.route("**/test/turns/42", lambda r: r.fulfill(json={
-        **SAVED, "model": "local", "uploads": [], "status": "interrupted", "reasoning_truncated": False,
+        "model": "local", "mode": "none", "created_at": SAVED["created_at"], "uploads": [],
+        "status": "interrupted", "reasoning_truncated": False,
         "messages": [{"role": "user", "content": "Spoken question"}, {"role": "assistant", "content": "Played."}],
         "rounds": [{"number": 1, "assistant_message": 1, "status": "completed"}],
     }))
@@ -74,6 +75,14 @@ def check_voice(browser, url):
     page.locator("#composer-action").click()
     expect(page.locator("#chat-status")).to_have_text("Listening…")
     socket = sockets[0]
+    socket.send(json.dumps({"type": "spoken_turn", "response_id": "empty", "text": "Stop", "audio": True}))
+    socket.send(json.dumps({"type": "delta", "text": "Never played."}))
+    socket.send(json.dumps({"type": "done"}))
+    expect(page.locator(".assistant .message-text")).to_have_text("Never played.")
+    socket.send(json.dumps({"type": "playback_committed", "response_id": "empty", "turn": {
+        "id": None, "status": "interrupted", "assistant": "", "tool_activity": [],
+    }}))
+    expect(page.locator(".assistant")).to_have_count(0)
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice", "text": "Spoken question", "audio": True}))
     socket.send(json.dumps({"type": "delta", "text": "Played. Not heard."}))
     socket.send(json.dumps({"type": "done"}))
@@ -85,6 +94,7 @@ def check_voice(browser, url):
     }}))
     inspect.click()
     expect(page.locator("#inspector")).to_contain_text("Played.")
+    expect(page.locator("#inspector")).to_contain_text("Thinking · Default")
     expect(page.locator("#inspector")).not_to_contain_text("Not heard.")
     page.close()
 
@@ -92,12 +102,14 @@ def check_voice(browser, url):
 def check_long_turn(page, panel, screenshots):
     long_code = "# " + "x" * 3000
     call = {"id": "c1", "type": "function",
-            "function": {"name": "run_python", "arguments": json.dumps({"code": long_code})}}
-    tool = {"name": "run_python", "call_id": "c1"}
+            "function": {"name": "bash", "arguments": json.dumps({"command": long_code})}}
+    tool = {"name": "bash", "call_id": "c1"}
+    output = {"stdout": "1000\n2000\n", "stderr": "warning\nline 2", "exit_code": 0, "truncated": True}
     record = {
         **SAVED, "status": "failed", "error_code": "model_error", "reasoning_truncated": False,
         "messages": [SAVED["messages"][0], {"role": "assistant", "content": "", "tool_calls": [call]},
-                     SAVED["messages"][2], {"role": "assistant", "content": "", "tool_calls": [call]}],
+                     {"role": "tool", "tool_call_id": "c1", "content": json.dumps(output)},
+                     {"role": "assistant", "content": "", "tool_calls": [call]}],
         "rounds": [
             {"number": 1, "assistant_message": 1, "status": "completed",
              "tools": [{**tool, "outcome": "succeeded", "truncated": True}]},
@@ -117,6 +129,10 @@ def check_long_turn(page, panel, screenshots):
     expect(rows.last).to_contain_text("No result recorded")
     expect(rows.last).not_to_contain_text("1000")
     rows.first.locator("summary").first.click()
+    rows.first.locator("details summary").click()
+    result = rows.first.locator("details pre").text_content()
+    assert result.startswith("1000\n2000\n") and "stderr\nwarning\nline 2" in result
+    assert json.loads(result[result.index("{"):]) == {"exit_code": 0, "truncated": True}
     scroll = panel.locator(".turn-scroll")
     assert scroll.evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight")
     before = page.locator(".chat-log").evaluate("el => el.scrollTop")
@@ -204,9 +220,20 @@ def exercise(browser, url, *, public=False, dev=True, screenshots=None):
         panel.get_by_role("link", name="Download JSON").click()
     assert download.value.suggested_filename == "turn.json"
     assert download.value.path().read_bytes() == expected.encode()
-    assert requests == ["19"]
     raw.click()
+    model = page.locator("#chat-model")
+    model.click()
+    expect(page.get_by_role("dialog", name="Select a model")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(model).to_be_focused()
+    draft.dispatch_event("keydown", {"key": "Escape", "isComposing": True, "bubbles": True})
+    expect(panel).to_be_visible()
+    page.locator("#open-settings").click()
+    expect(panel).to_be_hidden()
+    page.keyboard.press("Escape")
+    page.go_back()
     expect(panel.locator(".turn-tool details pre")).to_be_visible()
+    assert requests == ["19"]
     page.keyboard.press("Escape")
     expect(panel).to_be_hidden()
     expect(inspect.first).to_be_focused()
