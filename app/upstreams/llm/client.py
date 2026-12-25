@@ -25,13 +25,17 @@ class ModelLoadRejected(PoolError):
 _CONTEXT_LIMIT_MESSAGE = "This request exceeds the model’s context limit. Try sending less text or starting a new chat."
 
 
-def _is_context_limit_error(raw: str | bytes, key: str) -> bool:
+def _check_reply_error(raw: str | bytes, key: str) -> None:
     try:
         payload = json.loads(raw)
     except ValueError:
-        return False
+        return
     error = payload.get(key) if isinstance(payload, dict) else None
-    return isinstance(error, dict) and error.get("code") == ContextLimitExceeded.code
+    code = error.get("code") if isinstance(error, dict) else None
+    if code == ContextLimitExceeded.code:
+        raise ContextLimitExceeded(_CONTEXT_LIMIT_MESSAGE)
+    if isinstance(code, str) and (code == "timeout" or code.endswith("_timeout")):
+        raise TimeoutError
 
 
 class LLMPool:
@@ -185,8 +189,10 @@ class LLMPool:
                     await response.aread()
                     if exchange is not None:
                         exchange["response_lines"].append(response.text)
-                    if response.status_code == 400 and _is_context_limit_error(response.content, "detail"):
-                        raise ContextLimitExceeded(_CONTEXT_LIMIT_MESSAGE)
+                    if response.status_code == 400:
+                        _check_reply_error(response.content, "detail")
+                if response.status_code == 504:
+                    raise TimeoutError
                 response.raise_for_status()
                 event = ""
                 # llm-pool emits one JSON data line per SSE event.
@@ -251,8 +257,7 @@ class LLMPool:
                                 yield calls
                             return
                         elif event == "response.failed":
-                            if _is_context_limit_error(line.removeprefix("data:"), "error"):
-                                raise ContextLimitExceeded(_CONTEXT_LIMIT_MESSAGE)
+                            _check_reply_error(line.removeprefix("data:"), "error")
                             raise PoolError("llm-pool failed to generate the reply.")
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in {404, 409}:
@@ -260,6 +265,8 @@ class LLMPool:
             raise PoolError(
                 f"llm-pool rejected the request (HTTP {exc.response.status_code})."
             ) from exc
+        except httpx.TimeoutException as exc:
+            raise TimeoutError from exc
         except httpx.RequestError as exc:
             raise PoolError("The connection to llm-pool could not complete.") from exc
         except (json.JSONDecodeError, KeyError, TypeError) as exc:

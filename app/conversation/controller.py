@@ -3,8 +3,6 @@ from collections.abc import AsyncGenerator, Callable, Iterable
 from contextlib import aclosing
 import json
 from dataclasses import dataclass, field
-from datetime import datetime
-from itertools import count
 from time import monotonic
 from typing import Any
 
@@ -53,16 +51,18 @@ class Conversation:
 
     @property
     def next_source(self) -> int:
-        numbers = (s["number"] for turn in self.turns for tool in turn.tool_outcomes
-                   for event in tool["activity"] for s in event.get("sources", ()))
+        numbers = (s["number"] for turn in self.turns for event in turn.tool_activity for s in event.get("sources", ()))
         return max(numbers, default=0) + 1
 
     def _model_history(self, mode: str) -> list[dict[str, Any]]:
         return [message for turn in self.turns for message in turn.history(mode)]
 
     def _commit(self, turn: ChatTurn) -> None:
-        if turn.status == "interrupted" and not turn.assistant.strip() and not turn.tool_outcomes:
-            return
+        if turn.status == "interrupted" or turn.error_code == "timeout":
+            if turn.assistant.strip() or turn.tool_outcomes:
+                turn.status = "interrupted"
+            elif turn.status == "interrupted":
+                return
         if self.save_turn is not None:
             self.save_turn(turn)
         self.turns.append(turn)
@@ -119,30 +119,34 @@ class Conversation:
         mode = TOOL_HISTORY_MODE
         messages = self._model_history(mode)
         interrupted = any(turn.status == "interrupted" for turn in self.turns)
-        clock = datetime.now().astimezone().isoformat(timespec="seconds")
-        context = prompts.DEFAULT_TURN_CLOCK_TEMPLATE.format(clock=clock)
+        turn = ChatTurn([user], self.model, uploads=list(uploads or ()), request_id=request_id, mode=mode, public=public)
+        context = prompts.DEFAULT_TURN_CLOCK_TEMPLATE.format(clock=turn.created_at)
         if uploads:
             context += prompts.UPLOAD_NOTICE + "".join(f"\n- /input/{name}" for name in uploads)
         messages.extend([
             {"role": "system", "content": context},
             user,
         ])
-        turn = ChatTurn([user], self.model, request_id=request_id, mode=mode, public=public)
         discard_on_stop = False
         pool_trace: list[dict[str, Any]] = []
         stream_options: dict[str, Any] = {"trace": pool_trace} if trace_pool else {}
         if not spoken:
             stream_options["with_context_usage"] = True
 
-        order = count()
-
         def remember_tool(tool, status, **details):
-            event = {"status": status, **details}
-            if charge:
+            event = {"type": "tool_call", "round": round_number, "id": tool["call_id"],
+                     "name": tool["name"], "status": status, **details}
+            if charge and status != "interrupted":
                 charge(event)
-            tool["activity"].append({"order": next(order), **event})
-            return {"type": "tool_call", "round": round_number, "id": tool["call_id"], "name": tool["name"], **event}
+            step.setdefault("activity", []).append(event)
+            return event
 
+        def mark_unstarted():
+            reported = {event["id"] for event in step.get("activity", ())}
+            return [remember_tool(tool, "interrupted") for tool in step.get("tools", ())
+                    if tool["call_id"] not in reported]
+
+        unstarted = []
         if response_id is not None:
             self.playback = SpokenReply(response_id, turn)
         handlers = {handler.definition["function"]["name"]: handler for handler in handlers}
@@ -210,7 +214,7 @@ class Conversation:
                             round_chunks.append(chunk)
                             yield {"type": "delta", "text": chunk}
                 except TimeoutError:
-                    if deadline is None or not tools or round_chunks or loop.time() >= deadline:
+                    if deadline is None or not tools or round_chunks or not tool_deadline <= loop.time() < deadline:
                         raise
                     step["status"] = "timeout"
                     tools_closed = True
@@ -229,10 +233,7 @@ class Conversation:
                     {"id": key, "type": "function", "function": {"name": name, "arguments": arguments}}
                     for key, name, arguments in parsed_calls
                 ]
-                step["tools"] = [
-                    {"call_id": key, "name": name, "activity": []}
-                    for key, name, _ in parsed_calls
-                ]
+                step["tools"] = [{"call_id": key, "name": name} for key, name, _ in parsed_calls]
                 reject_batch = any(name not in offered for _, name, _ in parsed_calls)
                 if reject_batch:
                     if not seen_ids or tools_closed:
@@ -368,6 +369,7 @@ class Conversation:
             turn.status = "interrupted"
             if turn.rounds and turn.rounds[-1]["status"] == "running":
                 turn.rounds[-1]["status"] = "interrupted"
+                mark_unstarted()
             if discard_on_stop and on_unsaved_stop:
                 on_unsaved_stop(turn.files or "unchanged")
             elif response_id is None and not discard_on_stop:
@@ -381,7 +383,8 @@ class Conversation:
         except (PoolError, TimeoutError) as exc:
             turn.status = "failed"
             if turn.rounds:
-                turn.rounds[-1]["status"] = "failed"
+                turn.rounds[-1]["status"] = "timeout" if isinstance(exc, TimeoutError) else "failed"
+                unstarted = mark_unstarted()
             turn.error_code = ("timeout" if isinstance(exc, TimeoutError)
                                else "context_limit_exceeded" if getattr(exc, "code", None) == "context_limit_exceeded"
                                else "model_error")
@@ -404,13 +407,15 @@ class Conversation:
                 terminal["text"] = turn.assistant
             if turn.id is not None:
                 terminal["turn_id"] = turn.id
-            if turn.status == "failed" and turn.id is not None:
-                terminal.update(code=turn.error_code, files=turn.files)
+            if turn.error_code and turn.id is not None:
+                terminal.update(code=turn.error_code, files=turn.files, turn_status=turn.status)
         except PoolError as exc:
             terminal = {"type": "error", "message": str(exc), "code": getattr(exc, "code", "save_failed"),
                         "unsaved": True, "files": turn.files or "unchanged"}
             if response_id is not None:
                 terminal.update(response_id=response_id, text=turn.assistant)
+        for event in unstarted:
+            yield event
         if pool_trace:
             yield {"type": "pool_trace", "exchanges": pool_trace}
         yield terminal

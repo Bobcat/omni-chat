@@ -387,6 +387,12 @@ class UploadTests(ChatFixture):
             self.assertEqual(json.dumps(request).count("Files uploaded with"), 1)
             self.assertNotIn("A,20", json.dumps(request))
         self.assertEqual(self.requests[0]["messages"][:2], self.requests[1]["messages"][:2])
+        with self.store._connect() as db:
+            record = json.loads(db.execute("SELECT record FROM turns").fetchone()[0])
+        self.assertEqual(record["uploads"], list(data))
+        self.assertIn(record["created_at"], notice["content"])
+        self.assertNotIn("Files uploaded with", json.dumps(record))
+        self.assertNotIn("A,20", json.dumps(record))
         actual = self.runner.run.await_args.kwargs["files"]
         self.assertEqual({e.path: e.data for e in actual}, {"input/" + name: body for name, body in data.items()})
         self.assertEqual(self.client.get(self.url + "/output/totalen.csv").content, b"A,42\n")

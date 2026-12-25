@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -43,8 +44,99 @@ class OrderedTurnTests(ChatFixture):
         [turn] = self.store.turns(self.owner, self.chat_id)
         self.assertEqual((turn.id, turn.status, turn.error_code), (terminal["turn_id"], "failed", "timeout"))
         self.assertEqual(turn.messages, [{"role": "user", "content": "Question"}])
-        self.assertEqual(turn.rounds, [{"number": 1, "status": "failed"}])
+        self.assertEqual(turn.rounds, [{"number": 1, "status": "timeout"}])
+        self.assertEqual(terminal["turn_status"], "failed")
         self.assertEqual(turn.history("full"), [])
+
+    def test_read_timeout_with_text_can_be_continued_after_reopen(self):
+        class Partial(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'event: response.output_text.delta\ndata: {"delta":"Part one."}\n'
+                raise httpx.ReadTimeout("private connection detail")
+
+        def pool(request):
+            if request.url.path == "/v1/responses":
+                return httpx.Response(200, stream=Partial())
+            return self.pool(request)
+
+        client = httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(pool))
+        self.addCleanup(asyncio.run, client.aclose())
+        with patch.object(app.state.llm_pool, "client", client):
+            event = self.send()
+        self.assertEqual((event["turn_status"], event["code"]), ("interrupted", "timeout"))
+        app.state.conversations.clear()
+        app.state.chat_store = ChatStore(self.store.path)
+        [saved] = self.client.post(self.status).json()["turns"]
+        self.assertEqual((saved["status"], saved["error_code"]), ("interrupted", "timeout"))
+        self.assertNotIn("private connection detail", repr([saved, event]))
+        self.body.update(request_id=str(uuid4()), text="Continue.")
+        self.replies.append(response("Part two."))
+        self.assertEqual(self.send()["type"], "done")
+        self.assertEqual(self.requests[-1]["messages"][:2], [
+            {"role": "user", "content": "Question"},
+            {"role": "assistant", "content": "Part one.\n\n[Reply interrupted]"},
+        ])
+
+    def test_pool_timeout_after_a_tool_keeps_its_result_in_full(self):
+        for code in ("vllm_serve_timeout", "upstream_timeout", "http_504"):
+            with self.subTest(code=code):
+                self.body.update(request_id=str(uuid4()))
+                responses = iter([
+                    httpx.Response(200, text=response(tool_calls=[PYTHON])),
+                    httpx.Response(504) if code == "http_504" else httpx.Response(
+                        200, text=f'event: response.failed\ndata: {json.dumps({"error": {"code": code}})}\n',
+                    ),
+                ])
+
+                def pool(request):
+                    return next(responses) if request.url.path == "/v1/responses" else self.pool(request)
+
+                client = httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(pool))
+                self.addCleanup(asyncio.run, client.aclose())
+                with patch.object(app.state.llm_pool, "client", client):
+                    event = self.send()
+                self.assertEqual((event["turn_status"], event["code"]), ("interrupted", "timeout"))
+                turn = self.store.turns(self.owner, self.chat_id)[-1]
+                self.assertEqual(turn.history("full")[2]["tool_call_id"], "p")
+                self.assertEqual(turn.rounds[-1]["status"], "timeout")
+
+    def test_voice_timeout_counts_only_acknowledged_speech(self):
+        async def exercise(played):
+            chat = Conversation(save_turn=lambda turn: self.store.save_turn(self.owner, self.chat_id, turn))
+
+            async def stream(*args, **kwargs):
+                yield "Heard. Unplayed."
+                chat.playback.segments.extend([(1, "Heard."), (1, "Unplayed.")])
+                chat.mark_played("voice", played)
+                raise TimeoutError
+
+            events = [event async for event in chat.reply(SimpleNamespace(stream_reply=stream), "Hi",
+                                                           spoken=True, response_id="voice")]
+            self.assertIsNone(chat.playback)
+            [turn] = chat.turns
+            expected = "interrupted" if played else "failed"
+            self.assertEqual((turn.status, events[-1]["turn_status"]), (expected, expected))
+            self.assertEqual(turn.assistant, "Heard." if played else "")
+            self.assertEqual(bool(turn.history("full")), bool(played))
+
+        for played in (0, 1):
+            asyncio.run(exercise(played))
+
+    def test_unstarted_tools_have_identical_live_and_saved_activity(self):
+        missing = {**PYTHON, "function": {"name": "unavailable", "arguments": "private"}}
+        malformed = {**PYTHON, "id": "bad", "function": {"name": "run_python", "arguments": "private"}}
+        for calls in ([missing], [PYTHON, PYTHON], [PYTHON, malformed]):
+            self.body["request_id"] = str(uuid4())
+            self.replies.append(response(tool_calls=calls))
+            stream = self.client.post(self.path + "/messages", json=self.body)
+            events = [json.loads(line) for line in stream.text.splitlines()]
+            self.assertEqual(events[-1]["turn_status"], "failed")
+            activity = [e for e in events if e["type"] == "tool_call"]
+            self.assertEqual(len(activity), len(calls))
+            self.assertEqual(activity[-1]["status"], "interrupted")
+            self.assertNotIn("private", repr(activity))
+            self.assertEqual(activity, self.client.get(self.path).json()["turns"][-1]["tool_activity"])
+        self.runner.run.assert_not_awaited()
 
     def test_partial_failure_survives_reload_but_only_retry_enters_history(self):
         self.replies.extend([
@@ -292,7 +384,10 @@ class OrderedTurnTests(ChatFixture):
         self.assertEqual(set(row.keys()), {"chat_id", "request_id", "id", "record"})
         self.assertEqual((row["request_id"], row["id"]), (self.key, terminal["turn_id"]))
         record = json.loads(row["record"])
-        self.assertEqual(set(record), {"model", "mode", "status", "messages", "rounds"})
+        self.assertEqual(set(record), {"created_at", "uploads", "model", "mode", "status", "messages", "rounds"})
+        self.assertIsNotNone(datetime.fromisoformat(record["created_at"]).utcoffset())
+        self.assertIn(record["created_at"], self.requests[0]["messages"][0]["content"])
+        self.assertEqual(record["uploads"], [])
         self.assertEqual(record["mode"], "none")
         self.assertEqual(record["messages"], [
             {"role": "user", "content": "Question"}, *self.requests[-1]["messages"][2:],
@@ -303,6 +398,8 @@ class OrderedTurnTests(ChatFixture):
         self.assertEqual((tool["call_id"], tool["outcome"], tool["files"]), ("p", "succeeded", "unchanged"))
         [turn] = ChatStore(self.store.path).turns(self.owner, self.chat_id)
         self.assertEqual(json.loads(turn.to_json()), record)
+        self.assertEqual(record["rounds"][0]["activity"], turn.tool_activity)
+        self.assertNotIn("activity", tool)
         self.assertEqual(turn.history("full"), record["messages"])
         self.assertEqual(turn.history("none")[1]["content"], "Checking.\n\nDone.")
         self.assertNotRegex(self.client.post(self.status).text, "stdout|print|tool_calls|arguments")

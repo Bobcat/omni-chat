@@ -504,7 +504,7 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
                 {"role": "assistant", "content": "[Reply interrupted]"},
             ])
 
-    async def test_timeout_after_a_completed_call_saves_a_failed_turn_and_omits_it_from_history(self):
+    async def test_timeout_after_a_completed_call_keeps_the_exchange_for_continuation(self):
         async def stream_reply(messages, **kwargs):
             if messages[-1]["role"] == "user":
                 yield [PYTHON]
@@ -515,8 +515,12 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         events = [e async for e in self.chat.reply(SimpleNamespace(stream_reply=stream_reply), "Start.", handlers=handlers)]
         self.assertEqual(events[-1]["type"], "error")
         [turn] = self.store.turns(self.owner, "chat")
-        self.assertEqual((turn.status, turn.error_code), ("failed", "timeout"))
+        self.assertEqual((turn.status, turn.error_code), ("interrupted", "timeout"))
+        self.assertEqual(events[-1]["turn_status"], "interrupted")
         self.assertEqual(turn.id, events[-1]["turn_id"])
         self.assertEqual(turn.tool_outcomes[0]["outcome"], "succeeded")
         for mode in ("none", "minimal", "placeholder", "full"):
-            self.assertEqual(Conversation([turn])._model_history(mode), [])
+            history = Conversation([turn])._model_history(mode)
+            self.assertEqual(history[0]["content"], "Start.")
+            self.assertTrue(history[-1]["content"].endswith(prompts.INTERRUPTED_MARKER))
+            self.assertEqual(len(history), 4 if mode in ("full", "placeholder") else 2)

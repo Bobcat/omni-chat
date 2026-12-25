@@ -339,6 +339,8 @@ export function mountChat(root, onHistoryChange) {
         notes.push(error_code === "timeout" ? "The reply took too long." : "OmniChat couldn’t finish this reply.");
       }
       notes.push("This turn will be left out of later messages.");
+    } else if (error_code === "timeout") {
+      notes.push("The reply timed out. You can ask to continue.");
     }
     if (files === "changed") notes.push("File changes were saved.");
     if (files === "unknown" || (unsaved && !files)) notes.push("Files may have changed.");
@@ -534,10 +536,10 @@ export function mountChat(root, onHistoryChange) {
           ? session.playbackReply : voiceReply;
         if (event.response_id && failed?.responseId !== event.response_id) break;
         if (failed) {
-          if (!input.value.trim()) input.value = failed.user.text.data;
+          if (event.turn_status !== "interrupted" && !input.value.trim()) input.value = failed.user.text.data;
           if (event.turn_id != null || event.unsaved) {
             if (event.text != null) failed.reply.text.data = event.text;
-            showOutcome(failed.reply, { status: "failed", error_code: event.code, id: event.turn_id,
+            showOutcome(failed.reply, { status: event.turn_status, error_code: event.code, id: event.turn_id,
               files: event.files, unsaved: event.unsaved, message: event.message });
             if (voiceReply === failed) appendReplySources(failed.reply);
             finishVoiceMessage(failed.reply);
@@ -821,7 +823,7 @@ export function mountChat(root, onHistoryChange) {
         const limitExceeded = error.code === "context_limit_exceeded" || error.code === "temporary_limit";
         updateReply(() => {
           renderAnswer();
-          showOutcome(reply, { status: "failed", id: error.turn_id, error_code: error.code,
+          showOutcome(reply, { status: error.turn_status ?? "failed", id: error.turn_id, error_code: error.code,
             files: error.files, unsaved: error.unsaved, message: error.message });
           appendReplySources(reply);
           appendMessageCopy(reply.message, answer);
@@ -841,7 +843,8 @@ export function mountChat(root, onHistoryChange) {
         user.message.remove();
         reply.message.remove();
       }
-      input.value = draft;
+      if (error.turn_status === "interrupted") uploads.clear();
+      else input.value = draft;
       if (error.turn_id == null && !error.unsaved && !hasReplyActivity(reply)) setStatus(error.message, true);
       void refreshModels();
     } finally {

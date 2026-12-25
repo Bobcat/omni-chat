@@ -82,7 +82,7 @@ async def evaluate(pool, case, controls=None):
             runner.run.side_effect = SandboxError(message)
         handlers = select_reply_tools(WebSearch(search_client), owner="eval", runner=runner, allow_bash=True)
         with (
-            patch("app.conversation.controller.datetime") as clock,
+            patch("app.conversation.model.datetime") as clock,
             patch("app.tools.web_search.date", wraps=date) as search_date,
         ):
             clock.now.return_value.astimezone.return_value = CLOCK

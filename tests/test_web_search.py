@@ -91,7 +91,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         ):
             conversation = Conversation([ChatTurn(history[:2], "gemma")])
             search = WebSearch(search_client)
-            with patch("app.conversation.controller.datetime") as clock:
+            with patch("app.conversation.model.datetime") as clock:
                 clock.now.return_value = fixed_clock
                 events = await search_reply(conversation, LLMPool(llm_client, "gemma"), "Zoek dit op.", search, spoken=spoken)
             clock.now.assert_called_once_with()
@@ -198,6 +198,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                 "type": "tool_call", "id": "call_incomplete", "name": "web_search",
                 "round": 1, "status": "failed", "error": "The model returned an invalid web search request.",
             },
+            {"type": "tool_call", "round": 1, "id": "valid", "name": "web_search", "status": "interrupted"},
             {"type": "error", "message": "The model returned an invalid web search request."},
         ])
 
@@ -455,8 +456,9 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             pool = LLMPool(llm_client, "gemma")
             events = await search_reply(conversation, pool, "Zoek beide op.", WebSearch(search_client))
 
+        interrupted = {"type": "tool_call", "round": 1, "id": "duplicate", "name": "web_search", "status": "interrupted"}
         self.assertEqual(events, [
-            {"type": "model_round", "round": 1},
+            {"type": "model_round", "round": 1}, interrupted, interrupted,
             {"type": "error", "message": "llm-pool repeated a tool call ID."},
         ])
         self.assertEqual(conversation.turns[-1].status, "failed")

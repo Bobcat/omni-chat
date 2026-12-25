@@ -118,7 +118,8 @@ export async function* streamMessage(conversationId, text, requestId, signal, co
         }
         if (event.type === "error") {
           throw Object.assign(new Error(event.message), {
-            code: event.code, turn_id: event.turn_id, files: event.files, unsaved: event.unsaved,
+            code: event.code, turn_id: event.turn_id, turn_status: event.turn_status,
+            files: event.files, unsaved: event.unsaved,
           });
         }
         if (["delta", "model_round", "reasoning_delta", "tool_call", "context_usage"].includes(event.type)

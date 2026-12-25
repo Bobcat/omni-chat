@@ -91,6 +91,8 @@ class TemporaryChatTests(ChatFixture):
         bash = {"id": "b", "type": "function", "function": {"name": "bash", "arguments": '{"command":"ls"}'}}
         self.offer_calls(bash, python)
         self.assertIn('"type": "done"', self.send(uploads=[name, name]).text)
+        self.assertEqual(session.chat.turns[0].uploads, [name])
+        self.assertIn(session.chat.turns[0].created_at, self.requests[0]["messages"][0]["content"])
         first, second = self.runner.run.await_args_list
         source, = first.kwargs["files"]
         self.assertEqual((source.path, source.data), ("input/" + name, data))

@@ -204,17 +204,17 @@ window.fetch = (input, options) => {
         push({type: 'pool_trace', exchanges: [{request: '{}', http_status: 200, response_lines: []}]});
         push(window.lastMessage.text === 'Test context limit'
           ? {
-            type: 'error', turn_id: 83, code: 'context_limit_exceeded',
+            type: 'error', turn_id: 83, turn_status: 'failed', code: 'context_limit_exceeded',
             message: 'This request exceeds the model’s context limit. Try sending less text or starting a new chat.',
           }
-          : {type: 'error', turn_id: 82, code: 'model_error', files: 'changed',
+          : {type: 'error', turn_id: 82, turn_status: 'failed', code: 'model_error', files: 'changed',
              message: 'llm-pool requested an unavailable tool.'});
         controller.close();
         return;
       }
       push({type: 'delta', text: 'Partial reply'});
       window.failReply = (error) => {
-        push({type: 'error', message: 'Save failed.', ...error});
+        push({type: 'error', turn_status: 'failed', message: 'Save failed.', ...error});
         controller.close();
       };
       window.completeReply = () => {
@@ -994,6 +994,14 @@ def check_failed_tool_reply(browser, url):
             expect(reply.locator(".reply-debug-error")).to_have_count(0)
             expect(page.locator("#chat-status")).to_be_empty()
             expect(page.locator("#message")).to_have_value("Test context limit")
+
+            page.locator("#message").fill("Test a partial timeout")
+            page.locator("#composer-action").click()
+            expect(reply.locator(".message-text")).to_have_text("Partial reply")
+            page.evaluate("window.failReply({turn_id: 84, turn_status: 'interrupted', code: 'timeout'})")
+            expect(reply.locator(".reply-notice")).to_have_text("The reply timed out. You can ask to continue.")
+            expect(page.locator("#message")).to_have_value("")
+            expect(reply).to_have_attribute("data-turn-id", "84")
 
             page.evaluate("""window.savedSearchTurns = [{
               id: 83, status: 'failed', error_code: 'timeout', user: 'Unanswered question',

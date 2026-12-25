@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from datetime import datetime
 import json
 from typing import Any, Literal
 
@@ -9,6 +10,8 @@ from app import prompts
 class ChatTurn:
     messages: list[dict[str, Any]]
     model: str
+    created_at: str = field(default_factory=lambda: datetime.now().astimezone().isoformat(timespec="seconds"))
+    uploads: list[str] = field(default_factory=list)
     mode: str = "none"
     status: Literal["completed", "interrupted", "failed"] = "completed"
     id: int | None = None
@@ -18,7 +21,8 @@ class ChatTurn:
     rounds: list[dict[str, Any]] = field(default_factory=list)
 
     def to_json(self) -> str:
-        record = {"model": self.model, "mode": self.mode, "status": self.status,
+        record = {"created_at": self.created_at, "uploads": self.uploads,
+                  "model": self.model, "mode": self.mode, "status": self.status,
                   "messages": self.messages, "rounds": self.rounds}
         if self.error_code:
             record["error_code"] = self.error_code
@@ -30,16 +34,7 @@ class ChatTurn:
 
     @property
     def tool_activity(self) -> list[dict[str, Any]]:
-        events, unstarted = {}, []
-        for step in self.rounds:
-            for tool in step.get("tools", ()):
-                call = {"type": "tool_call", "round": step["number"], "id": tool["call_id"], "name": tool["name"]}
-                for event in tool["activity"]:
-                    data = {**call, **event}
-                    events[data.pop("order")] = data
-                if not tool["activity"]:
-                    unstarted.append({**call, "status": "interrupted"})
-        return [events[i] for i in range(len(events))] + unstarted
+        return [event for step in self.rounds for event in step.get("activity", ())]
 
     @property
     def user(self) -> str:
