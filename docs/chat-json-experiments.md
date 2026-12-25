@@ -14,9 +14,16 @@ In the [additional trials](#three-more-models-without-a-hint), Glimmer 1.5
 Extra high found all ten hidden codes and also looked up all ten visible
 ones. A correct answer can still come with an unnecessary lookup.
 
-Qwen 3.8 Extra high used fewer input and output tokens in **Full** than
-in **None + file**. The earlier result had only two short codes. Large
-tool results could change that comparison.
+In [26 of 210 saved replies](#invented-codes), the model presented an
+invented value as the earlier code. None of those trials named `chat.json`
+in a tool call.
+
+Four settings ran **Full** and also tried a lookup in **None + file**.
+All four used fewer input tokens in Full. Three used fewer output tokens
+too. Glimmer 1.5 Extra high used more in Full (12,358 versus 9,174) and
+took 82 seconds versus 56 across ten questions. Its output was longer
+in eight of ten cases. The earlier tool result held just two short codes.
+Larger results could change the comparison.
 
 ## What we tested
 
@@ -137,6 +144,31 @@ correctly labeled both Zuid and Noord.
 | Inkling 2 Mini High | Yes | No | 682 | 12,959 | 3 | 6.61 |
 | Inkling 2 Mini Minimal | Yes | Yes | 657 | 13,259 | 3 | 13.56 |
 
+### Invented codes
+
+The automatic score counts both “I cannot find it” and a made-up code
+as misses. We checked the 210 saved replies to hidden questions in
+**None + file** where the user did not mention the file. In 26 replies,
+the model gave an invented value as the original. For example, Gemma On
+said Utrecht's code was `a1b2c3d4`. The recorded value was `a6fd38c2`.
+
+Each measured cell covers ten questions. A dash means that the setting
+was outside that run. Other settings with saved replies had no invented
+values in this condition. The original three baseline runs saved scores
+only, so we could not check their 30 hidden replies.
+
+| Model and thinking | First file-only run | Paired, neutral | Paired, hint | Additional, neutral |
+| --- | ---: | ---: | ---: | ---: |
+| Gemma On | 4 | 5 | 8 | — |
+| Qwen 3.8 Off | 2 | 1 | 2 | — |
+| Qwen 4 Off | — | — | — | 4 |
+
+Searching for eight hexadecimal digits outside the two assigned codes
+flagged 24 of the 26 cases. Manual review caught two invented lot
+numbers, 21 and 24, and excluded two replies that explicitly offered
+new codes. In a separate control where the codes were already visible,
+Qwen 4 Off gave “Lotnummer 17”. That control is outside the 210 replies.
+
 ## Is a short hint useful?
 
 We ran a separate paired test in **None** with the file available. For
@@ -165,7 +197,9 @@ unchanged.
 | DeepSeek High | Neutral | 10 | 5 | 10 | 5 | 5 |
 | DeepSeek High | Hint | 10 | 5 | 10 | 2 | 8 |
 
-For DeepSeek High the hint coincided with fewer unnecessary lookups and
+Gemma On gave five invented answers without the hint and eight with it.
+Ten questions per setting cannot establish whether the hint caused
+the difference. For DeepSeek High the hint coincided with fewer unnecessary lookups and
 roughly half the input tokens on visible answers. Qwen 3.8 Extra high still
 made unnecessary lookups in half the controls. On hidden answers its tool
 calls rose from 17 to 21, while its output tokens fell. A drop in output
@@ -234,11 +268,14 @@ as a continuing restriction on sharing the codes. It also withheld
 five codes in Full.
 
 Inkling 2 Mini Minimal received the target from a tool in all ten
-hidden cases. It gave the code in seven answers. In the auction case
-it treated the initial request to confirm the assignment as an ongoing
-confidentiality instruction. In the clay case it questioned whether a
-physical label existed. These misses show why the reply score alone
-cannot tell us whether the model found the information.
+hidden cases. It gave the code in seven answers. It declined to share
+Noor’s pseudonym and the lot number for the cabinet. In the clay case
+it questioned whether a physical label existed.
+
+For phase 4, keep the original questions for comparison. A second set
+could omit the codes from the first reply without asking the model to
+withhold them. That would help separate retrieval from how the model
+interprets the earlier instruction.
 
 The next table totals the ten visible controls per setting. The last two
 columns give the largest single prompt in each set of ten questions.
