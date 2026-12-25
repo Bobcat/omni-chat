@@ -1,0 +1,257 @@
+"""Opt-in Chromium checks for the Saved Turn inspector, using synthetic replies."""
+
+from argparse import ArgumentParser
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+from composer_actions import RECORD_CSP_VIOLATIONS
+
+
+PROMPT = "Hoeveel rijen heeft het bestand?"
+ANSWER = "Het bestand bevat 1.000 rijen."
+CODE = "import csv\nwith open('/input/café.csv') as f:\n    print(sum(1 for row in csv.reader(f)) - 1)"
+HOSTILE = '<img src="https://invalid.example/x" onerror="alert(1)">'
+SAVED = {
+    "model": "qwen", "thinking": "low", "mode": "none", "created_at": "2026-12-25T14:32:18+01:00",
+    "uploads": ["café.csv"], "status": "completed", "reasoning_truncated": True,
+    "messages": [
+        {"role": "user", "content": PROMPT},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"type": "function", "id": "c1", "function": {"name": "run_python", "arguments": json.dumps({"code": CODE})}},
+        ]},
+        {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"stdout": "1000\n"})},
+        {"role": "assistant", "content": ANSWER},
+    ],
+    "rounds": [
+        {"number": 1, "assistant_message": 1, "status": "completed", "finish_reason": "tool_calls",
+         "metrics": {"engine_prompt_tokens": 721, "engine_cached_prompt_tokens": 0, "engine_output_tokens": 47,
+                     "pool_total_wall_ms": 612.5, "gpu_time_to_first_token_ms": 35},
+         "reasoning": {"original_bytes": 17, "head": "één", "tail": "ok"},
+         "tools": [{"call_id": "c1", "name": "run_python", "outcome": "succeeded", "truncated": False,
+                    "files": "unchanged", "wait_ms": 0, "run_ms": 84}]},
+        {"number": 2, "assistant_message": 3, "status": "completed", "finish_reason": "stop",
+         "metrics": {"engine_prompt_tokens": 934, "engine_cached_prompt_tokens": 710, "engine_output_tokens": 15},
+         "reasoning": {"original_bytes": len(HOSTILE), "head": HOSTILE, "tail": ""}},
+    ],
+}
+FAILED = {
+    **SAVED, "status": "failed", "error_code": "timeout", "uploads": [], "reasoning_truncated": False,
+    "messages": [{"role": "user", "content": "Try again"}],
+    "rounds": [{"number": 1, "status": "timeout", "reasoning": {"original_bytes": 3, "head": "Try", "tail": ""}}],
+}
+HISTORY = [
+    dict(id=19, user=PROMPT, assistant=ANSWER, tool_activity=[], status="completed"),
+    dict(id=23, user="Try again", assistant="", tool_activity=[], status="failed", error_code="timeout"),
+]
+
+
+def check_voice(browser, url):
+    page = browser.new_page(permissions=["microphone"])
+    sockets = []
+
+    def connect(socket):
+        sockets.append(socket)
+        socket.send('{"type":"voice_ready"}')
+
+    page.route_web_socket("**/voice?*", connect)
+    page.route("**/api/models", lambda r: r.fulfill(json={
+        "default_model": "local", "models": ["local"], "model_controls": {}, "model_display": {},
+    }))
+    page.route("**/api/conversations", lambda r: r.fulfill(
+        json={"id": "test", "model": "local"} if r.request.method == "POST" else [],
+    ))
+    page.route("**/voice/cookie", lambda r: r.fulfill(status=204))
+    page.route("**/test/turns/42", lambda r: r.fulfill(json={
+        **SAVED, "model": "local", "uploads": [], "status": "interrupted", "reasoning_truncated": False,
+        "messages": [{"role": "user", "content": "Spoken question"}, {"role": "assistant", "content": "Played."}],
+        "rounds": [{"number": 1, "assistant_message": 1, "status": "completed"}],
+    }))
+    page.goto(url + "?dev")
+    page.locator("#composer-action").click()
+    expect(page.locator("#chat-status")).to_have_text("Listening…")
+    socket = sockets[0]
+    socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice", "text": "Spoken question", "audio": True}))
+    socket.send(json.dumps({"type": "delta", "text": "Played. Not heard."}))
+    socket.send(json.dumps({"type": "done"}))
+    expect(page.locator(".assistant .message-text")).to_have_text("Played. Not heard.")
+    inspect = page.get_by_role("button", name="Inspect", exact=True)
+    expect(inspect).to_have_count(0)
+    socket.send(json.dumps({"type": "playback_committed", "response_id": "voice", "turn": {
+        "id": 42, "status": "interrupted", "assistant": "Played.", "tool_activity": [],
+    }}))
+    inspect.click()
+    expect(page.locator("#inspector")).to_contain_text("Played.")
+    expect(page.locator("#inspector")).not_to_contain_text("Not heard.")
+    page.close()
+
+
+def check_long_turn(page, panel, screenshots):
+    long_code = "# " + "x" * 3000
+    call = {"id": "c1", "type": "function",
+            "function": {"name": "run_python", "arguments": json.dumps({"code": long_code})}}
+    tool = {"name": "run_python", "call_id": "c1"}
+    record = {
+        **SAVED, "status": "failed", "error_code": "model_error", "reasoning_truncated": False,
+        "messages": [SAVED["messages"][0], {"role": "assistant", "content": "", "tool_calls": [call]},
+                     SAVED["messages"][2], {"role": "assistant", "content": "", "tool_calls": [call]}],
+        "rounds": [
+            {"number": 1, "assistant_message": 1, "status": "completed",
+             "tools": [{**tool, "outcome": "succeeded", "truncated": True}]},
+            {"number": 2, "assistant_message": 3, "status": "failed", "tools": [tool]},
+        ],
+    }
+    page.route("**/chat/turns/19", lambda route: route.fulfill(json=record))
+    page.evaluate("""() => {
+        document.documentElement.dataset.theme = 'dark';
+        document.documentElement.dataset.palette = 'cool';
+    }""")
+    page.set_viewport_size({"width": 1060, "height": 650})
+    page.get_by_role("button", name="Inspect", exact=True).first.press("Enter")
+    rows = panel.locator(".turn-tool")
+    expect(rows).to_have_count(2)
+    expect(rows.first).to_contain_text("output shortened")
+    expect(rows.last).to_contain_text("No result recorded")
+    expect(rows.last).not_to_contain_text("1000")
+    rows.first.locator("summary").first.click()
+    scroll = panel.locator(".turn-scroll")
+    assert scroll.evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight")
+    before = page.locator(".chat-log").evaluate("el => el.scrollTop")
+    scroll.evaluate("el => el.scrollTop = el.scrollHeight")
+    assert before == page.locator(".chat-log").evaluate("el => el.scrollTop")
+    rows.first.locator("summary").first.click()
+    if screenshots:
+        page.screenshot(path=screenshots / "cool-dark.png")
+
+
+def exercise(browser, url, *, public=False, dev=True, screenshots=None):
+    page = browser.new_page(viewport={"width": 1440, "height": 900}, permissions=["clipboard-read", "clipboard-write"])
+    errors, requests, pending = [], [], []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.add_init_script(RECORD_CSP_VIOLATIONS)
+    target = url + ("?dev" if dev else "")
+    if public:
+        def public_shell(route):
+            shell = route.fetch()
+            route.fulfill(response=shell, body=shell.text().replace('data-public-chat="0"', 'data-public-chat="1"'))
+        page.route(target, public_shell)
+
+    def serve(route):
+        path = urlsplit(route.request.url).path
+        if path == "/api/models":
+            return route.fulfill(json={"models": ["qwen"], "default_model": "qwen",
+                                       "model_controls": {"qwen": {"thinking_modes": [], "reasoning_efforts": []}},
+                                       "model_display": {"qwen": {"display_name": "Qwen 3.8 27B"}}})
+        if path == "/api/conversations":
+            return route.fulfill(json=[{"id": "chat", "title": "Row count"}])
+        if path == "/api/conversations/chat":
+            return route.fulfill(json={"id": "chat", "model": "qwen", "turns": HISTORY})
+        if path.startswith("/api/conversations/chat/turns/"):
+            requests.append(path.split("/")[-1])
+            if len(requests) == 3:
+                pending.append(route)
+                return
+            if len(requests) == 5:
+                return route.fulfill(status=404, json={"detail": "Chat not found."})
+            record = SAVED if requests[-1] == "19" else FAILED
+            return route.fulfill(content_type="application/json", body=json.dumps(record, ensure_ascii=False, indent=1))
+        errors.append(path)
+        route.abort()
+
+    page.route("**/api/**", serve)
+    page.goto(target)
+    if public:
+        page.locator("#privacy-continue").click()
+    page.get_by_role("button", name="Row count", exact=True).click()
+    expect(page.locator(".assistant")).to_have_count(2)
+    inspect = page.get_by_role("button", name="Inspect", exact=True)
+    assert not requests
+    if not dev:
+        expect(inspect).to_have_count(0)
+        page.close()
+        return
+    panel = page.locator("#inspector")
+    draft = page.locator("#message")
+    draft.fill("Keep my draft")
+    inspect.first.click()
+    expect(panel.get_by_role("button", name="Close Inspector")).to_be_focused()
+    expect(panel).to_contain_text("café.csv")
+    expect(panel).to_contain_text("Cached 0")
+    expect(panel).to_contain_text("10 bytes omitted")
+    expect(panel.locator("img, script, a:not([download])")).to_have_count(0)
+    expect(panel.get_by_text(HOSTILE, exact=True)).to_have_count(1)
+    expect(panel).not_to_contain_text("Trace unavailable")
+    expect(panel.locator(".turn-tool pre").first).to_have_text(CODE)
+    panel.locator(".turn-tool > summary").click()
+    panel.get_by_text("Tool result", exact=True).click()
+    expect(panel.locator(".turn-tool details pre")).to_have_text("1000")
+    expect(panel).to_contain_text("Wait 0 ms")
+    expect(panel).to_contain_text(ANSWER)
+    if screenshots:
+        page.mouse.move(1, 1)
+        page.screenshot(path=screenshots / ("public.png" if public else "local.png"))
+    raw = panel.get_by_role("button", name="Raw JSON")
+    raw.click()
+    expected = json.dumps(SAVED, ensure_ascii=False, indent=1)
+    assert panel.locator(".turn-scroll > pre").text_content() == expected
+    panel.get_by_role("button", name="Copy JSON").click()
+    expect(panel.get_by_text("Copied", exact=True)).to_be_visible()
+    assert page.evaluate("navigator.clipboard.readText()") == expected
+    with page.expect_download() as download:
+        panel.get_by_role("link", name="Download JSON").click()
+    assert download.value.suggested_filename == "turn.json"
+    assert download.value.path().read_bytes() == expected.encode()
+    assert requests == ["19"]
+    raw.click()
+    expect(panel.locator(".turn-tool details pre")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(panel).to_be_hidden()
+    expect(inspect.first).to_be_focused()
+    expect(draft).to_have_value("Keep my draft")
+    inspect.last.click()
+    expect(panel).to_contain_text("timeout")
+    expect(panel).not_to_contain_text(ANSWER)
+    inspect.first.click()
+    expect(panel).to_contain_text("Loading turn")
+    inspect.last.click()
+    expect(panel).to_contain_text("timeout")
+    pending.pop().fulfill(json=SAVED)
+    expect(panel).not_to_contain_text(ANSWER)
+    inspect.first.click()
+    expect(panel).to_contain_text("no longer available")
+    expect(panel.locator("footer")).to_be_hidden()
+    inspect.first.click()
+    expect(panel).to_contain_text(ANSWER)
+    page.set_viewport_size({"width": 390, "height": 820})
+    expect(panel).to_be_hidden()
+    expect(inspect).to_have_count(0)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    expect(draft).to_have_value("Keep my draft")
+    check_long_turn(page, panel, screenshots)
+    page.locator("#new-chat").click()
+    expect(panel).to_be_hidden()
+    expect(panel.locator(".turn-scroll")).to_be_empty()
+    assert not errors, errors
+    assert not page.evaluate("window.cspViolations")
+    page.close()
+
+
+if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--url", default="http://127.0.0.1:8016/")
+    parser.add_argument("--chromium")
+    parser.add_argument("--screenshots", type=Path)
+    args = parser.parse_args()
+    with TemporaryDirectory(dir=Path.cwd()) as downloads, sync_playwright() as pw:
+        with pw.chromium.launch(executable_path=args.chromium, chromium_sandbox=True, downloads_path=downloads, args=[
+            "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
+        ]) as browser:
+            check_voice(browser, args.url)
+            print("PASS committed voice playback")
+            for public in (False, True):
+                exercise(browser, args.url, public=public, dev=False)
+                exercise(browser, args.url, public=public, screenshots=args.screenshots)
+                print("PASS", "public" if public else "local", "saved turn, export, stale fetch, focus and narrow screen")

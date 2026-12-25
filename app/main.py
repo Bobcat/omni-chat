@@ -596,6 +596,16 @@ async def get_conversation(conversation_id: UUID, request: Request, response: Re
     }
 
 
+@app.get("/api/conversations/{conversation_id}/turns/{turn_id}")
+def get_turn(conversation_id: UUID, turn_id: int, request: Request) -> Response:
+    owner, chat = require_chat(request, conversation_id)
+    turn = request.app.state.chat_store.turn(owner, chat["id"], turn_id)
+    if turn is None:
+        raise HTTPException(404, "Chat not found.")
+    return Response(turn.to_json(pretty=True), media_type="application/json",
+                    headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
 @app.put("/api/conversations/{conversation_id}/input/{name}")
 async def upload_input(conversation_id: UUID, name: str, request: Request, response: Response,
                        replace: bool = False) -> dict:
@@ -876,7 +886,7 @@ async def voice_session(
 @app.exception_handler(StarletteHTTPException)
 async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
     response = await http_exception_handler(request, exc)
-    if request.url.path.startswith("/api/temporary/") or request.scope.get("endpoint") is download_output:
+    if request.url.path.startswith("/api/temporary/") or request.scope.get("endpoint") in (download_output, get_turn):
         response.headers["Cache-Control"] = "no-store"
     return response
 

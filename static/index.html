@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/static/foundation/spa-foundation/css/preset-modern.css">
   <link rel="stylesheet" href="/static/vendor/katex-0.19.1/katex.min.css">
   <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/src/workflows/chat/inspector.css">
   <link rel="stylesheet" href="/static/src/workflows/settings/settings.css">
   <script defer src="/static/vendor/markdown-it-14.3.3.min.js"></script>
   <script defer src="/static/vendor/dompurify-3.5.1.min.js"></script>
@@ -195,6 +196,18 @@
           <p class="ai-disclaimer">OmniChat is AI and can make mistakes.</p>
         </div>
       </div>
+      <aside id="inspector" aria-labelledby="inspector-title" hidden>
+        <header>
+          <h2 id="inspector-title">Inspector</h2>
+          <span id="turn-number"></span>
+          <button type="button" aria-label="Close Inspector" title="Close Inspector (Esc)">×</button>
+        </header>
+        <div class="turn-scroll" tabindex="0" role="region" aria-label="Saved turn"></div>
+        <footer hidden>
+          <button type="button" aria-pressed="false">Raw JSON</button>
+          <a download="turn.json">Download JSON</a>
+        </footer>
+      </aside>
     </main>
     <main id="settings-page" class="main-content" aria-label="Settings" hidden>
       <section id="appearance-options" aria-labelledby="appearance-title">
@@ -257,7 +270,9 @@
         A tool can save files even if the reply fails. A model you select later can
         receive this history and work with the chat’s files. Copies you download stay on your device.</p>
       <p class="privacy-detail">Each saved reply can include up to 64 KiB of the model’s reasoning.
-        This also applies to failed and interrupted replies.</p>
+        This also applies to failed and interrupted replies. In the desktop Inspector, you can view,
+        copy or download a saved turn. Its JSON can include reasoning, programs, tool results
+        and excerpts from your files.</p>
       <h3>Temporary Chat</h3>
       <p>OmniChat keeps messages and files in memory for this session. Access ends when you close
         or reload this tab or after <span id="privacy-idle">{{TEMPORARY_IDLE}}</span> of inactivity.</p>

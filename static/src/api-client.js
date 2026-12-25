@@ -50,6 +50,11 @@ export async function getConversation(id, signal) {
   return response.json();
 }
 
+export async function getTurn(id, turnId, signal) {
+  const response = await request(`/api/conversations/${id}/turns/${turnId}`, { signal });
+  return response.text();
+}
+
 export async function deleteConversation(id) {
   await request("/api/conversations/" + id, { method: "DELETE" });
 }
