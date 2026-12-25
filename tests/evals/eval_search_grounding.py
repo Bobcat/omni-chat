@@ -73,7 +73,7 @@ async def evaluate(pool, case, controls=None):
         base_url="https://search.example", transport=httpx.MockTransport(search)
     ) as search_client:
         history = iter(case.get("history", []))
-        conversation = Conversation([ChatTurn(user["content"], answer["content"], "", [])
+        conversation = Conversation([ChatTurn([user, answer], "")
                                      for user, answer in zip(history, history, strict=True)])
         runner = None
         if case.get("local_tools"):

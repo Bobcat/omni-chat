@@ -51,7 +51,7 @@ function replyActivity(reply) {
   reply.content.before(details);
   reply.activity = {
     details, summary, label, elapsed, preview, timeline, calls: new Map(), rounds: new Map(),
-    sources: new Map(), sourcePosition: 0,
+    sources: new Map(),
   };
   return reply.activity;
 }
@@ -251,8 +251,6 @@ export function updateToolCall(reply, event) {
   if (call.name === "web_search" && event.sources) {
     const sources = [];
     for (const { number, title, url } of event.sources) {
-      // Older replies numbered sources by position across all searches, including skipped URLs.
-      activity.sourcePosition += 1;
       let link;
       try {
         link = new URL(url);
@@ -261,7 +259,7 @@ export function updateToolCall(reply, event) {
       }
       if (!["http:", "https:"].includes(link.protocol)) continue;
       const source = {
-        number: number ?? activity.sourcePosition, title, url: link.href, site: link.hostname.replace(/^www\./, ""),
+        number, title, url: link.href, site: link.hostname.replace(/^www\./, ""),
       };
       activity.sources.set(source.number, source);
       sources.push(source);

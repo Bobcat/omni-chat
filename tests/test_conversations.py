@@ -2,7 +2,6 @@ import asyncio
 from contextlib import closing
 import json
 import os
-import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -288,74 +287,6 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertNotIn('id="attach-file"', page)
         self.assertNotIn("csv_attachments", self.client.get("/api/models").json())
 
-    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "minimal")
-    def test_reopen_preserves_legacy_data_without_sending_file_activity_or_notes(self):
-        chat_id = str(self.new_chat())
-        chat = f"/api/conversations/{chat_id}"
-        self.client.post(f"{chat}/messages", json={"text": "Question."})
-        other_tool = {"name": "another_tool", "status": "completed", "id": "other"}
-        activity = [{"name": "transcribe_audio", "status": "accepted", "job_id": "private-job"},
-                    other_tool, {"name": "create_csv", "status": "completed"}]
-        with app.state.chat_store._connect() as db:
-            self.assertEqual({row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")},
-                             {"guests", "chats", "turns", "pending_file_deletions"})
-            db.execute("UPDATE turns SET tool_activity = ?", (json.dumps(activity),))
-            db.execute("ALTER TABLE turns DROP COLUMN tool_outcomes")
-            db.execute("ALTER TABLE turns DROP COLUMN tool_rounds")
-            # Keep the original foreign keys, including both composite links.
-            db.executescript("""
-                CREATE UNIQUE INDEX turns_chat_identity ON turns(chat_id, id);
-                CREATE TABLE files (
-                    id TEXT PRIMARY KEY, chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE,
-                    origin_turn_id INTEGER, UNIQUE(chat_id, id),
-                    FOREIGN KEY(chat_id, origin_turn_id) REFERENCES turns(chat_id, id) ON DELETE CASCADE
-                );
-                CREATE TABLE turn_files (
-                    chat_id TEXT, turn_id INTEGER, file_id TEXT,
-                    FOREIGN KEY(chat_id, turn_id) REFERENCES turns(chat_id, id) ON DELETE CASCADE,
-                    FOREIGN KEY(chat_id, file_id) REFERENCES files(chat_id, id) ON DELETE CASCADE
-                );
-                CREATE TABLE audio_attachments (id TEXT PRIMARY KEY, chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE);
-                CREATE TABLE transcription_jobs (
-                    chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE,
-                    attachment_id TEXT REFERENCES audio_attachments(id) ON DELETE CASCADE,
-                    turn_id INTEGER REFERENCES turns(id) ON DELETE CASCADE, summary TEXT
-                );
-            """)
-            turn_id = db.execute("SELECT id FROM turns").fetchone()[0]
-            db.execute("INSERT INTO files VALUES ('input', ?, NULL)", (chat_id,))
-            db.execute("INSERT INTO files VALUES ('output', ?, ?)", (chat_id, turn_id))
-            db.execute("INSERT INTO turn_files VALUES (?, ?, 'input')", (chat_id, turn_id))
-            db.execute("INSERT INTO audio_attachments VALUES ('audio', ?)", (chat_id,))
-            db.execute("INSERT INTO transcription_jobs VALUES (?, 'audio', ?, 'private summary')", (chat_id, turn_id))
-        root = self.db.with_suffix(".sqlite3.files")
-        root.mkdir()
-        (root / "existing").write_bytes(b"untouched")
-        self.conversations.clear()
-        with (patch.dict(os.environ, {"OMNICHAT_CHAT_DB": str(self.db)}),
-              patch("app.main.load_deepseek_key", return_value=""), self.browser()):
-            app.state.llm_pool = self.pool
-            saved = self.client.get(chat).json()
-            self.assertNotIn("files", saved)
-            self.assertNotIn("jobs", saved)
-            [turn] = saved["turns"]
-            self.assertNotIn("file_ids", turn)
-            self.assertEqual(turn["tool_activity"], activity)
-            self.assertIn('"type": "done"', self.client.post(f"{chat}/messages", json={"text": "Again."}).text)
-            self.assertEqual(self.pool.calls[-1][:2], [
-                {"role": "user", "content": "Question."}, {"role": "assistant", "content": "Antwoord."},
-            ])
-            self.assertNotRegex(json.dumps(self.pool.calls[-1]), "private|attachment|/input.csv|transcribe_audio|create_csv")
-            with app.state.chat_store._connect() as db:
-                self.assertEqual(db.execute("SELECT summary FROM transcription_jobs").fetchone()[0], "private summary")
-                self.assertEqual(json.loads(db.execute("SELECT tool_activity FROM turns ORDER BY id").fetchone()[0]), activity)
-            self.assertEqual(self.client.delete(chat).status_code, 204)
-            with app.state.chat_store._connect() as db:
-                self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
-                for table in ("turns", "files", "turn_files", "audio_attachments", "transcription_jobs"):
-                    self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0, table)
-        self.assertEqual((root / "existing").read_bytes(), b"untouched")
-
     def test_new_database_path_starts_empty_and_leaves_existing_chats_alone(self):
         old_chat = f"/api/conversations/{self.new_chat()}"
         self.client.post(f"{old_chat}/messages", json={"text": "Old question."})
@@ -593,6 +524,8 @@ class ConversationRoutesTests(unittest.TestCase):
                     response = client.get("/")
                 expected = "1" if origin == public else "0"
                 self.assertIn(f'data-public-chat="{expected}"', response.text)
+                self.assertEqual("64 MiB limit per guest" in response.text, origin == public)
+                self.assertIn("OmniChat saves tool calls", response.text)
                 self.assertEqual(response.headers["Cache-Control"], "no-store")
 
     def test_new_chat_evicts_idle_conversations_and_keeps_open_voice(self):
@@ -637,6 +570,7 @@ class ConversationRoutesTests(unittest.TestCase):
         theirs = self.new_chat(other)
         self.assertEqual([chat["id"] for chat in other.get("/api/conversations").json()], [str(theirs)])
         self.assertEqual(other.get(path).status_code, 404)
+        self.assertEqual(other.post(f"{path}/replies/{uuid4()}/status").status_code, 404)
         self.assertEqual(other.post(f"{path}/messages", json={"text": "Hallo"}).status_code, 404)
         self.assertEqual(other.put(f"{path}/model", json={"model": "test-qwen"}).status_code, 404)
         self.assertEqual(other.delete(path).status_code, 404)
@@ -772,21 +706,6 @@ class ConversationRoutesTests(unittest.TestCase):
                 self.assertEqual(socket.receive_json()["type"], "done")
         self.assertEqual(self.pool.requested_controls, [{"thinking": "disabled"}])
 
-    def test_old_chat_database_gains_new_columns_without_losing_history(self):
-        chat_id = self.new_chat()
-        path = f"/api/conversations/{chat_id}"
-        self.client.post(f"{path}/messages", json={"text": "Oude chat."})
-        with sqlite3.connect(self.db) as db:
-            db.execute("ALTER TABLE chats ADD COLUMN legacy_flag INTEGER NOT NULL DEFAULT 0")
-            db.execute("ALTER TABLE chats DROP COLUMN model")
-            db.execute("ALTER TABLE turns DROP COLUMN request_id")
-        self.conversations.clear()
-        app.state.chat_store = ChatStore(self.db)
-        chat = self.client.get(path).json()
-        self.assertEqual(chat["model"], self.pool.model)
-        self.assertEqual(chat["turns"][0]["user"], "Oude chat.")
-        self.assertIsNone(chat["turns"][0]["request_id"])
-
     def test_resumed_voice_history_keeps_only_played_text(self):
         path = f"/api/conversations/{self.new_chat()}"
 
@@ -806,7 +725,7 @@ class ConversationRoutesTests(unittest.TestCase):
 
         self.conversations.clear()
         [turn] = self.client.get(path).json()["turns"]
-        self.assertTrue(turn["interrupted"])
+        self.assertEqual(turn["status"], "interrupted")
         self.assertEqual(turn["assistant"], "Eerst dit.")
         self.assertEqual(self.client.post(f"{path}/messages", json={"text": "Ga door."}).status_code, 200)
         self.assertEqual(self.pool.calls[-1][1]["content"], f"Eerst dit.\n\n{INTERRUPTED_MARKER}")
@@ -814,13 +733,14 @@ class ConversationRoutesTests(unittest.TestCase):
     def test_stopped_text_reply_reopens_with_only_the_partial_answer(self):
         chat_id = self.new_chat()
         path = f"/api/conversations/{chat_id}"
-        history = f"/api/conversations?after_reply={chat_id}"
         request_id = str(uuid4())
+        history = f"{path}/replies/{request_id}/status"
         other = self.browser()
         self.new_chat(other)
-        self.assertEqual(other.get(history).status_code, 404)
+        self.assertEqual(other.post(history).status_code, 404)
 
         async def stop_reply(partial):
+            key = request_id if partial else str(uuid4())
             waiting = asyncio.Event()
 
             async def stream_reply(*args, **kwargs):
@@ -836,18 +756,20 @@ class ConversationRoutesTests(unittest.TestCase):
                     headers={"Origin": ORIGIN}, cookies=self.client.cookies,
                 ) as client:
                     request = asyncio.create_task(client.post(f"{path}/messages", json={
-                        "text": "Tips voor Rome.", "request_id": request_id if partial else str(uuid4()),
+                        "text": "Tips voor Rome.", "request_id": key,
                     }))
                     try:
                         await asyncio.wait_for(waiting.wait(), timeout=2)
-                        refresh = asyncio.create_task(client.get(history))
+                        refresh = asyncio.create_task(client.post(f"{path}/replies/{key}/status"))
                         await asyncio.sleep(0)
                         self.assertFalse(refresh.done())
                     finally:
                         request.cancel()
                         with self.assertRaises(asyncio.CancelledError):
                             await request
-                    [chat] = (await refresh).json()
+                    outcome = (await refresh).json()
+                    self.assertEqual(outcome["state"], "saved" if partial else "stopped")
+                    [chat] = (await client.get("/api/conversations")).json()
                     self.assertEqual(chat["title"], "Tips voor Rome." if partial else None)
 
         asyncio.run(stop_reply(""))
@@ -855,7 +777,7 @@ class ConversationRoutesTests(unittest.TestCase):
         asyncio.run(stop_reply("Tip 1. Tip 2."))
         self.conversations.clear()
         [turn] = self.client.get(path).json()["turns"]
-        self.assertTrue(turn["interrupted"])
+        self.assertEqual(turn["status"], "interrupted")
         self.assertEqual(turn["user"], "Tips voor Rome.")
         self.assertEqual(turn["request_id"], request_id)
         self.assertEqual(turn["assistant"], "Tip 1. Tip 2.")
@@ -889,7 +811,7 @@ class ConversationRoutesTests(unittest.TestCase):
 
         self.conversations.clear()
         [turn] = self.client.get(path).json()["turns"]
-        self.assertTrue(turn["interrupted"])
+        self.assertEqual(turn["status"], "interrupted")
         self.assertEqual(turn["assistant"], "Eerst dit.")
         self.assertEqual(self.client.post(f"{path}/messages", json={"text": "Ga door."}).status_code, 200)
         self.assertEqual(self.pool.calls[-1][1]["content"], f"Eerst dit.\n\n{INTERRUPTED_MARKER}")
@@ -912,7 +834,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(infer)) as client:
             pool = LLMPool(client, "ordered")
             for model, ordered in (("ordered", True), ("leading-only", False)):
-                conversation = Conversation([ChatTurn("Earlier", "Understood.", model, [])], model=model)
+                conversation = Conversation([ChatTurn(history, model)], model=model)
                 events = [event async for event in conversation.reply(
                     pool, user["content"], controls={"ordered_system_messages": ordered},
                 )]

@@ -17,7 +17,7 @@ from app import prompts
 from app.config import CONFIG_DIR, LIMITS, Limits, TemporaryChatOptions
 from app.conversation.store import ChatStore
 from app.conversation.temporary import TemporaryChats
-from app.tools.web_search import WebSearch
+from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.sandbox.client import ProgramResult
 from app.upstreams.sandbox.files import Entry
 from app.main import GUEST_COOKIE, TemporaryDownload, app
@@ -325,10 +325,11 @@ class TemporaryChatTests(ChatFixture):
                     self.assertFalse(result["busy"])
                     if partial:
                         [turn] = result["turns"]
-                        self.assertTrue(turn["interrupted"])
+                        self.assertEqual(turn["status"], "interrupted")
                         self.assertEqual(turn["assistant"], partial)
                     else:
                         self.assertEqual(result["turns"], [])
+                        self.assertEqual(result["state"], "stopped")
 
         session = self.registry.sessions[self.key]
         asyncio.run(stop(""))
@@ -625,7 +626,7 @@ class TemporaryChatTests(ChatFixture):
                 self.offer_calls(call)
                 self.assertIn('"type": "done"', self.send(request_id=request_id).text)
                 status = self.post("status", headers={"X-Reply-Id": request_id})
-                self.assertNotRegex(status.text, "tool_rounds|tool_outcomes|stdout|print")
+                self.assertNotRegex(status.text, "tool_calls|rounds|stdout|print")
                 self.replies.append('event: response.output_text.delta\ndata: {"delta":"OK"}\nevent: response.completed\ndata: {}\n')
                 self.assertIn('"type": "done"', self.send(text="Explain.").text)
                 self.assertFalse(self.requests[-1]["allow_remote"])
@@ -639,13 +640,109 @@ class TemporaryChatTests(ChatFixture):
                 if mode == "placeholder":
                     self.key = self.start()
 
+    def test_none_charges_the_full_record_and_reasoning_once_and_can_replay_full(self):
+        session = self.registry.sessions[self.key]
+        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        call = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
+        key = str(uuid4())
+        self.replies.extend([
+            'event: response.reasoning_text.delta\ndata: {"delta":"é"}\n'
+            'event: response.completed\ndata: ' + json.dumps({"reasoning_text": "é", "tool_calls": [call]}) + '\n',
+            'event: response.output_text.delta\ndata: {"delta":"OK"}\n'
+            'event: response.completed\ndata: {"reasoning_text":"回答"}\n',
+        ])
+        with patch("app.conversation.controller.TOOL_HISTORY_MODE", "none"):
+            self.assertIn('"type": "done"', self.send(request_id=key).text)
+        [turn] = session.chat.turns
+        reserve = json.dumps({"request_id": key, "state": "unconfirmed", "files": "unknown"}, separators=(",", ":"))
+        self.assertEqual(session.used, len((reserve + turn.to_json() + "é回答").encode()))
+        self.assertNotIn("回答", turn.to_json())
+        self.assertEqual(turn.history("full")[1:3], [
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "p", "content": '{"stdout": "2\\n"}'},
+        ])
+        self.assert_empty_store()
+
+    def test_limit_on_tool_result_reports_files_published_before_the_limit(self):
+        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        request_id = str(uuid4())
+        self.runner.run.return_value = ProgramResult("x" * 2048, output=(Entry("output/x", b"report", 1),))
+        self.offer_calls({"id": "p", "type": "function",
+                          "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}})
+        limits = LIMITS.model_copy(update={"temporary_content_bytes": 1024})
+        with patch("app.conversation.temporary.LIMITS", limits):
+            event = json.loads(self.send(request_id=request_id).text.splitlines()[-1])
+        self.assertEqual((event["code"], event["files"]), ("temporary_limit", "changed"))
+        status = self.post("status", headers={"X-Reply-Id": request_id}).json()
+        self.assertEqual((status["state"], status["files"]), ("unsaved", "changed"))
+        self.assertFalse(self.registry.sessions[self.key].chat.turns)
+        self.assertEqual(self.registry.sessions[self.key].files["output/x"].data, b"report")
+
+    def test_search_over_limit_reports_a_later_call_that_already_saved_its_output(self):
+        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        session = self.registry.sessions[self.key]
+        request_id = str(uuid4())
+        self.runner.run.return_value = ProgramResult("", output=(Entry("output/x", b"report", 1),))
+
+        async def search(request):
+            async with asyncio.timeout(2):
+                while "output/x" not in session.files:
+                    await asyncio.sleep(0)
+            return [SearchResult("Result", "https://example.test/", "x" * 2048)]
+
+        app.state.web_search = WebSearch(None)
+        app.state.web_search.search = search
+        self.offer_calls(
+            {"id": "s", "type": "function", "function": {
+                "name": "web_search", "arguments": '{"query":"weather","language":"en"}',
+            }},
+            {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}},
+        )
+        limits = LIMITS.model_copy(update={"temporary_content_bytes": 1024})
+        with patch("app.conversation.temporary.LIMITS", limits):
+            event = json.loads(self.send(request_id=request_id).text.splitlines()[-1])
+        self.assertEqual(session.files["output/x"].data, b"report")
+        self.assertEqual((event["code"], event["files"]), ("temporary_limit", "changed"))
+        status = self.post("status", headers={"X-Reply-Id": request_id}).json()
+        self.assertEqual((status["state"], status["files"]), ("unsaved", "changed"))
+        self.assertFalse(session.chat.turns)
+
+    def test_terminal_limit_preserves_published_files_and_prevents_replay(self):
+        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        session = self.registry.sessions[self.key]
+        request_id = str(uuid4())
+        self.runner.run.return_value = ProgramResult("", output=(Entry("output/x", b"report", 1),))
+        self.offer_calls({"id": "p", "type": "function",
+                          "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}})
+
+        def fill_before_save(turn):
+            session.used = LIMITS.temporary_content_bytes
+            session.save_turn(turn)
+
+        with patch.object(session.chat, "save_turn", fill_before_save):
+            terminal = json.loads(self.send(request_id=request_id).text.splitlines()[-1])
+        self.assertEqual(terminal["code"], "temporary_limit")
+        self.assertTrue(terminal["unsaved"])
+        self.assertEqual(terminal["files"], "changed")
+        status = self.post("status", headers={"X-Reply-Id": request_id}).json()
+        self.assertEqual((status["state"], status["turns"], status["files"]), ("unsaved", [], "changed"))
+        self.assertFalse(session.chat.turns)
+        self.assertIn("already complete", self.send(request_id=request_id).text)
+        self.runner.run.assert_awaited_once()
+        self.assertEqual(session.files["output/x"].data, b"report")
+        self.assert_empty_store()
+
     def test_stream_over_limit_does_not_commit_half_a_turn(self):
         limits = LIMITS.model_copy(update={"temporary_content_bytes": 200})
         self.replies.append('event: response.output_text.delta\ndata: {"delta": "' + "é" * 100 +
                             '"}\nevent: response.completed\ndata: {}\n')
         with patch("app.conversation.temporary.LIMITS", limits):
-            events = [json.loads(line) for line in self.send().text.splitlines()]
+            request_id = str(uuid4())
+            events = [json.loads(line) for line in self.send(request_id=request_id).text.splitlines()]
         self.assertEqual(events[-1]["code"], "temporary_limit")
+        self.assertEqual(events[-1]["files"], "unchanged")
+        result = self.post("status", headers={"X-Reply-Id": request_id}).json()
+        self.assertEqual((result["state"], result["files"]), ("unsaved", "unchanged"))
         self.assertFalse(self.registry.sessions[self.key].chat.turns)
         self.assert_empty_store()
 

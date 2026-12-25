@@ -244,10 +244,10 @@ class LLMPool:
                                     "The model used its output limit before answering. "
                                     "Try a lower thinking setting or a shorter request."
                                 )
+                            reasoning = completed.get("reasoning_text")
+                            if isinstance(reasoning, str):
+                                yield {"type": "model_reasoning", "text": reasoning}
                             if calls:
-                                reasoning = completed.get("reasoning_text")
-                                if isinstance(reasoning, str):
-                                    yield {"type": "model_reasoning", "text": reasoning}
                                 yield calls
                             return
                         elif event == "response.failed":

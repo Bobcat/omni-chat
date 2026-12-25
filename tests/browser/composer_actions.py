@@ -113,10 +113,6 @@ window.fetch = (input, options) => {
       currentModel = JSON.parse(options.body ?? '{}').model ?? window.preferredModel ?? 'test-gemma';
       savedTurns.length = 0;
     }
-    if (new URL(input, location.href).searchParams.has('after_reply')) {
-      if (window.failWait) return Promise.resolve(new Response(null, {status: 409}));
-      window.waitedForReply = true;
-    }
     const saved = [{id: 'saved-copy', title: 'Saved copy'}, {id: 'saved-local', title: 'Saved local'}];
     if (window.mathSent) saved.unshift({id: 'composer-test', title: 'Show formulas'});
     return Promise.resolve(Response.json(options.method === 'POST'
@@ -135,7 +131,7 @@ window.fetch = (input, options) => {
   if (path === '/api/conversations/saved-local') {
     return Promise.resolve(Response.json({
       id: 'saved-local', model: 'test-gemma',
-      turns: [{id: 1, user: 'Saved search', assistant: window.localMarkdown, tool_activity: searchActivity}],
+      turns: window.savedSearchTurns ?? [{id: 1, user: 'Saved search', assistant: window.localMarkdown, tool_activity: searchActivity}],
     }));
   }
   if (path === '/api/conversations/composer-test' && window.mathReply) {
@@ -144,9 +140,11 @@ window.fetch = (input, options) => {
       turns: [{id: 1, user: 'Show formulas', assistant: window.mathReply, tool_activity: []}],
     }));
   }
-  if (path === '/api/conversations/composer-test') {
-    if (!window.waitedForReply) return Promise.reject(new Error('Read before waiting for the reply'));
-    return Promise.resolve(Response.json({id: 'composer-test', model: currentModel, turns: savedTurns}));
+  if (path.endsWith('/status') && path.includes('/replies/')) {
+    if (window.failWait) return Promise.resolve(new Response(null, {status: 409}));
+    if (options.method !== 'POST' || !options.headers['X-Chat-Instance']) throw Error('Missing recovery state');
+    const turns = savedTurns.filter(t => t.request_id === path.split('/').at(-2));
+    return Promise.resolve(Response.json({state: window.recoveryState ?? (turns.length ? 'saved' : 'stopped'), turns}));
   }
   if (path === '/api/conversations/saved-copy/messages' && JSON.parse(options.body).text === 'Count the records again') {
     const stream = new ReadableStream({start(controller) {
@@ -161,10 +159,10 @@ window.fetch = (input, options) => {
   }
   if (path === '/api/conversations/composer-test/messages' || path === '/api/conversations/saved-copy/messages') {
     window.lastMessage = JSON.parse(options.body);
-    window.waitedForReply = false;
     const {text: user, request_id} = window.lastMessage;
     window.saveReply = (assistant, interrupted = true, tool_activity = []) => {
-      savedTurns.push({id: savedTurns.length + 1, request_id, user, assistant, interrupted, tool_activity});
+      savedTurns.push({id: savedTurns.length + 1, request_id, user, assistant,
+        status: interrupted ? 'interrupted' : 'completed', tool_activity});
     };
     const stream = new ReadableStream({start(controller) {
       const push = (event) => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\\n'));
@@ -206,14 +204,19 @@ window.fetch = (input, options) => {
         push({type: 'pool_trace', exchanges: [{request: '{}', http_status: 200, response_lines: []}]});
         push(window.lastMessage.text === 'Test context limit'
           ? {
-            type: 'error', code: 'context_limit_exceeded',
+            type: 'error', turn_id: 83, code: 'context_limit_exceeded',
             message: 'This request exceeds the model’s context limit. Try sending less text or starting a new chat.',
           }
-          : {type: 'error', message: 'llm-pool requested an unavailable tool.'});
+          : {type: 'error', turn_id: 82, code: 'model_error', files: 'changed',
+             message: 'llm-pool requested an unavailable tool.'});
         controller.close();
         return;
       }
       push({type: 'delta', text: 'Partial reply'});
+      window.failReply = (error) => {
+        push({type: 'error', message: 'Save failed.', ...error});
+        controller.close();
+      };
       window.completeReply = () => {
         push({type: 'delta', text: ' **Done**.'});
         push({type: 'context_usage', used: 8192, limit: 32768, model: currentModel});
@@ -553,9 +556,42 @@ def check_composer(browser, url, mobile):
     page.wait_for_function("window.voiceCookies === 2")
     socket.send(json.dumps({"type": "audio_end", "response_id": "voice-2"}))
     expect(action).to_have_accessible_name("Stop listening")
-    socket.send(json.dumps({"type": "playback_committed", "response_id": "voice-2", "interrupted": False, "text": ""}))
+    socket.send(json.dumps({"type": "playback_committed", "response_id": "voice-2", "turn_id": 41,
+                            "interrupted": False, "text": "[Download](<attachment:/output/voice.txt>)"}))
+    expect(assistant.last).to_have_attribute("data-turn-id", "41")
     expect(assistant.last.locator(".message-text a")).to_have_attribute(
         "href", "/api/conversations/composer-test/output/voice.txt")
+
+    socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice-3", "text": "Spoken", "audio": True}))
+    socket.send(json.dumps({"type": "delta", "text": "Spoken answer."}))
+    socket.send(json.dumps({"type": "audio_format", "response_id": "voice-3", "segment": 1,
+                            "rate": 16000, "channels": 1}))
+    socket.send(bytes(3200))  # 100 ms of silent PCM16 through the browser's audio queue
+    socket.send(json.dumps({"type": "audio_segment_end", "response_id": "voice-3", "segment": 1}))
+    expect(page.locator("#chat-status")).to_have_text("Speaking · mic on")
+    socket.send(json.dumps({"type": "done"}))
+    socket.send(json.dumps({"type": "audio_end", "response_id": "voice-3"}))
+    expect(action).to_have_accessible_name("Stop listening")
+    failed_reply = assistant.filter(has_text="Spoken answer.")
+    if mobile:
+        # A typed send can already be waiting for playback to settle.
+        draft.fill("Type after playback")
+        action.click()
+        expect(draft).not_to_be_editable()
+    socket.send(json.dumps({"type": "error", "response_id": "voice-3", "message": "Storage full.",
+                            "unsaved": True, "files": "changed", "text": "Spoken answer."}))
+    expect(failed_reply.locator(".reply-notice")).to_have_text(
+        "This reply could not be saved. Storage full. File changes were saved."
+    )
+    if not mobile:
+        expect(page.locator("#chat-status")).to_have_text("Listening…")
+        draft.fill("Type after playback")
+        action.click()
+    expect(assistant.last.locator(".message-text")).to_have_text("Partial reply")
+    assert page.evaluate("window.lastMessage.text") == "Type after playback"
+    page.evaluate("window.completeReply()")
+    expect(draft).to_be_editable()
+    expect(action).to_have_accessible_name("Stop listening")
     action.click()
     expect(action).to_have_accessible_name("Start voice chat")
     expect(language).to_have_js_property("hidden", mobile)
@@ -641,19 +677,19 @@ def check_composer(browser, url, mobile):
     page.close()
 
 
-def check_saved_search_without_numbers(browser, url, mobile):
+def check_saved_search_with_invalid_url(browser, url, mobile):
     page = browser.new_page(viewport={"width": 360 if mobile else 1280, "height": 720},
                             is_mobile=mobile, has_touch=mobile)
     page.add_init_script(MOCK_MESSAGES + """
         delete URL.parse;
         window.localMarkdown = 'Records [1][2][3][4]';
         searchActivity[1].sources = [
-            {title: 'One', url: 'https://one.invalid/article'},
-            {title: 'Two', url: 'https://two.invalid/article'},
+            {number: 1, title: 'One', url: 'https://one.invalid/article'},
+            {number: 2, title: 'Two', url: 'https://two.invalid/article'},
         ];
         searchActivity.push({id: 'next', name: 'web_search', status: 'completed', sources: [
-            {title: 'Invalid', url: 'bad URL'},
-            {title: 'Four', url: 'https://four.invalid/article'},
+            {number: 3, title: 'Invalid', url: 'bad URL'},
+            {number: 4, title: 'Four', url: 'https://four.invalid/article'},
         ]});
     """)
     page.goto(url)
@@ -913,6 +949,14 @@ def check_reply_activity(browser, url, mobile):
         draft.fill("Test reasoning")
         action.click()
         expect(summary).to_contain_text("Working…")
+        page.evaluate("window.recoveryState = 'unsaved'; window.dropReply()")
+        expect(page.locator(".message.assistant").last.locator(".reply-notice")).to_contain_text(
+            "This reply could not be saved. Files may have changed."
+        )
+        expect(draft).to_have_value("")
+        draft.fill("Test reasoning")
+        action.click()
+        expect(summary).to_contain_text("Working…")
         page.evaluate("window.failWait = true; window.dropReply()")
         expect(summary).to_contain_text("Unconfirmed")
         expect(draft).to_have_value("")
@@ -932,6 +976,8 @@ def check_failed_tool_reply(browser, url):
             expect(reply.locator(".message-text")).to_have_text("The first calculation worked.")
             expect(reply.locator(".reply-notice")).to_contain_text("OmniChat couldn’t finish this reply.")
             expect(page.locator("#chat-status")).to_be_empty()
+            expect(reply).to_have_attribute("data-turn-id", "82")
+            expect(reply.locator(".reply-notice")).to_contain_text("File changes were saved.")
             expect(page.locator("#message")).to_have_value("Test a failed tool")
             diagnostic = reply.locator(".reply-debug-error")
             if dev:
@@ -942,11 +988,23 @@ def check_failed_tool_reply(browser, url):
             page.locator("#message").fill("Test context limit")
             page.locator("#composer-action").click()
             expect(reply.locator(".reply-notice")).to_have_text(
-                "This request exceeds the model’s context limit. Try sending less text or starting a new chat."
+                "This request exceeds the model’s context limit. Try sending less text or starting a new chat. "
+                "This turn will be left out of later messages."
             )
             expect(reply.locator(".reply-debug-error")).to_have_count(0)
             expect(page.locator("#chat-status")).to_be_empty()
             expect(page.locator("#message")).to_have_value("Test context limit")
+
+            page.evaluate("""window.savedSearchTurns = [{
+              id: 83, status: 'failed', error_code: 'timeout', user: 'Unanswered question',
+              assistant: '', tool_activity: [], files: 'unknown',
+            }]""")
+            page.get_by_role("button", name="Saved local", exact=True).click()
+            expect(reply).to_have_attribute("data-turn-id", "83")
+            expect(reply.locator(".reply-notice")).to_have_text(
+                "The reply took too long. This turn will be left out of later messages. Files may have changed."
+            )
+            expect(reply.locator(".message-copy")).to_have_count(0)
         finally:
             page.close()
 
@@ -1085,12 +1143,23 @@ def check_uploads(browser, url, mobile):
         assert all(c[2] == "application/octet-stream" for c in calls[1:-1])
         assert calls[-2][0].endswith("/input/two.csv?replace=true")
         assert all("replace" not in c[0] for c in calls[1:-2])
+        for error in ({"turn_id": 25, "code": "timeout"}, {"unsaved": True, "files": "unchanged"}):
+            previous = page.evaluate("window.lastMessage.request_id")
+            page.evaluate("error => window.failReply(error)", error)
+            expect(draft).to_have_value("Total per product")
+            expect(page.locator("#uploads li[data-saved]")).to_have_count(2)
+            if error.get("unsaved"):
+                expect(page.locator(".reply-notice").last).to_have_text("This reply could not be saved. Save failed.")
+            send.click()
+            page.wait_for_function("id => window.lastMessage.request_id !== id", arg=previous)
+            assert page.evaluate("window.lastMessage.uploads") == ["café + A.csv", "two.csv"]
+            assert page.evaluate("writes.filter(Array.isArray).length") == 6
         page.evaluate("window.completeReply()")
         expect(rows).to_have_count(0)
         draft.fill("Follow-up")
         send.click()
-        expect(page.locator(".message.assistant")).to_have_count(2)
-        expect(page.get_by_text("Partial reply", exact=True)).to_be_visible()
+        expect(page.locator(".message.assistant")).to_have_count(4)
+        expect(page.locator(".message.assistant").last.locator(".message-text")).to_have_text("Partial reply")
         assert page.evaluate("window.lastMessage.text") == "Follow-up"
         assert "uploads" not in page.evaluate("window.lastMessage")
     finally:
@@ -1182,7 +1251,7 @@ if __name__ == "__main__":
             check_uploads(chromium, args.url, mobile)
             print(f"{'Mobile' if mobile else 'Desktop'}: uploads, retry and replacement")
             check_composer(chromium, args.url, mobile)
-            check_saved_search_without_numbers(chromium, args.url, mobile)
+            check_saved_search_with_invalid_url(chromium, args.url, mobile)
             check_delete_chat(chromium, args.url, mobile)
             print(f"{'Mobile' if mobile else 'Desktop'}: composer controls, saved citations and message copy")
             check_math(chromium, args.url, mobile)
