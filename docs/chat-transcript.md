@@ -339,8 +339,9 @@ process as unconfirmed.
 
 Use the same code to rebuild tool rows after a disconnect and when
 reopening a chat. Replace each row with its saved display details.
-Use the final tool rows when voice playback ends too. A later call can
-finish while an earlier one is still waiting. Applying the same turn
+Use the final tool rows when voice playback ends or the user interrupts
+a spoken turn without speech synthesis. A later call can finish while
+an earlier one is still waiting. Applying the same turn
 twice must leave one copy of each search, source and error.
 
 When restoring a draft, keep its uploaded filenames. Retry with a new
@@ -675,6 +676,9 @@ changes separately so they do not count against a phase's estimate.
 | 0. Baseline | 3,824 | 2,659 | 1,801 | 8,284 | [OmniChat `99e1b1f`](https://github.com/Bobcat/omni-chat/commit/99e1b1ff0ea5a3c3fe1d86cebd9f18ae5ae12eaa) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
 | 1. Ordered turns and model context | 4,023 (+199) | 2,708 (+49) | 1,801 (0) | 8,532 (+248) | [OmniChat `cbc94ce`](https://github.com/Bobcat/omni-chat/commit/cbc94ce584dc10cc146a795b872f6e1b3ecd1c73) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
 | 2. Complete tool and reasoning records | 4,097 (+74) | 2,708 (0) | 1,801 (0) | 8,606 (+74) | [OmniChat `f040047`](https://github.com/Bobcat/omni-chat/commit/f0400472ee0de0c3839ece7ff520d4cd2ffd211b) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
-| 2b. Final tool outcomes and timings | | | | | |
+| 2b. Final tool outcomes and timings | 4,135 (+38) | 2,719 (+11) | 1,801 (0) | 8,655 (+49) | OmniChat [reviewed `c29f47a`](https://github.com/Bobcat/omni-chat/commit/c29f47a55ad6a3f8e9a1ee479d1763205bbcff39) and [voice fix `3f9367c`](https://github.com/Bobcat/omni-chat/commit/3f9367ce5688fcba323a8dc06454dfaccbc7667b) · [Sandbox Pool `de35c39`](https://github.com/Bobcat/sandbox-pool/commit/de35c394ac79736ac820f739ffcc1a90b1d31721) |
 | 3. Serialize and test `chat.json` | | | | | |
 | 4. Read-only sandbox mount | | | | | |
+
+Phase 2b added 28 lines before review. The output-limit notice and
+consistent results after stopping a spoken reply added another 21.
