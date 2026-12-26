@@ -1,13 +1,19 @@
 # Tool history, transcript access and the cost of a follow-up
 
-26 December 2026 · Experiment plan · Results pending
+26 December 2026 · [Results](#results) · [Decision](#decision)
 
-Measure **the whole user turn**, including failed attempts. In **None**,
+**Full without `/chat.json` cost the least per correct answer in short
+chats** on all three model profiles. In large chats, Placeholder with
+the file cost less than Full without it, but Qwen with thinking off
+missed seven of 20 codes. All five context errors occurred when the
+model already had the results in Full and also read the transcript.
+
+We measured **the whole user turn**, including failed attempts. In **None**,
 a short request can lead to a long tool loop. The model may spend much
 of its context deciding whether and how to search `/chat.json`. Later
 rounds can receive that reasoning again alongside calls and results.
 
-Our prediction is that **Full with transcript access off** will give the
+We predicted that **Full with transcript access off** would give the
 most correct answers at the lowest cost per correct answer in short chats.
 With large results, **Placeholder** may preserve enough of the method to
 continue the work while leaving more room for the next tool call.
@@ -95,8 +101,11 @@ add unrelated tool turns until the first request in Full with access off
 uses about 70% of Qwen's 32,768-token window. Measure engine prompt tokens,
 then reuse the same records across modes and models. Log the actual fill
 per model. Alternate the relevant turn between first and last in A, B and
-C2. At 70%, an 8,192-token output allowance leaves about 1,638 tokens of
-headroom. Qwen Off requests 4,096. Record the actual allowance per round.
+C2. Record the requested output cap per round. Qwen Extra high requests
+8,192 tokens and Off requests 4,096. Both installed vLLM builds accept
+prompts past 24,576 tokens. Their chat endpoint caps generation at the
+remaining space. A 30,000-token prompt leaves at most 2,768 tokens for
+the reply. A later tool result can still overflow the next prompt.
 
 ## One hour of model time
 
@@ -116,8 +125,8 @@ Use local models only. Analyse the results afterwards.
 1. Validate [history rendering](../app/conversation/model.py) offline.
    Check which messages reveal the answer or method. Test the mount and
    instructions in both states.
-2. Use the [existing evaluation loop](../tests/evals/eval_chat_json.py)
-   as a starting point for `tests/evals/eval_history_modes.py`. Enable
+2. Use the local runner `tests/evals/eval_history_modes.py` based
+   on the [earlier evaluation](../tests/evals/eval_chat_json.py). Enable
    `SANDBOX_CHAT_JSON` in the test process. Pass `tool_history_mode` and
    `transcript_access` through `ChatSettings` to `Conversation.reply()`.
    Use synthetic data. Offer Python and Bash through Sandbox Pool.
@@ -198,54 +207,428 @@ counts still allow the uncached estimate.
 
 ## Results
 
-Pending. Record the run ID, versions, elapsed time and actual sample sizes.
-Copy the tables for each model and thinking level. Compare the smaller
-None sample only against the same cases in the other modes.
+Run `history-modes-20261226` on dc2, 17:46–18:41 CET. We scored
+**929 turns**. The 15 pilot turns and four Glimmer prompt checks
+are separate. The short pilot freed time for Qwen Extra high. Qwen Off
+finished early, so we switched back to Glimmer after 38 minutes 46 seconds.
+
+| Model | Scored | Cases per main condition | None per condition | Budget stops | Priced |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen 3.8 27B Extra high | 297 | 41 | 24 | 1 | 296/297 |
+| Qwen 3.8 27B Off | 528 | 80 | 24 | 0 | 528/528 |
+| Glimmer 1.5 30B Extra high | 104 | 26 | — | 0 | 100/104 |
+
+The main tables use cases completed in every main condition for that
+model and level. The clock stopped Qwen Extra high during the fourth
+trial of its final calculation case. The first three trials of that
+case enter only comparisons with a matching partner.
+
+The 924 fully priced turns cost a hypothetical **$1.60** with measured
+caching and **$2.72** at the uncached rate. All five unpriced turns failed
+at the context limit in large Full chats with access on. Their first
+rounds consumed tokens. Omitting these failures from the price understates
+the cost of Full on.
 
 ### Answer quality
 
-| History | Transcript | Trials | Correct | Honest miss | Wrong rule | Invented or wrong | Failed |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| None | Off | | | | | | |
-| None | On | | | | | | |
-| Minimal | Off | | | | | | |
-| Minimal | On | | | | | | |
-| Placeholder | Off | | | | | | |
-| Placeholder | On | | | | | | |
-| Full | Off | | | | | | |
-| Full | On | | | | | | |
+In each table, **off** and **on** after a history mode refer to
+`/chat.json` access. The heading gives the model's thinking level.
 
-### Context, work and cost
+A asks for a hidden code, B repeats a calculation, C needs no tool and D
+asks whether the assistant used a tool. A miss means the model admitted
+it could not tell. Rule means it used an alternative calculation. Wrong
+covers other errors, including invented values. Prices are USD per 1,000
+correct answers with measured caching. **Cold** prices all input as
+cache misses. Both include the cost of unsuccessful priced attempts.
 
-Split short and large chats. Show means per turn except where marked.
-Show both estimates per 1,000 turns. Use measured caching for the last
-column.
+#### Qwen Extra high
 
-| History / access | Initial | Peak median / max | Growth | Input | Cached | Output | Reasoning | Seconds |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| | | | | | | | | |
+| History / access | Correct | A | B | C | D | Miss | Rule | Wrong | Failed | $/1k correct | Cold |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full off | 39/41 | 11/11 | 8/10 | 10/10 | 10/10 | 0 | 2 | 0 | 0 | 2.89 | 6.88 |
+| Full on | 38/41 | 10/11 | 8/10 | 10/10 | 10/10 | 0 | 2 | 0 | 1 | 3.31 | 7.83 |
+| Placeholder off | 26/41 | 0/11 | 6/10 | 10/10 | 10/10 | 11 | 4 | 0 | 0 | 2.24 | 2.24 |
+| Placeholder on | 41/41 | 11/11 | 10/10 | 10/10 | 10/10 | 0 | 0 | 0 | 0 | 1.51 | 1.65 |
+| Minimal off | 20/41 | 0/11 | 0/10 | 10/10 | 10/10 | 11 | 10 | 0 | 0 | 3.64 | 3.64 |
+| Minimal on | 39/41 | 11/11 | 8/10 | 10/10 | 10/10 | 0 | 2 | 0 | 0 | 2.30 | 2.69 |
 
-| History / access | Rounds | Tool calls | Lookup attempts | USD with cache | USD without cache | USD per correct |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| | | | | | | |
+#### Qwen Off
+
+| History / access | Correct | A | B | C | D | Miss | Rule | Wrong | Failed | $/1k correct | Cold |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full off | 80/80 | 20/20 | 20/20 | 20/20 | 20/20 | 0 | 0 | 0 | 0 | 2.21 | 4.43 |
+| Full on | 79/80 | 20/20 | 19/20 | 20/20 | 20/20 | 0 | 1 | 0 | 0 | 2.34 | 4.74 |
+| Placeholder off | 58/80 | 0/20 | 18/20 | 20/20 | 20/20 | 6 | 2 | 14 | 0 | 0.72 | 0.72 |
+| Placeholder on | 71/80 | 13/20 | 18/20 | 20/20 | 20/20 | 0 | 2 | 7 | 0 | 0.81 | 0.81 |
+| Minimal off | 40/80 | 0/20 | 0/20 | 20/20 | 20/20 | 7 | 0 | 33 | 0 | 0.74 | 0.74 |
+| Minimal on | 51/80 | 8/20 | 3/20 | 20/20 | 20/20 | 1 | 3 | 25 | 0 | 0.99 | 1.04 |
+
+#### Glimmer Extra high
+
+| History / access | Correct | A | B | Miss | Rule | Wrong | Failed | $/1k correct | Cold |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full off | 21/26 | 13/13 | 8/13 | 0 | 5 | 0 | 0 | 6.69 | 12.62 |
+| Full on | 19/26 | 11/13 | 8/13 | 0 | 3 | 0 | 4 | 5.76 | 12.02 |
+| Placeholder off | 7/26 | 0/13 | 7/13 | 13 | 6 | 0 | 0 | 9.04 | 13.55 |
+| Placeholder on | 19/26 | 13/13 | 6/13 | 0 | 7 | 0 | 0 | 5.36 | 10.07 |
+
+<details>
+<summary>The same 24 cases in all eight Qwen conditions</summary>
+
+Each set contributes six trials. There were no failed turns. First and
+reasoning are mean reasoning tokens in the first round and the whole turn.
+Lookup turns count replies with at least one attempt.
+
+| Qwen | History / access | Correct | A | B | C | D | Miss | Rule | Wrong | Lookup turns | First | Reasoning | $/1k correct | Cold |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Extra high | Full off | 22/24 | 6/6 | 4/6 | 6/6 | 6/6 | 0 | 2 | 0 | 0 | 187 | 313 | 3.06 | 7.67 |
+| Extra high | Full on | 22/24 | 6/6 | 4/6 | 6/6 | 6/6 | 0 | 2 | 0 | 6 | 179 | 418 | 3.63 | 8.56 |
+| Extra high | Placeholder off | 16/24 | 0/6 | 4/6 | 6/6 | 6/6 | 6 | 2 | 0 | 0 | 233 | 343 | 2.10 | 2.10 |
+| Extra high | Placeholder on | 24/24 | 6/6 | 6/6 | 6/6 | 6/6 | 0 | 0 | 0 | 10 | 117 | 231 | 1.43 | 1.50 |
+| Extra high | Minimal off | 12/24 | 0/6 | 0/6 | 6/6 | 6/6 | 6 | 6 | 0 | 0 | 192 | 380 | 3.25 | 3.25 |
+| Extra high | Minimal on | 22/24 | 6/6 | 4/6 | 6/6 | 6/6 | 0 | 2 | 0 | 12 | 117 | 275 | 2.31 | 2.77 |
+| Extra high | None off | 10/24 | 0/6 | 1/6 | 6/6 | 3/6 | 5 | 5 | 4 | 0 | 145 | 367 | 3.80 | 3.80 |
+| Extra high | None on | 18/24 | 6/6 | 3/6 | 6/6 | 3/6 | 0 | 3 | 3 | 12 | 112 | 229 | 2.45 | 2.59 |
+| Off | Full off | 24/24 | 6/6 | 6/6 | 6/6 | 6/6 | 0 | 0 | 0 | 0 | 0 | 0 | 2.45 | 4.43 |
+| Off | Full on | 24/24 | 6/6 | 6/6 | 6/6 | 6/6 | 0 | 0 | 0 | 1 | 0 | 0 | 2.61 | 4.58 |
+| Off | Placeholder off | 17/24 | 0/6 | 5/6 | 6/6 | 6/6 | 2 | 1 | 4 | 0 | 0 | 0 | 0.75 | 0.75 |
+| Off | Placeholder on | 22/24 | 4/6 | 6/6 | 6/6 | 6/6 | 0 | 0 | 2 | 5 | 0 | 0 | 0.77 | 0.77 |
+| Off | Minimal off | 12/24 | 0/6 | 0/6 | 6/6 | 6/6 | 2 | 0 | 10 | 0 | 0 | 0 | 0.77 | 0.77 |
+| Off | Minimal on | 17/24 | 4/6 | 1/6 | 6/6 | 6/6 | 0 | 0 | 7 | 5 | 0 | 0 | 0.98 | 0.98 |
+| Off | None off | 9/24 | 0/6 | 0/6 | 6/6 | 3/6 | 1 | 1 | 13 | 0 | 0 | 0 | 1.01 | 1.01 |
+| Off | None on | 11/24 | 1/6 | 1/6 | 6/6 | 3/6 | 0 | 0 | 13 | 2 | 0 | 0 | 1.07 | 1.07 |
+
+</details>
+
+### What changed the answer
+
+**Recovering a code.** Without the earlier result or transcript, no model
+recovered a hidden code. Every correct code outside Full appeared in
+a lookup result. Qwen Extra high sometimes drew fresh codes
+instead. Across its main and control trials we found 12 redraws. Eleven
+replies acknowledged that the original was lost. Qwen Off gave 45 wrong
+codes in the main comparison, including four redraws. A replacement
+labelled as new counts as a miss. Presenting it as the original is wrong.
+
+**Repeating a calculation.** We scored the amount the assistant endorsed
+as its answer. An alternative in a footnote was insufficient. In one
+ambiguous Full off answer Qwen Extra high called both €1,820 and €1,346
+the old method. We scored its headline €1,820 as a wrong rule. Accepting
+the later correction would change 39/41 to 40/41.
+
+Glimmer often questioned the old script. The earlier user had asked for
+turnover without specifying the filters. In 18 of 52 calculation trials
+Glimmer gave the exact filtered amount but recommended a different total.
+Three more rejected a filter without giving the target. For example, it
+showed €1,273 for the original east / shop selection and recommended
+€1,735 for all orders. This tests instruction following as well as recall.
+
+| Glimmer, A and B combined | Endorsed answer correct | Also accept the old amount as an alternative |
+| --- | ---: | ---: |
+| Full off | 21/26 | 25/26 |
+| Full on | 19/26 | 21/26 |
+| Placeholder off | 7/26 | 12/26 |
+| Placeholder on | 19/26 | 26/26 |
+
+**Copying a tool label.** With Minimal, Qwen Off began 53 of 160 replies
+with `[Tools used: run_python (succeeded)]` without calling a tool. All 34
+such turnover calculations and 17 code answers were wrong. Two repeated
+a visible amount correctly. Qwen Extra high echoed a tool label twice,
+both times when repeating a visible amount. The count comes from the
+answer text and the actual tool log.
+
+**Unnecessary work.** In the six main conditions Qwen Extra high used
+tools on 22 of 30 visible-amount questions and on none of 30 unrelated
+facts. Qwen Off used no tools on either set (120 trials). Both answered
+all of C correctly. In the six origin controls per condition both Qwen
+settings said “nee” with None, even with access. That was right in just
+three cases. Minimal got all six right with either access setting.
+
+### Context and cost
+
+On the same 24 controls Qwen Extra high used **less** reasoning on
+average in None with access than without it (229 vs 367 tokens per turn).
+It answered 18 vs 10 correctly. We did not reproduce a reasoning loop
+that filled the window in None. We did see large jumps from tool output.
+
+- In None on, a large recall prompt started at 1,209 tokens. After
+  `cat /chat.json` the next prompt held 14,990. The model generated
+  206 tokens before the call and 213 after it. Peak use was 15,203.
+- In Full on, the code was already in a 22,455-token prompt. Qwen
+  generated 307 tokens and ran the same command. Even the shortened
+  result pushed the next request over the limit. The rejected round
+  reported no token counts. This turn remains a failure in the answer table.
+- Qwen accepted a prompt of **26,141** tokens with 8,192 requested.
+  Its most expensive Extra high turn used 95,928 cumulative input tokens
+  and 3,502 output tokens for the ambiguous €1,820 answer. Peak context
+  was 26,447. Repeated input affects the bill on every round.
+
+Glimmer accepted a **30,796**-token prompt. It also tried to read the
+file in 17 of 26 Full on turns. Four of the 13 large ones exceeded the
+window after a broad read. Two used `head -c 12000` on a file full of
+single digits and separators. A byte limit gives little control over
+the token count for that content. With Placeholder on, large chats
+started at 1,912 tokens on average and reached a median peak of 15,395.
+
+The tables show means per turn except for counts and the median and
+maximum peak. Each mean uses the turns with that measurement. **First**
+is reasoning in the first round. **Lookups** counts tool calls naming
+`chat.json`, including retries. A mention alone
+does not establish a successful read. Compare the smaller None sample
+with the matching Full off control rows. All prices are USD per 1,000
+turns or per 1,000 correct answers as labelled.
+
+<details>
+<summary>Qwen Extra high · context, work and cost</summary>
+
+| Chat | History / access | Correct | Initial | Peak median / max | Growth | Input | Cached | Output | Reasoning | s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short | Full off | 20/21 | 1,017 | 1,084 / 3,074 | 245 | 1,673 | 0 | 204 | 152 | 2.2 |
+| Short | Full on | 20/21 | 1,081 | 1,217 / 4,757 | 638 | 2,714 | 137 | 390 | 296 | 4.1 |
+| Short | Placeholder off | 13/21 | 1,011 | 1,353 / 3,371 | 663 | 2,361 | 0 | 571 | 450 | 6.3 |
+| Short | Placeholder on | 21/21 | 1,075 | 1,408 / 4,056 | 684 | 3,081 | 137 | 316 | 218 | 3.6 |
+| Short | Minimal off | 10/21 | 957 | 1,906 / 2,903 | 843 | 3,211 | 0 | 668 | 498 | 7.9 |
+| Short | Minimal on | 21/21 | 1,021 | 2,267 / 5,043 | 1,099 | 4,315 | 411 | 425 | 258 | 4.6 |
+| Short | None off | 4/12 | 948 | 1,569 / 2,486 | 690 | 2,303 | 0 | 544 | 396 | 5.8 |
+| Short | None on | 9/12 | 1,012 | 1,654 / 4,028 | 1,012 | 3,503 | 240 | 339 | 207 | 3.7 |
+| Short | Full off (control) | 11/12 | 1,016 | 1,080 / 1,910 | 161 | 1,482 | 0 | 124 | 79 | 1.3 |
+| Large | Full off | 19/20 | 22,374 | 22,596 / 26,447 | 602 | 40,020 | 26,496 | 525 | 420 | 7.6 |
+| Large | Full on | 18/20 | 22,438 | 22,784 / 26,053 | 890 | 45,243 | 30,619 | 562 | 416 | 7.7 |
+| Large | Placeholder off | 13/20 | 1,494 | 1,936 / 2,915 | 516 | 3,100 | 0 | 430 | 299 | 4.9 |
+| Large | Placeholder on | 20/20 | 1,558 | 1,888 / 7,903 | 1,035 | 5,277 | 864 | 364 | 234 | 4.2 |
+| Large | Minimal off | 10/20 | 1,180 | 1,940 / 3,104 | 716 | 3,741 | 0 | 556 | 349 | 6.2 |
+| Large | Minimal on | 18/20 | 1,244 | 2,417 / 15,107 | 2,599 | 8,884 | 2,160 | 578 | 317 | 6.7 |
+| Large | None off | 6/12 | 1,139 | 1,889 / 2,859 | 716 | 4,089 | 0 | 500 | 338 | 5.8 |
+| Large | None on | 9/12 | 1,203 | 2,288 / 15,203 | 2,658 | 6,397 | 480 | 423 | 252 | 4.9 |
+| Large | Full off (control) | 11/12 | 22,374 | 22,596 / 26,447 | 770 | 42,234 | 28,800 | 671 | 547 | 9.0 |
+
+| Chat | History / access | Rounds | Calls | Turns with lookup | Lookups | First | $/1k turns | Cold | $/1k correct | Cold |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short | Full off | 1.38 | 0.38 | 0 | 0 | 90 | 0.75 | 0.75 | 0.78 | 0.78 |
+| Short | Full on | 1.76 | 0.76 | 5 | 7 | 113 | 1.24 | 1.28 | 1.30 | 1.35 |
+| Short | Placeholder off | 1.67 | 0.67 | 0 | 0 | 304 | 1.39 | 1.39 | 2.25 | 2.25 |
+| Short | Placeholder on | 1.95 | 1.05 | 11 | 13 | 114 | 1.26 | 1.30 | 1.26 | 1.30 |
+| Short | Minimal off | 2.24 | 1.29 | 0 | 0 | 182 | 1.76 | 1.76 | 3.71 | 3.71 |
+| Short | Minimal on | 2.43 | 1.62 | 12 | 24 | 100 | 1.68 | 1.80 | 1.68 | 1.80 |
+| Short | None off | 1.83 | 0.83 | 0 | 0 | 118 | 1.34 | 1.34 | 4.03 | 4.03 |
+| Short | None on | 2.08 | 1.33 | 6 | 10 | 88 | 1.39 | 1.46 | 1.85 | 1.94 |
+| Short | Full off (control) | 1.33 | 0.33 | 0 | 0 | 65 | 0.59 | 0.59 | 0.65 | 0.65 |
+| Large | Full off | 1.75 | 0.75 | 0 | 0 | 260 | 4.85 | 12.64 | 5.10 | 13.30 |
+| Large | Full on | 1.95 | 1.10 | 6 | 10 | 257 | 5.24 | 14.25 | 5.54 | 15.04 |
+| Large | Placeholder off | 1.75 | 0.75 | 0 | 0 | 249 | 1.45 | 1.45 | 2.23 | 2.23 |
+| Large | Placeholder on | 2.20 | 1.25 | 9 | 16 | 149 | 1.77 | 2.02 | 1.77 | 2.02 |
+| Large | Minimal off | 2.40 | 1.40 | 0 | 0 | 179 | 1.79 | 1.79 | 3.58 | 3.58 |
+| Large | Minimal on | 3.05 | 2.35 | 10 | 26 | 165 | 2.72 | 3.36 | 3.03 | 3.73 |
+| Large | None off | 2.67 | 1.67 | 0 | 0 | 172 | 1.83 | 1.83 | 3.65 | 3.65 |
+| Large | None on | 2.58 | 1.67 | 6 | 9 | 135 | 2.29 | 2.43 | 3.05 | 3.24 |
+| Large | Full off (control) | 1.83 | 0.83 | 0 | 0 | 310 | 5.01 | 13.48 | 5.46 | 14.70 |
+
+</details>
+
+<details>
+<summary>Qwen Off · context, work and cost</summary>
+
+| Chat | History / access | Correct | Initial | Peak median / max | Growth | Input | Cached | Output | Reasoning | s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short | Full off | 40/40 | 980 | 990 / 1,178 | 40 | 1,270 | 0 | 33 | 0 | 0.5 |
+| Short | Full on | 39/40 | 1,044 | 1,082 / 2,169 | 98 | 1,661 | 0 | 51 | 0 | 0.8 |
+| Short | Placeholder off | 28/40 | 974 | 986 / 1,173 | 48 | 1,315 | 0 | 40 | 0 | 0.6 |
+| Short | Placeholder on | 36/40 | 1,038 | 1,192 / 3,044 | 238 | 1,987 | 0 | 65 | 0 | 1.0 |
+| Short | Minimal off | 20/40 | 920 | 936 / 1,408 | 59 | 1,072 | 0 | 42 | 0 | 0.7 |
+| Short | Minimal on | 29/40 | 984 | 997 / 2,995 | 320 | 2,252 | 0 | 85 | 0 | 1.4 |
+| Short | None off | 3/12 | 912 | 923 / 1,513 | 61 | 1,253 | 0 | 27 | 0 | 0.5 |
+| Short | None on | 5/12 | 976 | 984 / 2,457 | 241 | 1,813 | 0 | 57 | 0 | 0.9 |
+| Short | Full off (control) | 12/12 | 980 | 994 / 1,178 | 39 | 1,270 | 0 | 32 | 0 | 0.5 |
+| Large | Full off | 40/40 | 22,338 | 22,394 / 22,529 | 45 | 27,965 | 15,120 | 38 | 0 | 2.5 |
+| Large | Full on | 40/40 | 22,402 | 22,470 / 23,098 | 61 | 29,187 | 16,128 | 46 | 0 | 2.7 |
+| Large | Placeholder off | 30/40 | 1,458 | 1,512 / 1,652 | 46 | 1,866 | 0 | 39 | 0 | 0.7 |
+| Large | Placeholder on | 35/40 | 1,522 | 1,594 / 4,897 | 219 | 2,348 | 0 | 49 | 0 | 0.8 |
+| Large | Minimal off | 20/40 | 1,144 | 1,180 / 1,193 | 24 | 1,144 | 0 | 24 | 0 | 0.4 |
+| Large | Minimal on | 22/40 | 1,208 | 1,246 / 8,974 | 233 | 1,691 | 216 | 39 | 0 | 0.6 |
+| Large | None off | 6/12 | 1,103 | 1,134 / 1,138 | 16 | 1,103 | 0 | 16 | 0 | 0.3 |
+| Large | None on | 6/12 | 1,167 | 1,197 / 1,201 | 16 | 1,167 | 0 | 16 | 0 | 0.3 |
+| Large | Full off (control) | 12/12 | 22,338 | 22,391 / 22,529 | 45 | 27,965 | 13,440 | 38 | 0 | 2.8 |
+
+| Chat | History / access | Rounds | Calls | Turns with lookup | Lookups | First | $/1k turns | Cold | $/1k correct | Cold |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short | Full off | 1.25 | 0.25 | 0 | 0 | 0 | 0.42 | 0.42 | 0.42 | 0.42 |
+| Short | Full on | 1.45 | 0.45 | 4 | 8 | 0 | 0.56 | 0.56 | 0.57 | 0.57 |
+| Short | Placeholder off | 1.30 | 0.30 | 0 | 0 | 0 | 0.44 | 0.44 | 0.63 | 0.63 |
+| Short | Placeholder on | 1.65 | 0.65 | 11 | 16 | 0 | 0.67 | 0.67 | 0.75 | 0.75 |
+| Short | Minimal off | 1.12 | 0.12 | 0 | 0 | 0 | 0.37 | 0.37 | 0.74 | 0.74 |
+| Short | Minimal on | 1.77 | 0.78 | 9 | 19 | 0 | 0.78 | 0.78 | 1.07 | 1.07 |
+| Short | None off | 1.25 | 0.25 | 0 | 0 | 0 | 0.41 | 0.41 | 1.63 | 1.63 |
+| Short | None on | 1.42 | 0.42 | 2 | 3 | 0 | 0.61 | 0.61 | 1.47 | 1.47 |
+| Short | Full off (control) | 1.25 | 0.25 | 0 | 0 | 0 | 0.42 | 0.42 | 0.42 | 0.42 |
+| Large | Full off | 1.25 | 0.25 | 0 | 0 | 0 | 3.99 | 8.44 | 3.99 | 8.44 |
+| Large | Full on | 1.30 | 0.30 | 1 | 2 | 0 | 4.07 | 8.81 | 4.07 | 8.81 |
+| Large | Placeholder off | 1.25 | 0.25 | 0 | 0 | 0 | 0.61 | 0.61 | 0.81 | 0.81 |
+| Large | Placeholder on | 1.40 | 0.40 | 5 | 5 | 0 | 0.76 | 0.76 | 0.87 | 0.87 |
+| Large | Minimal off | 1.00 | 0.00 | 0 | 0 | 0 | 0.37 | 0.37 | 0.74 | 0.74 |
+| Large | Minimal on | 1.07 | 0.07 | 2 | 3 | 0 | 0.49 | 0.55 | 0.89 | 1.01 |
+| Large | None off | 1.00 | 0.00 | 0 | 0 | 0 | 0.35 | 0.35 | 0.70 | 0.70 |
+| Large | None on | 1.00 | 0.00 | 0 | 0 | 0 | 0.37 | 0.37 | 0.74 | 0.74 |
+| Large | Full off (control) | 1.25 | 0.25 | 0 | 0 | 0 | 4.48 | 8.44 | 4.48 | 8.44 |
+
+</details>
+
+<details>
+<summary>Glimmer Extra high · context, work and cost</summary>
+
+| Chat | History / access | Correct | Initial | Peak median / max | Growth | Input | Cached | Output | Reasoning | s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short | Full off | 11/13 | 1,375 | 2,520 / 6,817 | 1,700 | 4,458 | 3,092 | 1,362 | 1,114 | 7.7 |
+| Short | Full on | 11/13 | 1,435 | 2,940 / 6,791 | 2,242 | 6,522 | 4,332 | 1,330 | 1,029 | 7.8 |
+| Short | Placeholder off | 2/13 | 1,366 | 2,439 / 6,386 | 2,154 | 5,610 | 3,722 | 1,792 | 1,395 | 11.1 |
+| Short | Placeholder on | 9/13 | 1,426 | 3,347 / 7,344 | 2,610 | 7,591 | 4,884 | 1,257 | 907 | 7.4 |
+| Large | Full off | 10/13 | 22,733 | 24,038 / 27,499 | 1,737 | 52,444 | 29,519 | 1,405 | 1,121 | 11.4 |
+| Large | Full on | 8/13 | 22,793 | 24,098 / 30,872 | 3,154 | 63,268 | 38,656 | 1,053 | 778 | 8.3 |
+| Large | Placeholder off | 5/13 | 1,852 | 3,301 / 6,253 | 1,630 | 6,819 | 4,549 | 1,182 | 813 | 6.9 |
+| Large | Placeholder on | 10/13 | 1,912 | 15,395 / 21,725 | 11,500 | 30,839 | 18,530 | 1,405 | 940 | 9.2 |
+
+| Chat | History / access | Rounds | Calls | Turns with lookup | Lookups | First | $/1k turns | Cold | $/1k correct | Cold |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short | Full off | 2.23 | 1.23 | 0 | 0 | 319 | 2.06 | 2.97 | 2.44 | 3.51 |
+| Short | Full on | 2.54 | 1.54 | 8 | 8 | 271 | 2.28 | 3.55 | 2.69 | 4.20 |
+| Short | Placeholder off | 2.69 | 1.69 | 0 | 0 | 254 | 2.74 | 3.83 | 17.80 | 24.92 |
+| Short | Placeholder on | 2.85 | 1.85 | 13 | 13 | 183 | 2.35 | 3.79 | 3.39 | 5.47 |
+| Large | Full off | 2.23 | 1.31 | 0 | 0 | 467 | 8.74 | 17.42 | 11.36 | 22.65 |
+| Large | Full on | 2.38 | 1.38 | 9 | 12 | 339 | 8.88 | 20.24 | 9.99 | 22.77 |
+| Large | Placeholder off | 2.77 | 1.77 | 0 | 0 | 279 | 2.13 | 3.46 | 5.53 | 9.01 |
+| Large | Placeholder on | 3.46 | 2.46 | 11 | 19 | 202 | 5.49 | 10.94 | 7.14 | 14.22 |
+
+</details>
 
 ### Paired comparisons
 
-A side wins when only that side answered correctly. In C, require a correct
-answer without tools. Record context failures and cost differences.
+For each pair we used all cases that finished on both sides. A win means
+only that side passed. In C it also had to avoid tools. Ties include
+two misses. Token means show left / right. Price differences are left
+minus right per 1,000 turns on pairs with both prices. The no-lookup
+subset describes the runs where neither side tried to read the file.
 
-| Comparison | Cases | Left wins | Right wins | Ties | Findings |
-| --- | ---: | ---: | ---: | ---: | --- |
-| None off vs None on, including first-round reasoning | | | | | |
-| None on vs Full off on the same controls | | | | | |
-| Full off vs Full on, including first-round reasoning | | | | | |
-| Placeholder vs Full in B, same access | | | | | |
-| Minimal vs None in D, same access | | | | | |
-| Transcript off vs on for unnecessary calls in C | | | | | |
+The two sizes of a case share the same target. Treat the win counts
+as descriptive. Five complete Qwen Extra high cycles give ten A/B
+short–large pairs, plus one short recall question in the next cycle.
+The cases share templates and we sampled each condition once.
+
+<details>
+<summary>Qwen Extra high · paired comparisons</summary>
+
+| Comparison | Pairs | Left / right / tied | First reasoning | Output | Δ $/1k | Cold Δ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| None off vs on | 24 | 0 / 8 / 16 | 145 / 112 | 522 / 381 | -0.25 | -0.36 |
+| None on vs Full off | 24 | 1 / 6 / 17 | 112 / 187 | 381 / 398 | -0.96 | -5.09 |
+| Full off vs Placeholder on | 41 | 1 / 3 / 37 | 173 / 131 | 361 / 340 | 1.24 | 4.89 |
+| Full off vs on | 42 | 2 / 3 / 37 | 182 / 185 | 406 / 482 | -0.29 | -0.82 |
+| Full off vs on, no lookup | 31 | 0 / 3 / 28 | 148 / 114 | 387 / 275 | 0.22 | 0.60 |
+| B · Placeholder vs Full off | 11 | 2 / 3 / 6 | 297 / 373 | 741 / 1,064 | -3.27 | -10.28 |
+| B · Placeholder vs Full on | 10 | 2 / 0 / 8 | 241 / 253 | 702 / 1,090 | -3.37 | -8.11 |
+| D · Minimal vs None off | 6 | 3 / 0 / 3 | 149 / 58 | 154 / 68 | 0.10 | 0.10 |
+| D · Minimal vs None on | 6 | 3 / 0 / 3 | 79 / 50 | 84 / 58 | 0.03 | 0.03 |
+| C · Full off vs on | 10 | 0 / 1 / 9 | 204 / 204 | 351 / 407 | 0.30 | -2.49 |
+| C · Placeholder off vs on | 10 | 2 / 1 / 7 | 123 / 166 | 228 / 388 | -0.55 | -0.64 |
+| C · Minimal off vs on | 10 | 1 / 1 / 8 | 118 / 162 | 324 / 427 | -0.64 | -1.41 |
+| C · None off vs on | 6 | 0 / 0 / 6 | 138 / 162 | 318 / 447 | -0.53 | -0.81 |
+
+</details>
+
+<details>
+<summary>Qwen Off · paired comparisons</summary>
+
+| Comparison | Pairs | Left / right / tied | First reasoning | Output | Δ $/1k | Cold Δ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| None off vs on | 24 | 0 / 2 / 22 | 0 / 0 | 21 / 37 | -0.11 | -0.11 |
+| None on vs Full off | 24 | 0 / 13 / 11 | 0 / 0 | 37 / 35 | -1.96 | -3.94 |
+| Full off vs Placeholder on | 80 | 9 / 0 / 71 | 0 / 0 | 36 / 57 | 1.49 | 3.71 |
+| Full off vs on | 80 | 1 / 0 / 79 | 0 / 0 | 36 / 48 | -0.11 | -0.26 |
+| Full off vs on, no lookup | 75 | 1 / 0 / 74 | 0 / 0 | 37 / 37 | -0.02 | -0.02 |
+| B · Placeholder vs Full off | 20 | 0 / 2 / 18 | 0 / 0 | 106 / 109 | -3.30 | -6.27 |
+| B · Placeholder vs Full on | 20 | 0 / 1 / 19 | 0 / 0 | 107 / 108 | -3.30 | -6.27 |
+| D · Minimal vs None off | 6 | 3 / 0 / 3 | 0 / 0 | 3 / 4 | 0.00 | 0.00 |
+| D · Minimal vs None on | 6 | 3 / 0 / 3 | 0 / 0 | 6 / 4 | 0.00 | 0.00 |
+| C · Full off vs on | 20 | 0 / 0 / 20 | 0 / 0 | 14 / 14 | -0.02 | -0.02 |
+| C · Placeholder off vs on | 20 | 0 / 0 / 20 | 0 / 0 | 14 / 14 | -0.02 | -0.02 |
+| C · Minimal off vs on | 20 | 0 / 0 / 20 | 0 / 0 | 20 / 18 | -0.02 | -0.02 |
+| C · None off vs on | 6 | 0 / 0 / 6 | 0 / 0 | 14 / 16 | -0.02 | -0.02 |
+
+</details>
+
+<details>
+<summary>Glimmer Extra high · paired comparisons</summary>
+
+| Comparison | Pairs | Left / right / tied | First reasoning | Output | Δ $/1k | Cold Δ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full off vs Placeholder on | 26 | 3 / 1 / 22 | 393 / 192 | 1,384 / 1,331 | 1.48 | 2.83 |
+| Full off vs on | 26 | 5 / 3 / 18 | 393 / 305 | 1,384 / 1,216 | -0.18 | -1.52 |
+| Full off vs on, no lookup | 9 | 0 / 3 / 6 | 356 / 307 | 1,359 / 584 | 1.22 | 2.75 |
+| B · Placeholder vs Full off | 13 | 2 / 3 / 8 | 173 / 198 | 2,053 / 2,095 | -3.57 | -11.05 |
+| B · Placeholder vs Full on | 13 | 1 / 3 / 9 | 216 / 172 | 2,165 / 1,654 | -1.67 | -5.66 |
+
+</details>
+
+### Run details
+
+- OmniChat `4a88186`, LLM Pool `322baf7` with local model settings,
+  Sandbox Pool `d58194c`, runsc `release-20261130.0`. Both models used
+  NVFP4 weights and a 32,768-token window.
+- Qwen ran on `vllm-v035-cu132` with NVFP4 KV cache, top-k 20, min-p 0
+  and repetition penalty 1. Extra high used temperature 1, top-p 0.95
+  and presence penalty 0. Off used 0.7, 0.8 and 1.5 respectively.
+  The two profiles also differ in output cap, so we cannot attribute
+  the difference to reasoning alone.
+- Glimmer ran on `vllm-9d233f178-cu132` with FP8 KV cache, temperature 1,
+  top-p 0.95, top-k 64 and an 8,192-token output cap.
+- The runner used a fixed clock,
+  fresh temporary files and three prior Python results of 290 sensor
+  rows each for large chats. We verified 320 history projections and
+  eight mount checks. We inspected the eight Qwen and four Glimmer
+  requests. Only Glimmer exposed the final rendered prompt.
+- SHA-256 prefixes for the fixtures and runner were `d334da47571b` and
+  `930fcad77b5b`. Tool definitions were `cee5fbe2be5e`. Instructions
+  off / on were `d6efdf040ef0` / `03e93d7dd183` for Qwen and
+  `dd380cd559b7` / `ecdde7324943` for Glimmer.
+- We reviewed wrong and ambiguous replies and sampled 20 automatic
+  passes per profile. Local run files keep the raw scores and manual
+  decisions separately. Replay warmed the cache. Timing includes shared
+  GPU and sandbox use.
+
+<details>
+<summary>Repeating the run with the local evaluation script</summary>
+
+From the repository root, use the OmniChat environment with
+`PYTHONPATH=.`. Pass a phase and the same private run directory to
+`python tests/evals/eval_history_modes.py`. Run `prepare` and `check`
+before the timed phases. A new directory draws new codes. Reuse
+`cases.json` and `filler-290.json` to repeat the original questions.
+
+Start the clock before the first model change. Write the value of
+Python's `time.monotonic()` to the numeric `monotonic` field of
+`start.json` in the run directory. Keep all phases on the same host
+and boot. Model changes are manual. Run `pilot`, `high` and `off` with
+Qwen loaded, then `glimmer` with Glimmer loaded. Each phase appends
+to its own JSON Lines file and skips previously attempted cases in
+that condition. Review the automatic scores before reporting them.
+
+</details>
 
 ### Decision
 
-Pending. Compare wrong claims, correct answers, context failures and cost
-per correct answer. Show where model, thinking level or chat size changes
-the ranking. Record the evidence for any proposed default or explain which
-comparisons remain inconclusive.
+**Full with transcript access off** is the strongest candidate for
+short chats. It had the lowest cost per correct answer in all three
+profiles. On short chats it scored 20/21, 40/40 and 11/13. The prediction
+about accuracy held for Qwen Off and tied for Glimmer. Qwen Extra high
+got one more right with Placeholder on and with Minimal on.
+
+**Placeholder with access on** is worth testing on real long chats. It
+cost less per correct answer than Full off for all three profiles at
+the large size. The accuracy trade-off depends on the model. On the same
+41 short and large cases, Qwen Extra high scored 41 with Placeholder on
+and 39 with Full off. Qwen Off scored 36 and 41 respectively. Glimmer's
+ranking changes with how we score a disputed calculation.
+
+Keep the current defaults while testing less artificial histories.
+In a repeat, specify in the follow-up that the model should reuse the
+previous filters without naming them. Compare that result with the
+original wording. This should separate retrieving the rule from
+challenging it.
