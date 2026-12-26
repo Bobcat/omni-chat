@@ -75,7 +75,7 @@ function appendMessage(list, role, value) {
   return { message, text, content };
 }
 
-export function mountChat(root, onHistoryChange) {
+export function mountChat(root, onHistoryChange, chatSettings) {
   const dev = new URLSearchParams(location.search).has("dev");
   const log = root.querySelector(".chat-log");
   const messages = root.querySelector("#messages");
@@ -245,6 +245,7 @@ export function mountChat(root, onHistoryChange) {
   function refreshModels() {
     if (readingModels) return readingModels;
     readingModels = listModels().then((models) => {
+      chatSettings.configure(models);
       defaultModel = models.default_model;
       availableModels = models.models;
       modelControls = models.model_controls;
@@ -304,7 +305,7 @@ export function mountChat(root, onHistoryChange) {
 
   function getConversation() {
     if (conversation) return conversation;
-    const pending = createConversation(selectedModel).then(async ({ id, model }) => {
+    const pending = createConversation(selectedModel, chatSettings.preference()).then(async ({ id, model }) => {
       if (conversation === pending) {
         conversationId = id;
         selectedModel = model;

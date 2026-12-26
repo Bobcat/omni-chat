@@ -1,13 +1,16 @@
 const SETTINGS = "#settings";
 const APPEARANCE = "#settings/appearance";
+const NEW_CHATS = "#settings/new-chats";
 
-export function mountSettings(mobile, onNavigate) {
+export function mountSettings(mobile, chatSettings, onNavigate) {
   const page = document.querySelector("#settings-page");
   const sheet = document.querySelector("#settings-sheet");
   const body = sheet.querySelector(".settings-sheet-body");
   const title = document.querySelector("#settings-sheet-title");
   const back = document.querySelector("#settings-back");
   const openAppearance = document.querySelector("#open-appearance");
+  const openNewChats = document.querySelector("#open-new-chats");
+  const newChats = document.querySelector("#new-chats-options");
   const appearance = document.querySelector("#appearance-options");
   const heading = document.querySelector("#appearance-title");
   let previousView = "";
@@ -15,9 +18,9 @@ export function mountSettings(mobile, onNavigate) {
 
   function render() {
     const hash = window.location.hash;
-    const open = hash === SETTINGS || hash === APPEARANCE;
+    const open = [SETTINGS, APPEARANCE, NEW_CHATS].includes(hash);
     const onMobile = open && mobile.matches;
-    const nested = onMobile && hash === APPEARANCE;
+    const nested = onMobile && hash !== SETTINGS;
     const view = onMobile ? hash : open ? "desktop" : "";
     const viewChanged = previousView !== view;
     previousView = view;
@@ -25,13 +28,15 @@ export function mountSettings(mobile, onNavigate) {
     onNavigate(open, onMobile);
 
     const parent = onMobile ? body : page;
-    if (appearance.parentElement !== parent) parent.append(appearance);
-    appearance.hidden = onMobile && !nested;
+    if (appearance.parentElement !== parent) parent.append(appearance, newChats);
+    appearance.hidden = onMobile && hash !== APPEARANCE;
+    newChats.hidden = onMobile && hash !== NEW_CHATS;
+    if (viewChanged && open && !newChats.hidden) chatSettings.reset();
     if (onMobile) {
-      title.textContent = nested ? "Appearance" : "Settings";
+      title.textContent = !nested ? "Settings" : hash === APPEARANCE ? "Appearance" : "New chats";
       back.setAttribute("aria-label", nested ? "Back to settings" : "Close settings");
       sheet.toggleAttribute("data-nested", nested);
-      openAppearance.hidden = nested;
+      openAppearance.hidden = openNewChats.hidden = nested;
       if (!sheet.open) sheet.showModal();
       if (viewChanged) back.focus();
     } else {
@@ -42,12 +47,12 @@ export function mountSettings(mobile, onNavigate) {
 
   function navigate(hash) {
     if (window.location.hash === hash || backPending) return;
-    if (hash === APPEARANCE && !window.history.state?.settingsDepth) {
+    if (hash !== SETTINGS && !window.history.state?.settingsDepth) {
       // Establish a chat entry when Settings was opened from a direct link.
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
       window.history.pushState({ settingsDepth: 1 }, "", SETTINGS);
     }
-    window.history.pushState({ settingsDepth: hash === APPEARANCE ? 2 : 1 }, "", hash);
+    window.history.pushState({ settingsDepth: hash === SETTINGS ? 1 : 2 }, "", hash);
     render();
   }
 
@@ -59,7 +64,7 @@ export function mountSettings(mobile, onNavigate) {
       window.history.go(all ? -depth : -1);
     } else {
       // A direct link has no settings entry to go back to.
-      const next = !all && window.location.hash === APPEARANCE
+      const next = !all && window.location.hash !== SETTINGS
         ? SETTINGS : window.location.pathname + window.location.search;
       window.history.replaceState(null, "", next);
       render();
@@ -67,6 +72,7 @@ export function mountSettings(mobile, onNavigate) {
   }
 
   back.addEventListener("click", () => close());
+  openNewChats.addEventListener("click", () => navigate(NEW_CHATS));
   openAppearance.addEventListener("click", () => navigate(APPEARANCE));
   sheet.addEventListener("cancel", (event) => {
     event.preventDefault();
@@ -84,6 +90,7 @@ export function mountSettings(mobile, onNavigate) {
   render();
   return {
     open: () => { if (!previousView) navigate(SETTINGS); },
+    back: () => close(),
     close: () => close(true),
   };
 }

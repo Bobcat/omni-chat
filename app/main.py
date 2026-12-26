@@ -26,10 +26,10 @@ from starlette.requests import ClientDisconnect, HTTPConnection
 from starlette.types import Receive, Scope, Send
 
 from app.config import (
-    LIMITS, LOOPBACK_PORT, SANDBOX_CHAT_JSON, TemporaryChatOptions, VoiceSettings, load_deepseek_key,
+    LIMITS, LOOPBACK_PORT, SANDBOX_CHAT_JSON, ChatSettings, TemporaryChatOptions, VoiceSettings, load_deepseek_key,
     load_public_origin, load_settings,
 )
-from app.conversation.controller import Conversation
+from app.conversation.controller import Conversation, default_chat_settings
 from app.conversation.live_voice import VOICE_LANGUAGE_PATTERN, VoiceSession
 from app.conversation.model import ChatTurn
 from app.conversation.model_switch import ModelSwitch, ModelSwitchError, loadable_models
@@ -78,6 +78,7 @@ class ModelChoice(BaseModel):
 
 class ChatChoice(BaseModel, extra="forbid"):
     model: str | None = Field(default=None, max_length=LIMITS.model_name_chars)
+    settings: ChatSettings = Field(default_factory=default_chat_settings)
 
 
 def download_headers(filename: str, size: int) -> dict[str, str]:
@@ -459,8 +460,12 @@ async def list_models(request: Request, response: Response) -> dict:
     unloaded = [name for name, entry in catalog.items() if not entry["is_loaded"]]
     preferences = request.app.state.new_chat_models
     default = preferred_model(preferences, models)
+    blocked = None if files_enabled(request) else "profile"
+    if not SANDBOX_CHAT_JSON or getattr(request.app.state, "sandbox_pool", None) is None:
+        blocked = "server"
     result = {"default_model": default, "models": list(models), "model_controls": models,
-              "unloaded_models": unloaded}
+              "unloaded_models": unloaded, "chat_defaults": default_chat_settings(),
+              "transcript_blocked": blocked}
     switch = getattr(request.app.state, "model_switch", None)
     if switch is not None and direct_local:
         result.update(locked_model=switch.locked_model, loadable_models=loadable_models(catalog, switch.locked_model))
@@ -560,10 +565,11 @@ async def reply_status(conversation_id: UUID, request_id: UUID, request: Request
 
 
 @app.post("/api/conversations", status_code=201)
-async def create_conversation(request: Request, response: Response, choice: ChatChoice | None = None) -> dict[str, UUID | str]:
+async def create_conversation(request: Request, response: Response, choice: ChatChoice | None = None) -> dict:
     require_same_origin(request)
     state = request.app.state
-    if choice is not None and choice.model is not None:
+    choice = choice or ChatChoice()
+    if choice.model is not None:
         await require_loaded_model(state.llm_pool, choice.model, include_remote=is_direct_local_request(request))
         model = choice.model
     else:
@@ -576,12 +582,13 @@ async def create_conversation(request: Request, response: Response, choice: Chat
         if conversation.idle_before(cutoff):
             del state.conversations[conversation_id]
     conversation_id = uuid4()
-    owner, token = state.chat_store.create_chat(guest_owner(request), str(conversation_id), model)
+    owner, token = state.chat_store.create_chat(guest_owner(request), str(conversation_id), model,
+                                                **choice.settings.model_dump())
     if token is not None:
         set_guest_cookie(response, token)
     response.headers["Cache-Control"] = "no-store"
     live_chat(state, owner, conversation_id, model)
-    return {"id": conversation_id, "model": model}
+    return {"id": conversation_id, "model": model, "settings": choice.settings}
 
 
 @app.get("/api/conversations/{conversation_id}")
@@ -594,6 +601,21 @@ async def get_conversation(conversation_id: UUID, request: Request, response: Re
         **chat,
         "turns": [turn.for_browser() for turn in state.chat_store.turns(owner, chat_id)],
     }
+
+
+@app.get("/api/conversations/{conversation_id}/settings")
+async def get_chat_settings(conversation_id: UUID, request: Request, response: Response) -> ChatSettings:
+    _, chat = require_chat(request, conversation_id)
+    response.headers["Cache-Control"] = "no-store"
+    return chat["settings"]
+
+
+@app.put("/api/conversations/{conversation_id}/settings", status_code=204)
+async def set_chat_settings(conversation_id: UUID, settings: ChatSettings, request: Request) -> None:
+    require_same_origin(request)
+    owner, _ = require_chat(request, conversation_id)
+    if not request.app.state.chat_store.set_settings(owner, str(conversation_id), settings):
+        raise HTTPException(404, "Chat not found.")
 
 
 @app.get("/api/conversations/{conversation_id}/turns/{turn_id}")
@@ -750,7 +772,7 @@ async def send_message(
     )
 
     async def lines():
-        if state.chat_store.get_chat(owner, chat_id) is None:
+        if not state.chat_store.owns_chat(owner, chat_id):
             yield json.dumps({"type": "error", "message": "The chat changed. Reopen it and try again."}) + "\n"
             return
         if conversation.model != model:
@@ -780,7 +802,7 @@ async def send_message(
             async with aclosing(conversation.reply(
                 state.llm_pool, text, handlers=reply_tools(request, owner, conversation, chat_id=chat["id"]),
                 request_id=request_id, uploads=uploads, public=public, on_unsaved_stop=unsaved_stop,
-                controls=controls, trace_pool="dev" in request.query_params,
+                controls=controls, settings=chat["settings"], trace_pool="dev" in request.query_params,
             )) as events:
                 async for event in events:
                     if event.get("turn_id") is not None or event.get("unsaved"):
@@ -857,15 +879,17 @@ async def voice_session(
             await socket.close(code=1011)
             return
 
-        def spoken_tools() -> list[ReplyTool]:
-            if not state.chat_store.renew(owner):
+        def spoken_settings() -> ChatSettings:
+            current = state.chat_store.get_chat(owner, chat["id"])
+            if current is None or not state.chat_store.renew(owner):
                 raise RuntimeError("The voice chat has expired.")
-            return reply_tools(socket, owner, conversation, chat_id=chat["id"])
+            return current["settings"]
 
         session = VoiceSession(
             socket, conversation, state.asr_pool, state.llm_pool, settings, state.tts_pool,
             language=None if language == "auto" else language or settings.language,
-            controls=controls, tools_for_reply=spoken_tools, public=not is_direct_local_request(socket),
+            controls=controls, settings_for_reply=spoken_settings, public=not is_direct_local_request(socket),
+            tools_for_reply=lambda: reply_tools(socket, owner, conversation, chat_id=chat["id"]),
         )
         await session.run()
     except WebSocketDisconnect:

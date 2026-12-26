@@ -5,6 +5,7 @@ import {
 } from "../foundation/spa-foundation/index.js";
 import { mountChat } from "./workflows/chat/index.js";
 import { mountChatHistory } from "./workflows/chat/history.js";
+import { mountChatSettings } from "./workflows/settings/chat-settings.js";
 import { mountSettings } from "./workflows/settings/index.js";
 
 const viewport = window.visualViewport;
@@ -25,13 +26,14 @@ if (viewport) {
 }
 
 const chat = document.querySelector("#chat");
-const { newConversation, restoreConversation, stopListening } = mountChat(chat, (id, options) => history.refresh(id, options));
+const chatSettings = mountChatSettings(() => { if (mobile.matches) settings.back(); });
+const { newConversation, restoreConversation, stopListening } = mountChat(chat, (id) => history.refresh(id), chatSettings);
 const sidebar = document.querySelector("#sidebar");
 const sidebarToggle = document.querySelector("#sidebar-toggle");
 const sidebarContent = document.querySelector("#sidebar-content");
 const mobile = matchMedia("(max-width: 600px)");
 const settingsButton = document.querySelector("#open-settings");
-const settings = mountSettings(mobile, (open, inSheet) => {
+const settings = mountSettings(mobile, chatSettings, (open, inSheet) => {
   if (open) stopListening();
   chat.hidden = open && !inSheet;
   if (open) settingsButton.setAttribute("aria-current", "page");
@@ -46,6 +48,7 @@ const persistence = createShellPersistence({
 });
 const history = mountChatHistory(document.querySelector("#chat-history"), {
   selectChat: settings.close,
+  editSettings: chatSettings.edit,
   openChat: (saved) => {
     if (mobile.matches) shellState.setSidebarOpen(false, "openConversation");
     restoreConversation(saved);
@@ -130,7 +133,7 @@ settingsButton.addEventListener("click", () => {
   settings.open();
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && mobile.matches && shellState.getSnapshot().sidebarOpen && !event.target.closest("dialog")) {
+  if (event.key === "Escape" && mobile.matches && shellState.getSnapshot().sidebarOpen && !event.target.closest("dialog, [popover]")) {
     shellState.setSidebarOpen(false, "escape");
   }
 });

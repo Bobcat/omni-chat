@@ -24,8 +24,9 @@ OmniChat host as a fallback.
 - Allow Python and Bash on the direct local listener and, when explicitly
   enabled, through the configured HTTPS tunnel with local models. Each call starts
   in a fresh sandbox with read-only `/input/`, writable `/output/` and
-  per-call scratch space in `/tmp/`. When `sandbox_chat_json` is enabled,
-  calls in one model round share the same read-only `/chat.json` if the
+  per-call scratch space in `/tmp/`. The server must enable `sandbox_chat_json`
+  and saved chats must allow [Transcript access](docs/chat-inspector.md#which-values-apply).
+  Eligible calls in one round share the same read-only `/chat.json` if the
   full snapshot fits within its separate 8 MiB limit. For regular chats,
   check ownership before transfer and publication. Hold the chat lock from snapshot
   through save or discard. Keep Temporary Chat files off disk.

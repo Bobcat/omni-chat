@@ -701,12 +701,14 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertIsNone(self.client.get("/api/models").json()["default_model"])
         self.assertEqual(self.client.post("/api/conversations").status_code, 409)
 
+    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "minimal")
     def test_select_model_for_new_and_existing_chat_and_restore_it(self):
         self.assertEqual(self.client.get("/api/models").json(), {
             "default_model": "test-gemma", "models": ["test-gemma", "test-qwen"],
             "model_controls": {name: {**values, "reasoning_default": None} for name, values in self.pool.models.items()},
             "unloaded_models": [],
-            "model_display": {},
+            "model_display": {}, "transcript_blocked": "server",
+            "chat_defaults": {"tool_history_mode": "minimal", "transcript_access": True},
         })
         created = self.client.post("/api/conversations", json={"model": "test-qwen"})
         self.assertEqual(created.status_code, 201)

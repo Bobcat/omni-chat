@@ -11,7 +11,7 @@ from app.main import GUEST_COOKIE, app
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
 from app.upstreams.sandbox.files import Entry
 from test_chat_tools import ChatFixture
-from test_tool_history import BASH, MODE, PYTHON, response
+from test_tool_history import BASH, PYTHON, response
 
 
 HALF = 32 * 1024
@@ -75,8 +75,8 @@ class RoundRecordTests(ChatFixture):
         [turn] = ChatStore(self.store.path).turns(self.owner, self.path.rsplit("/", 1)[1])
         return turn
 
-    @patch(MODE, "full")
     def test_live_loop_keeps_full_reasoning_but_storage_prefers_stream_and_bounds_the_turn(self):
+        self.set_settings(self.path, "full")
         streamed = "a" * HALF + "omitted" + "b" * HALF
         completed = streamed + " completion only"
         self.replies.extend([

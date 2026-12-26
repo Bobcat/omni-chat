@@ -147,8 +147,8 @@ class ToolHistoryTests(ChatFixture):
             response("Checking.\n\nOne.", tool_calls=[BASH, PYTHON], reasoning_text="internal thoughts"),
             response("Retrying.", tool_calls=[second]),
         ])
-        with patch(MODE, "full"):
-            active = self.ask(chat, "Check.", "Done.")
+        self.set_settings(chat, "full")
+        active = self.ask(chat, "Check.", "Done.")
         self.assertEqual(active[2]["reasoning_content"], "internal thoughts")
         self.assertIn("private detail", active[4]["content"])
         exchanges = [{k: v for k, v in msg.items() if k != "reasoning_content"} for msg in active[2:]]
@@ -160,8 +160,8 @@ class ToolHistoryTests(ChatFixture):
         self.assertNotIn("internal thoughts", repr(record["messages"]))
         for mode in ("placeholder", "none", "minimal", "full"):
             app.state.conversations.clear()
-            with patch(MODE, mode):
-                history = self.ask(chat, "Next.", "OK")
+            self.set_settings(chat, mode)
+            history = self.ask(chat, "Next.", "OK")
             if mode in ("none", "minimal"):
                 prefix = ("[Tools used: bash (exit 7), run_python (failed), run_python (cancelled)]\n\n"
                           if mode == "minimal" else "")
@@ -177,21 +177,21 @@ class ToolHistoryTests(ChatFixture):
 
     def test_none_full_none_reuses_the_original_exchange_after_restart_and_model_change(self):
         chat = self.chat()
-        with patch(MODE, "none"):
-            self.replies.append(response("Working.", tool_calls=[PYTHON]))
-            pair = self.ask(chat, "First.", "Done.")[2:]
+        self.set_settings(chat, "none")
+        self.replies.append(response("Working.", tool_calls=[PYTHON]))
+        pair = self.ask(chat, "First.", "Done.")[2:]
         app.state.conversations.clear()
         app.state.chat_store = ChatStore(self.store.path)
-        with patch(MODE, "full"):
-            self.assertEqual(self.client.put(f"{chat}/model", json={"model": "remote"}).status_code, 204)
-            self.assertEqual(self.ask(chat, "Why?", "OK")[:-2], [
-                {"role": "user", "content": "First."}, *pair, {"role": "assistant", "content": "Done."},
-            ])
-        with patch(MODE, "none"):
-            self.assertEqual(self.ask(chat, "Again.", "OK")[:-2], [
-                {"role": "user", "content": "First."}, {"role": "assistant", "content": "Working.\n\nDone."},
-                {"role": "user", "content": "Why?"}, {"role": "assistant", "content": "OK"},
-            ])
+        self.set_settings(chat, "full")
+        self.assertEqual(self.client.put(f"{chat}/model", json={"model": "remote"}).status_code, 204)
+        self.assertEqual(self.ask(chat, "Why?", "OK")[:-2], [
+            {"role": "user", "content": "First."}, *pair, {"role": "assistant", "content": "Done."},
+        ])
+        self.set_settings(chat, "none")
+        self.assertEqual(self.ask(chat, "Again.", "OK")[:-2], [
+            {"role": "user", "content": "First."}, {"role": "assistant", "content": "Working.\n\nDone."},
+            {"role": "user", "content": "Why?"}, {"role": "assistant", "content": "OK"},
+        ])
 
     def test_source_numbers_continue_across_restore_but_each_reply_lists_only_its_sources(self):
         search = app.state.web_search = WebSearch(None)
@@ -255,10 +255,10 @@ class ToolHistoryTests(ChatFixture):
     def test_number_only_answer_live_restored_and_after_switching_models(self):
         self.runner.run.return_value = ProgramResult("1000\n")
         chat = self.chat()
-        with patch(MODE, "none"):
-            self.replies.append(response(tool_calls=[PYTHON]))
-            self.ask(chat, "100 × 10?", "1000")
-            self.assertEqual(self.ask(chat, "Explain.", "Multiplication.")[1]["content"], "1000")
+        self.set_settings(chat, "none")
+        self.replies.append(response(tool_calls=[PYTHON]))
+        self.ask(chat, "100 × 10?", "1000")
+        self.assertEqual(self.ask(chat, "Explain.", "Multiplication.")[1]["content"], "1000")
         expected = [
             {"role": "user", "content": "100 × 10?"},
             {"role": "assistant", "content": "[Tools used: run_python (succeeded)]\n\n1000"},
@@ -266,14 +266,14 @@ class ToolHistoryTests(ChatFixture):
             {"role": "assistant", "content": "Multiplication."},
         ]
         for model in ("remote", "local"):
-            with patch(MODE, "minimal"):
-                self.assertEqual(self.client.put(f"{chat}/model", json={"model": model}).status_code, 204)
-                self.assertEqual(self.ask(chat, "Again.", "OK")[:-2], expected)
-                self.assertEqual(self.requests[-1]["allow_remote"], model == "remote")
-                expected.extend([{"role": "user", "content": "Again."}, {"role": "assistant", "content": "OK"}])
+            self.set_settings(chat, "minimal")
+            self.assertEqual(self.client.put(f"{chat}/model", json={"model": model}).status_code, 204)
+            self.assertEqual(self.ask(chat, "Again.", "OK")[:-2], expected)
+            self.assertEqual(self.requests[-1]["allow_remote"], model == "remote")
+            expected.extend([{"role": "user", "content": "Again."}, {"role": "assistant", "content": "OK"}])
             app.state.conversations.clear()
-        with patch(MODE, "none"):
-            self.assertEqual(self.ask(chat, "Why?", "OK")[1], {"role": "assistant", "content": "1000"})
+        self.set_settings(chat, "none")
+        self.assertEqual(self.ask(chat, "Why?", "OK")[1], {"role": "assistant", "content": "1000"})
         turn = self.client.get(chat).json()["turns"][0]
         self.assertNotIn("tool_outcomes", turn)
         self.assertEqual(turn["assistant"], "1000")

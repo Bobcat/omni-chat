@@ -85,6 +85,7 @@ window.fetch = (input, options) => {
   const path = new URL(input, location.href).pathname;
   if (path === '/api/models') {
     return Promise.resolve(Response.json({
+      chat_defaults: {tool_history_mode: 'none', transcript_access: true}, transcript_blocked: null,
       default_model: window.preferredModel ?? 'test-gemma',
       models: ['test-gemma', 'test-qwen', 'test-plain', ...(coldLoaded ? ['test-cold'] : [])],
       locked_model: 'test-gemma',
@@ -792,20 +793,23 @@ def check_delete_chat(browser, url, mobile):
     expect(page.get_by_text("Saved prompt")).to_be_visible()
     if mobile:
         page.locator("#sidebar-toggle").click()
-    remove = page.get_by_role("button", name="Delete Saved copy", exact=True)
+    options = page.get_by_role("button", name="Options for Saved copy", exact=True)
+    remove = page.get_by_role("button", name="Delete chat", exact=True)
     dialog = page.get_by_role("dialog", name="Delete chat?")
     for key in ("Enter", "Escape"):
+        options.click()
         remove.click()
         expect(dialog).to_have_accessible_description("You can’t undo this.")
         expect(dialog).not_to_contain_text("Saved copy")
         expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
         page.keyboard.press(key)
         expect(dialog).to_be_hidden()
-        expect(remove).to_be_focused()
+        expect(options).to_be_focused()
         assert page.evaluate("window.deletedChats") == []
+    options.click()
     remove.click()
     dialog.get_by_role("button", name="Delete", exact=True).click()
-    expect(remove).to_have_count(0)
+    expect(options).to_have_count(0)
     expect(page.get_by_text("Saved prompt")).to_have_count(0)
     expect(page.get_by_role("button", name="Saved local", exact=True)).to_be_visible()
     assert page.evaluate("window.deletedChats") == ["saved-copy"]

@@ -64,6 +64,19 @@
           </li>
         </ul>
       </nav>
+      <div id="chat-options" popover role="group" aria-label="Chat options">
+        <button type="button" autofocus>Chat settings</button>
+        <button type="button">Delete chat</button>
+      </div>
+      <dialog id="chat-settings" class="modal-card dialog-card" aria-labelledby="chat-settings-title">
+        <div class="dialog-topbar">
+          <h2 class="dialog-title" id="chat-settings-title">Chat settings</h2>
+        </div>
+        <div class="dialog-body">
+          <strong></strong>
+          <p>Applies from your next message.</p>
+        </div>
+      </dialog>
       <dialog id="delete-dialog" class="modal-card dialog-card" aria-labelledby="delete-title" aria-describedby="delete-description">
         <div class="dialog-topbar">
           <h2 class="dialog-title" id="delete-title">Delete chat?</h2>
@@ -240,6 +253,32 @@
           </div>
         </div>
       </section>
+      <section id="new-chats-options" aria-labelledby="new-chats-title">
+        <h1 id="new-chats-title">New chats</h1>
+        <p>New chats only. Existing chats keep their settings.</p>
+        <form class="chat-settings">
+          <fieldset>
+            <legend>Tool history</legend>
+            <label><input type="radio" name="mode" value="none" required>
+              <span>None<small>Keep the question and answer.</small></span></label>
+            <label><input type="radio" name="mode" value="minimal">
+              <span>Minimal<small>Add tool names and outcomes.</small></span></label>
+            <label><input type="radio" name="mode" value="placeholder">
+              <span>Placeholder<small>Include calls and arguments. Replace each result with its status.</small></span></label>
+            <label><input type="radio" name="mode" value="full">
+              <span>Full<small>Include calls, arguments and recorded results.</small></span></label>
+          </fieldset>
+          <label><span>Transcript access<small>Allow Python and Bash to read this chat’s /chat.json.
+            It can include earlier tool results and reasoning missing from the model request.</small>
+            <small class="restriction"></small></span>
+            <input type="checkbox" name="access" role="switch"></label>
+          <small role="status"></small>
+          <div class="modal-actions">
+            <button type="button">Cancel</button>
+            <button type="submit">Save</button>
+          </div>
+        </form>
+      </section>
     </main>
     <dialog id="settings-sheet" aria-labelledby="settings-sheet-title">
       <header class="settings-sheet-header dialog-topbar">
@@ -260,6 +299,10 @@
           </span>
           <span id="appearance-summary"></span>
         </button>
+        <button id="open-new-chats" type="button" aria-labelledby="open-new-chats-title">
+          <span><strong id="open-new-chats-title">New chats</strong>
+            <small>Tool history and transcript access</small></span>
+        </button>
       </div>
     </dialog>
   </div>
@@ -273,7 +316,7 @@
       <p>OmniChat saves your chats, uploaded files and generated files on the server.
         This includes failed requests and partial replies. OmniChat skips failed turns when building the model’s conversation history.
         After {{GUEST_RETENTION}} of inactivity, OmniChat deletes all your saved chats and their files.
-        Use × to delete a chat and its files at any time.</p>
+        In Recent chats, choose ⋯ then Delete chat to delete a chat and its files.</p>
       <p class="privacy-detail">Sending a message, uploading a file or downloading a file in any regular chat
         restarts the period for all your saved chats. Temporary Chat leaves this period unchanged.
         Clearing your browser cookies removes your access. Your data stays on the server until the period ends.</p>
@@ -291,7 +334,7 @@
       <p class="privacy-detail">Copies you download stay on your device.
         If the server misses the signal that you closed the tab, the inactivity timer still applies.
         Technical records such as request times may remain.</p>
-      <p id="chat-json-access" hidden>In regular and temporary chats, Python and Bash can read the entire
+      <p id="chat-json-access" hidden>In Temporary Chat and in regular chats with Transcript access on, Python and Bash can read the entire
         recorded conversation up to 8 MiB, including failed turns, tool results and saved reasoning.
         The model can quote these details or copy them into files. Larger chats have no such file.</p>
       <h3>Voice chat</h3>
