@@ -18,7 +18,7 @@ TOOLS = [{"type": "function", "function": {"name": name, "description": HOSTILE}
 AVAILABLE = {"state": "available", "bytes": 184320}
 CLOSED = {"state": "no_eligible_tools"}
 QUESTION = "Calculate."
-PROMPT = f"  <|system|> café ☃\n\t<|user|> {HOSTILE}\n<|tool|> hello\nworld\n" + "é" * 130 + "\n"
+PROMPT = f"  <|system|> café ☃\n\t<|user|> {HOSTILE}\n<|tool|> hello\nworld\n" + ("é" * 130 + "\n") * 40
 HISTORY = [
     {"role": "user", "content": "Earlier question"},
     SAVED["messages"][1], SAVED["messages"][2], SAVED["messages"][3],
@@ -253,11 +253,14 @@ def exercise(browser, url, public, screenshots):
     rendered = panel.locator(".turn-prompt pre")
     assert rendered.text_content() == PROMPT
     expect(rendered).to_have_css("white-space", "pre-wrap")
+    scroll = panel.locator(".turn-scroll")
+    assert scroll.evaluate("el => el.scrollWidth === el.clientWidth")
     if screenshots:
         page.screenshot(path=screenshots / "rendered.png")
     panel.get_by_label("Wrap lines").uncheck()
     expect(rendered).to_have_css("white-space", "pre")
-    assert rendered.evaluate("el => el.scrollWidth > el.clientWidth")
+    assert scroll.evaluate("el => el.scrollHeight > el.clientHeight && el.scrollWidth > el.clientWidth")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     btn("Copy prompt").click()
     expect(panel.get_by_text("Copied", exact=True)).to_be_visible()
     assert page.evaluate("navigator.clipboard.readText()") == PROMPT

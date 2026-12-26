@@ -172,7 +172,6 @@ body:not([data-files="1"]) #inspector .switch-pane { display: none; }
   cursor: pointer;
 }
 .turn-prompt small { clear: both; padding: .5rem 0; }
-.turn-prompt pre { overflow: auto; }
 .turn-prompt:has(input:not(:checked)) pre { white-space: pre; }
 .turn-body details { margin-top: .65rem; }
 .turn-body summary { cursor: pointer; font-weight: 550; font-size: .82rem; }
