@@ -211,6 +211,7 @@ def exercise(browser, url, *, public=False, dev=True, screenshots=None):
     expect(panel.get_by_text(HOSTILE, exact=True)).to_have_count(1)
     expect(panel).to_contain_text("Trace unavailable")
     expect(panel.get_by_role("button", name="Request", exact=True)).to_be_disabled()
+    expect(panel.get_by_role("button", name="Prompt", exact=True)).to_be_disabled()
     expect(panel.locator(".turn-tool pre").first).to_have_text(CODE)
     panel.locator(".turn-tool > summary").click()
     panel.get_by_text("Tool result", exact=True).click()

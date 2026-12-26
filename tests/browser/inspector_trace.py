@@ -18,6 +18,8 @@ TOOLS = [{"type": "function", "function": {"name": name, "description": HOSTILE}
 AVAILABLE = {"state": "available", "bytes": 184320}
 CLOSED = {"state": "no_eligible_tools"}
 QUESTION = "Calculate."
+FIRST_PROMPT = "First\n" + ("x" * 130 + "\n") * 40
+PROMPT = f"  <|system|> café ☃\n\t<|user|> {HOSTILE}\n<|tool|> hello\nworld\n" + ("é" * 130 + "\n") * 40
 HISTORY = [
     {"role": "user", "content": "Earlier question"},
     SAVED["messages"][1], SAVED["messages"][2], SAVED["messages"][3],
@@ -69,6 +71,60 @@ def check_budget(page):
     assert states == [[True, False, False, True, True], True, [True, False, False, True]], states
 
 
+def check_prompt_eviction(page):
+    states = page.evaluate("""async () => {
+        const path = performance.getEntriesByType('resource').find(e => e.name.endsWith('/inspector.js')).name;
+        const {mountInspector} = await import(path);
+        const root = document.createElement('div');
+        const panel = document.querySelector('#inspector').cloneNode(true);
+        root.append(panel);
+        const inspector = mountInspector(root, {
+            display: () => ({}), onInspect() {},
+            copyButton(label) {
+                const button = document.createElement('button');
+                button.textContent = label;
+                return button;
+            },
+        });
+        const send = (size, prompt) => {
+            const message = document.createElement('div');
+            root.append(message);
+            inspector.record(message, {round: 1, exchange: {
+                round: 1, request: {model: 'local', messages: [], instructions: 'x'.repeat(size)},
+                response: {output_text: 'ok'}, metadata: {state: 'completed', mode: 'none'},
+                prompt_text: prompt,
+            }});
+            inspector.add(message, 'test');
+            return message.querySelector('button');
+        };
+        const first = send(1, 'é'.repeat(500000));
+        first.click();
+        panel.querySelector('[value=prompt]').click();
+        const link = panel.querySelector('footer a');
+        link.onclick();
+        const before = [link.protocol, panel.querySelector('.turn-prompt pre').textContent.length];
+        const other = send(2000000);
+        for (let i = 0; i < 6; i++) send(2000000);
+        send(2000000);
+        const removed = [link.getAttribute('href'), panel.querySelector('.turn-scroll').textContent,
+                         panel.querySelector('footer').textContent];
+        const last = send(1, 'é'.repeat(500000));
+        last.click();
+        const incoming = panel.querySelector('footer').textContent;
+        const kept = [first, other, last].map(button => {
+            button.click();
+            panel.querySelector('[value=response]').click();
+            return panel.querySelector('.turn-scroll').textContent.includes('ok');
+        });
+        return [before, removed, incoming, kept];
+    }""")
+    before, (href, view, actions), incoming, kept = states
+    assert before == ["blob:", 500000] and href == "#"
+    assert "Rendered prompt unavailable" in view and "Copy prompt" not in actions
+    assert "Includes rendered prompts" not in actions + incoming
+    assert kept == [True, True, True]
+
+
 def exercise(browser, url, public, screenshots):
     page = browser.new_page(viewport={"width": 1290, "height": 790}, permissions=["clipboard-read", "clipboard-write"])
     page.set_default_timeout(6000)
@@ -114,6 +170,8 @@ def exercise(browser, url, public, screenshots):
                                              exchange(5, BASE + MORE)), 1):
                     stream.append({"type": "model_round", "round": n})
                     if capture:
+                        if n in (1, 2):
+                            capture["exchange"]["prompt_text"] = PROMPT if n == 2 else FIRST_PROMPT
                         stream.append(capture)
                 stream += [{"type": "delta", "text": "Result."}, {"type": "done", "turn_id": 19}]
             elif len(requests) == 2:
@@ -139,6 +197,7 @@ def exercise(browser, url, public, screenshots):
         page.locator("#privacy-continue").click()
     else:
         check_budget(page)
+        check_prompt_eviction(page)
     panel = page.locator("#inspector")
     inspect = page.locator(".inspect-turn")
     btn = lambda label: panel.get_by_role("button", name=label, exact=True)
@@ -184,6 +243,39 @@ def exercise(browser, url, public, screenshots):
     btn("Copy JSON").click()
     expect(panel.get_by_text("Copied", exact=True)).to_be_visible()
     assert page.evaluate("navigator.clipboard.readText()") == raw
+    btn("Prompt").click()
+    expect(panel).to_contain_text("Rendered prompt · vLLM")
+    expect(panel).to_contain_text(closed)
+    expect(panel).to_contain_text("Cached 0 · Output Unknown")
+    expect(panel).to_contain_text("Includes rendered prompts")
+    expect(panel.locator("img, script")).to_have_count(0)
+    expect(btn("Raw JSON")).to_be_hidden()
+    expect(btn("Copy JSON")).to_be_hidden()
+    rendered = panel.locator(".turn-prompt pre")
+    assert rendered.text_content() == PROMPT
+    expect(rendered).to_have_css("white-space", "pre-wrap")
+    scroll = panel.locator(".turn-scroll")
+    assert scroll.evaluate("el => el.scrollWidth === el.clientWidth")
+    if screenshots:
+        page.screenshot(path=screenshots / "rendered.png")
+    panel.get_by_label("Wrap lines").uncheck()
+    expect(rendered).to_have_css("white-space", "pre")
+    assert scroll.evaluate("el => el.scrollHeight > el.clientHeight && el.scrollWidth > el.clientWidth")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    btn("Copy prompt").click()
+    expect(panel.get_by_text("Copied", exact=True)).to_be_visible()
+    assert page.evaluate("navigator.clipboard.readText()") == PROMPT
+    btn("Previous round").click()
+    assert rendered.text_content() == FIRST_PROMPT
+    scroll.evaluate("el => el.scrollTo(400, 120)")
+    assert scroll.evaluate("el => el.scrollLeft > 0 && el.scrollTop > 0")
+    btn("Next round").click()
+    assert scroll.evaluate("el => el.scrollLeft === 0 && el.scrollTop === 0")
+    expect(rendered).to_have_css("white-space", "pre")
+    btn("Next round").click()
+    expect(panel).to_contain_text("Rendered prompt unavailable for this round")
+    expect(btn("Copy prompt")).to_be_hidden()
+    btn("Previous round").click()
     btn("Response").click()
     expect(panel).to_contain_text(closed)
     for _ in range(2):
@@ -203,10 +295,13 @@ def exercise(browser, url, public, screenshots):
     assert records[1]["request"]["messages"] == BASE + MORE
     assert records[0]["metadata"]["transcript"] == AVAILABLE
     assert records[1]["metadata"]["transcript"] == CLOSED
+    assert [r.get("prompt_text") for r in records] == [FIRST_PROMPT, PROMPT, None, None, None]
+    assert downloaded.value.path().read_bytes().count(b'"prompt_text"') == 2
     assert [r["metadata"]["state"] for r in records] == ["completed", "completed", "gap", "gap", "completed"]
     assert not turn_reads
     btn("Turn").click()
     expect(panel.locator("[data-round='5']")).to_be_in_viewport()
+    expect(panel).not_to_contain_text("Includes rendered prompts")
     expect(panel.locator("[data-round='1']")).to_contain_text(available)
     expect(panel.locator("[data-round='5']")).to_contain_text(closed)
     btn("Response").click()
@@ -222,6 +317,9 @@ def exercise(browser, url, public, screenshots):
     expect(btn("Turn")).to_be_disabled()
     expect(panel).to_contain_text("Second reply")
     expect(panel).to_contain_text("Transcript access · On · Unavailable · over 8 MiB")
+    btn("Prompt").click()
+    expect(panel).to_contain_text("Rendered prompt unavailable for this round")
+    expect(panel).not_to_contain_text("Includes rendered prompts")
     btn("Response").click()
     expect(panel).to_contain_text("No model output received")
     expect(btn("Raw JSON")).to_be_disabled()
@@ -251,6 +349,8 @@ def exercise(browser, url, public, screenshots):
     inspect.last.click()
     expect(btn("Turn")).to_have_attribute("aria-pressed", "true")
     expect(panel).to_contain_text("Partial")
+    btn("Prompt").click()
+    expect(panel).to_contain_text("Rendered prompt unavailable for this round")
     btn("Request").click()
     expect(panel).to_contain_text("Trace gap")
     page.set_viewport_size({"width": 390, "height": 760})
@@ -287,4 +387,4 @@ if __name__ == "__main__":
         with pw.chromium.launch(executable_path=args.chromium, chromium_sandbox=True, downloads_path=downloads) as browser:
             for public in (False, True):
                 exercise(browser, args.url, public, args.screenshots)
-                print("PASS", "public" if public else "local", "request, response, gaps, recovery, export and sizing")
+                print("PASS", "public" if public else "local", "request, prompt, response, gaps, recovery, export and sizing")

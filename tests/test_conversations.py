@@ -441,6 +441,7 @@ class ConversationRoutesTests(unittest.TestCase):
             for event, raw in zip((first, second), requests):
                 expected = json.loads(raw)
                 del expected["fairness_key"], expected["allow_remote"]
+                self.assertIs(expected.pop("return_prompt_text"), True)
                 self.assertEqual(event["exchange"]["request"], expected)
             self.assertEqual([json.loads(req)["decoding"]["max_tokens"] for req in requests], [8192, 8192])
             self.assertNotIn("tool", [m["role"] for m in json.loads(requests[0])["messages"]])
@@ -964,10 +965,10 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(admin)) as client:
             pool = LLMPool(client, "chat", remote_chat_models=["remote"], reasoning_defaults={"remote": "none"})
             local = {**controls, "ordered_system_messages": True, "remote": False, "reasoning_default": "high",
-                     "max_output_tokens": 4096}
+                     "max_output_tokens": 4096, "can_request_prompt": True}
             self.assertEqual(await pool.loaded_chat_models(), {"chat": local})
             self.assertEqual(await pool.loaded_chat_models(include_remote=True), {
-                "chat": local, "remote": {**local, "remote": True, "reasoning_default": "none"},
+                "chat": local, "remote": {**local, "remote": True, "reasoning_default": "none", "can_request_prompt": False},
             })
 
     async def test_sampling_is_delegated_to_pool_and_output_limit_follows_thinking(self):

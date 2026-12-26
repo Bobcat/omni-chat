@@ -1,4 +1,13 @@
 const MAX_BYTES = 16 * 1024 * 1024;
+const jsonBytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
+
+function dropPrompt(exchange) {
+  if (!exchange.prompt_text) return 0;
+  // In a nonempty object a comma takes the place of the two outer braces.
+  const saved = jsonBytes({ prompt_text: exchange.prompt_text }) - 1;
+  delete exchange.prompt_text;
+  return saved;
+}
 
 // A message element belongs to one POST, including recovery by request ID.
 export function poolTraces() {
@@ -17,17 +26,31 @@ export function poolTraces() {
       if (!prefix || prefix.length !== reuse) return;
       exchange.request.messages = prefix.concat(exchange.request.messages);
     }
-    const size = new TextEncoder().encode(JSON.stringify(exchange)).length;
+    let size = jsonBytes(exchange);
+    let changed = false;
+    for (const [key, older] of traces) {
+      if (bytes + size <= MAX_BYTES) break;
+      for (const item of older.exchanges) {
+        const saved = dropPrompt(item);
+        if (saved && key === selected) changed = true;
+        bytes -= saved;
+        older.bytes -= saved;
+        if (bytes + size <= MAX_BYTES) break;
+      }
+    }
+    if (bytes + size > MAX_BYTES) size -= dropPrompt(exchange);
     for (const [key, older] of traces) {
       if (bytes + size <= MAX_BYTES) break;
       if (key === selected || key === message) continue;
       bytes -= older.bytes;
       traces.delete(key);
     }
-    if (bytes + size > MAX_BYTES) return;
-    list[round - 1] = exchange;
-    trace.bytes += size;
-    bytes += size;
+    if (bytes + size <= MAX_BYTES) {
+      list[round - 1] = exchange;
+      trace.bytes += size;
+      bytes += size;
+    }
+    return changed;
   }
 
   return {

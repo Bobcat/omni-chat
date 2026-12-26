@@ -660,7 +660,7 @@ change on both profiles. Check its box after approval and merge.
 - [x] **5. Delete last turn** — repeat a question against the same history.
 - [x] **6. Files** — list and download current inputs and outputs.
 - [x] **7a. LLM Pool** — return the rendered prompt on eligible requests.
-- [ ] **7b. Prompt** — inspect and export template output per round.
+- [x] **7b. Prompt** — inspect and export template output per round.
 
 ### 1. Saved Turn
 
@@ -867,7 +867,7 @@ net changes in parentheses. Link the code commits used for the count.
 | 4. Transcript status | 4,375 (+31) | 3,153 (+9) | 1,809 (+4) | 355 (0) | 9,692 (+44) | [Transcript status `846dc30`](https://github.com/Bobcat/omni-chat/commit/846dc30bbde41f2a8d0f4fdb1e3b1341bbce6408) |
 | 5. Delete last turn | 4,416 (+41) | 3,244 (+91) | 1,822 (+13) | 370 (+15) | 9,852 (+160) | [Delete last turn `7d71f66`](https://github.com/Bobcat/omni-chat/commit/7d71f661f56ceedc6da2c5d2d7df48e4482d7058) · [Review fixes `c74eeb9`](https://github.com/Bobcat/omni-chat/commit/c74eeb9603fdfcf84c8ba1971d915747307573fb) |
 | 6. Files | 4,459 (+43) | 3,371 (+127) | 1,873 (+51) | 390 (+20) | 10,093 (+241) | [Files `fd575b2`](https://github.com/Bobcat/omni-chat/commit/fd575b20052fdfb1f045945aaf414cd4b152ac47) · [Review fixes `b6402be`](https://github.com/Bobcat/omni-chat/commit/b6402bed7fd649c3902e9685aec15b4c85a8ccc6) |
-| 7b. Prompt | | | | | | |
+| 7b. Prompt | 4,477 (+18) | 3,422 (+51) | 1,884 (+11) | 391 (+1) | 10,174 (+81) | [Prompt `5dc2485`](https://github.com/Bobcat/omni-chat/commit/5dc2485b03d58f1654f046ef451f1b0c5cd93cf7) · [Scrolling `5ff4879`](https://github.com/Bobcat/omni-chat/commit/5ff4879da97691736783dbbb0aa30b5a40ca25e6) · [Round switch `8109ad7`](https://github.com/Bobcat/omni-chat/commit/8109ad75e347027d229a792279df5665f8a22269) |
 
 Count LLM Pool separately using the same Python rules. Record its
 baseline just before phase 7a. Together 7a and 7b add an estimated

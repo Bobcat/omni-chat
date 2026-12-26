@@ -8,6 +8,18 @@ def _fields(data, *names):
     return {k: data[k] for k in names if k in data and type(data[k]) in (str, bool, int, float)}
 
 
+def _add_prompt(exchange, metadata, size):
+    prompt = metadata.get("prompt_text") if isinstance(metadata, dict) else None
+    room = MAX_EXCHANGE_BYTES - size - len(b',"prompt_text":')
+    if not isinstance(prompt, str) or not 0 < len(prompt) <= room:
+        return
+    try:
+        if len(json.dumps(prompt, ensure_ascii=False).encode()) <= room:
+            exchange["prompt_text"] = prompt
+    except UnicodeEncodeError:
+        pass  # Keep the exchange even when the optional string is malformed.
+
+
 def _message(data):
     message = _fields(data, "role", "content", "reasoning_content", "tool_call_id")
     if "tool_calls" in data:
@@ -78,6 +90,8 @@ class PoolTrace:
             size = len(json.dumps(exchange, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode())
             if size > MAX_EXCHANGE_BYTES:
                 return event
+            if payload.get("return_prompt_text"):
+                _add_prompt(exchange, self.completed.get("metadata"), size)
             self.previous = messages
             if previous and number == self.last_round + 1 and messages[:len(previous)] == previous:
                 event["reuse"] = len(previous)

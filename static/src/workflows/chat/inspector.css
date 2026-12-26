@@ -162,6 +162,17 @@ body:not([data-files="1"]) #inspector .switch-pane { display: none; }
 }
 .turn-scroll p, .turn-scroll pre { margin: .25rem 0 .5rem; white-space: pre-wrap; }
 .turn-scroll pre { font-size: .8rem; line-height: 1.55; }
+.turn-prompt label {
+  accent-color: var(--accent);
+  float: right;
+  display: flex;
+  gap: .35rem;
+  align-items: center;
+  font-size: .8rem;
+  cursor: pointer;
+}
+.turn-prompt small { clear: both; padding: .5rem 0; }
+.turn-prompt:has(input:not(:checked)) pre { white-space: pre; }
 .turn-body details { margin-top: .65rem; }
 .turn-body summary { cursor: pointer; font-weight: 550; font-size: .82rem; }
 .turn-body summary:hover { text-decoration: underline; }
