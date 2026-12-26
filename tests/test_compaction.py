@@ -1,0 +1,213 @@
+"""Automatic history projection, conditional snapshots and context rejections."""
+
+import json
+import re
+import unittest
+from unittest.mock import patch
+
+import httpx
+
+from app.config import LIMITS, Limits
+from app.conversation.compaction import compact, message_tokens, tokens, _previous_size, _saving
+from app.conversation.controller import Conversation
+from app.conversation.model import ChatJSON, ChatTurn
+from app.main import app
+from app.upstreams.sandbox.client import ProgramResult
+from app.upstreams.sandbox.files import Entry
+from test_chat_json import records
+from test_chat_tools import ChatFixture
+from test_round_records import event
+from test_tool_history import PYTHON, response
+
+
+def question(window=10000, model="first"):
+    return ChatTurn([{"role": "user", "content": "next"}], model, context_window=window, mode="auto")
+
+
+def batch(size):
+    turn = records()[0]
+    turn.messages[3]["content"] = "é" * (size // 2) + "1" * (size % 2)
+    return turn
+
+
+class AutoHistoryTests(unittest.TestCase):
+    def test_selective_projection_and_every_address_use_the_original_bytes(self):
+        _, failed, incomplete = records()
+        turns = [failed, incomplete, *(batch(n) for n in (499, 500, 501, 600, 501))]
+        turns[-1].status = "interrupted"
+        turns[-1].messages[2:4] = reversed(turns[-1].messages[2:4])
+        original = ChatJSON(turns).render()
+        saved = json.loads(original)["turns"]
+        chat = Conversation(turns)
+        for mode, count in (("auto", 3), ("placeholder", 10)):
+            projected = chat._model_history(mode, len(turns), True)
+            results = [m for m in projected if m["role"] == "tool"]
+            self.assertEqual(len(results), 10)
+            references = 0
+            for index, message in enumerate(results):
+                old = turns[2 + index // 2]
+                key, body = message["tool_call_id"], message["content"]
+                source = next(m for m in old.messages if m.get("tool_call_id") == key)
+                if mode == "auto" and len(source["content"].encode()) <= 500:
+                    self.assertEqual(body, source["content"])
+                    continue
+                i, j = map(int, re.search(r"turns\[(\d+)\]\.messages\[(\d+)\]\.content", body).groups())
+                self.assertEqual(i, 2 + index // 2)
+                self.assertEqual(saved[i]["messages"][j], source)
+                references += 1
+            self.assertEqual(references, count)
+            self.assertNotIn("/chat.json", str(chat._model_history(mode, len(turns))))
+            self.assertEqual(ChatJSON(turns).render(), original)
+
+    def test_thresholds_protection_output_reservation_and_unknown_window(self):
+        for target, trigger in [(0, 70), (40, 40), (60, 50), (30, 100)]:
+            with self.assertRaises(ValueError):
+                Limits.model_validate({**LIMITS.model_dump(), "compaction_trigger_pct": trigger,
+                                       "compaction_target_pct": target})
+        old = batch(3000)
+        plain = question()
+        for history, window, size, reserve, expected in [
+            ([old, plain, plain], 10000, 7000, 0, 0),
+            ([old, plain, plain], 10000, 7001, 0, 1),
+            ([old, plain], 10000, 7500, 2500, 0),
+            ([old, plain], 10000, 6500, 3501, 1),
+            ([old, plain], None, 100000, 0, 0),
+            ([plain, old, old, plain], 10000, 9000, 0, 2),
+        ]:
+            current = question(window)
+            active = current.messages
+            header = size - message_tokens(Conversation(history)._model_history("full") + active)
+            self.assertGreaterEqual(header, 0)
+            self.assertEqual(compact(history, current, active, header, reserve, False), expected)
+
+    def test_reasoning_header_and_cached_usage_then_one_delta_for_the_whole_batch(self):
+        old = batch(2500)
+        old.context_window = 10000
+        a, b = old.rounds
+        a.update(header_tokens=100, metrics={"engine_prompt_tokens": 4000, "engine_output_tokens": 250,
+                                            "engine_reasoning_tokens": 0})
+        b.update(header_tokens=100, metrics={"engine_prompt_tokens": 5250, "engine_cached_prompt_tokens": 4200,
+                                            "engine_output_tokens": 400, "engine_reasoning_tokens": 10})
+        self.assertEqual(_previous_size(old, 115), 5250 + 400 - 250 - 10 + 15)
+        a["reasoning"]["original_bytes"] = 17
+        self.assertEqual(_previous_size(old, 100), 5250 + 400 - 5 - 10)
+        retained = sum(tokens(m["content"]) for m in old.history("auto", 0) if m["role"] == "tool")
+        self.assertEqual(_saving(old, question(), 0), 1000 - retained)
+        fallback = sum(tokens(m["content"]) for m in old.messages if m["role"] == "tool") - retained
+        self.assertEqual(_saving(old, question(model="other"), 0), fallback)
+        b["header_tokens"] += 1
+        self.assertEqual(_saving(old, question(), 0), fallback)
+
+    def test_resume_only_for_matching_mode_model_and_window_and_skip_failures(self):
+        old, failed, _ = records()
+        previous = question()
+        previous.full_from = 1
+        for model, window, mode, start in [("first", 10000, "auto", 1), ("other", 10000, "auto", 0),
+                                           ("first", 20000, "auto", 0), ("first", 10000, "full", 0)]:
+            current = question(window, model)
+            previous.mode = mode
+            self.assertEqual(compact([old, previous, failed], current, current.messages, 0, 1024, False), start)
+
+
+REFUSED = event("failed", error={"code": "context_limit_exceeded"})
+
+
+class AutoRetryTests(ChatFixture):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch("app.conversation.controller.SANDBOX_CHAT_JSON", True))
+        self.path = self.chat()
+        self.set_settings(self.path, "auto")
+
+    window = 32768
+
+    def pool(self, request):
+        result = super().pool(request)
+        if request.url.path == "/v1/admin/models":
+            data = result.json()
+            data["models"][0]["context_limit_tokens"] = self.window
+            return httpx.Response(200, json=data)
+        return result
+
+    def send(self, *answers):
+        self.replies.extend(answers)
+        result = self.client.post(self.path + "/messages?dev", json={"text": "Question"})
+        events = [json.loads(line) for line in result.text.splitlines()]
+        return [e for e in events if e["type"] == "pool_trace"], events[-1]
+
+    def seed(self):
+        self.runner.run.return_value = ProgramResult("12345" * 800)
+        _, final = self.send(response(tool_calls=[PYTHON]), response("Done"))
+        self.assertEqual(final["type"], "done")
+        self.runner.run.reset_mock()
+
+    def test_window_from_pool_and_reserved_tokens_drive_the_actual_request(self):
+        self.seed()
+        self.window = 8192
+        traces, final = self.send(response("Compacted"))
+        self.assertEqual(len(traces), 1)
+        self.assertIn("turns[0].messages[2].content", self.requests[-1]["messages"][2]["content"])
+        self.assertNotIn("context_limit_tokens", self.requests[-1])
+        self.assertEqual(self.requests[-1]["decoding"]["max_tokens"], 4096)
+        saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
+        self.assertEqual((saved["full_from"], saved["context_window"]), (1, 8192))
+        self.window = 32768
+        self.send(response("Restored"))
+        self.assertIn("12345", self.requests[-1]["messages"][2]["content"])
+        self.assertNotIn("/chat.json", self.requests[-1]["instructions"])
+
+    def test_first_request_and_reopen_delete_and_restore_boundary(self):
+        self.window = None
+        self.seed()
+        traces, final = self.send(REFUSED, response("Recovered"))
+        self.assertEqual(final["type"], "done")
+        self.assertEqual([t["round"] for t in traces], [1, 2])
+        first, retry = [t["exchange"] for t in traces]
+        self.assertEqual(first["metadata"]["error_code"], "context_limit_exceeded")
+        self.assertEqual(first["metadata"]["transcript"]["state"], "nothing_omitted")
+        self.assertEqual(retry["metadata"]["transcript"]["state"], "available")
+        self.assertNotIn("reuse", traces[1])
+        self.assertIn("turns[0].messages[2].content", retry["request"]["messages"][2]["content"])
+        self.assertNotIn("context_limit_tokens", self.requests[-1])
+        url = f"{self.path}/turns/{final['turn_id']}"
+        app.state.conversations.clear()
+        saved = self.client.get(url).json()
+        self.assertEqual(saved["full_from"], 1)
+        self.assertEqual([r["status"] for r in saved["rounds"]], ["context_limit_exceeded", "completed"])
+        _, next_turn = self.send(response("More"))
+        self.assertEqual(self.requests[-1]["messages"][2], retry["request"]["messages"][2])
+        self.assertEqual(self.client.delete(f"{self.path}/turns/{next_turn['turn_id']}").status_code, 200)
+        self.assertEqual(self.client.delete(url).status_code, 200)
+        self.send(response("Again"))
+        self.assertEqual(self.requests[-1]["messages"][2], first["request"]["messages"][2])
+
+    def test_later_rejection_preserves_live_reasoning_and_published_output(self):
+        self.seed()
+        self.runner.run.return_value = ProgramResult("new", output=(Entry("output/one", b"saved", 1),))
+        reason = "note " * 15000
+        traces, final = self.send(response(tool_calls=[PYTHON], reasoning_text=reason), REFUSED, response("Yes"))
+        self.assertEqual(final["type"], "done")
+        self.assertEqual([t["round"] for t in traces], [1, 2, 3])
+        self.assertEqual(self.requests[-2]["messages"][-2:], self.requests[-1]["messages"][-2:])
+        self.assertEqual(self.requests[-1]["messages"][-2]["reasoning_content"], reason)
+        self.runner.run.assert_awaited_once()
+        self.assertEqual(self.client.get(self.path + "/output/one").content, b"saved")
+        saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
+        self.assertTrue(saved["reasoning_truncated"])
+        self.assertEqual([m["role"] for m in saved["messages"]], ["user", "assistant", "tool", "assistant"])
+
+    def test_no_retry_after_output_or_without_savings_or_on_second_rejection(self):
+        for prefix in ("", event("reasoning_text.delta", delta="note"), event("output_text.delta", delta="text"),
+                       event("function_call_arguments.delta", delta="{")):
+            if prefix:
+                self.seed()
+            traces, final = self.send(prefix + REFUSED)
+            self.assertEqual(final["code"], "context_limit_exceeded")
+            self.assertEqual(len(traces), 1)
+        traces, final = self.send(REFUSED, REFUSED)
+        self.assertEqual(len(traces), 2)
+        self.assertEqual(final["code"], "context_limit_exceeded")
+        self.set_settings(self.path, "full")
+        traces, final = self.send(REFUSED)
+        self.assertEqual(len(traces), 1)
+        self.assertEqual(final["code"], "context_limit_exceeded")

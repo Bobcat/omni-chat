@@ -1,9 +1,9 @@
 # Chat Inspector and context settings
 
 A reply can show a total without showing the calculation. When the
-user asks a follow-up question, **Tool history** controls how much of
-the calculation OmniChat sends automatically. **Transcript access**
-controls whether Python and Bash can look it up in `/chat.json`.
+user asks a follow-up question, **History mode** controls how much of
+the calculation OmniChat sends automatically. **Allow access to chat.json**
+lets Python and Bash look up details omitted from earlier turns.
 
 With **None + On**, the next request includes the visible answer and
 the tools can look up the calculation when the snapshot is available.
@@ -368,20 +368,20 @@ template and cache state. It is not a release criterion.
 
 ### Two settings for a saved chat
 
-**Tool history** is the label for the existing history mode. Use the
-same four radio buttons and the same switch in both places. Keep each
-explanation beside its control.
+Use the same five **History mode** choices and switch in both places.
+See [automatic history compaction](automatic-history-compaction.md#what-auto-keeps).
 
-| Tool history | Explanation | Example from the row-count turn |
-| --- | --- | --- |
-| None | Keep the question and answer. | “Dat zijn 1.000 rijen.” |
-| Minimal | Add tool names and outcomes. | Prefix the answer with `[Tools used: run_python (succeeded)]` and a blank line. |
-| Placeholder | Include calls and arguments. Replace each result with its status. | Keep `c1` and the full program. Send `[Tool succeeded. Result omitted.]` as the result. |
-| Full | Include calls, arguments and recorded results. | Keep `c1`, the program and `{"stdout":"1000\n"}`. |
+| History mode | Example from the row-count turn |
+| --- | --- |
+| Auto (compaction) | Start in Full. Keep the small result even when older results over 500 UTF-8 bytes are shortened. |
+| Full | Keep `c1`, the program and `{"stdout":"1000\n"}`. |
+| Placeholder | Keep `c1` and the program. Send the status and, when available, the result's address in `/chat.json`. |
+| Minimal | Prefix the answer with `[Tools used: run_python (succeeded)]` and a blank line. |
+| None | “Dat zijn 1.000 rijen.” |
 
-**Transcript access** · Allow Python and Bash to read this chat's
-`/chat.json`. It can include earlier tool results and reasoning missing
-from the model request.
+**Allow access to chat.json** · Let the model look up earlier conversation
+details that are missing from its context. Full keeps this preference for
+later mode changes.
 
 ```text
 Settings → New chats                   Recent chats → ⋯ → Chat settings
@@ -392,7 +392,7 @@ Browser defaults                       Saved with this chat
                                       Start of text or voice turn
                                                   │
                            ┌──────────────────────┴────────────────────┐
-                     Tool history                              Transcript access
+                     History mode                              Transcript access
                   Build earlier history                   Check each model round
 ```
 
@@ -455,17 +455,23 @@ in order at the same point where the controller prepares the snapshot.
 
 | First match | Inspector | Snapshot and model instructions |
 | --- | --- | --- |
-| Preference Off | Off | Skip serialization and both notices |
-| Server or profile blocks access | Unavailable · server or profile | Skip serialization and both notices |
+| Preference Off | Off | Skip serialization and the file instructions |
+| Server or profile blocks access | Unavailable · server or profile | Skip serialization and the file instructions |
+| No eligible history was shortened | On · Nothing omitted | Skip serialization and the file instructions |
 | No offered tool can read chat files | Unavailable · no eligible tools | No snapshot or transcript notice |
-| Formatted snapshot exceeds 8 MiB | Unavailable · over 8 MiB | Only the existing size-limit notice |
+| Formatted snapshot exceeds 8 MiB | Unavailable · over 8 MiB | No file or lookup instructions |
 | Snapshot fits | Available · exact byte count | Existing availability notice and one read-only snapshot for eligible calls |
 
-Use `off`, `server`, `profile`, `no_eligible_tools`, `too_large` and
+Use `off`, `server`, `profile`, `nothing_omitted`, `no_eligible_tools`, `too_large` and
 `available` as recorded states. Missing data stays unknown. Store
 `transcript_access` once on the turn and `transcript` on each round.
 Include `bytes` only for `available`. Reuse the length of the prepared
 bytes. Share the same facts with the live Inspector.
+
+Full, failed turns and missing earlier reasoning alone never trigger
+a snapshot. Show Auto's final `full_from` on Turn. A context rejection
+and its retry have separate Request views, each with its own history
+and availability.
 
 For example, round 1 can offer three tools and prepare 184,320 bytes.
 If tools close before round 2, the preference stays On, the tool
@@ -603,24 +609,24 @@ the [guest inactivity rules](persistent-chat-filesystem.md#retention-and-privacy
 Opening an Inspector or listing files must not keep an abandoned chat
 alive.
 
-### Comparing the eight combinations
+### Comparing the ten combinations
 
 Use one saved first turn with a known tool call and result. Keep the
 model, thinking setting, instructions, prior turn and files fixed. Use
 a controlled reply for automated checks. A live model can choose to
 read a file, skip a tool or answer incorrectly.
 
-| Tool history | Access Off | Access On |
+| History mode | Access Off | Access On |
 | --- | --- | --- |
 | None | Conversation text | Same history + readable transcript |
 | Minimal | Text with ordered outcomes | Same history + readable transcript |
-| Placeholder | Calls, arguments and status placeholders | Same history + readable transcript |
-| Full | Calls, arguments and original results | Same history + readable transcript |
+| Placeholder | Calls, arguments and status placeholders | Add lookup addresses and a readable transcript |
+| Full | Calls, arguments and original results | Same history without a transcript |
+| Auto (compaction) | Full until results are omitted | Only add addresses and a transcript after an omission |
 
-This table assumes eligible tools and a snapshot within the size
-limit. Compare the first request of the follow-up turn. Within a pair,
-the earlier messages must match. Allow for the clock and the transcript
-notice. Confirm the snapshot independently with a fixed sandbox call.
+Assume eligible tools and a snapshot within the size limit. Compare
+the first request of the follow-up turn. Account for the clock, labels
+and file instructions. Verify the snapshot with a fixed sandbox call.
 The model's answer alone cannot establish what it received or read.
 
 For a manual check, use the local `uitgaven_1000.csv` test fixture.
@@ -633,7 +639,7 @@ For a manual check, use the local `uitgaven_1000.csv` test fixture.
    trace before deleting the follow-up. The reference is **Hardware,
    28 invoices totaling € 27.438,45**.
 3. Check Files, switch access On and repeat the question. Repeat each
-   pair for Minimal, Placeholder and Full. If a run changed files or the
+   pair for Minimal, Placeholder, Full and Auto. If a run changed files or the
    outcome is uncertain, restart the comparison in a new chat from
    step 1. Deleting the follow-up leaves `/output/` as it is.
 
@@ -718,7 +724,7 @@ expect A to use Full + On and B to use Minimal + Off. Create and
 upgrade chats while access is blocked. Restore permission and verify
 that On takes effect and explicit Off survives. Test Cancel, mobile
 Back, two tabs and two utterances on one voice connection. Run the
-eight combinations with a fixed result. Keep Temporary Chat unchanged.
+ten combinations with a fixed result. Keep Temporary Chat unchanged.
 
 ### 4. Transcript status
 

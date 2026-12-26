@@ -118,14 +118,16 @@ the Python program from round 1, its result and the answer from round 2.
 | `created_at` | Server time at the start of this turn in ISO 8601 format with its UTC offset. The turn clock uses the same timestamp. |
 | `uploads` | Validated input filenames attached to this message, in order, or `[]`. A later replacement leaves the name in this record. The record keeps no file versions. |
 | `model`, `mode`, `thinking` | Model and context mode at the start of the turn, plus the resolved `reasoning_effort` or `thinking` value sent to LLM Pool when known. |
+| `full_from`, `context_window` | In Auto, the first zero-based turn position kept in Full and the window used for the decision, if known. |
 | `transcript_access` | The saved chat's preference at the start of this turn. Older turns and Temporary Chat omit it. |
 | `status`, `error_code` | Turn outcome and any safe error code, such as `timeout` or `context_limit_exceeded`. |
 | `messages` | Messages in LLM Pool's `POST /v1/responses` format. LLM Pool translates them for each provider. Keep arguments and results as strings, including any shortening applied by the tool. |
 | `rounds` | One entry per model call, numbered from 1. `assistant_message` is a zero-based index into `messages`. Omit the index if the round produced no message. |
-| `rounds[].status` | A finished round is `completed`, `interrupted`, `timeout` or `failed`. The turn can still succeed after a round times out. |
+| `rounds[].status` | A finished round is `completed`, `interrupted`, `timeout`, `context_limit_exceeded` on a retried rejection, or `failed`. |
 | `rounds[].transcript` | The [snapshot decision](chat-inspector.md#transcript-availability-in-each-round) before this model call. Only `available` includes the exact UTF-8 byte count. It means the file was ready. A tool may never have read it. Missing data stays unknown. |
 | `rounds[].finish_reason` | LLM Pool’s reported `stop`, `length`, `tool_calls` or `cancelled` value. Omit other or missing values. A round can be `completed` with `length` if the answer reached its output limit after producing text. |
 | `rounds[].tools` | One entry per requested call in model order. Each has `call_id` and `name`. Record `outcome`, `truncated`, `files`, `wait_ms` and `run_ms` when known. |
+| `rounds[].header_tokens` | Auto's estimate for instructions, tool definitions, clock and notices. |
 | `rounds[].metrics` | Available token counts, context window, timings and token rate under LLM Pool’s field names. Omit missing measurements. |
 | `rounds[].reasoning` | The retained reasoning for this round, with its original byte count. |
 | `reasoning_truncated` | True if the retention limit removed reasoning anywhere in this turn. |
@@ -191,19 +193,22 @@ different intervals.
 
 ### Model context
 
-Each saved chat's **Tool history** setting controls what OmniChat sends
+Each saved chat's **History mode** setting controls what OmniChat sends
 automatically from earlier turns. The server's `tool_history_mode`
 (default **None**) applies to Temporary Chat and provides the starting
 value for new chats unless the browser has a saved preference. Changing
 it leaves existing chats alone. See [which values apply](chat-inspector.md#which-values-apply).
-The mode leaves the stored record and access to `/chat.json` unchanged.
+The mode changes the request. The stored messages stay intact.
 
-At the start of a turn, select the model and mode. Build the eligible
-history once. Text and voice use the same rules, including after a
-restart or a switch between local and remote models.
+Text and voice use the same rules, including after a restart or model
+switch. [Auto](automatic-history-compaction.md#what-auto-keeps) starts
+in Full and can shorten older results. Check file access each round.
+Include an original result's address in a placeholder only while that
+round has a snapshot.
 
 | Mode | Assistant text from earlier turns | Tool calls and results sent automatically |
 | --- | --- | --- |
+| Auto (compaction) | Keep round boundaries | Before `full_from`, replace results over 500 UTF-8 bytes with their status. Otherwise use Full. |
 | Full | Keep round boundaries | Original calls, arguments and matching result bodies |
 | Placeholder | Keep round boundaries | Original calls and arguments, with a status placeholder under each result's call ID |
 | Minimal | Prefix the visible answer with the ordered tool outcomes | None |
@@ -228,17 +233,13 @@ messages and per-request settings.
 
 #### Example after compaction
 
-Suppose a future compaction feature summarizes turns 1–40 for the
-model. Turn 51 starts in None.
+Suppose Auto starts the third turn with `full_from = 1` and a snapshot.
 
-| Turns | Model request | `chat.json` |
+| Turn position | Model request | `chat.json` |
 | --- | --- | --- |
-| 1–40 | Summary | All 40 original turns |
-| 41–50 | Eligible questions and visible answers | All 10 original turns, including tools and recorded reasoning |
-| 51 | Current question and full working context | Current question and completed rounds at the snapshot boundary |
-
-Compaction summaries never enter `chat.json`. The original turns
-survive any number of compactions.
+| 0 | A label for a large result and the original 48-byte result | Both original results |
+| 1 | Full | Original messages and retained reasoning |
+| 2 | Current question and full working context | Current question and completed rounds at the snapshot boundary |
 
 ### Reasoning
 
@@ -295,11 +296,13 @@ If any assistant text or tool outcome survives, mark the turn
 applying playback acknowledgements. With no retained work, mark the
 turn `failed` and restore the draft.
 
-A rejected call or context overflow that ends the turn is a failure.
-Explain that future requests will omit the failed turn from automatic
-history. With the sandbox experiment enabled, tools can still read it.
+On a context rejection before any output, Auto can retry that model
+call once with shorter earlier history. Keep completed work and deadlines.
+Record both attempts as separate rounds. If the rejection ends the turn,
+mark it failed. Only a snapshot made available for another omission can
+expose that failed turn to the model later.
 
-Replay only calls with matching outcomes and results. In Full and
+Replay only calls with matching outcomes and results. In Auto, Full and
 Placeholder, join adjacent assistant text within a turn wherever no
 replayable tool pair separates the rounds. A stop before any visible
 answer or tool outcome leaves no turn.
@@ -366,27 +369,21 @@ deleted chat.
 
 ### Read-only /chat.json in the sandbox
 
-In phase 3, [test the file with synthetic chats](#3-serialize-chatjson-and-test-its-use)
-through the existing input directory. In phase 4, deploy the dedicated
-mount. An explicit request to look up the first turn should work even
-when a model rarely consults the file on its own.
-
 The server setting `sandbox_chat_json` enables the mount for authorized
 Python and Bash calls. It defaults to `false` in `config/settings.json`.
 Enable it at rollout through `config/local.json`. Saved chats also require
-[Transcript access](chat-inspector.md#which-values-apply) to be On.
-When either setting blocks access, skip serialization and omit both the
-file and its instructions. Keep the same tools either way.
+[permission](chat-inspector.md#which-values-apply) from the chat settings.
+[Check availability](chat-inspector.md#transcript-availability-in-each-round)
+before each model call. Only prepare a snapshot if earlier history omits
+tool details and an offered tool can read it. Full never mounts the file.
 
-When enabled, give every call the complete recorded chat, even in None.
+When available, the file contains the entire recorded conversation.
 Include failed turns, original tool results and retained reasoning.
 The question and completed rounds of the active turn appear in one
-final entry with `status` set to `in_progress`. The first snapshot of the
-turn ends with the user's question.
+final entry with `status` set to `in_progress`. A retry can make the
+file available for the first time partway through a turn.
 
-When enabled, use the chat export writer once before each model round
-that offers Python or Bash. Stop encoding as soon as the UTF-8 snapshot
-exceeds **8 MiB** (8,388,608 bytes). Use the size to select the prompt.
+Stop encoding as soon as the UTF-8 snapshot exceeds **8 MiB** (8,388,608 bytes).
 Encode the completed history once per user turn in a worker thread.
 In each round, combine that prefix with the latest active turn. Count
 all formatting bytes toward the limit. Reuse the same snapshot for all authorized calls in
@@ -426,25 +423,14 @@ the sandbox tools offered in that round. Use the same text for voice
 and text chats.
 
 ```text
-A read-only file /chat.json contains the full recorded conversation
-in chronological order, including the current user message and
-completed rounds of the current turn.
-
-The file preserves the original conversation without compaction.
-It may contain tool calls, tool results and reasoning that are
-absent from your current context.
+/chat.json contains the recorded conversation, including details
+omitted from this request. It may include reasoning and failed turns.
+Positions start at zero. If you need a missing detail, print only the
+relevant excerpt.
 ```
 
-If the snapshot exceeds 8 MiB, omit the file entirely and replace the
-text above with this notice.
-
-```text
-The file /chat.json is unavailable because the recorded
-conversation exceeds the 8 MiB limit.
-```
-
-Keep the schema, examples and suggestions for use out of the prompt
-and tool descriptions.
+With no snapshot omit the instructions and any lookup addresses.
+Show the reason in the Inspector.
 
 #### Transfer and isolation
 

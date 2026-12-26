@@ -18,6 +18,8 @@
     "conversation_idle_s": 86400,
     "llm_timeout_s": 120,
     "llm_connect_timeout_s": 5,
+    "compaction_trigger_pct": 70,
+    "compaction_target_pct": 40,
     "output_tokens": [
       {"off": 4096, "thinking": 8192},
       {"off": 1024, "thinking": 4096}

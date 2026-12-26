@@ -514,6 +514,8 @@ async def reply_controls(
         "ordered_system_messages": controls["ordered_system_messages"],
         "max_output_tokens": controls["max_output_tokens"],
     }
+    if "context_limit_tokens" in controls:
+        options["context_limit_tokens"] = controls["context_limit_tokens"]
     if controls.get("remote"):
         options["allow_remote"] = True
     elif controls.get("can_request_prompt"):

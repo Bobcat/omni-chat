@@ -11,7 +11,7 @@ from composer_actions import RECORD_CSP_VIOLATIONS
 
 
 ON = {"tool_history_mode": "none", "transcript_access": True}
-OFF = {"tool_history_mode": "minimal", "transcript_access": False}
+OFF = {"tool_history_mode": "auto", "transcript_access": False}
 
 
 def exercise(browser, url, *, public, mobile, screenshots):
@@ -83,8 +83,8 @@ def exercise(browser, url, *, public, mobile, screenshots):
     access = defaults.get_by_role("switch")
     expect(defaults.get_by_role("radio", name="None")).to_be_checked()
     expect(access).to_be_checked()
-    expect(access).to_have_accessible_description("Allow Python and Bash to read this chat’s /chat.json. "
-                                                  "It can include earlier tool results and reasoning missing from the model request.")
+    expect(access).to_have_accessible_description(
+        "Let the model look up earlier conversation details that are missing from its context.")
     defaults.get_by_role("radio", name="Minimal").check()
     access.click()
     if mobile:
@@ -131,18 +131,18 @@ def exercise(browser, url, *, public, mobile, screenshots):
     options.click()
     edit.click()
     expect(dialog.get_by_role("switch")).to_be_checked()
-    dialog.get_by_role("radio", name="Full").check()
+    dialog.get_by_role("radio", name="Auto (compaction)").check()
     capture("saved")
     dialog.get_by_role("button", name="Save").click()
     expect(dialog).to_be_hidden()
-    assert writes == ["first"] and chats == {"first": {**ON, "tool_history_mode": "full"}, "second": OFF}
+    assert writes == ["first"] and chats == {"first": {**ON, "tool_history_mode": "auto"}, "second": OFF}
     expect(draft).to_have_value("Keep this draft.")
     blocked = "profile" if public else "server"
     load(page)
     sidebar()
     options.click()
     edit.click()
-    expect(dialog.get_by_role("radio", name="Full")).to_be_checked()
+    expect(dialog.get_by_role("radio", name="Auto (compaction)")).to_be_checked()
     expect(dialog.get_by_role("switch")).to_be_disabled()
     expect(dialog.get_by_role("switch")).to_be_checked()
     expect(dialog).to_contain_text("Unavailable · " + blocked)
@@ -153,7 +153,7 @@ def exercise(browser, url, *, public, mobile, screenshots):
     page.locator("#open-settings").click()
     if mobile:
         page.locator("#open-new-chats").click()
-    expect(defaults.get_by_role("radio", name="Minimal")).to_be_checked()
+    expect(defaults.get_by_role("radio", name="Auto (compaction)")).to_be_checked()
     expect(access).not_to_be_checked()
     expect(access).to_be_disabled()
     capture("blocked")

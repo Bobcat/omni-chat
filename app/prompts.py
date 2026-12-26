@@ -29,17 +29,10 @@ CHAT_FILE_INSTRUCTIONS = (
 )
 CHAT_JSON_INSTRUCTIONS = """
 
-A read-only file /chat.json contains the full recorded conversation
-in chronological order, including the current user message and
-completed rounds of the current turn.
-
-The file preserves the original conversation without compaction.
-It may contain tool calls, tool results and reasoning that are
-absent from your current context."""
-CHAT_JSON_TOO_LARGE = """
-
-The file /chat.json is unavailable because the recorded
-conversation exceeds the 8 MiB limit."""
+/chat.json contains the recorded conversation, including details
+omitted from this request. It may include reasoning and failed turns.
+Positions start at zero. If you need a missing detail, print only the
+relevant excerpt."""
 DEFAULT_VOICE_INSTRUCTIONS = (
     " Your reply will be spoken aloud. Start with the answer and use natural spoken "
     "sentences in plain text. Only the label of a download link is spoken. "
@@ -50,7 +43,8 @@ DEFAULT_VOICE_INSTRUCTIONS = (
 )
 
 INTERRUPTED_MARKER = "[Reply interrupted]"
-TOOL_PLACEHOLDER = "[Tool {status}. Result omitted.]"
+TOOL_PLACEHOLDER = "[Tool {status}. Result omitted.{address}]"
+RESULT_ADDRESS = " Available in /chat.json at turns[{turn}].messages[{message}].content"
 DEFAULT_INTERRUPTION_INSTRUCTIONS = (
     f" {INTERRUPTED_MARKER} marks a reply that ended early. "
     "Answer a new question or follow a new request, even if the user also told you to stop "
