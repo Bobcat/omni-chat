@@ -206,7 +206,7 @@ class ChatStore:
         with self._connect() as db:
             return [self._turn(row) for row in db.execute("""
                 SELECT turns.* FROM turns JOIN chats ON chats.id = turns.chat_id
-                WHERE chats.owner_id = ? AND chats.id = ? ORDER BY turns.id
+                WHERE chats.owner_id = ? AND chats.id = ? AND length(record) > 0 ORDER BY turns.id
             """, (owner_id, chat_id))]
 
     def turn(self, owner_id: str, chat_id: str, turn_id: int) -> ChatTurn | None:
@@ -216,9 +216,29 @@ class ChatStore:
             row = db.execute("""
                 SELECT turns.* FROM turns JOIN chats ON chats.id = turns.chat_id
                 JOIN guests ON guests.id = chats.owner_id
-                WHERE guests.id = ? AND guests.expires_at > ? AND chats.id = ? AND turns.id = ?
+                WHERE guests.id = ? AND guests.expires_at > ? AND chats.id = ? AND turns.id = ? AND length(record) > 0
             """, (owner_id, int(time()), chat_id, turn_id)).fetchone()
         return self._turn(row) if row else None
+
+    def delete_last_turn(self, owner: str, chat_id: str, turn_id: int) -> ChatTurn | None:
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_owner(db, owner, chat_id)
+            if db.execute("SELECT 1 FROM attempts WHERE chat_id=? AND state='running'", (chat_id,)).fetchone():
+                return None
+            row = db.execute("""
+                SELECT * FROM turns WHERE chat_id=? AND length(record)>0 ORDER BY id DESC LIMIT 1
+            """, (chat_id,)).fetchone()
+            if not row or row["id"] != turn_id:
+                return None
+            # Keep both IDs reserved so a stale delete or send cannot affect a later turn.
+            db.execute("UPDATE turns SET record=X'' WHERE id=?", (turn_id,))
+            db.execute("""
+                UPDATE chats SET title=NULL WHERE id=? AND NOT EXISTS (
+                    SELECT 1 FROM turns WHERE chat_id=? AND length(record)>0
+                )
+            """, (chat_id, chat_id))
+            return self._turn(row)
 
     @staticmethod
     def _require_owner(db, owner: str, chat_id: str) -> None:
@@ -248,6 +268,8 @@ class ChatStore:
             pair = (chat_id, key)
             saved = db.execute("SELECT * FROM turns WHERE chat_id=? AND request_id=?", pair).fetchone()
             if saved:
+                if not saved["record"]:
+                    return {"state": "deleted", "turns": []}
                 return {"state": "saved", "turns": [self._turn(saved).for_browser()] if seal else []}
             row = db.execute("SELECT state, files FROM attempts WHERE chat_id=? AND request_id=?", pair).fetchone()
             if row:

@@ -66,6 +66,11 @@ export async function getTurn(id, turnId, signal) {
   return response.text();
 }
 
+export async function deleteLastTurn(id, turnId) {
+  const response = await request(`/api/conversations/${id}/turns/${turnId}`, { method: "DELETE" });
+  return response.json();
+}
+
 export async function deleteConversation(id) {
   await request("/api/conversations/" + id, { method: "DELETE" });
 }

@@ -103,6 +103,20 @@
           </g>
         </svg>
       </button>
+      <button id="delete-last-turn" type="button" aria-label="Delete last turn" title="Delete last turn" hidden>×</button>
+      <dialog id="delete-turn" class="modal-card dialog-card" aria-labelledby="delete-turn-title" aria-describedby="delete-turn-description">
+        <div class="dialog-topbar">
+          <h2 class="dialog-title" id="delete-turn-title">Delete last turn?</h2>
+        </div>
+        <div class="dialog-body" id="delete-turn-description">
+          <p>Delete your message and the reply? Files in this chat will stay as they are.</p>
+          <p class="file-warning"></p>
+        </div>
+        <form class="modal-actions" method="dialog">
+          <button value="cancel" autofocus>Cancel</button>
+          <button value="delete" class="destructive">Delete</button>
+        </form>
+      </dialog>
       <dialog id="temporary-dialog" class="modal-card dialog-card" aria-labelledby="temporary-dialog-title" aria-describedby="temporary-description">
         <div class="dialog-topbar">
           <h2 class="dialog-title" id="temporary-dialog-title"></h2>

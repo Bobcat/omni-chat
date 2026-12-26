@@ -444,8 +444,10 @@ class Conversation:
                 terminal["text"] = turn.assistant
             if turn.id is not None:
                 terminal["turn_id"] = turn.id
-            if turn.error_code and turn.id is not None:
-                terminal.update(code=turn.error_code, files=turn.files, turn_status=turn.status)
+                if turn.error_code:
+                    terminal.update(code=turn.error_code, files=turn.files, turn_status=turn.status)
+                elif not self.temporary and (files := turn.files):
+                    terminal["files"] = files
         except PoolError as exc:
             terminal = {"type": "error", "message": str(exc), "code": getattr(exc, "code", "save_failed"),
                         "unsaved": True, "files": turn.files or "unchanged"}

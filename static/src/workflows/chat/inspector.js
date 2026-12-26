@@ -310,9 +310,12 @@ export function mountInspector(root, { display, mobile, copyButton }) {
     add,
     record: (message, event) => traces.record(message, event, selected?.parentElement),
     keepInterrupted: traces.keepInterrupted,
-    reset() {
+    close: clear,
+    reset(messages) {
       clear();
-      traces.clear();
+      const remaining = messages && new Map(Array.from(messages.querySelectorAll("[data-turn-id]"),
+        node => [node.dataset.turnId, node]));
+      traces.clear(remaining);
     },
   };
 }

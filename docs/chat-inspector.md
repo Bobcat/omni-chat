@@ -705,6 +705,10 @@ a result recorded while Off.
 
 ### 5. Delete last turn
 
+Back up the private store and files with OmniChat stopped. After the
+first deletion, phase 4 cannot reopen that chat. Its reader expects
+JSON in every turn row. Roll forward to retain newer turns and files.
+
 Add conditional deletion and draft restoration. Reuse the message loop
 from `replaceConversation` without its composer, upload or voice reset.
 Check both file warnings on live and reopened replies.

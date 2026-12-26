@@ -631,6 +631,38 @@ def get_turn(conversation_id: UUID, turn_id: int, request: Request) -> Response:
                     headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
+@asynccontextmanager
+async def idle_chat_for_deletion(request: Request, conversation_id: UUID):
+    require_same_origin(request)
+    owner, chat = require_chat(request, conversation_id)
+    state = request.app.state
+
+    def idle_chat() -> Conversation | None:
+        conversation = state.conversations.get(conversation_id)
+        if conversation is not None and conversation.active:
+            raise HTTPException(409, "Stop the active reply or voice session before deleting.")
+        return conversation
+
+    idle_chat()
+    async with state.chat_store.file_lock(chat["id"]):
+        yield owner, chat["id"], idle_chat()
+
+
+@app.delete("/api/conversations/{conversation_id}/turns/{turn_id}")
+async def delete_last_turn(conversation_id: UUID, turn_id: int, request: Request, response: Response) -> dict:
+    async with idle_chat_for_deletion(request, conversation_id) as (owner, chat_id, conversation):
+        try:
+            turn = request.app.state.chat_store.delete_last_turn(owner, chat_id, turn_id)
+        except sqlite3.IntegrityError:
+            raise HTTPException(404, "Chat not found.") from None
+        if turn is None:
+            raise HTTPException(409, "The chat changed or a reply is in progress. Check the last turn.")
+        if conversation is not None:
+            conversation.turns[:] = [t for t in conversation.turns if t.id != turn_id]
+    response.headers["Cache-Control"] = "no-store"
+    return {"user": turn.user, "uploads": turn.uploads}
+
+
 @app.put("/api/conversations/{conversation_id}/input/{name}")
 async def upload_input(conversation_id: UUID, name: str, request: Request, response: Response,
                        replace: bool = False) -> dict:
@@ -720,20 +752,10 @@ async def select_model(conversation_id: UUID, choice: ModelChoice, request: Requ
 
 @app.delete("/api/conversations/{conversation_id}", status_code=204)
 async def delete_conversation(conversation_id: UUID, request: Request) -> Response:
-    require_same_origin(request)
-    owner, chat = require_chat(request, conversation_id)
     state = request.app.state
-
-    def require_idle() -> None:
-        conversation = state.conversations.get(conversation_id)
-        if conversation is not None and conversation.active:
-            raise HTTPException(409, "Stop the active reply or voice session before deleting this chat.")
-
-    require_idle()
-    async with state.chat_store.files_for(owner, chat["id"]).lock:
-        require_idle()
+    async with idle_chat_for_deletion(request, conversation_id) as (owner, chat_id, _):
         try:
-            if not state.chat_store.delete_chat(owner, chat["id"]):
+            if not state.chat_store.delete_chat(owner, chat_id):
                 raise HTTPException(404, "Chat not found.")
         except OSError:
             state.conversations.pop(conversation_id, None)
@@ -915,7 +937,8 @@ async def voice_session(
 @app.exception_handler(StarletteHTTPException)
 async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
     response = await http_exception_handler(request, exc)
-    if request.url.path.startswith("/api/temporary/") or request.scope.get("endpoint") in (download_output, get_turn):
+    if (request.url.path.startswith("/api/temporary/")
+            or request.scope.get("endpoint") in (download_output, get_turn, delete_last_turn)):
         response.headers["Cache-Control"] = "no-store"
     return response
 
