@@ -294,18 +294,20 @@
         <p>New chats only. Existing chats keep their settings.</p>
         <form class="chat-settings">
           <fieldset>
-            <legend>Tool history</legend>
-            <label><input type="radio" name="mode" value="none" required>
-              <span>None<small>Keep the question and answer.</small></span></label>
-            <label><input type="radio" name="mode" value="minimal">
-              <span>Minimal<small>Add tool names and outcomes.</small></span></label>
-            <label><input type="radio" name="mode" value="placeholder">
-              <span>Placeholder<small>Include calls and arguments. Replace each result with its status.</small></span></label>
+            <legend>History mode</legend>
+            <label><input type="radio" name="mode" value="auto" required>
+              <span>Auto (compaction)<small>Start in Full. Shorten older turns when space runs low.</small></span></label>
             <label><input type="radio" name="mode" value="full">
-              <span>Full<small>Include calls, arguments and recorded results.</small></span></label>
+              <span>Full<small>Keep calls, arguments and recorded results. No /chat.json.</small></span></label>
+            <label><input type="radio" name="mode" value="placeholder">
+              <span>Placeholder<small>Keep calls and arguments. Replace each result with its status.</small></span></label>
+            <label><input type="radio" name="mode" value="minimal">
+              <span>Minimal<small>Add tool names and outcomes to the answer.</small></span></label>
+            <label><input type="radio" name="mode" value="none">
+              <span>None<small>Keep the question and answer.</small></span></label>
           </fieldset>
-          <label><span>Transcript access<small>Allow Python and Bash to read this chat’s /chat.json.
-            It can include earlier tool results and reasoning missing from the model request.</small>
+          <label><span>Allow access to chat.json<small>Let the model look up earlier conversation details
+            that are missing from its context.</small>
             <small class="restriction"></small></span>
             <input type="checkbox" name="access" role="switch"></label>
           <small role="status"></small>
@@ -337,7 +339,7 @@
         </button>
         <button id="open-new-chats" type="button" aria-labelledby="open-new-chats-title">
           <span><strong id="open-new-chats-title">New chats</strong>
-            <small>Tool history and transcript access</small></span>
+            <small>History mode and file access</small></span>
         </button>
       </div>
     </dialog>
@@ -370,9 +372,10 @@
       <p class="privacy-detail">Copies you download stay on your device.
         If the server misses the signal that you closed the tab, the inactivity timer still applies.
         Technical records such as request times may remain.</p>
-      <p id="chat-json-access" hidden>In Temporary Chat and in regular chats with Transcript access on, Python and Bash can read the entire
-        recorded conversation up to 8 MiB, including failed turns, tool results and saved reasoning.
-        The model can quote these details or copy them into files. Larger chats have no such file.</p>
+      <p id="chat-json-access" hidden>When history leaves out tool details, Python and Bash can read /chat.json
+        in Temporary Chat and in regular chats with access on. It contains the entire recorded conversation,
+        including failed turns, tool results and saved reasoning. The model can quote these details or copy them
+        into files. Chats over 8 MiB have no such file. Turning access off keeps the chat and its files.</p>
       <h3>Voice chat</h3>
       <p>OmniChat deletes the audio after processing.</p>
       <h3>Web search</h3>

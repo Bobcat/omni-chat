@@ -18,6 +18,7 @@ class PoolError(RuntimeError):
 
 class ContextLimitExceeded(PoolError):
     code = "context_limit_exceeded"
+    emitted = False
 
 
 class ModelLoadRejected(PoolError):
@@ -45,7 +46,7 @@ def _round_metrics(metrics: dict) -> dict[str, int | float]:
     return result
 
 
-def _check_reply_error(raw: str | bytes, key: str) -> None:
+def _check_reply_error(raw: str | bytes, key: str, emitted: bool = False) -> None:
     try:
         payload = json.loads(raw)
     except ValueError:
@@ -53,9 +54,24 @@ def _check_reply_error(raw: str | bytes, key: str) -> None:
     error = payload.get(key) if isinstance(payload, dict) else None
     code = error.get("code") if isinstance(error, dict) else None
     if code == ContextLimitExceeded.code:
-        raise ContextLimitExceeded(_CONTEXT_LIMIT_MESSAGE)
+        error = ContextLimitExceeded(_CONTEXT_LIMIT_MESSAGE)
+        error.emitted = emitted
+        raise error
     if isinstance(code, str) and (code == "timeout" or code.endswith("_timeout")):
         raise TimeoutError
+
+
+def _context_limit(entry: dict) -> dict:
+    limit = entry.get("context_limit_tokens")
+    return {"context_limit_tokens": limit} if type(limit) is int and limit > 0 else {}
+
+
+def output_budget(max_output_tokens: int, level: str | None) -> int:
+    limits = next(
+        (pair for pair in LIMITS.output_tokens if max(pair.off, pair.thinking) <= max_output_tokens),
+        LIMITS.output_tokens[-1],
+    )
+    return min(max_output_tokens, limits.off if level in (None, "none", "disabled") else limits.thinking)
 
 
 class LLMPool:
@@ -113,6 +129,7 @@ class LLMPool:
                     **controls,
                     "remote": models[name]["remote"],
                     "can_request_prompt": models[name]["resolved_backend"] == "vllm_serve",
+                    **_context_limit(models[name]),
                     "max_output_tokens": models[name]["capabilities"]["max_output_tokens"],
                     "ordered_system_messages": models[name]["capabilities"].get("ordered_system_messages") is True,
                 }
@@ -158,13 +175,6 @@ class LLMPool:
         model = model or self.model
         if allow_remote and not self.is_remote_chat_model(model):
             raise PoolError("This API model is unavailable for chat.")
-        level = reasoning_effort or thinking
-        thinking_requested = level not in (None, "none", "disabled")
-        # Select both limits together so Off stays small on profiles that reserve output up front.
-        limits = next(
-            (pair for pair in LIMITS.output_tokens if max(pair.off, pair.thinking) <= max_output_tokens),
-            LIMITS.output_tokens[-1],
-        )
         payload = {
             "model": model,
             "messages": messages,
@@ -172,7 +182,7 @@ class LLMPool:
             # vLLM counts reasoning against the same limit as the answer.
             "decoding": {
                 "use_recommended": self.use_recommended_decoding,
-                "max_tokens": min(max_output_tokens, limits.thinking if thinking_requested else limits.off),
+                "max_tokens": output_budget(max_output_tokens, reasoning_effort or thinking),
             },
             "stream": True,
             "allow_remote": allow_remote,
@@ -202,7 +212,7 @@ class LLMPool:
         text_filter = None
         if messages and messages[-1]["role"] == "tool":
             text_filter = _ToolTextFilter(answer_only=not tools)
-        has_answer_text = False
+        has_answer_text = emitted = False
         try:
             async with self.client.stream("POST", "/v1/responses", json=payload) as response:
                 if response.status_code == 400:
@@ -218,6 +228,8 @@ class LLMPool:
                     if line.startswith("event:"):
                         event = line.removeprefix("event:").strip()
                     elif line.startswith("data:"):
+                        if event.endswith(".delta"):
+                            emitted = True
                         if event in ("response.output_text.delta", "response.reasoning_text.delta"):
                             delta = json.loads(line.removeprefix("data:"))["delta"]
                             if not isinstance(delta, str):
@@ -279,7 +291,7 @@ class LLMPool:
                                 yield calls
                             return
                         elif event == "response.failed":
-                            _check_reply_error(line.removeprefix("data:"), "error")
+                            _check_reply_error(line.removeprefix("data:"), "error", emitted)
                             raise PoolError("llm-pool failed to generate the reply.")
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in {404, 409}:

@@ -56,6 +56,7 @@ class TraceTests(ChatFixture):
     def test_snapshot_metadata_follows_actual_round_even_when_tools_close(self):
         path = self.chat()
         self.set_settings(path, "none")
+        self.send(path, response(tool_calls=[PYTHON]), response("Done"))
 
         def finish(*args, **kwargs):
             self.runner.available = False
@@ -78,6 +79,10 @@ class TraceTests(ChatFixture):
     @patch("app.conversation.controller.SANDBOX_CHAT_JSON", True)
     def test_available_without_a_tool_call_and_too_large_are_distinct(self):
         path = self.chat()
+        self.set_settings(path, "none")
+        first, _ = self.send(path, response(tool_calls=[PYTHON]), response("Done"))
+        self.assertEqual(first[0]["exchange"]["metadata"]["transcript"], {"state": "nothing_omitted"})
+        self.runner.run.reset_mock()
         for limit, state in ((8 << 20, "available"), (1, "too_large")):
             with patch("app.conversation.controller.MAX_CHAT_BYTES", limit):
                 [trace], final = self.send(path, response("Done"))
@@ -86,8 +91,7 @@ class TraceTests(ChatFixture):
                 saved = self.client.get(f"{path}/turns/{final['turn_id']}").json()
                 self.assertEqual(saved["rounds"][0]["transcript"], status)
                 self.assertEqual("bytes" in status, state == "available")
-                notice = prompts.CHAT_JSON_INSTRUCTIONS if state == "available" else prompts.CHAT_JSON_TOO_LARGE
-                self.assertIn(notice, self.requests[-1]["instructions"])
+                self.assertEqual("/chat.json" in self.requests[-1]["instructions"], state == "available")
         self.runner.run.assert_not_awaited()
 
     @patch(MODE, "full")

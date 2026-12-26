@@ -37,12 +37,18 @@ class ChatTurn:
     error_code: str | None = None
     rounds: list[dict[str, Any]] = field(default_factory=list)
     transcript_access: bool | None = None
+    full_from: int | None = None
+    context_window: int | None = None
 
     def record(self) -> dict[str, Any]:
         record = {"created_at": self.created_at, "uploads": self.uploads,
                   "model": self.model, "mode": self.mode, "status": self.status,
                   "messages": self.messages, "rounds": self.rounds,
                   "reasoning_truncated": self.reasoning_truncated}
+        if self.full_from is not None:
+            record["full_from"] = self.full_from
+            if self.context_window:
+                record["context_window"] = self.context_window
         if self.transcript_access is not None:
             record["transcript_access"] = self.transcript_access
         if self.thinking is not None:
@@ -106,13 +112,13 @@ class ChatTurn:
             "id": self.id, "request_id": self.request_id, "files": self.files, **self.answer_notice(),
         }
 
-    def history(self, mode: str) -> list[dict[str, Any]]:
+    def history(self, mode: str, position: int | None = None) -> list[dict[str, Any]]:
         if self.status == "failed":
             return []
         history = [self.messages[0]]
-        if mode in ("full", "placeholder"):
+        if mode in ("full", "placeholder", "auto"):
             outcomes = {o["call_id"]: o["outcome"] for o in self.tool_outcomes}
-            bodies = {m["tool_call_id"]: m["content"] for m in self.messages if m["role"] == "tool"}
+            bodies = {m["tool_call_id"]: (j, m["content"]) for j, m in enumerate(self.messages) if m["role"] == "tool"}
             pending = []
             for message in self.messages[1:]:
                 if message["role"] != "assistant":
@@ -126,8 +132,10 @@ class ChatTurn:
                 pending.clear()
                 for call in calls:
                     key = call["id"]
-                    content = (bodies[key] if mode == "full"
-                               else prompts.TOOL_PLACEHOLDER.format(status=outcomes[key]))
+                    j, content = bodies[key]
+                    if mode == "placeholder" or (mode == "auto" and len(content.encode()) > 500):
+                        address = "" if position is None else prompts.RESULT_ADDRESS.format(turn=position, message=j)
+                        content = prompts.TOOL_PLACEHOLDER.format(status=outcomes[key], address=address)
                     history.append({"role": "tool", "tool_call_id": key, "content": content})
             text = "\n\n".join(pending)
         else:

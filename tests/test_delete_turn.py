@@ -88,7 +88,7 @@ class DeleteTurnTests(ChatFixture):
         self.assertEqual(self.client.get(self.path).json()["title"], "Repeat.")
         call = self.runner.run.await_args.kwargs
         self.assertEqual({e.path: e.data for e in call["files"]}, {"input/report.pdf": b"current", "output/x": b"report"})
-        self.assertEqual(len(json.loads(call["chat_json"])["turns"]), 1)
+        self.assertIsNone(call["chat_json"])
         self.assertNotIn("private result", str(self.requests[-2]))
         self.assertIn("/input/report.pdf", str(self.requests[-2]))
         self.assertNotIn("Read this.", str(self.requests[-2]))

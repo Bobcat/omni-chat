@@ -29,7 +29,7 @@ MORE = [
     {**SAVED["messages"][1], "reasoning_content": "Returned reasoning"},
     {"role": "tool", "tool_call_id": "c1", "content": '{"stdout":"hello\\nworld"}'},
 ]
-STORED = {**SAVED, "transcript_access": True, "rounds": [
+STORED = {**SAVED, "mode": "auto", "full_from": 3, "transcript_access": True, "rounds": [
     {**SAVED["rounds"][0], "transcript": AVAILABLE},
     *[{**SAVED["rounds"][1], "number": i, "transcript": CLOSED} for i in range(2, 6)],
 ]}
@@ -44,7 +44,7 @@ def exchange(n, messages, *, reuse=0):
         reply.update(tool_calls=[CALL], finish_reason="tool_calls")
     return {"type": "pool_trace", "round": n, **({"reuse": reuse} if reuse else {}), "exchange": {
         "round": n, "request": request, "response": reply,
-        "metadata": {"mode": "full", "history_messages": len(HISTORY), "state": "completed",
+        "metadata": {"mode": "auto", "history_messages": len(HISTORY), "state": "completed",
                      "transcript_access": True, "transcript": AVAILABLE if n == 1 else CLOSED},
     }}
 
@@ -150,8 +150,8 @@ def exercise(browser, url, public, screenshots):
             turn_reads.append(path)
             return route.fulfill(json=STORED)
         if path.endswith("/turns/21"):
-            return route.fulfill(json={**SAVED, "status": "interrupted", "rounds": [
-                {"number": 1, "status": "interrupted", "assistant_message": 1}
+            return route.fulfill(json={**SAVED, "transcript_access": True, "status": "interrupted", "rounds": [
+                {"number": 1, "status": "interrupted", "assistant_message": 1, "transcript": {"state": "nothing_omitted"}}
             ], "messages": [{"role": "user", "content": QUESTION}, {"role": "assistant", "content": "Partial"}]})
         if path.endswith("/status"):
             assert requests[-1][1] in path
@@ -215,8 +215,8 @@ def exercise(browser, url, public, screenshots):
     expect(panel).to_contain_text("Cached 0 · Output Unknown")
     expect(panel.locator(".turn-context")).to_have_text("Context · system")
     expect(panel.get_by_text("Earlier question", exact=True)).to_be_hidden()
-    available = "Transcript access · On · Available · " + page.evaluate("(184320).toLocaleString()") + " bytes"
-    closed = "Transcript access · On · Unavailable · no eligible tools"
+    available = "chat.json access · On · Available · " + page.evaluate("(184320).toLocaleString()") + " bytes"
+    closed = "chat.json access · On · Unavailable · no eligible tools"
     expect(panel).to_contain_text(available)
     for title in ("System prompt", "Tools (3)"):
         panel.get_by_text(title, exact=True).click()
@@ -302,6 +302,8 @@ def exercise(browser, url, public, screenshots):
     btn("Turn").click()
     expect(panel.locator("[data-round='5']")).to_be_in_viewport()
     expect(panel).not_to_contain_text("Includes rendered prompts")
+    expect(panel).to_contain_text("Auto (compaction)")
+    expect(panel).to_contain_text("Full from turns[3]")
     expect(panel.locator("[data-round='1']")).to_contain_text(available)
     expect(panel.locator("[data-round='5']")).to_contain_text(closed)
     btn("Response").click()
@@ -316,7 +318,7 @@ def exercise(browser, url, public, screenshots):
     expect(panel).to_contain_text("Not saved")
     expect(btn("Turn")).to_be_disabled()
     expect(panel).to_contain_text("Second reply")
-    expect(panel).to_contain_text("Transcript access · On · Unavailable · over 8 MiB")
+    expect(panel).to_contain_text("chat.json access · On · Unavailable · over 8 MiB")
     btn("Prompt").click()
     expect(panel).to_contain_text("Rendered prompt unavailable for this round")
     expect(panel).not_to_contain_text("Includes rendered prompts")
@@ -349,6 +351,7 @@ def exercise(browser, url, public, screenshots):
     inspect.last.click()
     expect(btn("Turn")).to_have_attribute("aria-pressed", "true")
     expect(panel).to_contain_text("Partial")
+    expect(panel).to_contain_text("On · Nothing omitted")
     btn("Prompt").click()
     expect(panel).to_contain_text("Rendered prompt unavailable for this round")
     btn("Request").click()

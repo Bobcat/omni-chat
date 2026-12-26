@@ -14,8 +14,13 @@ from eval_chat_json import fixture
 
 
 class TwoBatches:
+    def __init__(self, mounted):
+        self.mounted = mounted
+
     async def stream_reply(self, messages, *, instructions, round_details, **kwargs):
-        assert prompts.CHAT_JSON_INSTRUCTIONS in instructions
+        assert (prompts.CHAT_JSON_INSTRUCTIONS in instructions) == self.mounted
+        if not self.mounted:
+            assert "/chat.json" not in instructions
         number = round_details["number"]
         if number == 3:
             yield "OK"
@@ -27,21 +32,26 @@ class TwoBatches:
             {"id": f"{number}-{name}", "type": "function",
              "function": {"name": name, "arguments": json.dumps(args)}}
             for name, args in (
-                ("run_python", {"code": "print(open('/chat.json', encoding='utf-8').read(), end='')"}),
-                ("bash", {"command": "cat /chat.json"}),
+                ("run_python", {"code": "print(open('/chat.json', encoding='utf-8').read(), end='')" if self.mounted
+                                else "import os; assert not os.path.exists('/chat.json')"}),
+                ("bash", {"command": "cat /chat.json" if self.mounted else "test ! -e /chat.json"}),
             )
         ]
 
 
-async def check(pool, mode):
+async def check(pool, mode, *, pressure=False):
     history, question, _ = fixture(0, "test")
+    mounted = pressure or mode not in ("full", "auto")
+    if pressure:
+        history[0].messages[2]["content"] += " " * 2048
     snapshots = []
     run = pool.run
 
     async def compare(*args, **kwargs):
         result = await run(*args, **kwargs)
         data = kwargs["chat_json"]
-        assert result.exit_code == 0 and result.stdout.encode() == data
+        assert result.exit_code == 0 and result.stdout.encode() == (data or b"")
+        assert (data is not None) == mounted
         snapshots.append(data)
         return result
 
@@ -50,9 +60,13 @@ async def check(pool, mode):
     chat = controller.Conversation(history, model="test")
     with (patch.object(controller, "TOOL_HISTORY_MODE", mode),
           patch.object(controller, "SANDBOX_CHAT_JSON", True), patch.object(pool, "run", compare)):
-        async for event in chat.reply(TwoBatches(), question, handlers=tools):
+        controls = {"context_limit_tokens": 4096 if pressure else 32768, "max_output_tokens": 8192}
+        async for event in chat.reply(TwoBatches(mounted), question, controls=controls, handlers=tools):
             pass
     assert event["type"] == "done" and len(snapshots) == 4
+    if not mounted:
+        print(f"PASS {mode}, no file in either sandbox")
+        return
     first, other, second, last = snapshots
     assert first == other and second == last and b"a6fd38c2" in first
     assert not json.loads(first)["turns"][-1]["rounds"]
@@ -65,8 +79,9 @@ async def main():
     pool = SandboxPool.configured()
     if not pool or not pool.available:
         raise RuntimeError("Sandbox Pool required")
-    for mode in ("none", "minimal", "placeholder", "full"):
+    for mode in ("none", "minimal", "placeholder", "full", "auto"):
         await check(pool, mode)
+    await check(pool, "auto", pressure=True)
 
 
 if __name__ == "__main__":

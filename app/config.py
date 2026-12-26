@@ -73,6 +73,8 @@ class Limits(BaseModel):
     conversation_idle_s: PositiveInt
     llm_timeout_s: PositiveInt
     llm_connect_timeout_s: PositiveInt
+    compaction_trigger_pct: PositiveInt = Field(lt=100)
+    compaction_target_pct: PositiveInt
     output_tokens: list[OutputTokens] = Field(min_length=1)
     model_load_timeout_s: PositiveInt
     voice_frame_bytes: PositiveInt = Field(ge=2560, le=32000, multiple_of=2)
@@ -98,6 +100,8 @@ class Limits(BaseModel):
 
     @model_validator(mode="after")
     def consistent(self):
+        if self.compaction_target_pct >= self.compaction_trigger_pct:
+            raise ValueError("The compaction target must be below its trigger.")
         if self.local_file_reserve_bytes >= self.total_file_bytes:
             raise ValueError("The local file reserve must be smaller than the total storage limit.")
         if self.temporary_public_sessions_total >= self.temporary_sessions_total:
@@ -117,7 +121,7 @@ class TemporaryChatOptions(BaseModel):
     verified_models: list[str] | None = None
 
 
-ToolHistoryMode = Literal["none", "minimal", "placeholder", "full"]
+ToolHistoryMode = Literal["auto", "none", "minimal", "placeholder", "full"]
 
 
 class ChatSettings(BaseModel, extra="forbid", frozen=True):
@@ -135,7 +139,7 @@ def _process_settings() -> tuple[Limits, int, bool, ToolHistoryMode]:
         raise ValueError("sandbox_chat_json must be true or false.")
     mode = settings["tool_history_mode"]
     if mode not in get_args(ToolHistoryMode):
-        raise ValueError("tool_history_mode must be 'none', 'minimal', 'placeholder' or 'full'.")
+        raise ValueError("tool_history_mode must be 'auto', 'none', 'minimal', 'placeholder' or 'full'.")
     return Limits.model_validate(settings["limits"]), port, chat_json, mode
 
 

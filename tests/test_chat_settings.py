@@ -46,12 +46,12 @@ class ChatSettingsTests(ChatFixture):
             created = self.client.post("/api/conversations", json={"model": "local", "settings": OFF}).json()
             self.assertEqual(created["settings"], OFF)
             b = "/api/conversations/" + created["id"]
-            self.set_settings(a, "full")
+            self.set_settings(a, "placeholder")
         app.state.conversations.clear()
         app.state.chat_store = ChatStore(self.store.path)
         with patch(MODE, "placeholder"):
             self.assertIsNone(self.client.get("/api/models").json()["transcript_blocked"])
-            for chat, expected in ((a, {**ON, "tool_history_mode": "full"}), (b, OFF)):
+            for chat, expected in ((a, {**ON, "tool_history_mode": "placeholder"}), (b, OFF)):
                 self.assertEqual(self.client.put(chat + "/model", json={"model": "remote"}).status_code, 204)
                 self.assertEqual(self.client.get(chat).json()["settings"], expected)
                 self.ask(chat)
@@ -99,13 +99,13 @@ class ChatSettingsTests(ChatFixture):
             self.assertEqual(self.client.get(path, headers=headers).status_code, 404)
             self.assertEqual(self.client.put(path, headers=headers, json=ON).status_code, 404)
 
-    def test_all_eight_requests_from_the_same_first_turn(self):
+    def test_all_ten_requests_from_the_same_first_turn(self):
         chat = self.chat()
         self.set_settings(chat, "none", False)
         self.ask(chat)
         original = self.requests[-1]["messages"][2:]
         first = self.client.get(chat).json()["turns"][0]
-        for mode in ("none", "minimal", "placeholder", "full"):
+        for mode in ("none", "minimal", "placeholder", "full", "auto"):
             for access in (False, True):
                 with self.subTest(mode=mode, access=access):
                     self.set_settings(chat, mode, access)
@@ -117,17 +117,21 @@ class ChatSettingsTests(ChatFixture):
                         self.assertEqual(history[1]["content"], "Result.")
                     else:
                         self.assertEqual(history[1], original[0])
-                        expected = original[1]["content"] if mode == "full" else "[Tool succeeded. Result omitted.]"
+                        expected = original[1]["content"]
+                        if mode == "placeholder":
+                            address = " Available in /chat.json at turns[0].messages[2].content" if access else ""
+                            expected = f"[Tool succeeded. Result omitted.{address}]"
                         self.assertEqual(history[2]["content"], expected)
-                    if access:
+                    if access and mode != "placeholder":
                         self.assertEqual(history, without_access)
                     else:
                         without_access = history
+                    available = access and mode not in ("full", "auto")
                     for request in self.requests[-2:]:
-                        self.assertEqual(prompts.CHAT_JSON_INSTRUCTIONS in request["instructions"], access)
+                        self.assertEqual(prompts.CHAT_JSON_INSTRUCTIONS in request["instructions"], available)
                     self.assertEqual(self.requests[-1]["messages"][-2:], original)
                     data = self.runner.run.await_args.kwargs["chat_json"]
-                    if access:
+                    if available:
                         saved, current = json.loads(data)["turns"]
                         self.assertEqual(saved["messages"][1:3], original)
                         self.assertEqual(saved["mode"], "none")
@@ -146,7 +150,7 @@ class ChatSettingsTests(ChatFixture):
                 self.runner.run.reset_mock()
 
                 def change(*args, **kwargs):
-                    self.set_settings(chat, "full")
+                    self.set_settings(chat, "placeholder")
                     return ProgramResult("2\n")
 
                 self.runner.run.side_effect = change

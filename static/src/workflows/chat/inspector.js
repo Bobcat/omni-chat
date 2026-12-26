@@ -64,14 +64,15 @@ function showModel(body, display, request, mode, state) {
   const status = element("span", state, "turn-status");
   status.dataset.status = state;
   const thinking = reasoningLabel(request.reasoning_effort ?? request.thinking) ?? "Default";
-  body.append(status, model, element("small", `Tool history · ${mode}   /   Thinking · ${thinking}`));
+  body.append(status, model, element("small", `History mode · ${mode === "auto" ? "Auto (compaction)" : mode}   /   Thinking · ${thinking}`));
 }
 
 function showTranscript(access, transcript) {
   const reason = { server: "server", profile: "profile", no_eligible_tools: "no eligible tools", too_large: "over 8 MiB" };
   const state = transcript?.state;
-  const parts = ["Transcript access", access == null ? "Unknown" : access ? "On" : "Off"];
+  const parts = ["chat.json access", access == null ? "Unknown" : access ? "On" : "Off"];
   if (state === "available") parts.push("Available", `${transcript.bytes.toLocaleString()} bytes`);
+  else if (state === "nothing_omitted") parts.push("Nothing omitted");
   else if (reason[state]) parts.push("Unavailable", reason[state]);
   return element("small", parts.join(" · "), "turn-transcript");
 }
@@ -154,7 +155,7 @@ function showMessage({ role, content, reasoning_content, tool_calls, tool_call_i
 function showRound(step, { messages, transcript_access }) {
   const block = element("section");
   const heading = element("h3", `Round ${step.number}`);
-  heading.append(element("small", [step.status, step.finish_reason?.replaceAll("_", " ")].filter(Boolean).join(" · ")));
+  heading.append(element("small", [step.status.replaceAll("_", " "), step.finish_reason?.replaceAll("_", " ")].filter(Boolean).join(" · ")));
   block.dataset.round = step.number;
   block.append(heading, showTranscript(transcript_access, step.transcript), showUsage(step.metrics));
   if (step.reasoning) {
@@ -182,6 +183,7 @@ function showTurn(turn, display) {
   const date = element("small", new Date(turn.created_at).toLocaleString());
   date.title = turn.created_at;
   body.append(date);
+  if (Number.isInteger(turn.full_from)) body.append(element("small", `Full from turns[${turn.full_from}]`));
   if (turn.error_code) body.append(element("p", turn.error_code.replaceAll("_", " ")));
   const question = element("section");
   question.append(element("strong", "User", "turn-user"), element("p", turn.messages[0].content));

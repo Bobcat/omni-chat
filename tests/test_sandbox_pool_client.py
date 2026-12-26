@@ -23,6 +23,7 @@ from app.tools.run_python import RunPython
 from app.upstreams.sandbox.client import ProgramResult, SandboxError, SandboxPool
 from app.upstreams.sandbox import files
 from app.upstreams.sandbox.files import Entry
+from test_chat_json import records
 
 
 def python_call(code, call_id="python"):
@@ -587,7 +588,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.listen(respond) as runner:
             handler = RunPython(runner, owner="guest", files=access)
-            async for event in Conversation().reply(SimpleNamespace(stream_reply=stream), "Run", handlers=[handler]):
+            async for event in Conversation(records()).reply(SimpleNamespace(stream_reply=stream), "Run", handlers=[handler]):
                 pass
         self.assertEqual(event["type"], "done")
         self.assertFalse(access.lock.locked())
