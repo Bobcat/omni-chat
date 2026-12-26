@@ -39,6 +39,7 @@ class SpokenReply:
 class Conversation:
     turns: list[ChatTurn] = field(default_factory=list)
     model: str = field(default="", kw_only=True)
+    temporary: bool = field(default=False, kw_only=True)
     save_turn: Callable[[ChatTurn], None] | None = field(default=None, kw_only=True)
     playback: SpokenReply | None = field(default=None, init=False)
     last_activity: float = field(default_factory=monotonic, init=False)
@@ -109,6 +110,7 @@ class Conversation:
         *,
         spoken: bool = False,
         settings: ChatSettings | None = None,
+        file_restriction: str | None = None,
         response_id: str | None = None,
         handlers: Iterable[ReplyTool] = (),
         controls: dict[str, str | bool | int] | None = None,
@@ -129,11 +131,14 @@ class Conversation:
         user = {"role": "user", "content": text}
         mode = settings.tool_history_mode
         messages = self._model_history(mode)
-        trace = PoolTrace(mode, len(messages)) if trace_pool else None
+        trace = PoolTrace(mode, len(messages), settings.transcript_access) if trace_pool else None
         interrupted = any(turn.status == "interrupted" for turn in self.turns)
         controls = controls or {}
         turn = ChatTurn([user], self.model, uploads=list(uploads or ()), request_id=request_id, mode=mode,
                         public=public, thinking=controls.get("reasoning_effort") or controls.get("thinking"))
+        if not self.temporary:
+            turn.transcript_access = settings.transcript_access
+        blocked = file_restriction if SANDBOX_CHAT_JSON else "server"
         reasoning = TurnReasoning()
         context = prompts.DEFAULT_TURN_CLOCK_TEMPLATE.format(clock=turn.created_at)
         if uploads:
@@ -168,17 +173,30 @@ class Conversation:
                 tools = [handler.definition for handler in offered.values()]
                 chat_json = None
                 chat_notice = ""
-                if settings.transcript_access and SANDBOX_CHAT_JSON and any(h.file_access for h in offered.values()):
+                if not settings.transcript_access:
+                    transcript = {"state": "off"}
+                elif blocked:
+                    transcript = {"state": blocked}
+                elif not any(h.file_access for h in offered.values()):
+                    transcript = {"state": "no_eligible_tools"}
+                else:
                     if writer is None:
                         writer = await asyncio.to_thread(ChatJSON, self.turns, limit=MAX_CHAT_BYTES)
                     reasoning.finish(turn)
                     chat_json = writer.render(turn)
-                    chat_notice = prompts.CHAT_JSON_INSTRUCTIONS if chat_json else prompts.CHAT_JSON_TOO_LARGE
+                    if chat_json is None:
+                        transcript = {"state": "too_large"}
+                        chat_notice = prompts.CHAT_JSON_TOO_LARGE
+                    else:
+                        transcript = {"state": "available", "bytes": len(chat_json)}
+                        chat_notice = prompts.CHAT_JSON_INSTRUCTIONS
                 calls = []
                 round_chunks = []
                 round_reasoning = None
                 round_number += 1
                 step = {"number": round_number, "status": "running"}
+                if not self.temporary:
+                    step["transcript"] = transcript
                 turn.rounds.append(step)
                 yield {"type": "model_round", "round": round_number}
                 upstream = pool.stream_reply(

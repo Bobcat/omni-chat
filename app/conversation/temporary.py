@@ -25,7 +25,7 @@ class Session:
         self.public = public
         self.started = time()
         self.touch()
-        self.chat = Conversation(save_turn=self.save_turn)
+        self.chat = Conversation(save_turn=self.save_turn, temporary=True)
         self.turns: dict[str, ChatTurn | dict[str, str]] = {}
         self.limit_reached = False
         self.files: dict[str, Entry] = {}

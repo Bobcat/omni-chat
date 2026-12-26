@@ -59,6 +59,7 @@ class VoiceSession:
         language: str | None = None,
         controls: dict[str, str | bool | int] | None = None,
         settings_for_reply: Callable[[], ChatSettings] = default_chat_settings,
+        file_restriction: str | None = None,
         tools_for_reply: Callable[[], list[ReplyTool]] = list,
         public: bool = False,
     ):
@@ -70,6 +71,7 @@ class VoiceSession:
         self.language = language
         self.controls = controls
         self.settings_for_reply = settings_for_reply
+        self.file_restriction = file_restriction
         self.tools_for_reply = tools_for_reply
         self.public = public
         self.tts = tts
@@ -354,6 +356,7 @@ class VoiceSession:
             replies = self.conversation.reply(
                 self.llm, text, spoken=True, response_id=response_id if speech is not None else None,
                 controls=self.controls, settings=settings, handlers=handlers, public=self.public,
+                file_restriction=self.file_restriction,
                 on_saved_stop=lambda turn: self.stop_result.update(turn=turn.for_browser()),
                 on_unsaved_stop=lambda files: self.stop_result.update(type="error", unsaved=True, files=files),
             )

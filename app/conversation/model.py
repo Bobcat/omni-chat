@@ -36,12 +36,15 @@ class ChatTurn:
     public: bool = False
     error_code: str | None = None
     rounds: list[dict[str, Any]] = field(default_factory=list)
+    transcript_access: bool | None = None
 
     def record(self) -> dict[str, Any]:
         record = {"created_at": self.created_at, "uploads": self.uploads,
                   "model": self.model, "mode": self.mode, "status": self.status,
                   "messages": self.messages, "rounds": self.rounds,
                   "reasoning_truncated": self.reasoning_truncated}
+        if self.transcript_access is not None:
+            record["transcript_access"] = self.transcript_access
         if self.thinking is not None:
             record["thinking"] = self.thinking
         if self.error_code:

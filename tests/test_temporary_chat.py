@@ -300,6 +300,8 @@ class TemporaryChatTests(ChatFixture):
         [turn] = session.chat.turns
         reserve = json.dumps({"request_id": key, "state": "unconfirmed", "files": "unknown"}, separators=(",", ":"))
         self.assertEqual(session.used, len((reserve + turn.to_json()).encode()))
+        self.assertNotIn("transcript_access", turn.record())
+        self.assertTrue(all("transcript" not in step for step in turn.rounds))
         self.assertNotIn("activity", turn.rounds[0])
         self.assertEqual(requests, [{"query": "weather lang:nl", "count": LIMITS.search_results}])
         self.assertEqual(self.requests[0]["instructions"],

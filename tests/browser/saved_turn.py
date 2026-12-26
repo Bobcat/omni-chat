@@ -40,8 +40,10 @@ SAVED = {
 }
 FAILED = {
     **SAVED, "status": "failed", "error_code": "timeout", "uploads": [], "reasoning_truncated": False,
+    "transcript_access": False,
     "messages": [{"role": "user", "content": "Try again"}],
-    "rounds": [{"number": 1, "status": "timeout", "reasoning": {"original_bytes": 3, "head": "Try", "tail": ""}}],
+    "rounds": [{"number": 1, "status": "timeout", "transcript": {"state": "off"},
+                "reasoning": {"original_bytes": 3, "head": "Try", "tail": ""}}],
 }
 HISTORY = [
     dict(id=19, user=PROMPT, assistant=ANSWER, tool_activity=[], status="completed"),
@@ -195,6 +197,7 @@ def exercise(browser, url, *, public=False, dev=True, screenshots=None):
     inspect.first.click()
     expect(panel.get_by_role("button", name="Close Inspector")).to_be_focused()
     expect(panel).to_contain_text("café.csv")
+    expect(panel.locator(".turn-transcript")).to_have_text(["Transcript access · Unknown"] * 2)
     expect(panel).to_contain_text("Cached 0")
     expect(panel).to_contain_text("10 bytes omitted")
     expect(panel.locator("img, script, a:not([download])")).to_have_count(0)
@@ -247,6 +250,7 @@ def exercise(browser, url, *, public=False, dev=True, screenshots=None):
     expect(draft).to_have_value("Keep my draft")
     inspect.last.click()
     expect(panel).to_contain_text("timeout")
+    expect(panel.locator(".turn-transcript")).to_have_text("Transcript access · Off")
     expect(panel).not_to_contain_text(ANSWER)
     inspect.first.click()
     expect(panel).to_contain_text("Loading turn")

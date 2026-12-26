@@ -34,6 +34,7 @@ class OrderedTurnTests(ChatFixture):
         reply = self.client.post(f"{self.path}/messages", json=self.body, **kwargs)
         return [json.loads(line) for line in reply.text.splitlines()][-1]
 
+    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", False)
     def test_timeout_before_first_word_saves_only_question_and_failed_round(self):
         async def stream(*args, **kwargs):
             raise TimeoutError
@@ -44,7 +45,7 @@ class OrderedTurnTests(ChatFixture):
         [turn] = self.store.turns(self.owner, self.chat_id)
         self.assertEqual((turn.id, turn.status, turn.error_code), (terminal["turn_id"], "failed", "timeout"))
         self.assertEqual(turn.messages, [{"role": "user", "content": "Question"}])
-        self.assertEqual(turn.rounds, [{"number": 1, "status": "timeout"}])
+        self.assertEqual(turn.rounds, [{"number": 1, "status": "timeout", "transcript": {"state": "server"}}])
         self.assertEqual(terminal["turn_status"], "failed")
         self.assertEqual(turn.history("full"), [])
 
@@ -376,7 +377,7 @@ class OrderedTurnTests(ChatFixture):
 
     def test_limit_applies_across_public_chats_and_includes_failed_requests(self):
         headers = {"Host": "chat.example.test", "X-Forwarded-Proto": "https", "Origin": PUBLIC}
-        self.body["text"] = "é" * 250
+        self.body["text"] = "é" * 200
         self.replies.append('event: response.failed\ndata: {}\n')
         with patch("app.conversation.store.LIMITS", LIMITS.model_copy(update={"public_guest_turn_bytes": 1100})):
             self.assertEqual(self.send(headers=headers)["type"], "error")
@@ -421,7 +422,7 @@ class OrderedTurnTests(ChatFixture):
         self.assertEqual((row["request_id"], row["id"]), (self.key, terminal["turn_id"]))
         record = json.loads(row["record"])
         self.assertEqual(set(record), {"created_at", "uploads", "model", "mode", "status", "messages", "rounds",
-                                       "reasoning_truncated"})
+                                       "reasoning_truncated", "transcript_access"})
         self.assertIsNotNone(datetime.fromisoformat(record["created_at"]).utcoffset())
         self.assertIn(record["created_at"], self.requests[0]["messages"][0]["content"])
         self.assertEqual(record["uploads"], [])

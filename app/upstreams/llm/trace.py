@@ -23,8 +23,9 @@ def _message(data):
 class PoolTrace:
     """One pending exchange. Only the previous message prefix survives delivery."""
 
-    def __init__(self, mode: str, history: int):
+    def __init__(self, mode: str, history: int, transcript_access: bool):
         self.mode = mode
+        self.transcript_access = transcript_access
         self.history = history
         self.previous = []
         self.last_round = 0
@@ -57,6 +58,9 @@ class PoolTrace:
                 request["tools"] = payload["tools"]
             messages = request["messages"] = [_message(m) for m in payload["messages"]]
             metadata = {"mode": self.mode, "history_messages": self.history, "state": self.state}
+            if "transcript" in step:
+                metadata["transcript_access"] = self.transcript_access
+                metadata["transcript"] = _fields(step["transcript"], "state", "bytes")
             if error:
                 metadata["error_code"] = error
             exchange = {"round": number, "metadata": metadata, "request": request}
