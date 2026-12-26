@@ -659,7 +659,7 @@ change on both profiles. Check its box after approval and merge.
 - [x] **4. Transcript status** — explain availability in each round.
 - [x] **5. Delete last turn** — repeat a question against the same history.
 - [x] **6. Files** — list and download current inputs and outputs.
-- [ ] **7a. LLM Pool** — return the rendered prompt on eligible requests.
+- [x] **7a. LLM Pool** — return the rendered prompt on eligible requests.
 - [ ] **7b. Prompt** — inspect and export template output per round.
 
 ### 1. Saved Turn
@@ -876,4 +876,4 @@ baseline just before phase 7a. Together 7a and 7b add an estimated
 | LLM Pool | Estimated Python Δ | Python LOC | Commit hashes |
 | --- | ---: | ---: | --- |
 | Baseline | | 11,021 | [LLM Pool `1500e7e`](https://github.com/Bobcat/llm-pool/commit/1500e7e3a8e1f68e7bfc1e271e3a0f2a8378c091) |
-| 7a. Rendered prompt | +25 to +45 | | |
+| 7a. Rendered prompt | +25 to +45 | 11,052 (+31) | [LLM Pool `101fe8d`](https://github.com/Bobcat/llm-pool/commit/101fe8d057264a61fafe2de9b38f7e084d27aa33) |
