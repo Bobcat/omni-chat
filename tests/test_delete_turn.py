@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 import httpx
 
 from app.config import LIMITS
+from app.conversation.model import ChatTurn
 from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, app
 from app.tools.web_search import SearchResult, WebSearch
@@ -29,6 +30,26 @@ class DeleteTurnTests(ChatFixture):
 
     def turn_url(self, turn_id):
         return f"{self.path}/turns/{turn_id}"
+
+    def test_deleted_text_is_cleared_from_sqlite_pages(self):
+        for operation in ("turn", "chat", "expiry"):
+            with self.subTest(operation=operation):
+                chat_id = str(uuid4())
+                owner, _ = self.store.create_chat(None, chat_id, "local")
+                marker = str(uuid4())
+                turn = ChatTurn([{"role": "user", "content": "Question"},
+                                 {"role": "assistant", "content": marker * 600}], "local")
+                self.store.save_turn(owner, chat_id, turn)
+                self.assertGreater(self.store.path.read_bytes().count(marker.encode()), 0)
+                if operation == "turn":
+                    self.store.delete_last_turn(owner, chat_id, turn.id)
+                elif operation == "chat":
+                    self.store.delete_chat(owner, chat_id)
+                else:
+                    with self.store._connect() as db:
+                        db.execute("UPDATE guests SET expires_at = 0 WHERE id = ?", (owner,))
+                    self.store.expire_guests()
+                self.assertEqual(self.store.path.read_bytes().count(marker.encode()), 0)
 
     @patch("app.conversation.controller.SANDBOX_CHAT_JSON", True)
     def test_delete_keeps_files_and_request_id_but_no_content_in_history_or_snapshot(self):
