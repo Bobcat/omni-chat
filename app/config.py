@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import re
+from typing import Literal, get_args
 from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
@@ -116,7 +117,15 @@ class TemporaryChatOptions(BaseModel):
     verified_models: list[str] | None = None
 
 
-def _process_settings() -> tuple[Limits, int, bool, str]:
+ToolHistoryMode = Literal["none", "minimal", "placeholder", "full"]
+
+
+class ChatSettings(BaseModel, extra="forbid", frozen=True):
+    tool_history_mode: ToolHistoryMode
+    transcript_access: bool = Field(strict=True)
+
+
+def _process_settings() -> tuple[Limits, int, bool, ToolHistoryMode]:
     settings = load_settings()
     port = settings["loopback_port"]
     if type(port) is not int or not 1 <= port <= 65535:
@@ -125,7 +134,7 @@ def _process_settings() -> tuple[Limits, int, bool, str]:
     if type(chat_json) is not bool:
         raise ValueError("sandbox_chat_json must be true or false.")
     mode = settings["tool_history_mode"]
-    if mode not in ("none", "minimal", "placeholder", "full"):
+    if mode not in get_args(ToolHistoryMode):
         raise ValueError("tool_history_mode must be 'none', 'minimal', 'placeholder' or 'full'.")
     return Limits.model_validate(settings["limits"]), port, chat_json, mode
 

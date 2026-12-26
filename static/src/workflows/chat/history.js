@@ -1,9 +1,10 @@
 import { deleteConversation, getConversation, listConversations } from "../../api-client.js";
 
-export function mountChatHistory(root, { selectChat, openChat, newChat }) {
+export function mountChatHistory(root, { selectChat, openChat, newChat, editSettings }) {
   const list = root.querySelector("ul");
   const status = root.querySelector("p");
   const dialog = document.querySelector("#delete-dialog");
+  const options = document.querySelector("#chat-options");
   let chats = [];
   let activeId = null;
   let refreshVersion = 0;
@@ -48,6 +49,7 @@ export function mountChatHistory(root, { selectChat, openChat, newChat }) {
   }
 
   function render() {
+    options.hidePopover();
     list.replaceChildren();
     for (const chat of chats) {
       const title = chat.title || "New chat";
@@ -64,16 +66,22 @@ export function mountChatHistory(root, { selectChat, openChat, newChat }) {
       if (activeId === chat.id) select.setAttribute("aria-current", "true");
       select.addEventListener("click", () => open(chat.id));
 
-      const removeButton = document.createElement("button");
-      removeButton.type = "button";
-      removeButton.className = "chat-history-delete";
-      removeButton.textContent = "×";
-      removeButton.title = "Delete chat";
-      removeButton.setAttribute("aria-label", "Delete " + title);
-      removeButton.setAttribute("aria-haspopup", "dialog");
-      removeButton.setAttribute("aria-controls", dialog.id);
-      removeButton.addEventListener("click", () => remove(chat));
-      row.append(select, removeButton);
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "chat-history-options";
+      more.textContent = "⋯";
+      more.setAttribute("aria-label", "Options for " + title);
+      more.popoverTargetElement = options;
+      more.addEventListener("click", () => {
+        options.onclick = (event) => {
+          if (event.target.tagName !== "BUTTON") return;
+          options.hidePopover();
+          more.focus();
+          if (event.target === options.firstElementChild) editSettings(chat.id, title);
+          else remove(chat);
+        };
+      });
+      row.append(select, more);
       list.append(row);
     }
   }

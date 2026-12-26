@@ -8,7 +8,7 @@ from traceback import clear_frames
 from typing import Any
 
 from app import prompts
-from app.config import LIMITS, SANDBOX_CHAT_JSON, TOOL_HISTORY_MODE
+from app.config import LIMITS, SANDBOX_CHAT_JSON, TOOL_HISTORY_MODE, ChatSettings
 from app.conversation.instructions import reply_instructions
 from app.conversation.model import ChatJSON, ChatTurn, TurnReasoning, tool_event
 from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
@@ -19,6 +19,10 @@ from app.upstreams.sandbox.client import MAX_CHAT_BYTES
 
 REPLY_TIMEOUT_S = LIMITS.reply_timeout_s
 FINAL_REPLY_RESERVE_S = LIMITS.final_reply_reserve_s
+
+
+def default_chat_settings() -> ChatSettings:
+    return ChatSettings(tool_history_mode=TOOL_HISTORY_MODE, transcript_access=True)
 
 
 @dataclass
@@ -104,6 +108,7 @@ class Conversation:
         text: str,
         *,
         spoken: bool = False,
+        settings: ChatSettings | None = None,
         response_id: str | None = None,
         handlers: Iterable[ReplyTool] = (),
         controls: dict[str, str | bool | int] | None = None,
@@ -119,9 +124,10 @@ class Conversation:
             yield {"type": "error", "message": "A reply is already in progress."}
             return
 
+        settings = settings or default_chat_settings()
         self._reply_done = asyncio.Event()
         user = {"role": "user", "content": text}
-        mode = TOOL_HISTORY_MODE
+        mode = settings.tool_history_mode
         messages = self._model_history(mode)
         trace = PoolTrace(mode, len(messages)) if trace_pool else None
         interrupted = any(turn.status == "interrupted" for turn in self.turns)
@@ -162,7 +168,7 @@ class Conversation:
                 tools = [handler.definition for handler in offered.values()]
                 chat_json = None
                 chat_notice = ""
-                if SANDBOX_CHAT_JSON and any(h.file_access for h in offered.values()):
+                if settings.transcript_access and SANDBOX_CHAT_JSON and any(h.file_access for h in offered.values()):
                     if writer is None:
                         writer = await asyncio.to_thread(ChatJSON, self.turns, limit=MAX_CHAT_BYTES)
                     reasoning.finish(turn)

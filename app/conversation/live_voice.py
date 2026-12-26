@@ -14,8 +14,8 @@ from realtime_asr_engine import ASRResult, ASRWorkItem, AudioFormat, LiveASRRunn
 from realtime_asr_engine.runner import DispatchDecision
 from realtime_asr_engine.vad_silero import SileroVadGate
 
-from app.config import LIMITS, PCM_BYTES_PER_MS, SAMPLE_RATE_HZ, VoiceSettings
-from app.conversation.controller import Conversation
+from app.config import LIMITS, PCM_BYTES_PER_MS, SAMPLE_RATE_HZ, ChatSettings, VoiceSettings
+from app.conversation.controller import Conversation, default_chat_settings
 from app.conversation.realtime_turn_engine import RealtimeTurnEngine
 from app.tools.contract import ReplyTool
 from app.upstreams.asr.pool import ASRPool, ASRPoolError
@@ -58,6 +58,7 @@ class VoiceSession:
         *,
         language: str | None = None,
         controls: dict[str, str | bool | int] | None = None,
+        settings_for_reply: Callable[[], ChatSettings] = default_chat_settings,
         tools_for_reply: Callable[[], list[ReplyTool]] = list,
         public: bool = False,
     ):
@@ -68,6 +69,7 @@ class VoiceSession:
         self.settings = settings
         self.language = language
         self.controls = controls
+        self.settings_for_reply = settings_for_reply
         self.tools_for_reply = tools_for_reply
         self.public = public
         self.tts = tts
@@ -336,6 +338,7 @@ class VoiceSession:
             return ASRResult(work.sequence_id, work.t0_ms, work.t0_ms, ok=False)
 
     async def _reply(self, text: str, response_id: str) -> bool:
+        settings = self.settings_for_reply()
         handlers = self.tools_for_reply()
         await self._send({
             "type": "spoken_turn",
@@ -350,7 +353,7 @@ class VoiceSession:
         try:
             replies = self.conversation.reply(
                 self.llm, text, spoken=True, response_id=response_id if speech is not None else None,
-                controls=self.controls, handlers=handlers, public=self.public,
+                controls=self.controls, settings=settings, handlers=handlers, public=self.public,
                 on_saved_stop=lambda turn: self.stop_result.update(turn=turn.for_browser()),
                 on_unsaved_stop=lambda files: self.stop_result.update(type="error", unsaved=True, files=files),
             )

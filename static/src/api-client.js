@@ -25,11 +25,22 @@ export async function loadModel(model) {
   await request("/api/models/load", { method: "POST", body: { model } });
 }
 
-export async function createConversation(model) {
+export async function createConversation(model, settings) {
   const response = await request("/api/conversations", {
-    method: "POST", body: model ? { model } : undefined,
+    method: "POST", body: { model: model || undefined, settings },
   });
   return response.json();
+}
+
+export async function getChatSettings(id, signal) {
+  const response = await request(`/api/conversations/${id}/settings`, { signal });
+  return response.json();
+}
+
+export async function saveChatSettings(id, settings) {
+  await request(`/api/conversations/${id}/settings`, {
+    method: "PUT", body: settings, signal: AbortSignal.timeout(6000),
+  });
 }
 
 export async function listConversations() {

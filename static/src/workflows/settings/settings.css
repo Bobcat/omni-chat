@@ -24,8 +24,9 @@
 }
 
 #chat[hidden],
-#appearance-options[hidden],
-#open-appearance[hidden] {
+#settings-sheet [hidden],
+#settings-page [hidden],
+.chat-settings [hidden] {
   display: none;
 }
 
@@ -33,7 +34,7 @@
   padding: 1.5rem var(--gutter);
 }
 
-#appearance-options {
+#settings-page > section {
   display: grid;
   gap: 0.85rem;
   width: min(100%, 31.5rem);
@@ -44,7 +45,7 @@
   background: var(--surface);
 }
 
-#appearance-title {
+#settings-page h1 {
   margin: 0 0 0.1rem;
   font-size: 1rem;
   font-weight: 650;
@@ -170,7 +171,7 @@
   padding: 10px;
 }
 
-#open-appearance {
+.settings-sheet-body > button {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -187,20 +188,20 @@
   cursor: pointer;
 }
 
-#open-appearance strong {
+.settings-sheet-body > button strong {
   display: block;
   font-size: 0.9rem;
   font-weight: 600;
   line-height: 1.25;
 }
 
-#open-appearance small {
+.settings-sheet-body > button small {
   display: block;
   margin-top: 2px;
   line-height: 1.3;
 }
 
-#open-appearance small,
+.settings-sheet-body > button small,
 #appearance-summary {
   color: var(--muted);
   font-size: 0.78rem;
@@ -212,12 +213,12 @@
 }
 
 #settings-back:focus-visible,
-#open-appearance:focus-visible {
+.settings-sheet-body > button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
-#settings-sheet #appearance-title {
+#settings-sheet section > h1 {
   display: none;
 }
 
@@ -255,3 +256,83 @@
   font-size: 0.78rem;
   font-weight: 500;
 }
+
+#settings-page > section + section { margin-top: 1rem; }
+.settings-sheet-body > button + button { margin-top: 6px; }
+#settings-sheet #new-chats-options { padding: 12px; border-radius: 8px; background: var(--surface); }
+#new-chats-options p, #chat-settings p {
+  margin: 0;
+  color: var(--muted);
+  font-size: .85rem;
+}
+#chat-settings strong { display: block; overflow-wrap: anywhere; }
+#chat-settings .chat-settings, #settings-sheet .chat-settings { margin-top: 1rem; }
+.chat-settings { font-size: .88rem; }
+.chat-settings fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.chat-settings legend { padding: 0; font-weight: 600; }
+.chat-settings label {
+  display: flex;
+  align-items: flex-start;
+  gap: .65rem;
+  padding: .45rem 0;
+  cursor: pointer;
+  font-weight: 500;
+}
+.chat-settings small {
+  display: block;
+  line-height: 1.4;
+  font-size: .8rem;
+  color: var(--muted);
+  font-weight: 400;
+}
+.chat-settings .restriction { margin-top: .25rem; font-weight: 600; }
+.chat-settings input { flex: none; margin: .2rem 0 0; accent-color: var(--accent); cursor: inherit; }
+.chat-settings input[type=radio] { width: 1rem; height: 1rem; }
+.chat-settings input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.chat-settings > label { margin-top: .45rem; padding-top: .8rem; border-top: 1px solid var(--line); }
+.chat-settings [role=switch] {
+  appearance: none;
+  width: 2.25rem;
+  padding: 3px;
+  border-radius: 1rem;
+  background: var(--muted);
+}
+.chat-settings [role=switch]::before {
+  content: "";
+  display: block;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--surface);
+}
+.chat-settings [role=switch]:checked { background: var(--accent); }
+.chat-settings [role=switch]:checked::before { margin-left: auto; }
+.chat-settings label:has(:disabled) { cursor: default; }
+.chat-settings :disabled { opacity: .6; }
+.chat-settings .modal-actions { padding: .65rem 0 0; }
+.chat-settings [type=submit] { background: var(--accent); color: var(--surface); }
+
+#chat-options {
+  position-area: bottom span-left;
+  position-try-fallbacks: flip-block;
+  margin: .2rem 0;
+  padding: .3rem;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  box-shadow: var(--dialog-card-shadow);
+  background: var(--surface);
+}
+#chat-options button {
+  display: block;
+  background: transparent;
+  padding: .6rem .8rem;
+  font: inherit;
+  font-size: .87rem;
+  color: var(--ink);
+  text-align: left;
+  border: 0;
+  border-radius: .5rem;
+  width: 100%;
+}
+#chat-options button:last-child { color: var(--error); border-top: 1px solid var(--line); border-radius: 0 0 .5rem .5rem; }
+#chat-options button:hover, #chat-options button:focus-visible { background: var(--hover); }

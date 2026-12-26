@@ -11,7 +11,7 @@ from time import time
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
-from app.config import LIMITS
+from app.config import LIMITS, TOOL_HISTORY_MODE, ChatSettings
 from app.conversation.model import ChatTurn
 from app.files import ChatFiles, FileQuota, recover_files, remove_chat_files
 
@@ -40,7 +40,9 @@ class ChatStore:
                     owner_id TEXT NOT NULL REFERENCES guests(id),
                     title TEXT,
                     model TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    tool_history_mode TEXT NOT NULL,
+                    transcript_access INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS chats_owner_updated
                     ON chats(owner_id, updated_at DESC);
@@ -72,18 +74,19 @@ class ChatStore:
             except OSError:
                 logging.getLogger(__name__).warning("Chat file cleanup failed. Will retry on restart.")
 
-    def files_for(self, owner_id: str, chat_id: str, *, public: bool = False) -> ChatFiles:
-        def owned() -> bool:
-            try:
-                with self._connect() as db:
-                    return db.execute("""
-                        SELECT 1 FROM chats JOIN guests ON guests.id = chats.owner_id
-                        WHERE chats.owner_id = ? AND chats.id = ? AND guests.expires_at > ?
-                    """, (owner_id, chat_id, int(time()))).fetchone() is not None
-            except sqlite3.Error:
-                return False
+    def owns_chat(self, owner_id: str, chat_id: str) -> bool:
+        try:
+            with self._connect() as db:
+                return db.execute("""
+                    SELECT 1 FROM chats JOIN guests ON guests.id = chats.owner_id
+                    WHERE chats.owner_id = ? AND chats.id = ? AND guests.expires_at > ?
+                """, (owner_id, chat_id, int(time()))).fetchone() is not None
+        except sqlite3.Error:
+            return False
 
-        return ChatFiles(self.path, chat_id, self.file_lock(chat_id), owned, self.quota, owner_id, public)
+    def files_for(self, owner_id: str, chat_id: str, *, public: bool = False) -> ChatFiles:
+        return ChatFiles(self.path, chat_id, self.file_lock(chat_id), lambda: self.owns_chat(owner_id, chat_id),
+                         self.quota, owner_id, public)
 
     def file_lock(self, chat_id: str) -> asyncio.Lock:
         return self._file_locks.setdefault(chat_id, asyncio.Lock())
@@ -145,14 +148,16 @@ class ChatStore:
         with self._connect() as db:
             return self._create_guest(db)
 
-    def create_chat(self, owner_id: str | None, chat_id: str, model: str) -> tuple[str, str | None]:
+    def create_chat(self, owner_id: str | None, chat_id: str, model: str, *,
+                    tool_history_mode: str = TOOL_HISTORY_MODE, transcript_access: bool = True) -> tuple[str, str | None]:
         token = None
         with self._connect() as db:
             if owner_id is None:
                 owner_id, token = self._create_guest(db)
             db.execute(
-                "INSERT INTO chats (id, owner_id, updated_at, model) VALUES (?, ?, ?, ?)",
-                (chat_id, owner_id, datetime.now(timezone.utc).isoformat(), model),
+                "INSERT INTO chats (id, owner_id, updated_at, model, tool_history_mode, transcript_access) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (chat_id, owner_id, datetime.now(timezone.utc).isoformat(), model, tool_history_mode, transcript_access),
             )
         return owner_id, token
 
@@ -167,10 +172,23 @@ class ChatStore:
     def get_chat(self, owner_id: str, chat_id: str) -> dict | None:
         with self._connect() as db:
             row = db.execute(
-                "SELECT id, title, updated_at, model FROM chats WHERE owner_id = ? AND id = ?",
+                "SELECT id, title, updated_at, model, tool_history_mode, transcript_access "
+                "FROM chats WHERE owner_id = ? AND id = ?",
                 (owner_id, chat_id),
             ).fetchone()
-        return dict(row) if row is not None else None
+        if row is None:
+            return None
+        chat = dict(row)
+        chat["settings"] = ChatSettings(tool_history_mode=chat.pop("tool_history_mode"),
+                                        transcript_access=bool(chat.pop("transcript_access")))
+        return chat
+
+    def set_settings(self, owner_id: str, chat_id: str, settings: ChatSettings) -> bool:
+        with self._connect() as db:
+            return bool(db.execute(
+                "UPDATE chats SET tool_history_mode = ?, transcript_access = ? WHERE owner_id = ? AND id = ?",
+                (settings.tool_history_mode, settings.transcript_access, owner_id, chat_id),
+            ).rowcount)
 
     def set_model(self, owner_id: str, chat_id: str, model: str) -> bool:
         with self._connect() as db:

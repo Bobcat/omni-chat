@@ -283,7 +283,7 @@ dialog.dialog-card {
 
 .sidebar:not(.expanded) .chat-history h2,
 .sidebar:not(.expanded) .chat-history p,
-.sidebar:not(.expanded) .chat-history .chat-history-delete {
+.sidebar:not(.expanded) .chat-history .chat-history-options {
   display: none;
 }
 
@@ -332,7 +332,7 @@ dialog.dialog-card {
   display: block;
 }
 
-.sidebar .chat-history .chat-history-delete {
+.sidebar .chat-history .chat-history-options {
   flex: 0 0 2rem;
   width: 2rem;
   justify-content: center;

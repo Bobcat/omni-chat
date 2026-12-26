@@ -63,13 +63,15 @@ class ChatFixture(unittest.TestCase):
         self.client.headers["Cookie"] = f"{GUEST_COOKIE}={self.client.cookies[GUEST_COOKIE]}"
         return "/api/conversations/" + response.json()["id"]
 
+    def set_settings(self, chat, mode, access=True):
+        result = self.client.put(f"{chat}/settings", json={"tool_history_mode": mode, "transcript_access": access})
+        self.assertEqual(result.status_code, 204, result.text)
+
     def offer_calls(self, *calls):
         self.replies += [f"event: response.completed\ndata: {json.dumps({'tool_calls': calls})}\n",
                          'event: response.output_text.delta\ndata: {"delta": "Result."}\n'
                          'event: response.completed\ndata: {}\n']
 
-
-class ChatToolTests(ChatFixture):
     def voice_replies(self, chat, *, turns=1, origin=LOCAL, headers=None):
         async def run(session):
             for i in range(turns):
@@ -88,6 +90,8 @@ class ChatToolTests(ChatFixture):
                         pass
                     yield event
 
+
+class ChatToolTests(ChatFixture):
     def test_voice_and_text_share_tools_and_reset_budgets_for_each_reply(self):
         app.state.bash_enabled = True
         search = app.state.web_search = WebSearch(None)
