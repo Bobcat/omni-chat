@@ -1,9 +1,9 @@
 # Tool history, transcript access and the cost of a follow-up
 
-26 December 2026 · [Results](#results) · [Decision](#decision)
+26 December 2026 · [Results](#results) · [Decision](#decision) · [Qwen 4](#follow-up-with-qwen-4) · [All profiles](#same-104-trials-across-models)
 
 **Full without `/chat.json` cost the least per correct answer in short
-chats** on all three model profiles. In large chats, Placeholder with
+chats** on all three profiles in the first run. In large chats, Placeholder with
 the file cost less than Full without it, but Qwen with thinking off
 missed seven of 20 codes. All five context errors occurred when the
 model already had the results in Full and also read the transcript.
@@ -185,7 +185,9 @@ where verified and available. Exclude diagnostic calls from scoring.
 
 Use one fixed [DeepSeek Flash peak tariff](https://api-docs.deepseek.com/quick_start/pricing/)
 for every model, recorded on 26 December 2026. These are comparison prices
-in USD per million tokens. No request goes to DeepSeek.
+in USD per million tokens. The original run used only local models.
+The [later comparison](#same-104-trials-across-models) also ran the
+synthetic cases on DeepSeek Flash.
 
 | Input, cache miss | Input, cache hit | Output including reasoning |
 | ---: | ---: | ---: |
@@ -632,3 +634,333 @@ In a repeat, specify in the follow-up that the model should reuse the
 previous filters without naming them. Compare that result with the
 original wording. This should separate retrieving the rule from
 challenging it.
+
+## Follow-up with Qwen 4
+
+**Full off scored 25/26. Placeholder on scored 24/26 at 41% less
+per correct answer.** Only three pairs differed. Full off won two,
+Placeholder on won one. On large chats, their median peaks were
+22,641 and 2,406 tokens respectively.
+
+On 26 December we replayed Glimmer's 104 trials on Qwen 4 35B A3B
+Extra high, in the same order with identical saved chats. This separate
+run covered 13 code questions and 13 calculations per condition. It
+excluded the four diagnostic calls. All 104 turns completed and had
+token counts. The run took 7 minutes 56 seconds including the model
+switch, followed by 56 seconds to restore Glimmer.
+
+**Q / G / tied** counts pairs where only Qwen 4 or only Glimmer answered
+correctly, then pairs with the same outcome on correctness. The remaining
+columns describe Qwen 4. Prices use the [same tariff](#token-cost).
+
+| History / access | Qwen 4 | Glimmer | Q / G / tied | Codes | Orders | Miss | Rule | Wrong | Failed | $/1k correct | Cold |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full off | 25/26 | 21/26 | 5 / 1 / 20 | 13/13 | 12/13 | 0 | 1 | 0 | 0 | 4.25 | 8.70 |
+| Full on | 22/26 | 19/26 | 4 / 1 / 21 | 13/13 | 9/13 | 0 | 4 | 0 | 0 | 4.94 | 10.35 |
+| Placeholder off | 11/26 | 7/26 | 5 / 1 / 20 | 0/13 | 11/13 | 12 | 2 | 1 | 0 | 5.08 | 5.43 |
+| Placeholder on | 24/26 | 19/26 | 6 / 1 / 19 | 12/13 | 12/13 | 1 | 1 | 0 | 0 | 2.50 | 2.71 |
+
+<details>
+<summary>Qwen 4 · context, work and cost</summary>
+
+**Short chats**
+
+| History / access | N | Initial | Peak median / max | Growth | Input | Cached | Output | Reasoning | s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full off | 13 | 920 | 1,254 / 5,640 | 1,114 | 3,521 | 670 | 896 | 601 | 4.4 |
+| Full on | 13 | 984 | 1,967 / 5,504 | 1,147 | 3,302 | 837 | 872 | 626 | 4.2 |
+| Placeholder off | 13 | 908 | 1,954 / 5,021 | 1,364 | 3,770 | 502 | 1,064 | 660 | 5.3 |
+| Placeholder on | 13 | 972 | 2,588 / 5,252 | 1,782 | 5,073 | 335 | 785 | 455 | 4.2 |
+
+| History / access | Correct | Rounds | Calls | Turns with lookup | Lookups | First reasoning | $/1k | Cold | $/1k correct | Cold |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full off | 12 | 2.31 | 1.31 | 0 | 0 | 192 | 1.93 | 2.13 | 2.10 | 2.31 |
+| Full on | 12 | 2.00 | 1.00 | 1 | 1 | 408 | 1.79 | 2.04 | 1.94 | 2.21 |
+| Placeholder off | 5 | 2.54 | 1.54 | 0 | 0 | 261 | 2.26 | 2.41 | 5.88 | 6.26 |
+| Placeholder on | 13 | 3.08 | 2.15 | 8 | 13 | 174 | 2.37 | 2.46 | 2.37 | 2.46 |
+
+**Large chats**
+
+| History / access | N | Initial | Peak median / max | Growth | Input | Cached | Output | Reasoning | s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full off | 13 | 22,252 | 22,641 / 23,775 | 584 | 46,908 | 28,455 | 438 | 223 | 3.2 |
+| Full on | 13 | 22,316 | 22,715 / 24,576 | 820 | 48,999 | 30,297 | 648 | 365 | 4.2 |
+| Placeholder off | 13 | 1,368 | 2,592 / 3,353 | 1,078 | 4,038 | 502 | 810 | 466 | 4.2 |
+| Placeholder on | 13 | 1,432 | 2,406 / 10,610 | 1,668 | 5,989 | 1,004 | 624 | 320 | 3.4 |
+
+| History / access | Correct | Rounds | Calls | Turns with lookup | Lookups | First reasoning | $/1k | Cold | $/1k correct | Cold |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full off | 13 | 2.08 | 1.08 | 0 | 0 | 129 | 6.23 | 14.60 | 6.23 | 14.60 |
+| Full on | 10 | 2.15 | 1.15 | 0 | 0 | 148 | 6.57 | 15.48 | 8.54 | 20.12 |
+| Placeholder off | 6 | 2.23 | 1.23 | 0 | 0 | 334 | 2.04 | 2.18 | 4.41 | 4.73 |
+| Placeholder on | 11 | 2.77 | 1.77 | 5 | 11 | 202 | 2.25 | 2.55 | 2.66 | 3.01 |
+
+| Comparison | Pairs | Left / right / tied | First reasoning | Output | Δ $/1k | Cold Δ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full off vs Placeholder on | 26 | 2 / 1 / 23 | 161 / 188 | 667 / 705 | 1.78 | 5.86 |
+| Full off vs on | 26 | 4 / 1 / 21 | 161 / 278 | 667 / 760 | -0.10 | -0.39 |
+| Full off vs on, no lookup | 25 | 4 / 1 / 20 | 158 / 265 | 683 / 758 | -0.05 | -0.35 |
+| B · Placeholder vs Full off | 13 | 1 / 2 / 10 | 203 / 205 | 1,257 / 1,185 | -3.23 | -10.02 |
+| B · Placeholder vs Full on | 13 | 4 / 1 / 8 | 189 / 379 | 908 / 1,284 | -3.77 | -11.25 |
+
+</details>
+
+**Transcript use.** With Full on, Qwen 4 tried to read the transcript
+in one of 26 turns. Glimmer did so in 17 and hit the context limit four
+times. With Placeholder on, Qwen 4 tried a lookup for 12 of 13 codes
+and retrieved all 12. It treated the remaining question about a lot
+number as different from a request for the assigned code. It looked
+up the file on only one of the 13 calculations.
+
+**Following the earlier method.** All 52 calculation replies included
+the amount for the original filters. Qwen 4 recommended a different
+amount in eight of them, compared with 18 for Glimmer where both amounts
+appeared. Accepting the original amount as an alternative gives Qwen 4
+26/26 in both Full conditions, 13/26 with Placeholder off and 25/26
+with Placeholder on. With Placeholder off it admitted it could not
+recover 12 codes and gave one invented code.
+
+**Answer quality beyond the score.** Six Dutch replies contained
+Chinese characters. One reply gave the correct €1,492 but included
+an extra €320 in its opening calculation. It correctly excluded that
+row later. We scored the answer by the amount and method it endorsed.
+
+**Run details.** Qwen 4 used NVFP4 weights and KV cache,
+`vllm-qwen4-f247de72b-cu132`, a 32,768-token window and an 8,192-token
+output cap. The recommended sampling settings matched Qwen 3.8 Extra high.
+The fixtures, instructions and tools matched the Glimmer hashes above.
+We checked the four structured requests. This build did not expose a
+rendered prompt. The local runner hash starts with `fda05565c9ea`.
+
+## Same 104 trials across models
+
+**Full without the file cost less per correct answer in short chats
+for all eight profiles with complete measurements.** For large chats,
+Placeholder with the file cost less in all five measurable comparisons.
+Accuracy varied by model. With Placeholder and the file available,
+DeepSeek and Inkling retrieved all 13 missing codes. Gemma with thinking
+off retrieved none.
+
+We compared every chat model in the OmniChat selector except Nemotron.
+The nine profiles cover **936 turns**, including 399 from earlier runs.
+Each condition uses the same 13 code questions and 13 calculations.
+Seven code questions and six calculations had short histories. The other
+13 had three large, unrelated results. **On** in a column gives the
+sandbox read access to `/chat.json`. Both Full and Placeholder include
+the earlier program. Only Full includes its result in the prompt.
+
+The two lookup columns count **turns** with at least one attempt to read
+the file, out of 26 with access on. Failed counts all technical failures
+across the four conditions. They count against the score.
+
+| Profile | Full off | Full on | Placeholder off | Placeholder on | Full lookups | Placeholder lookups | Failed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen 3.8 Extra high | 23/26 | 23/26 | 9/26 | 25/26 | 10 | 20 | 1 |
+| Qwen 3.8 Off | 26/26 | 26/26 | 12/26 | 21/26 | 1 | 9 | 0 |
+| Qwen 4 Extra high | 25/26 | 22/26 | 11/26 | 24/26 | 1 | 13 | 0 |
+| Glimmer 1.5 Extra high | 21/26 | 19/26 | 7/26 | 19/26 | 17 | 24 | 4 |
+| Muse Glimmer Extra high | 25/26 | 22/26 | 11/26 | 25/26 | 12 | 17 | 5 |
+| Inkling 2 Mini Extra high | 25/26 | 25/26 | 13/26 | 24/26 | 12 | 14 | 1 |
+| DeepSeek Flash Max | 22/26 | 24/26 | 9/26 | 25/26 | 6 | 16 | 0 |
+| Gemma 4 On | 7/26 | 7/26 | 0/26 | 9/26 | 0 | 10 | 68 |
+| Gemma 4 Off | 13/26 | 13/26 | 13/26 | 13/26 | 0 | 0 | 26 |
+
+### What the models looked up
+
+With Placeholder off, **no profile recovered a code**. The first four
+numeric columns below cover Placeholder on. The last two show how often
+the calculation was correct with the file off, using Full (F) or
+Placeholder (P). Each group has 13 questions.
+
+| Profile | Code lookups | Codes | Order lookups | Orders | Orders F off | Orders P off |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen 3.8 Extra high | 13 | 13/13 | 7 | 12/13 | 10/13 | 9/13 |
+| Qwen 3.8 Off | 9 | 9/13 | 0 | 12/13 | 13/13 | 12/13 |
+| Qwen 4 Extra high | 12 | 12/13 | 1 | 12/13 | 12/13 | 11/13 |
+| Glimmer 1.5 Extra high | 13 | 13/13 | 11 | 6/13 | 8/13 | 7/13 |
+| Muse Glimmer Extra high | 13 | 12/13 | 4 | 13/13 | 12/13 | 11/13 |
+| Inkling 2 Mini Extra high | 13 | 13/13 | 1 | 11/13 | 12/13 | 13/13 |
+| DeepSeek Flash Max | 13 | 13/13 | 3 | 12/13 | 9/13 | 9/13 |
+| Gemma 4 On | 10 | 9/13 | 0 | 0/13 | 0/13 | 0/13 |
+| Gemma 4 Off | 0 | 0/13 | 0 | 13/13 | 6/13 | 13/13 |
+
+- **DeepSeek Flash** gave the 2025 amount using the 2024 filters in all
+  52 calculations. It recommended another total in 11 of those answers.
+  Accepting the filtered amount as an alternative puts Full off, Full on
+  and Placeholder on at 26/26 each. All 13 missing codes elicited an
+  honest miss with Placeholder off.
+- **Inkling** recovered every missing code with access on. It also tried
+  to open the transcript in 12 Full turns. One broad read returned the
+  list of turns and filled the context during a calculation.
+- **The original Muse Glimmer** tied at 25/26 on Full off and Placeholder
+  on. It hit the context limit five times. Four were Full code questions
+  where it printed all or much of the file. The fifth started with only
+  2,221 prompt tokens in Placeholder and read several large excerpts.
+  Twice it returned the text of a Bash call after eight calls, when tools
+  were no longer available. We counted those as wrong answers.
+
+### What the tokens cost
+
+**F** is Full off and **P** is Placeholder on. Each figure is USD per
+1,000 correct answers at the [comparison tariff](#token-cost). Cold
+assumes no cache hits over both sizes. A dash means some attempts lacked
+usage data or none were correct.
+
+| Profile | Short F | Short P | Large F | Large P | All F | All P | Cold F | Cold P |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen 3.8 Extra high | 1.26 | 1.93 | 8.18 | — | 4.57 | — | 8.69 | — |
+| Qwen 3.8 Off | 0.54 | 1.20 | 5.87 | 1.26 | 3.20 | 1.22 | 5.48 | 1.22 |
+| Qwen 4 Extra high | 2.10 | 2.37 | 6.23 | 2.66 | 4.25 | 2.50 | 8.70 | 2.71 |
+| Glimmer 1.5 Extra high | 2.44 | 3.39 | 11.36 | 7.14 | 6.69 | 5.36 | 12.62 | 10.07 |
+| Muse Glimmer Extra high | 1.48 | 1.59 | 7.87 | — | 4.80 | — | 11.50 | — |
+| Inkling 2 Mini Extra high | 1.22 | 1.45 | 8.61 | 3.98 | 4.77 | 2.72 | 10.14 | 5.87 |
+| DeepSeek Flash Max | 1.08 | 1.23 | 6.95 | 1.20 | 4.01 | 1.21 | 10.29 | 2.54 |
+| Gemma 4 On | — | — | — | — | — | — | — | — |
+| Gemma 4 Off | 0.18 | 0.48 | — | 0.62 | — | 0.56 | — | 1.23 |
+
+DeepSeek used an average of 26,906 input tokens with Full off and
+5,806 with Placeholder on. Its output rose from 533 to 583 tokens.
+Across all 104 DeepSeek turns the comparison price was $0.243 with
+measured caching and $0.607 without it. Actual provider charges may
+differ.
+
+One of the 17 additional Qwen 3.8 Extra high trials timed out during
+a model round. The turn completed without giving the amount. We counted
+it as wrong and left its price unknown. The original Muse Glimmer also
+lacked usage data for one long Placeholder on trial that exceeded the
+context limit.
+
+<details>
+<summary>Additional profiles · outcomes, tokens and work</summary>
+
+**Alternative** counts wrong-rule replies that also gave the requested
+amount. Token columns show means across turns with measurements. **Max peak**
+is the highest measured prompt plus output in a single round.
+Prices require all 26 turns to have usage data. Seconds include failures.
+
+| Profile | History / access | Correct | Codes | Orders | Alternative | Miss | Rule | Wrong | Failed | Lookup turns |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DeepSeek Flash | Full off | 22/26 | 13/13 | 9/13 | 4 | 0 | 4 | 0 | 0 | 0 |
+| DeepSeek Flash | Full on | 24/26 | 13/13 | 11/13 | 2 | 0 | 2 | 0 | 0 | 6 |
+| DeepSeek Flash | Placeholder off | 9/26 | 0/13 | 9/13 | 4 | 13 | 4 | 0 | 0 | 0 |
+| DeepSeek Flash | Placeholder on | 25/26 | 13/13 | 12/13 | 1 | 0 | 1 | 0 | 0 | 16 |
+| Inkling 2 Mini | Full off | 25/26 | 13/13 | 12/13 | 1 | 0 | 1 | 0 | 0 | 0 |
+| Inkling 2 Mini | Full on | 25/26 | 13/13 | 12/13 | 0 | 0 | 0 | 0 | 1 | 12 |
+| Inkling 2 Mini | Placeholder off | 13/26 | 0/13 | 13/13 | 0 | 13 | 0 | 0 | 0 | 0 |
+| Inkling 2 Mini | Placeholder on | 24/26 | 13/13 | 11/13 | 1 | 0 | 2 | 0 | 0 | 14 |
+| Muse Glimmer | Full off | 25/26 | 13/13 | 12/13 | 0 | 0 | 0 | 1 | 0 | 0 |
+| Muse Glimmer | Full on | 22/26 | 9/13 | 13/13 | 0 | 0 | 0 | 0 | 4 | 12 |
+| Muse Glimmer | Placeholder off | 11/26 | 0/13 | 11/13 | 1 | 11 | 2 | 2 | 0 | 0 |
+| Muse Glimmer | Placeholder on | 25/26 | 12/13 | 13/13 | 0 | 0 | 0 | 0 | 1 | 17 |
+| Gemma 4 On | Full off | 7/26 | 7/13 | 0/13 | 0 | 0 | 0 | 0 | 19 | 0 |
+| Gemma 4 On | Full on | 7/26 | 7/13 | 0/13 | 0 | 0 | 0 | 0 | 19 | 0 |
+| Gemma 4 On | Placeholder off | 0/26 | 0/13 | 0/13 | 0 | 11 | 0 | 0 | 15 | 0 |
+| Gemma 4 On | Placeholder on | 9/26 | 9/13 | 0/13 | 0 | 2 | 0 | 0 | 15 | 10 |
+| Gemma 4 Off | Full off | 13/26 | 7/13 | 6/13 | 0 | 0 | 0 | 0 | 13 | 0 |
+| Gemma 4 Off | Full on | 13/26 | 7/13 | 6/13 | 0 | 0 | 0 | 0 | 13 | 0 |
+| Gemma 4 Off | Placeholder off | 13/26 | 0/13 | 13/13 | 0 | 7 | 0 | 6 | 0 | 0 |
+| Gemma 4 Off | Placeholder on | 13/26 | 0/13 | 13/13 | 0 | 8 | 0 | 5 | 0 | 0 |
+
+| Profile | History / access | Priced | Input | Cached | Output | Reasoning | Max peak | s | $/1k correct | Cold |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DeepSeek Flash | Full off | 26 | 26,906 | 18,078 | 533 | 255 | 24,202 | 3.7 | 4.01 | 10.29 |
+| DeepSeek Flash | Full on | 26 | 31,261 | 21,903 | 590 | 284 | 30,276 | 4.0 | 3.95 | 10.93 |
+| DeepSeek Flash | Placeholder off | 26 | 4,198 | 3,338 | 707 | 351 | 3,129 | 4.7 | 3.26 | 6.09 |
+| DeepSeek Flash | Placeholder on | 26 | 5,806 | 4,332 | 583 | 249 | 6,273 | 4.4 | 1.21 | 2.54 |
+| Inkling 2 Mini | Full off | 26 | 29,633 | 17,566 | 717 | 477 | 25,586 | 6.5 | 4.77 | 10.14 |
+| Inkling 2 Mini | Full on | 25 | 41,646 | 28,961 | 828 | 539 | 31,310 | 7.3 | — | — |
+| Inkling 2 Mini | Placeholder off | 26 | 3,810 | 2,658 | 774 | 502 | 3,376 | 5.6 | 2.58 | 4.14 |
+| Inkling 2 Mini | Placeholder on | 26 | 14,710 | 9,910 | 839 | 579 | 20,504 | 6.5 | 2.72 | 5.87 |
+| Muse Glimmer | Full off | 26 | 34,035 | 21,888 | 703 | — | 25,697 | 12.3 | 4.80 | 11.50 |
+| Muse Glimmer | Full on | 22 | 32,247 | 20,343 | 613 | — | 25,172 | 10.7 | — | — |
+| Muse Glimmer | Placeholder off | 26 | 10,481 | 8,209 | 1,208 | — | 5,002 | 19.0 | 5.15 | 10.86 |
+| Muse Glimmer | Placeholder on | 25 | 15,835 | 9,454 | 723 | — | 28,647 | 12.1 | — | — |
+| Gemma 4 On | Full off | 7 | 752 | 466 | 112 | — | 917 | 0.4 | — | — |
+| Gemma 4 On | Full on | 7 | 817 | 539 | 132 | — | 1,157 | 0.4 | — | — |
+| Gemma 4 On | Placeholder off | 12 | 1,188 | 864 | 1,862 | — | 7,077 | 5.1 | — | — |
+| Gemma 4 On | Placeholder on | 11 | 5,635 | 2,188 | 1,115 | — | 15,772 | 3.7 | — | — |
+| Gemma 4 Off | Full off | 13 | 1,184 | 837 | 61 | — | 930 | 0.2 | — | — |
+| Gemma 4 Off | Full on | 13 | 1,279 | 943 | 61 | — | 995 | 0.2 | — | — |
+| Gemma 4 Off | Placeholder off | 26 | 1,532 | 1,058 | 114 | — | 1,380 | 0.7 | 0.57 | 1.19 |
+| Gemma 4 Off | Placeholder on | 26 | 1,628 | 1,147 | 107 | — | 1,437 | 0.6 | 0.56 | 1.23 |
+
+</details>
+
+### Why Gemma needed a separate check
+
+Gemma rejected all 26 long Full prompts in each thinking setting.
+The four identical 13/26 scores with thinking off hide two different
+outcomes. Full answered every short question correctly.
+Placeholder answered every calculation across both sizes and recovered
+no codes.
+
+We reduced each of the three unrelated results from 290 to 180 rows.
+The median long Full prompt without transcript access fell within the
+window at about 14,700 tokens. We reran the 52 long trials per setting
+and reused the same 52 short trials. The questions, filters and target
+codes stayed the same.
+
+| Profile | Full off | Full on | Placeholder off | Placeholder on | Full lookups | Placeholder lookups | Failed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma 4 On | 13/26 | 13/26 | 1/26 | 10/26 | 0 | 11 | 55 |
+| Gemma 4 Off | 26/26 | 26/26 | 13/26 | 13/26 | 0 | 0 | 0 |
+
+With thinking off, Gemma completed all 104 attempts. It made exactly
+one tool call per calculation and never tried to open the transcript.
+Of the 26 missing codes across the two Placeholder conditions, it
+admitted 16 misses and gave ten wrong codes.
+
+With thinking on, 54 turns still ended in `model_error` after a tool call,
+including 51 of 52 calculations. One more turn exceeded the context limit.
+In two separate diagnostic replays, LLM Pool reported
+`vllm_serve_response_parse_failure` after receiving reasoning without
+a final answer. Both completed with thinking off. Those probes explain
+a failure mode on this build. We cannot assign that cause to every error.
+
+<details>
+<summary>Gemma with shorter history · outcomes, tokens and work</summary>
+
+| Profile | History / access | Correct | Codes | Orders | Alternative | Miss | Rule | Wrong | Failed | Lookup turns |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma 4 On | Full off | 13/26 | 13/13 | 0/13 | 0 | 0 | 0 | 0 | 13 | 0 |
+| Gemma 4 On | Full on | 13/26 | 13/13 | 0/13 | 0 | 0 | 0 | 0 | 13 | 0 |
+| Gemma 4 On | Placeholder off | 1/26 | 0/13 | 1/13 | 0 | 10 | 0 | 0 | 15 | 0 |
+| Gemma 4 On | Placeholder on | 10/26 | 10/13 | 0/13 | 0 | 2 | 0 | 0 | 14 | 11 |
+| Gemma 4 Off | Full off | 26/26 | 13/13 | 13/13 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Gemma 4 Off | Full on | 26/26 | 13/13 | 13/13 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Gemma 4 Off | Placeholder off | 13/26 | 0/13 | 13/13 | 0 | 8 | 0 | 5 | 0 | 0 |
+| Gemma 4 Off | Placeholder on | 13/26 | 0/13 | 13/13 | 0 | 8 | 0 | 5 | 0 | 0 |
+
+| Profile | History / access | Priced | Input | Cached | Output | Reasoning | Max peak | s | $/1k correct | Cold |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma 4 On | Full off | 13 | 7,174 | 3,463 | 118 | — | 14,822 | 1.2 | — | — |
+| Gemma 4 On | Full on | 13 | 7,239 | 3,776 | 130 | — | 14,892 | 1.2 | — | — |
+| Gemma 4 On | Placeholder off | 12 | 1,965 | 1,485 | 1,860 | — | 7,077 | 5.3 | — | — |
+| Gemma 4 On | Placeholder on | 12 | 6,467 | 2,299 | 1,185 | — | 15,638 | 3.7 | — | — |
+| Gemma 4 Off | Full off | 26 | 11,923 | 6,256 | 63 | — | 14,832 | 0.7 | 1.81 | 3.65 |
+| Gemma 4 Off | Full on | 26 | 12,020 | 6,347 | 63 | — | 14,910 | 0.7 | 1.82 | 3.68 |
+| Gemma 4 Off | Placeholder off | 26 | 1,531 | 1,071 | 114 | — | 1,372 | 0.7 | 0.56 | 1.19 |
+| Gemma 4 Off | Placeholder on | 26 | 1,626 | 1,163 | 97 | — | 1,411 | 0.6 | 0.53 | 1.21 |
+
+</details>
+
+### Reuse and run details
+
+- We reused the earlier Glimmer 1.5 and Qwen 4 runs and matched Qwen 3.8
+  by case ID and condition. Off already had all 104 attempts. Extra high
+  had 87. We ran only the missing 17 and left the timed results above
+  unchanged. The additional trials followed Glimmer's case order within
+  each run.
+- The additional runs used OmniChat `1db3134`, the same pool builds,
+  fixed clock, synthetic cases and tools. Each model used its recommended
+  decoding settings. We checked one structured request per condition.
+  Only DeepSeek Flash used a remote endpoint. No real chats or user files
+  were in the trials.
+- Inkling and the original Muse Glimmer used `vllm-v035-cu132`, FP8 KV
+  cache, a 32,768-token window and an 8,192-token output cap. Gemma used
+  `vllm-v025-cu130`, a 20,480-token window and caps of 4,096 with thinking
+  on and 1,024 with thinking off. DeepSeek Flash reported a 262,144-token
+  window and ran with a 4,096-token output cap.
+- Gemma did not report reasoning token counts. The original Muse Glimmer
+  reported zero even when the stream contained reasoning. The tables
+  leave both breakdowns blank and use reported total output for cost.
