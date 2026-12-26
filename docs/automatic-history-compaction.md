@@ -100,8 +100,10 @@ and result order intact. Keep the recorded outcome in the label.
 
 Follow the current rules for interrupted turns and incomplete call pairs.
 A failed turn occupies a position in the file but contributes no history
-or index line. Earlier reasoning, the clock and upload notices already
-fall outside Full. Their absence alone never triggers a lookup file.
+or index line. A failure alone never makes the file available, even
+if a tool saved an output before the failure. Earlier reasoning,
+the clock and upload notices already fall outside Full.
+Their absence alone never triggers a lookup file.
 Neither does a tool result shortened before the model first saw it.
 
 ### When to compact
@@ -149,13 +151,14 @@ Keep the existing decoding settings.
 
 Use the last comparable round's measured prompt as a starting point.
 Add the final answer and new question. Remove reasoning carried only
-inside the old loop. Account for changes in history, tools, instructions
-and turn-specific notices. A prompt measurement predates its answer.
+inside the old loop. If `reasoning.original_bytes` is positive but the
+reasoning token count is zero or absent, estimate from those bytes.
+Account for changes in history, tools, instructions and turn-specific
+notices. A prompt measurement predates its answer.
 
 For consecutive rounds with unchanged history and tools, estimate the
 combined size of the intervening results from
-`prompt[k+1] − prompt[k] − output[k]`. Add back reasoning tokens included
-in output but absent from the next prompt. A parallel batch gives one
+`prompt[k+1] − prompt[k] − output[k]`. A parallel batch gives one
 combined estimate. Never charge the whole difference to each call.
 Subtract the cost of labels and any new lookup instructions from the
 expected savings.
@@ -163,9 +166,7 @@ expected savings.
 Phase 0 compares estimates with recorded requests. Include cold starts,
 missing metrics, model switches and mixed text, code and numeric output.
 Use measurements only from a comparable model and prompt. If the window
-is unknown, use a measured window for the same loaded configuration
-when available. Otherwise defer percentage-based compaction until a
-measurement or a context rejection arrives.
+is unknown, skip the percentage checks and rely on a context rejection.
 
 A fixed estimate of one token per three bytes missed most of the cost
 of the numeric test data. These are medians over 13 paired long cases
@@ -317,12 +318,19 @@ Keep the active turn in Full through phase 3, including the reasoning
 used by the live loop. Rebuild only the earlier history. Never reconstruct
 the active loop from the size-limited reasoning saved for inspection.
 
-In Auto, on `context_limit_exceeded` before **any** model output in that
-call, try a smaller history once. Aim for half the rejected prompt
+Phase 1 checks the input ceiling before the first call only. Later
+rounds can leave less room for output than requested. vLLM can accept
+the prompt and cap generation without returning a context error.
+In the recorded trials, 49 of 1,637 later rounds with usage data crossed
+that ceiling. None of those 49 ended in `length`. Measure this again
+in phase 2 before adding a check to every round.
+
+In Auto, allow **one retry per model call** on `context_limit_exceeded`
+before any model output in that call. Aim for half the rejected prompt
 estimate, respecting the input ceiling. Relax recent-turn protection
 if needed. Retry only if the new request actually removes content and
 is estimated to be smaller. No retry after text, reasoning or a tool-call
-fragment, on Stop, on timeout or on a second rejection.
+fragment, on Stop, on timeout or if the retry itself is rejected.
 
 For example, Python has already saved a chart when round 2 is refused.
 Keep the call, result and file changes. Repeat only the refused model
@@ -383,6 +391,10 @@ Implement the settings, estimate, thresholds, selective labels,
 together. Until phase 3, Auto can shorten only earlier tool results.
 Long text-only chats can still exceed the window.
 
+Update the history, failure and mount rules in [Chat transcript](chat-transcript.md)
+and the [Inspector availability table](chat-inspector.md#transcript-availability-in-each-round).
+Remove the model's size-limit notice. Keep the reason in the Inspector.
+
 - Test all five modes with access on and off, with and without tools.
   Verify both profiles, desktop and mobile settings, saved text, voice
   and Temporary Chat. Check the actual sandbox mount and prompt.
@@ -406,25 +418,29 @@ Report any change in model build or sampling.
 | Run | Trials | Comparison |
 | --- | ---: | --- |
 | Labels | 78 | Fixed Placeholder + On against the earlier label and instructions |
-| Auto | 78 | Auto + On against Full + Off and Placeholder + On |
-| Large relevant result | Additional paired cases | Put the only correct value inside an omitted result |
+| Auto | 78 | Auto + On at 60% against Full + Off and Placeholder + On |
+| Large relevant result | 36 | Four cases × three profiles × Auto + On, Auto + Off and Full + Off |
 | Window size | Additional Gemma 4 On and Off cases | Compare 180 and 290 rows per result on the current build |
 
 The original codes take **43–52 bytes** and the totals **20 bytes**.
-Auto keeps both. Include a large result with the fact near the end,
-a question already answered in visible text and an access-off control.
-Vary whether the relevant turn comes first or last.
+Auto keeps both. The long Full prompts measured 22,353–22,745 tokens.
+All fall below 70% of 32,768 and above 60%. Use **60%** for this replay
+only. Report actual omissions separately from cases that stayed Full.
 
-Run the normal policy first. If necessary use a separate 60% trigger
-to exercise compaction. Report which turns actually compacted and which
-stayed Full. Never count an untriggered case as a successful lookup.
+For the four new cases use the normal 70% trigger. Put the only correct
+value near the end of an old Python result and, separately, a recorded
+web search result. Make both large enough to trigger compaction and
+check that the relevant result was omitted. Use a recent result and an
+answer already visible in the conversation as controls. Never count
+an untriggered case as a successful lookup.
 
 Count correct answers, invented values, honest misses, needed and
 needless lookups, peak context, context failures, latency, input,
 cached input, output and cost per correct answer including failures.
-Break down failures by first request and later rounds. Decide whether
-to change the default only after these results. If single-turn failures
-dominate, review phase 4 before phase 3.
+Break down failures by first request and later rounds. Count later
+rounds above the input ceiling and how many end in `length`. Decide
+whether to change the default only after these results. If single-turn
+failures dominate, review phase 4 before phase 3.
 
 ### 3. Index and removal
 
