@@ -24,6 +24,7 @@ from app.prompts import INTERRUPTED_MARKER
 from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.sandbox.client import ProgramResult
 from app.upstreams.llm.client import LLMPool, PoolError
+from app.upstreams.llm.trace import PoolTrace
 
 
 ORIGIN = "https://127.0.0.1:8016"
@@ -231,7 +232,7 @@ class ConversationRoutesTests(unittest.TestCase):
 
         async def reply(messages, *, tools, **kwargs):
             self.assertNotIn("run_python", [tool["function"]["name"] for tool in tools])
-            self.assertNotIn("trace", kwargs)
+            self.assertIsInstance(kwargs["trace"], PoolTrace)
             yield "Antwoord."
 
         async def run_voice(session):
@@ -371,8 +372,8 @@ class ConversationRoutesTests(unittest.TestCase):
             ):
                 self.assertIsInstance(app.state.web_search, WebSearch)
 
-    def test_reasoning_is_streamed_on_both_routes_and_pool_traces_stay_local(self):
-        requests, responses = [], []
+    def test_both_profiles_receive_selected_fields_only_on_request(self):
+        requests = []
 
         def infer(request):
             if request.url.path == "/v1/admin/models":
@@ -399,7 +400,6 @@ class ConversationRoutesTests(unittest.TestCase):
                     "function": {"name": "web_search", "arguments": '{"query":"test","language":"nl"}'},
                 }]}
             sse = first + f"event: response.completed\ndata: {json.dumps(completed)}\n\n"
-            responses.append(sse.splitlines()[:-1])
             return httpx.Response(200, text=sse)
 
         origin = "http://127.0.0.1:8016"
@@ -430,14 +430,16 @@ class ConversationRoutesTests(unittest.TestCase):
             self.assertEqual(events[:3], [{"type": "model_round", "round": 1}, *reasoning])
             self.assertEqual([(event["round"], event["status"]) for event in events if event["type"] == "tool_call"],
                              [(1, "started"), (1, "completed")])
-            self.assertEqual(events[5], {"type": "model_round", "round": 2})
-            trace = events[-2]
-            self.assertEqual(trace["type"], "pool_trace")
-            self.assertEqual(trace["exchanges"], [
-                {"request": request, "http_status": 200, "response_lines": lines}
-                for request, lines in zip(requests, responses)
-            ])
-            self.assertEqual(len(trace["exchanges"]), 2)
+            self.assertEqual(events[6], {"type": "model_round", "round": 2})
+            first, second = [event for event in events if event["type"] == "pool_trace"]
+            self.assertEqual(first["exchange"]["response"]["reasoning_text"], "Check the source first. Search now.")
+            self.assertEqual(second["exchange"]["response"]["output_text"], "Antwoord met bron [1].")
+            self.assertEqual(second["reuse"], len(first["exchange"]["request"]["messages"]))
+            second["exchange"]["request"]["messages"][:0] = first["exchange"]["request"]["messages"]
+            for event, raw in zip((first, second), requests):
+                expected = json.loads(raw)
+                del expected["fairness_key"], expected["allow_remote"]
+                self.assertEqual(event["exchange"]["request"], expected)
             self.assertEqual([json.loads(req)["decoding"]["max_tokens"] for req in requests], [8192, 8192])
             self.assertNotIn("tool", [m["role"] for m in json.loads(requests[0])["messages"]])
             self.assertEqual(json.loads(requests[1])["messages"][-1]["tool_call_id"], "test-call")
@@ -450,7 +452,9 @@ class ConversationRoutesTests(unittest.TestCase):
                 with self.subTest(path=path, headers=headers):
                     response = client.post(path, headers=headers, json=body)
                     self.assertEqual(response.status_code, 200)
-                    self.assertNotIn("pool_trace", response.text)
+                    traces = [json.loads(line) for line in response.text.splitlines() if '"type": "pool_trace"' in line]
+                    self.assertEqual(len(traces), 2 if "?dev" in path else 0)
+                    self.assertNotIn("fairness_key", response.text)
                     deltas = [event for line in response.text.splitlines()
                               if (event := json.loads(line))["type"] == "reasoning_delta"]
                     self.assertEqual(deltas, reasoning)
@@ -1059,18 +1063,19 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual([event async for event in reply], [])
 
-    async def test_pool_trace_keeps_http_error_body(self):
+    async def test_pool_trace_excludes_http_error_body(self):
         body = '{"detail":"model not loaded"}'
         transport = httpx.MockTransport(lambda request: httpx.Response(409, text=body))
-        trace = []
+        trace = PoolTrace("none", 0)
         async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
             pool = LLMPool(client, "test-model")
             with self.assertRaisesRegex(PoolError, "Model test-model is unavailable"):
                 await anext(pool.stream_reply([{"role": "user", "content": "Hi"}], instructions="", trace=trace))
-        [exchange] = trace
-        self.assertEqual(json.loads(exchange["request"])["model"], "test-model")
-        self.assertEqual(exchange["http_status"], 409)
-        self.assertEqual(exchange["response_lines"], [body])
+        exchange = trace.event({"number": 1}, "model_error")["exchange"]
+        self.assertEqual(exchange["request"]["model"], "test-model")
+        self.assertEqual(exchange["metadata"]["state"], "prepared")
+        self.assertNotIn("response", exchange)
+        self.assertNotIn("model not loaded", json.dumps(exchange))
 
     async def test_context_limit_error_has_the_same_message_for_http_and_streams(self):
         error = {"code": "context_limit_exceeded", "message": "provider details"}
@@ -1090,26 +1095,27 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(terminal["type"], "error")
                 self.assertEqual(terminal["code"], "context_limit_exceeded")
                 self.assertIn("This request exceeds the model’s context limit", terminal["message"])
-                self.assertIn("provider details", "\n".join(trace["exchanges"][0]["response_lines"]))
+                self.assertNotIn("provider details", json.dumps(trace))
+                self.assertEqual(trace["exchange"]["metadata"]["error_code"], "context_limit_exceeded")
 
-    async def test_trace_includes_reported_metrics_alongside_raw_events(self):
+    async def test_trace_includes_only_known_round_metrics(self):
         metrics = {
             "engine_prompt_tokens": 40, "engine_output_tokens": 8, "engine_reasoning_tokens": 3,
             "engine_cached_prompt_tokens": 0, "engine_context_window": 262144, "pool_total_wall_ms": 1500,
         }
-        data = f'data: {json.dumps({"metrics": metrics})}'
+        data = f'data: {json.dumps({"metrics": {**metrics, "private": "secret"}})}'
         body = f'event: response.metrics\n{data}\n\nevent: response.completed\ndata: {{}}\n\n'
         transport = httpx.MockTransport(lambda request: httpx.Response(200, text=body))
-        trace = []
+        trace = PoolTrace("none", 0)
+        step = {"number": 1}
         async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
             reply = LLMPool(client, "test-model").stream_reply(
-                [{"role": "user", "content": "Hi"}], instructions="", trace=trace, with_context_usage=True,
+                [{"role": "user", "content": "Hi"}], instructions="", trace=trace, with_context_usage=True, round_details=step,
             )
             self.assertEqual([event async for event in reply], [
                 {"type": "context_usage", "used": 48, "limit": 262144, "model": "test-model"},
             ])
-        self.assertEqual(trace[0]["metrics"], metrics)
-        self.assertIn(data, trace[0]["response_lines"])
+        self.assertEqual(trace.event(step)["exchange"]["response"], {"metrics": metrics})
 
     async def test_answer_only_tool_frame_stays_in_pool_trace(self):
         parts = [
@@ -1128,11 +1134,11 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
             ]},
             {"role": "tool", "tool_call_id": "py-1", "content": '{"stdout": "42"}'},
         ]
-        trace = []
+        trace = PoolTrace("none", 0)
         transport = httpx.MockTransport(lambda request: httpx.Response(200, text=body))
         async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
             pool = LLMPool(client, "test-model")
             reply = pool.stream_reply(messages, instructions="", trace=trace)
             with self.assertRaisesRegex(PoolError, "tool instead of answering"):
                 await anext(reply)
-        self.assertEqual(trace[0]["response_lines"], body.rstrip("\n").splitlines())
+        self.assertEqual(trace.event({"number": 1})["exchange"]["response"]["output_text"], "".join(parts))

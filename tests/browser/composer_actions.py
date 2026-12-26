@@ -224,7 +224,6 @@ window.fetch = (input, options) => {
       if (['Test a failed tool', 'Test context limit'].includes(window.lastMessage.text)) {
         push({type: 'delta', text: 'The first calculation worked.'});
         push({type: 'tool_call', id: 'python-test', name: 'run_python', status: 'failed'});
-        push({type: 'pool_trace', exchanges: [{request: '{}', http_status: 200, response_lines: []}]});
         push(window.lastMessage.text === 'Test context limit'
           ? {
             type: 'error', turn_id: 83, turn_status: 'failed', code: 'context_limit_exceeded',
@@ -1112,11 +1111,8 @@ def check_failed_tool_reply(browser, url):
             expect(reply).to_have_attribute("data-turn-id", "82")
             expect(reply.locator(".reply-notice")).to_contain_text("File changes were saved.")
             expect(page.locator("#message")).to_have_value("Test a failed tool")
-            diagnostic = reply.locator(".reply-debug-error")
-            if dev:
-                expect(diagnostic).to_have_text("llm-pool requested an unavailable tool.")
-            else:
-                expect(diagnostic).to_have_count(0)
+            expect(reply).not_to_contain_text("llm-pool requested an unavailable tool.")
+            expect(reply.locator(".inspect-turn")).to_have_count(int(dev))
 
             page.locator("#message").fill("Test context limit")
             page.locator("#composer-action").click()
@@ -1124,7 +1120,6 @@ def check_failed_tool_reply(browser, url):
                 "This request exceeds the model’s context limit. Try sending less text or starting a new chat. "
                 "This turn will be left out of later messages."
             )
-            expect(reply.locator(".reply-debug-error")).to_have_count(0)
             expect(page.locator("#chat-status")).to_be_empty()
             expect(page.locator("#message")).to_have_value("Test context limit")
 
@@ -1413,7 +1408,7 @@ if __name__ == "__main__":
         check_model_load_navigation(chromium, args.url)
         print("Desktop: another chat can send while a model is loading")
         check_failed_tool_reply(chromium, args.url)
-        print("Browser keeps partial replies and shows technical tool failures only in dev mode")
+        print("Browser retains partial replies and hides technical errors")
         check_download_links(chromium, args.url)
         print("Streamed and saved download links")
         check_content_policy(chromium, args.url)

@@ -106,8 +106,9 @@ when switching tabs in the same chat.
 
 Offer Inspect once the reply ends, including after Stop or failure.
 Open **Request · Round 1** for a captured text reply. Mark missing
-rounds as gaps. For a reopened chat or a saved spoken turn, open
-**Turn** and mark the other views **Trace unavailable**.
+rounds as gaps. If a reply stops before the first exchange arrives,
+open **Turn** when the partial reply was saved. For a reopened chat or
+a saved spoken turn, open **Turn** and mark the other views **Trace unavailable**.
 
 Keep Inspect available when a reply has no answer text. Place it next
 to the failure or activity row. If saving failed but a capture arrived,
@@ -196,12 +197,11 @@ back to the recorded role when the purpose is unknown.
 
 ### Capture once at the pool boundary
 
-Today the [LLM Pool client](../app/upstreams/llm/client.py) can retain
-the outbound body and raw stream lines. The [text route](../app/main.py)
-only enables this for direct local `?dev` requests. Replace the two
-[inline trace blocks](../static/src/workflows/chat/pool-trace.js) and
-the browser's raw transport feed with one Inspector contract for both
-profiles. Keep ordinary replies and chat history small.
+The [LLM Pool client](../app/upstreams/llm/client.py) uses the same
+[field selection](../app/upstreams/llm/trace.py) for both profiles.
+The [text route](../app/main.py) sends exchanges only on request.
+The [browser](../static/src/workflows/chat/pool-trace.js) keeps them
+in memory while the chat stays open.
 
 Capture the final outbound fields after any system-message merge.
 Read the response in the existing stream parser, before chat rendering
@@ -297,10 +297,18 @@ required base, mark a gap until it receives a complete list. Raw views,
 copies and downloads use the expanded messages. The pool always receives
 the full request.
 
-**Memory limits.** In phase 2, measure long chats and set byte budgets
-per exchange on the server and per open chat in the browser. Bound the
-expanded exchange before transfer. Release the server capture after
-each send. The browser can share unchanged messages across rounds.
+**Memory limits.** Allow **2 MiB per exchange** on the server and
+**16 MiB per open chat** in the browser. Count compact UTF-8 JSON
+for each captured exchange with all messages expanded, even when the
+browser shares a prefix. These limits cover the captured data. Rendering
+and exporting a selection can use additional memory.
+
+In a synthetic Full history with 200 earlier turns and one 4 KiB
+tool result per turn, five new rounds took 5.7 MiB together. The
+largest took 1.17 MiB. At 400 turns the first request alone exceeded
+2 MiB. Release the server capture after each send and keep only the
+message prefix needed for the next comparison.
+
 Keep the selected trace while the panel is open. Evict other traces
 oldest first. If an exchange still cannot fit, mark a gap. Never exceed
 the budget, fail a reply or alter a model request for inspection.
@@ -612,7 +620,7 @@ Review this design before implementation. Each phase delivers a usable
 change on both profiles. Check its box after approval and merge.
 
 - [x] **1. Saved Turn** — inspect a stored reply on desktop, even after reopening.
-- [ ] **2. Desktop Request and Response** — follow a captured text reply by round.
+- [x] **2. Desktop Request and Response** — follow a captured text reply by round.
 - [ ] **3. Chat settings** — choose both values for new and existing chats.
 - [ ] **4. Transcript status** — explain availability in each round.
 - [ ] **5. Delete last turn** — repeat a question against the same history.
@@ -785,7 +793,7 @@ net changes in parentheses. Link the code commits used for the count.
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | 0. Baseline | 4,209 | 2,719 | 1,612 | 285 | 8,825 | [OmniChat `66017ad`](https://github.com/Bobcat/omni-chat/commit/66017ad5999ca95dc9b2bcd88b1637b7f31257ae) |
 | 1. Saved Turn | 4,227 (+18) | 2,899 (+180) | 1,713 (+101) | 300 (+15) | 9,139 (+314) | [Saved Turn `8c7cad6`](https://github.com/Bobcat/omni-chat/commit/8c7cad62f4147b4e2a9ed6b0a7a07e36aa6584bd) · [Review fixes `ddcf20e`](https://github.com/Bobcat/omni-chat/commit/ddcf20e9ffeb76ea3b6101a13d406a4b85af9433) |
-| 2. Desktop Request and Response | | | | | | |
+| 2. Desktop Request and Response | 4,295 (+68) | 3,018 (+119) | 1,726 (+13) | 312 (+12) | 9,351 (+212) | [Inspector `a1793a5`](https://github.com/Bobcat/omni-chat/commit/a1793a5118a141bdc5699e189e16f3db76da84e5) · [Review fixes `1d909ed`](https://github.com/Bobcat/omni-chat/commit/1d909ed664298a6ed37fabdb576f74262287743d) |
 | 3. Chat settings | | | | | | |
 | 4. Transcript status | | | | | | |
 | 5. Delete last turn | | | | | | |

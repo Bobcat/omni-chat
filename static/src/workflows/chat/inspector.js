@@ -1,3 +1,4 @@
+import { poolTraces } from "./pool-trace.js";
 import { getTurn } from "../../api-client.js";
 import { modelLabel, reasoningLabel } from "./model-picker.js";
 
@@ -26,15 +27,17 @@ function readableArguments({ name, arguments: value }) {
 }
 
 function resultText(content) {
+  if (!content.startsWith("{")) return content;
   const { stdout, stderr, ...rest } = JSON.parse(content);
   const metadata = Object.keys(rest).length && JSON.stringify(rest, null, 2);
   return [stdout, stderr && `stderr\n${stderr}`, metadata].filter(Boolean).join("\n\n") || "No output";
 }
 
 function showCall(call, tool, result) {
-  const labels = [call.function.name, tool.outcome ?? "interrupted"];
-  if (tool.truncated) labels.push("output shortened");
+  const labels = [call.function.name, tool ? tool.outcome ?? "interrupted" : call.id];
+  if (tool?.truncated) labels.push("output shortened");
   const row = section(labels.join(" · "), readableArguments(call.function), "turn-tool");
+  if (!tool) return row;
   const facts = [call.id];
   if (tool.wait_ms != null) facts.push(`Wait ${tool.wait_ms} ms`);
   if (tool.run_ms != null) facts.push(`Run ${tool.run_ms} ms`);
@@ -47,18 +50,85 @@ function showCall(call, tool, result) {
   return row;
 }
 
+function showUsage(metrics = {}) {
+  const count = key => metrics[key]?.toLocaleString() ?? "Unknown";
+  const usage = [`Input ${count("engine_prompt_tokens")}`, `Cached ${count("engine_cached_prompt_tokens")}`,
+    `Output ${count("engine_output_tokens")}`, `Window ${count("engine_context_window")}`,
+    metrics.pool_total_wall_ms == null ? "Time Unknown" : `Time ${count("pool_total_wall_ms")} ms`];
+  return section(usage.join(" · "), JSON.stringify(metrics, null, 2), "turn-usage");
+}
+
+function showModel(body, display, request, mode, state) {
+  const model = element("strong", modelLabel(request.model, display));
+  model.title = request.model;
+  const status = element("span", state, "turn-status");
+  status.dataset.status = state;
+  const thinking = reasoningLabel(request.reasoning_effort ?? request.thinking) ?? "Default";
+  body.append(status, model, element("small", `Tool history · ${mode}   /   Thinking · ${thinking}`));
+}
+
+function showExchange({ request, response, metadata }, side, display, expanded) {
+  const body = element("div", "", "turn-body");
+  if (!request) return element("p", "Trace gap · This round was not captured.");
+  showModel(body, display, request, metadata.mode, metadata.state);
+  if (metadata.error_code) body.append(element("p", metadata.error_code.replaceAll("_", " ")));
+  body.append(showUsage(response?.metrics));
+  if (side === "response") {
+    if (!response) body.append(element("p", "No model output received"));
+    else {
+      if (response.finish_reason) body.append(element("small", `Finish · ${response.finish_reason}`));
+      if (response.reasoning_text) body.append(section("Reasoning", response.reasoning_text, "turn-reasoning"));
+      if (response.output_text) body.append(element("strong", "Assistant", "turn-assistant"), element("p", response.output_text));
+      for (const call of response.tool_calls ?? []) body.append(showCall(call));
+    }
+    return body;
+  }
+  const { instructions, tools = [], messages, model, ...settings } = request;
+  for (const [label, value, key] of [
+    ["System prompt", instructions, "prompt"], [`Tools (${tools.length})`, JSON.stringify(tools, null, 2), "tools"],
+    ["Model settings", JSON.stringify(settings, null, 2), "settings"],
+  ]) {
+    const row = section(label, value);
+    row.open = expanded[key] ?? false;
+    row.ontoggle = () => { expanded[key] = row.open; };
+    body.append(row);
+  }
+  const history = metadata.history_messages;
+  if (history) {
+    const earlier = element("details");
+    const past = messages.slice(0, history);
+    const count = past.filter(m => m.role === "user").length;
+    earlier.append(element("summary", `Earlier turns (${count})`));
+    earlier.addEventListener("toggle", () => {
+      for (const message of past) earlier.append(showMessage(message));
+    }, { once: true });
+    body.append(earlier);
+  }
+  for (let i = history; i < messages.length; i++) body.append(showMessage(messages[i], i === history));
+  return body;
+}
+
+function showMessage({ role, content, reasoning_content, tool_calls, tool_call_id }, first = false) {
+  const block = element("section");
+  if (role === "tool") {
+    block.append(section(`Tool · ${tool_call_id}`, resultText(content), "turn-tool"));
+    return block;
+  }
+  const kind = role === "system" && first ? "context" : role;
+  const label = kind === "context" ? "Context · system" : role[0].toUpperCase() + role.slice(1);
+  block.append(element("strong", label, `turn-${kind}`));
+  if (reasoning_content) block.append(section("Reasoning", reasoning_content, "turn-reasoning"));
+  if (content) block.append(element("p", content));
+  for (const call of tool_calls ?? []) block.append(showCall(call));
+  return block;
+}
+
 function showRound(step, messages) {
   const block = element("section");
   const heading = element("h3", `Round ${step.number}`);
   heading.append(element("small", [step.status, step.finish_reason?.replaceAll("_", " ")].filter(Boolean).join(" · ")));
-  block.append(heading);
-  const metrics = step.metrics ?? {};
-  const count = key => metrics[key]?.toLocaleString() ?? "Unknown";
-  const usage = [`Input ${count("engine_prompt_tokens")}`, `Cached ${count("engine_cached_prompt_tokens")}`,
-    `Output ${count("engine_output_tokens")}`];
-  if (metrics.pool_total_wall_ms != null) usage.push(`${count("pool_total_wall_ms")} ms`);
-  const summary = usage.join(" · ");
-  block.append(step.metrics ? section(summary, JSON.stringify(metrics, null, 2), "turn-usage") : element("small", "Token counts · Unknown"));
+  block.dataset.round = step.number;
+  block.append(heading, showUsage(step.metrics));
   if (step.reasoning) {
     const { head, tail, original_bytes } = step.reasoning;
     const gap = original_bytes - new TextEncoder().encode(head + tail).length;
@@ -80,14 +150,10 @@ function showRound(step, messages) {
 
 function showTurn(turn, display) {
   const body = element("div", "", "turn-body");
-  const model = element("strong", modelLabel(turn.model, display));
-  model.title = turn.model;
+  showModel(body, display, turn, turn.mode, turn.status);
   const date = element("small", new Date(turn.created_at).toLocaleString());
   date.title = turn.created_at;
-  const status = element("span", turn.status, "turn-status");
-  status.dataset.status = turn.status;
-  const config = [`Tool history · ${turn.mode}`, `Thinking · ${reasoningLabel(turn.thinking) ?? "Default"}`];
-  body.append(status, model, date, element("small", config.join("   /   ")));
+  body.append(date);
   if (turn.error_code) body.append(element("p", turn.error_code.replaceAll("_", " ")));
   const question = element("section");
   question.append(element("strong", "User", "turn-user"), element("p", turn.messages[0].content));
@@ -99,58 +165,117 @@ function showTurn(turn, display) {
 
 export function mountInspector(root, { display, mobile, copyButton }) {
   const panel = root.querySelector("#inspector");
-  const close = panel.querySelector("header button");
+  const close = panel.querySelector("header > button");
+  const rounds = panel.querySelector(".turn-rounds");
+  const [prev, next] = rounds.querySelectorAll("button");
+  const views = panel.querySelector(".turn-views");
+  const tabs = views.querySelectorAll("button");
   const scroll = panel.querySelector(".turn-scroll");
   const actions = panel.querySelector("footer");
-  const raw = actions.querySelector("[aria-pressed]");
+  const raw = actions.querySelector("button");
   const download = actions.querySelector("a");
-  let selected, pending;
+  const traces = poolTraces();
+  let selected, chatId, pending, exchanges, expanded, side, index;
 
-  function clear(restoreFocus = false) {
+  function clearView() {
     pending?.abort();
-    selected?.setAttribute("aria-expanded", "false");
-    actions.replaceChildren(raw, download);
-    raw.onclick = null;
+    scroll.replaceChildren();
+    actions.hidden = true;
+    actions.replaceChildren(actions.querySelector("small"), raw, download);
+    raw.onclick = download.onclick = null;
     raw.setAttribute("aria-pressed", "false");
     if (download.href) URL.revokeObjectURL(download.href);
     download.removeAttribute("href");
-    actions.hidden = panel.hidden = true;
-    scroll.replaceChildren();
-    if (restoreFocus) selected?.focus();
-    selected = null;
   }
 
-  async function inspect(button, chatId, turnId) {
+  function clear(restoreFocus = false) {
+    clearView();
+    selected?.setAttribute("aria-expanded", "false");
+    panel.hidden = true;
+    if (restoreFocus) selected?.focus();
+    selected = exchanges = null;
+  }
+
+  async function show(view) {
+    clearView();
+    side = view;
+    const saved = side === "turn";
+    const exchange = exchanges?.[index];
+    for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.value === side));
+    scroll.setAttribute("aria-label", saved ? "Saved turn" : side);
+    rounds.hidden = saved || !exchange;
+    prev.disabled = !index;
+    next.disabled = index + 1 === exchanges?.length;
+    rounds.querySelector("span").textContent = exchange ? `Round ${index + 1} of ${exchanges.length}` : "";
+    let json, body;
+    if (saved) {
+      scroll.replaceChildren(element("p", "Loading turn…"));
+      pending = new AbortController();
+      const { signal } = pending;
+      try {
+        const { turnId } = selected.parentElement.dataset;
+        json = await getTurn(chatId, turnId, signal);
+        if (signal.aborted) return;
+        body = showTurn(JSON.parse(json), display());
+      } catch (error) {
+        if (!signal.aborted) scroll.textContent = error.status === 404 ? "This turn is no longer available." : "Could not load this turn.";
+        return;
+      }
+    } else {
+      body = showExchange(exchange, side, display(), expanded);
+      json = JSON.stringify(exchange[side], null, 2);
+    }
+    scroll.replaceChildren(body);
+    scroll.scrollTop = 0;
+    if (saved && index) body.querySelector(`[data-round="${index + 1}"]`)?.scrollIntoView({ block: "start" });
+    actions.querySelector("small").textContent = saved ? "turn.json" : `Selected fields · ${side === "request" ? "Request" : "Response"}`;
+    raw.disabled = !json;
+    raw.onclick = () => {
+      const showRaw = raw.getAttribute("aria-pressed") !== "true";
+      raw.setAttribute("aria-pressed", String(showRaw));
+      scroll.replaceChildren(showRaw ? element("pre", json) : body);
+      scroll.scrollTop = 0;
+    };
+    if (json) download.before(copyButton("Copy JSON", json));
+    download.download = saved ? "turn.json" : "trace.json";
+    download.textContent = saved ? "Download JSON" : "Download trace.json";
+    download.href = "#";
+    download.onclick = () => {
+      if (download.protocol === "blob:") return;
+      const data = saved ? json : JSON.stringify({ exchanges });
+      download.href = URL.createObjectURL(new Blob([data], { type: "application/json" }));
+    };
+    actions.hidden = false;
+  }
+
+  function inspect(button, id) {
     clear();
     selected = button;
+    chatId = id;
     button.setAttribute("aria-expanded", "true");
     const number = [...root.querySelectorAll(".inspect-turn")].indexOf(button) + 1;
     panel.querySelector("#turn-number").textContent = `Turn ${number}`;
-    scroll.replaceChildren(element("p", "Loading turn…"));
+    exchanges = traces.get(button.parentElement);
+    const saved = Boolean(button.parentElement.dataset.turnId);
+    for (const tab of tabs) tab.disabled = tab.value === "turn" ? !saved : !exchanges;
+    views.querySelector("small").textContent = !saved ? "Not saved" : !exchanges ? "Trace unavailable" : "";
     panel.hidden = false;
     close.focus({ preventScroll: true });
     button.scrollIntoView({ block: "nearest" });
-    pending = new AbortController();
-    const { signal } = pending;
-    try {
-      const json = await getTurn(chatId, turnId, signal);
-      if (signal.aborted) return;
-      const body = showTurn(JSON.parse(json), display());
-      scroll.replaceChildren(body);
-      raw.onclick = () => {
-        const showRaw = raw.getAttribute("aria-pressed") !== "true";
-        raw.setAttribute("aria-pressed", String(showRaw));
-        scroll.replaceChildren(showRaw ? element("pre", json) : body);
-        scroll.scrollTop = 0;
-      };
-      download.before(copyButton("Copy JSON", json));
-      download.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-      actions.hidden = false;
-    } catch (error) {
-      if (!signal.aborted) scroll.textContent = error.status === 404 ? "This turn is no longer available." : "Could not load this turn.";
+    index = 0;
+    expanded = {};
+    if (saved && !exchanges?.some(exchange => exchange.request)) show("turn");
+    else if (exchanges) show("request");
+    else {
+      rounds.hidden = true;
+      for (const tab of tabs) tab.setAttribute("aria-pressed", "false");
+      scroll.textContent = "Inspection unavailable.";
     }
   }
 
+  for (const tab of tabs) tab.onclick = () => show(tab.value);
+  prev.onclick = () => { index--; show(side); };
+  next.onclick = () => { index++; show(side); };
   close.onclick = () => clear(true);
   document.addEventListener("keydown", event => {
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
@@ -168,8 +293,16 @@ export function mountInspector(root, { display, mobile, copyButton }) {
     button.type = "button";
     button.setAttribute("aria-controls", panel.id);
     button.setAttribute("aria-expanded", "false");
-    button.onclick = () => inspect(button, chatId, message.dataset.turnId);
+    button.onclick = () => inspect(button, chatId);
     message.append(button);
   }
-  return { add, clear };
+  return {
+    add,
+    record: (message, event) => traces.record(message, event, selected?.parentElement),
+    keepInterrupted: traces.keepInterrupted,
+    reset() {
+      clear();
+      traces.clear();
+    },
+  };
 }

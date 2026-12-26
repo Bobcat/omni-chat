@@ -9,7 +9,6 @@ import { AudioPlayback } from "./audio-playback.js";
 import { languagePicker } from "./language-picker.js";
 import { renderAssistantMarkdown } from "./markdown.js";
 import { modelLabel, modelPicker } from "./model-picker.js";
-import { appendPoolTrace } from "./pool-trace.js";
 import { mountInspector } from "./inspector.js";
 import {
   appendReplySources, finishReplyActivity, hasReplyActivity, interruptToolCalls,
@@ -386,7 +385,7 @@ export function mountChat(root, onHistoryChange) {
 
   function appendReplyActions(reply, text) {
     appendMessageCopy(reply.message, text);
-    if (reply.message.dataset.turnId && !temporary.session) inspector?.add(reply.message, conversationId);
+    if (!temporary.session) inspector?.add(reply.message, conversationId);
   }
 
   function finishVoiceMessage(reply) {
@@ -739,9 +738,11 @@ export function mountChat(root, onHistoryChange) {
       log.scrollTop = log.scrollHeight;
       updateReply(() => startReplyActivity(reply, updateReply));
       requestId = crypto.randomUUID();
-      for await (const event of streamMessage(id, text, requestId, request.signal, replyControls(), dev && !session,
+      const capture = !session && root.hasAttribute("data-inspect");
+      for await (const event of streamMessage(id, text, requestId, request.signal, replyControls(), capture,
         session, currentModel(), names)) {
         request.signal.throwIfAborted();
+        if (capture && (event.type === "model_round" || event.type === "pool_trace")) inspector.record(reply.message, event);
         if (event.type === "done") {
           showOutcome(reply, { id: event.turn_id, answer_truncated: event.answer_truncated });
         } else if (event.type === "tool_call") {
@@ -749,8 +750,6 @@ export function mountChat(root, onHistoryChange) {
           if (answer && event.sources?.length) renderFrame ??= requestAnimationFrame(renderReply);
         } else if (event.type === "model_round" || event.type === "reasoning_delta") {
           updateReplyActivity(reply, event);
-        } else if (event.type === "pool_trace") {
-          updateReply(() => appendPoolTrace(reply, event.exchanges));
         } else if (event.type === "context_usage") {
           contextUsage = event;
           renderContextUsage();
@@ -800,6 +799,7 @@ export function mountChat(root, onHistoryChange) {
           uploads.clear();
           updateReply(renderAnswer);
           showOutcome(reply, { unsaved: true, files: saved.files });
+          appendReplyActions(reply, answer);
           return;
         }
         if (!["saved", "stopped", "unstarted"].includes(saved?.state)) {
@@ -807,6 +807,7 @@ export function mountChat(root, onHistoryChange) {
           updateReply(renderAnswer);
           interruptToolCalls(reply);
           finishReplyActivity(reply, "Unconfirmed");
+          appendReplyActions(reply, answer);
           setStatus("Couldn’t confirm this reply. Files may have changed. Check the chat before resending.", true);
           return;
         }
@@ -827,33 +828,29 @@ export function mountChat(root, onHistoryChange) {
         }
       }
       if (request.signal.aborted || (disconnected && requestId)) {
-        user.message.remove();
-        reply.message.remove();
+        if (inspector?.keepInterrupted(reply.message)) {
+          renderAnswer();
+          showOutcome(reply, { status: "interrupted" });
+          appendReplyActions(reply, answer);
+        } else {
+          user.message.remove();
+          reply.message.remove();
+        }
         input.value = draft;
         if (request.signal.aborted) setStatus(voice?.ready ? "Listening…" : "");
         else setStatus(error.message, true);
         return;
       }
       if (error.turn_id != null || error.unsaved || hasReplyActivity(reply)) {
-        const limitExceeded = error.code === "context_limit_exceeded" || error.code === "temporary_limit";
         updateReply(() => {
           renderAnswer();
           showOutcome(reply, { status: error.turn_status ?? "failed", id: error.turn_id, error_code: error.code,
             files: error.files, unsaved: error.unsaved, message: error.message });
           appendReplySources(reply);
           appendReplyActions(reply, answer);
-          if (reply.hasPoolTrace && !limitExceeded) {
-            const details = document.createElement("p");
-            details.className = "reply-debug-error";
-            details.textContent = error.message;
-            reply.message.append(details);
-          }
         });
         setStatus(voice?.ready ? "Listening…" : "");
         if (!session && error.turn_id != null) onHistoryChange(id);
-      } else if (reply.hasPoolTrace) {
-        reply.content.replaceChildren();
-        markReply(reply, "Failed");
       } else {
         user.message.remove();
         reply.message.remove();
@@ -877,7 +874,7 @@ export function mountChat(root, onHistoryChange) {
   });
 
   function replaceConversation(id, turns, model) {
-    inspector?.clear();
+    inspector?.reset();
     chatVersion += 1;
     started = id !== null;
     ended = false;

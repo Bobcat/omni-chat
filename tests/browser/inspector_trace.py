@@ -1,0 +1,270 @@
+"""Desktop Inspector tests with synthetic exchanges and a disposable chat."""
+
+from argparse import ArgumentParser
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+from composer_actions import RECORD_CSP_VIOLATIONS
+from saved_turn import CODE, HOSTILE, SAVED
+
+
+CALL = SAVED["messages"][1]["tool_calls"][0]
+TOOLS = [{"type": "function", "function": {"name": "run_python", "description": HOSTILE}}]
+QUESTION = "Calculate."
+HISTORY = [
+    {"role": "user", "content": "Earlier question"},
+    SAVED["messages"][1], SAVED["messages"][2], SAVED["messages"][3],
+]
+BASE = [*HISTORY, {"role": "system", "content": "Time"}, {"role": "user", "content": QUESTION}]
+MORE = [
+    {**SAVED["messages"][1], "reasoning_content": "Returned reasoning"},
+    {"role": "tool", "tool_call_id": "c1", "content": '{"stdout":"hello\\nworld"}'},
+]
+STORED = {
+    **SAVED, "rounds": [*SAVED["rounds"], *[
+        {"number": i, "status": "completed", "assistant_message": 3} for i in range(3, 6)
+    ]],
+}
+
+
+def exchange(n, messages, *, reuse=0):
+    request = {"model": "qwen", "tools": TOOLS, "instructions": f"Prompt {n}", "messages": messages}
+    reply = {"output_text": f"Output {n}", "reasoning_text": HOSTILE, "finish_reason": "stop",
+             "metrics": {"engine_prompt_tokens": 72, "engine_cached_prompt_tokens": 0}}
+    if n == 1:
+        reply.update(tool_calls=[CALL], finish_reason="tool_calls")
+    return {"type": "pool_trace", "round": n, **({"reuse": reuse} if reuse else {}), "exchange": {
+        "round": n, "request": request, "response": reply,
+        "metadata": {"mode": "full", "history_messages": len(HISTORY), "state": "completed"},
+    }}
+
+
+def check_budget(page):
+    states = page.evaluate("""async () => {
+        const path = performance.getEntriesByType('resource').find(e => e.name.endsWith('/pool-trace.js')).name;
+        const {poolTraces} = await import(path);
+        const traces = poolTraces();
+        const text = 'é'.repeat(850000);
+        const send = (id, round, reuse) => traces.record(id, {
+            round, reuse, exchange: {round, request: {messages: [{role: 'user', content: text}]}}
+        }, 1);
+        for (let id = 1; id <= 11; ++id) send(id, 1);
+        const kept = [1, 2, 3, 4, 11].map(id => Boolean(traces.get(id)));
+        traces.clear();
+        const cleared = traces.get(1) === undefined;
+        send(12, 1);
+        send(12, 2, 2);
+        send(12, 3, 1);
+        send(12, 4);
+        return [kept, cleared, traces.get(12).map(e => Boolean(e.request))];
+    }""")
+    assert states == [[True, False, False, True, True], True, [True, False, False, True]], states
+
+
+def exercise(browser, url, public, screenshots):
+    page = browser.new_page(viewport={"width": 1290, "height": 790}, permissions=["clipboard-read", "clipboard-write"])
+    page.set_default_timeout(6000)
+    errors, requests, turn_reads = [], [], []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.add_init_script(RECORD_CSP_VIOLATIONS)
+    target = url + "?dev"
+    if public:
+        def public_shell(route):
+            shell = route.fetch()
+            route.fulfill(response=shell, body=shell.text().replace('data-public-chat="0"', 'data-public-chat="1"'))
+        page.route(target, public_shell)
+
+    def serve(route):
+        req = route.request
+        path = urlsplit(req.url).path
+        if path == "/api/models":
+            return route.fulfill(json={"models": ["qwen"], "default_model": "qwen", "model_controls": {},
+                                       "model_display": {"qwen": {"display_name": "Qwen 3.8 27B"}}})
+        if path == "/api/conversations":
+            return route.fulfill(json={"id": "test", "model": "qwen"} if req.method == "POST" else [])
+        if path.endswith("/turns/19"):
+            turn_reads.append(path)
+            return route.fulfill(json=STORED)
+        if path.endswith("/turns/21"):
+            return route.fulfill(json={**SAVED, "status": "interrupted", "rounds": [
+                {"number": 1, "status": "interrupted", "assistant_message": 1}
+            ], "messages": [{"role": "user", "content": QUESTION}, {"role": "assistant", "content": "Partial"}]})
+        if path.endswith("/status"):
+            assert requests[-1][1] in path
+            if len(requests) == 4:
+                return route.fulfill(json={"state": "saved", "turns": [{
+                    "id": 21, "request_id": requests[-1][1], "assistant": "Partial",
+                    "status": "interrupted", "tool_activity": [],
+                }]})
+            return route.fulfill(json={"state": "stopped", "turns": []})
+        if path.endswith("/messages"):
+            requests.append((urlsplit(req.url).query, req.post_data_json["request_id"]))
+            stream = []
+            if len(requests) == 1:
+                for n, capture in enumerate((exchange(1, BASE), exchange(2, MORE, reuse=len(BASE)),
+                                             None, exchange(4, MORE, reuse=len(BASE + MORE)),
+                                             exchange(5, BASE + MORE)), 1):
+                    stream.append({"type": "model_round", "round": n})
+                    if capture:
+                        stream.append(capture)
+                stream += [{"type": "delta", "text": "Result."}, {"type": "done", "turn_id": 19}]
+            elif len(requests) == 2:
+                capture = exchange(1, BASE)
+                capture["exchange"]["request"]["instructions"] = "Second reply"
+                capture["exchange"]["metadata"].update(state="prepared", error_code="model_error")
+                del capture["exchange"]["response"]
+                stream += [capture, {"type": "error", "unsaved": True, "message": "Save failed"}]
+            elif len(requests) == 3:
+                stream += [exchange(1, BASE), {"type": "model_round", "round": 2}]
+            elif len(requests) == 4:
+                stream += [{"type": "model_round", "round": 1}, {"type": "delta", "text": "Partial"}]
+            else:
+                stream = [{"type": "delta", "text": "OK."}, {"type": "done", "turn_id": 20}]
+            return route.fulfill(content_type="application/x-ndjson", body="".join(json.dumps(e) + "\n" for e in stream))
+        errors.append(path)
+        route.abort()
+
+    page.route("**/api/**", serve)
+    page.goto(target)
+    if public:
+        page.locator("#privacy-continue").click()
+    else:
+        check_budget(page)
+    panel = page.locator("#inspector")
+    inspect = page.locator(".inspect-turn")
+    btn = lambda label: panel.get_by_role("button", name=label, exact=True)
+
+    def send():
+        page.locator("#message").fill(QUESTION)
+        page.locator("#composer-action").click()
+        expect(page.locator("#message")).to_be_editable()
+
+    send()
+    inspect.first.click()
+    expect(btn("Request")).to_have_attribute("aria-pressed", "true")
+    expect(btn("Previous round")).to_be_disabled()
+    expect(panel).to_contain_text("Thinking · Default")
+    expect(panel).to_contain_text("Cached 0 · Output Unknown")
+    expect(panel.locator(".turn-context")).to_have_text("Context · system")
+    expect(panel.get_by_text("Earlier question", exact=True)).to_be_hidden()
+    for title in ("System prompt", "Tools (1)"):
+        panel.get_by_text(title, exact=True).click()
+    btn("Next round").click()
+    expect(panel.get_by_text("Prompt 2", exact=True)).to_be_visible()
+    expect(panel.locator("pre").filter(has_text="invalid.example")).to_be_visible()
+    expect(panel.locator(".turn-body > section .turn-reasoning pre")).to_have_text("Returned reasoning")
+    expect(panel.locator(".turn-body > section .turn-tool pre").first).to_have_text(CODE)
+    panel.get_by_text("Earlier turns (1)", exact=True).click()
+    results = panel.get_by_text("Tool · c1", exact=True)
+    expect(results).to_have_count(2)
+    for result in results.all():
+        result.click()
+    assert [pre.text_content() for pre in panel.locator("section > .turn-tool:first-child pre").all()] == ["1000\n", "hello\nworld"]
+    btn("Raw JSON").click()
+    raw = panel.locator(".turn-scroll > pre").text_content()
+    assert json.loads(raw)["messages"] == BASE + MORE
+    btn("Copy JSON").click()
+    expect(panel.get_by_text("Copied", exact=True)).to_be_visible()
+    assert page.evaluate("navigator.clipboard.readText()") == raw
+    btn("Response").click()
+    for _ in range(2):
+        btn("Next round").click()
+        expect(panel).to_contain_text("Trace gap")
+        expect(btn("Raw JSON")).to_be_disabled()
+    btn("Next round").click()
+    expect(btn("Next round")).to_be_disabled()
+    expect(panel).to_contain_text("Output 5")
+    expect(panel.locator("img, script")).to_have_count(0)
+    btn("Raw JSON").click()
+    assert json.loads(panel.locator(".turn-scroll > pre").text_content()) == exchange(5, [])["exchange"]["response"]
+    with page.expect_download() as downloaded:
+        panel.get_by_role("link", name="Download trace.json").click()
+    assert downloaded.value.suggested_filename == "trace.json"
+    records = json.loads(downloaded.value.path().read_bytes())["exchanges"]
+    assert records[1]["request"]["messages"] == BASE + MORE
+    assert [r["metadata"]["state"] for r in records] == ["completed", "completed", "gap", "gap", "completed"]
+    assert not turn_reads
+    btn("Turn").click()
+    expect(panel.locator("[data-round='5']")).to_be_in_viewport()
+    btn("Response").click()
+    expect(panel).to_contain_text("Round 5 of 5")
+    expect(panel).to_contain_text("Output 5")
+    btn("Request").click()
+    expect(panel.get_by_text("Prompt 5", exact=True)).to_be_visible()
+    send()
+    expect(inspect).to_have_count(2)
+    expect(panel).to_contain_text("Round 5 of 5")
+    inspect.last.click()
+    expect(panel).to_contain_text("Not saved")
+    expect(btn("Turn")).to_be_disabled()
+    expect(panel).to_contain_text("Second reply")
+    btn("Response").click()
+    expect(panel).to_contain_text("No model output received")
+    expect(btn("Raw JSON")).to_be_disabled()
+    inspect.first.click()
+    expect(panel).to_contain_text("Prompt 1")
+    assert len(turn_reads) == 1
+    assert not page.evaluate("window.cspViolations")
+    page.set_viewport_size({"width": 1050, "height": 700})
+    page.evaluate("""() => {
+        document.documentElement.dataset.palette = 'cool';
+        document.documentElement.dataset.theme = 'dark';
+    }""")
+    expect(panel).to_be_visible()
+    assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert inspect.first.evaluate("el => el.offsetHeight < 28")
+    if screenshots:
+        page.screenshot(path=screenshots / "trace-dark.png")
+    send()
+    expect(inspect).to_have_count(3)
+    inspect.last.click()
+    expect(panel).to_contain_text("Not saved")
+    expect(panel).to_contain_text("Round 1 of 2")
+    btn("Next round").click()
+    expect(panel).to_contain_text("Trace gap")
+    send()
+    expect(inspect).to_have_count(4)
+    inspect.last.click()
+    expect(btn("Turn")).to_have_attribute("aria-pressed", "true")
+    expect(panel).to_contain_text("Partial")
+    btn("Request").click()
+    expect(panel).to_contain_text("Trace gap")
+    page.set_viewport_size({"width": 390, "height": 760})
+    expect(panel).to_be_hidden()
+    send()
+    page.set_viewport_size({"width": 1440, "height": 900})
+    expect(inspect).to_have_count(5)
+    inspect.first.click()
+    expect(panel).to_contain_text("Prompt 1")
+    page.locator("#new-chat").click()
+    expect(panel).to_be_hidden()
+    if public:
+        page.route(url, public_shell)
+    page.goto(url)
+    if public:
+        # The public disclosure may already have been accepted on this origin.
+        if page.locator("#privacy-continue").is_visible():
+            page.locator("#privacy-continue").click()
+    send()
+    assert [query for query, _ in requests] == ["dev", "dev", "dev", "dev", "", ""]
+    assert len(set(key for _, key in requests)) == len(requests)
+    assert not errors, errors
+    assert not page.evaluate("window.cspViolations")
+    page.close()
+
+
+if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--url", required=True)
+    parser.add_argument("--chromium")
+    parser.add_argument("--screenshots", type=Path)
+    args = parser.parse_args()
+    with TemporaryDirectory(dir=Path.cwd()) as downloads, sync_playwright() as pw:
+        with pw.chromium.launch(executable_path=args.chromium, chromium_sandbox=True, downloads_path=downloads) as browser:
+            for public in (False, True):
+                exercise(browser, args.url, public, args.screenshots)
+                print("PASS", "public" if public else "local", "request, response, gaps, recovery, export and sizing")

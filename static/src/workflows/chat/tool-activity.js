@@ -282,7 +282,7 @@ export function updateToolCall(reply, event) {
   }
   if (event.error) {
     const message = document.createElement("p");
-    message.textContent = event.diagnostic ?? event.error;
+    message.textContent = event.error;
     (call.details ?? call.input).append(message);
   }
   call.status = event.status;
