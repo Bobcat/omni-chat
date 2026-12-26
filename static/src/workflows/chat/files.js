@@ -16,12 +16,13 @@ export function mountFiles(root, chatId, inspector) {
   const template = panel.querySelector("template").content.firstElementChild;
   const switchToFiles = root.querySelector("#inspector .switch-pane");
   const dismiss = panel.querySelector("header > button:last-child");
+  const downloads = new Map();
   let pending;
 
-  async function save(row, tree, path) {
+  async function save(row, tree, path, key) {
     const id = chatId();
     const size = row.querySelector("small");
-    const label = size.textContent;
+    downloads.set(key, row);
     row.disabled = true;
     size.textContent = "Downloading…";
     if (!pending) status.textContent = "";
@@ -32,8 +33,9 @@ export function mountFiles(root, chatId, inspector) {
       if (error.status === 404) refresh("That file is no longer available.");
       else status.textContent = "Could not download this file. Try again.";
     } finally {
+      downloads.delete(key);
       row.disabled = false;
-      size.textContent = label;
+      size.textContent = row.dataset.size;
     }
   }
 
@@ -53,14 +55,16 @@ export function mountFiles(root, chatId, inspector) {
         heading.textContent = title;
         groups.append(heading);
         for (const { path, size } of files[tree]) {
-          const row = template.cloneNode(true);
+          const key = `${chatId()}/${tree}/${path}`;
+          const row = downloads.get(key) ?? template.cloneNode(true);
           row.querySelector("bdi").textContent = path;
           const unit = size >= 1048576 ? 2 : size >= 1024 ? 1 : 0;
-          row.querySelector("small").textContent = (size / 1024 ** unit).toLocaleString(undefined,
+          row.dataset.size = (size / 1024 ** unit).toLocaleString(undefined,
             { maximumFractionDigits: 1 }) + [" B", " KiB", " MiB"][unit];
+          if (!row.disabled) row.querySelector("small").textContent = row.dataset.size;
           row.title = `/${tree}/${path} · ${size.toLocaleString()} B`;
           row.setAttribute("aria-label", `Download /${tree}/${path}`);
-          row.onclick = () => save(row, tree, path);
+          row.onclick = () => save(row, tree, path, key);
           groups.append(row);
         }
       }

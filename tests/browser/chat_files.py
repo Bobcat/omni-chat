@@ -116,8 +116,17 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     upload.click()
     expect(upload).to_be_disabled()
     expect(upload).to_contain_text("Downloading…")
+    listing["input"][0]["size"] = 9
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(upload).to_have_attribute("title", "/input/chat.json · 9 B")
+    expect(upload).to_be_disabled()
+    expect(upload).to_contain_text("Downloading…")
+    expect(panel.get_by_role("button", name="Download /output/chat.json")).to_be_enabled()
+    assert len(downloads) == 1
     downloads.pop().fulfill(status=503, json={"detail": "Unavailable."})
     expect(panel).to_contain_text("Could not download")
+    expect(upload).to_be_enabled()
+    expect(upload).to_contain_text("9 B")
     delay_download = False
     for path, data in [("input/chat.json", b"upload"), ("output/" + nested, b"csv")]:
         with page.expect_download() as downloaded:
