@@ -163,10 +163,16 @@ combined estimate. Never charge the whole difference to each call.
 Subtract the cost of labels and any new lookup instructions from the
 expected savings.
 
-Phase 0 compares estimates with recorded requests. Include cold starts,
-missing metrics, model switches and mixed text, code and numeric output.
-Use measurements only from a comparable model and prompt. If the window
+The [phase 0 replay](compaction-token-estimates.md) selected a fallback
+for content without a comparable measurement. Count each digit and
+each pair or singleton of symbols separately. Estimate one token per
+unit and one per five remaining UTF-8 bytes. For missing reasoning
+counts use the original bytes divided by three, rounded up.
+
+After a model switch, drop the old token measurements. If the window
 is unknown, skip the percentage checks and rely on a context rejection.
+Keep the calculation local. No per-request tokenizer service or model
+call is planned.
 
 A fixed estimate of one token per three bytes missed most of the cost
 of the numeric test data. These are medians over 13 paired long cases
@@ -178,11 +184,6 @@ whole prompt difference, including the small result and labels.
 | Glimmer 1.5 Extra high | 290 | 7,264 | 20,875 |
 | Inkling 2 Mini Extra high | 290 | 7,264 | 21,750 |
 | Gemma 4 On | 180 | 4,514 | 13,498 |
-
-Choose the simplest fallback that survives the replay. Report the
-largest underestimates and unnecessary compactions as well as the median.
-Keep the calculation local. No per-request tokenizer service or model
-call is planned.
 
 ### Saving and restoring boundaries
 
@@ -381,8 +382,8 @@ calls, missing usage, changing tools, reasoning and model switches.
 
 Record predicted and actual trigger crossings, the size after compaction
 and errors near the input ceiling. Use matched requests where the
-shorter prompt was measured. Mark simulated savings separately. Publish
-the method and errors before choosing a fallback for phase 1.
+shorter prompt was measured. Mark simulated savings separately. See the
+[offline results and phase 1 rule](compaction-token-estimates.md).
 
 ### 1. Auto and file access
 
