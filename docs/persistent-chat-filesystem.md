@@ -212,7 +212,8 @@ original view. Calls started after an upload commits see the new file.
 
 ## Downloads
 
-The model decides which files to offer and writes the links. The harness
+In saved chats, open **Files** to download current uploads and generated files.
+In replies, the model decides which files to offer and writes the links. The harness
 never picks a file, ranks candidates or adds a download link.
 The frontend recognizes download links under `attachment:/output/` only.
 Angle brackets let Markdown handle spaces in names. Before sanitizing

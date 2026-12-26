@@ -523,6 +523,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
         }
         break;
       case "done":
+        if (session.playbackReply && !event.files) chatFiles.refresh();
         if (voiceReply) updateReply(() => {
           showOutcome(voiceReply.reply, { id: event.turn_id, files: event.files, answer_truncated: event.answer_truncated });
           finishReplyActivity(voiceReply.reply);

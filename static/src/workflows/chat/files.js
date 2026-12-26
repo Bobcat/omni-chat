@@ -17,17 +17,23 @@ export function mountFiles(root, chatId, inspector) {
   const switchToFiles = root.querySelector("#inspector .switch-pane");
   const dismiss = panel.querySelector("header > button:last-child");
   let pending;
-  let downloads = new AbortController();
 
-  async function save(tree, path) {
-    const { signal } = downloads;
+  async function save(row, tree, path) {
+    const id = chatId();
+    const size = row.querySelector("small");
+    const label = size.textContent;
+    row.disabled = true;
+    size.textContent = "Downloading…";
+    if (!pending) status.textContent = "";
     try {
-      const blob = await downloadFile(chatId(), tree, path, signal);
-      if (!signal.aborted) saveBlob(blob, path.split("/").at(-1));
+      saveBlob(await downloadFile(id, tree, path), path.split("/").at(-1));
     } catch (error) {
-      if (signal.aborted || !panel.open) return;
+      if (id !== chatId() || !panel.open) return;
       if (error.status === 404) refresh("That file is no longer available.");
       else status.textContent = "Could not download this file. Try again.";
+    } finally {
+      row.disabled = false;
+      size.textContent = label;
     }
   }
 
@@ -49,10 +55,12 @@ export function mountFiles(root, chatId, inspector) {
         for (const { path, size } of files[tree]) {
           const row = template.cloneNode(true);
           row.querySelector("bdi").textContent = path;
-          row.querySelector("small").textContent = size.toLocaleString() + " B";
-          row.title = `Download /${tree}/${path}`;
-          row.setAttribute("aria-label", row.title);
-          row.onclick = () => save(tree, path);
+          const unit = size >= 1048576 ? 2 : size >= 1024 ? 1 : 0;
+          row.querySelector("small").textContent = (size / 1024 ** unit).toLocaleString(undefined,
+            { maximumFractionDigits: 1 }) + [" B", " KiB", " MiB"][unit];
+          row.title = `/${tree}/${path} · ${size.toLocaleString()} B`;
+          row.setAttribute("aria-label", `Download /${tree}/${path}`);
+          row.onclick = () => save(row, tree, path);
           groups.append(row);
         }
       }
@@ -61,6 +69,8 @@ export function mountFiles(root, chatId, inspector) {
       if (signal.aborted) return;
       if (error.status === 403 || error.status === 404) groups.replaceChildren();
       status.textContent = "Could not load files. Reopen Files to try again.";
+    } finally {
+      if (!signal.aborted) pending = null;
     }
   }
 
@@ -71,8 +81,6 @@ export function mountFiles(root, chatId, inspector) {
 
   function reset() {
     close();
-    downloads.abort();
-    downloads = new AbortController();
     groups.replaceChildren();
   }
 

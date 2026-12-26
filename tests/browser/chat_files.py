@@ -23,7 +23,8 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     chat = "/api/conversations/chat"
     nested = "reports/café + Q&A.csv"
     listing = {"input": [], "output": []}
-    hold = False
+    hold = delay_download = False
+    downloads = []
 
     def shell(route):
         html = route.fetch()
@@ -65,6 +66,9 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
             listing["output"].pop(0)
             return route.fulfill(status=404, json={"detail": "File not found."})
         if path in (chat + "/input/chat.json", chat + "/output/" + nested):
+            if delay_download:
+                downloads.append(route)
+                return
             return route.fulfill(content_type="application/octet-stream", body=b"upload" if "input/" in path else b"csv")
         errors.append(path)
         route.abort()
@@ -107,11 +111,20 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     if screenshots:
         page.mouse.move(1, 1)
         page.screenshot(path=screenshots / ("files-mobile.png" if mobile else "files-desktop.png"))
+    upload = panel.get_by_role("button", name="Download /input/chat.json")
+    delay_download = True
+    upload.click()
+    expect(upload).to_be_disabled()
+    expect(upload).to_contain_text("Downloading…")
+    downloads.pop().fulfill(status=503, json={"detail": "Unavailable."})
+    expect(panel).to_contain_text("Could not download")
+    delay_download = False
     for path, data in [("input/chat.json", b"upload"), ("output/" + nested, b"csv")]:
         with page.expect_download() as downloaded:
             panel.get_by_role("button", name="Download /" + path).click()
         assert downloaded.value.suggested_filename == path.split("/")[-1]
         assert downloaded.value.path().read_bytes() == data
+        expect(panel.get_by_role("status")).to_be_empty()
     panel.get_by_role("button", name="Download /output/chat.json").click()
     expect(panel).to_contain_text("no longer available")
     expect(rows).to_have_text(["chat.json", nested])
@@ -162,6 +175,9 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         expect(draft).to_have_value("Keep my draft")
         page.locator("#composer-action").click()
         expect(rows).to_have_text(["chat.json"])
+        delay_download = True
+        upload.click()
+        expect(upload).to_be_disabled()
         hold = True
         page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(panel).to_contain_text("Loading files…")
@@ -169,6 +185,9 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         expect(panel).to_be_hidden()
         toggle.click()
         waiting.pop().fulfill(json=listing)
+        with page.expect_download() as downloaded:
+            downloads.pop().fulfill(content_type="application/octet-stream", body=b"upload")
+        assert downloaded.value.path().read_bytes() == b"upload"
         expect(panel).to_contain_text("No files in this chat yet.")
         expect(rows).to_have_count(0)
     page.keyboard.press("Escape")

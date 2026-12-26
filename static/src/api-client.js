@@ -88,8 +88,8 @@ export function fileUrl(id, tree, parts) {
   return `/api/conversations/${encodeURIComponent(id)}/${tree}/${parts.map(encodeURIComponent).join("/")}`;
 }
 
-export async function downloadFile(id, tree, path, signal) {
-  const response = await request(fileUrl(id, tree, path.split("/")), { signal });
+export async function downloadFile(id, tree, path) {
+  const response = await request(fileUrl(id, tree, path.split("/")));
   return response.blob();
 }
 
