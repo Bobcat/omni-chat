@@ -471,6 +471,8 @@ An unsaved reply has no stored turn to delete.
 Include the same `files` status on live completion, recovery and reopen.
 For `changed`, add “This turn changed files.” For `unknown`, add “This
 turn may have changed files.” Deletion cannot restore overwritten files.
+If the chat also shows unsaved messages, warn that refreshing the saved
+history will remove them from the screen.
 
 Send the selected turn ID. Recheck owner, expiry and idle state on the
 server. Serialize deletion with new turns and file changes. An active
@@ -623,7 +625,7 @@ change on both profiles. Check its box after approval and merge.
 - [x] **2. Desktop Request and Response** — follow a captured text reply by round.
 - [x] **3. Chat settings** — choose both values for new and existing chats.
 - [x] **4. Transcript status** — explain availability in each round.
-- [ ] **5. Delete last turn** — repeat a question against the same history.
+- [x] **5. Delete last turn** — repeat a question against the same history.
 - [ ] **6. Files** — list and download current inputs and outputs.
 
 ### 1. Saved Turn
@@ -704,6 +706,10 @@ from three tools to zero. Verify that turning access back On can expose
 a result recorded while Off.
 
 ### 5. Delete last turn
+
+Back up the private store and files with OmniChat stopped. After the
+first deletion, phase 4 cannot reopen that chat. Its reader expects
+JSON in every turn row. Roll forward to retain newer turns and files.
 
 Add conditional deletion and draft restoration. Reuse the message loop
 from `replaceConversation` without its composer, upload or voice reset.
@@ -802,5 +808,5 @@ net changes in parentheses. Link the code commits used for the count.
 | 2. Desktop Request and Response | 4,295 (+68) | 3,018 (+119) | 1,726 (+13) | 312 (+12) | 9,351 (+212) | [Inspector `a1793a5`](https://github.com/Bobcat/omni-chat/commit/a1793a5118a141bdc5699e189e16f3db76da84e5) · [Review fixes `1d909ed`](https://github.com/Bobcat/omni-chat/commit/1d909ed664298a6ed37fabdb576f74262287743d) |
 | 3. Chat settings | 4,344 (+49) | 3,144 (+126) | 1,805 (+79) | 355 (+43) | 9,648 (+297) | [Chat settings `3469b86`](https://github.com/Bobcat/omni-chat/commit/3469b866aae9c4ce0e525c16b50c4355077ab50b) · [Review fixes `f980d2f`](https://github.com/Bobcat/omni-chat/commit/f980d2f396cf4d14e30633caa862004c95c1d02b) |
 | 4. Transcript status | 4,375 (+31) | 3,153 (+9) | 1,809 (+4) | 355 (0) | 9,692 (+44) | [Transcript status `846dc30`](https://github.com/Bobcat/omni-chat/commit/846dc30bbde41f2a8d0f4fdb1e3b1341bbce6408) |
-| 5. Delete last turn | | | | | | |
+| 5. Delete last turn | 4,416 (+41) | 3,244 (+91) | 1,822 (+13) | 370 (+15) | 9,852 (+160) | [Delete last turn `7d71f66`](https://github.com/Bobcat/omni-chat/commit/7d71f661f56ceedc6da2c5d2d7df48e4482d7058) · [Review fixes `c74eeb9`](https://github.com/Bobcat/omni-chat/commit/c74eeb9603fdfcf84c8ba1971d915747307573fb) |
 | 6. Files | | | | | | |

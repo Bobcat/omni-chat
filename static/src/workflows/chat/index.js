@@ -1,6 +1,6 @@
 import {
-  createConversation, listModels, loadModel, openVoiceSocket, replyStatus,
-  selectConversationModel, streamMessage, syncVoiceCookie, temporaryStatus,
+  createConversation, deleteLastTurn, getConversation as readConversation, listModels, loadModel,
+  openVoiceSocket, replyStatus, selectConversationModel, streamMessage, syncVoiceCookie, temporaryStatus,
 } from "../../api-client.js";
 import { temporaryChat } from "./temporary.js";
 import { uploadPicker } from "./uploads.js";
@@ -79,6 +79,10 @@ export function mountChat(root, onHistoryChange, chatSettings) {
   const dev = new URLSearchParams(location.search).has("dev");
   const log = root.querySelector(".chat-log");
   const messages = root.querySelector("#messages");
+  const removeTurn = root.querySelector("#delete-last-turn");
+  const confirmTurn = root.querySelector("#delete-turn");
+  removeTurn.remove();
+  let deleting = false;
   const form = root.querySelector("#message-form");
   const input = form.querySelector("#message");
   const action = form.querySelector("#composer-action");
@@ -206,6 +210,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
   }
 
   function updateAction() {
+    removeTurn.hidden = Boolean(sending || voice || deleting || modelChangeVersion === chatVersion);
     uploads.update(ended || (temporary.session && !temporary.session.files), Boolean(sending || temporary.pending || voice));
     temporary.render(Boolean(!uploads.selected && temporaryOptions?.models.length && modelChangeVersion === null),
       started || ended, messages.childElementCount > 0);
@@ -216,7 +221,8 @@ export function mountChat(root, onHistoryChange, chatSettings) {
     const label = mode === "stop" ? "Stop reply" : mode === "send" ? "Send message"
       : mode === "stop-listening" ? "Stop listening" : "Start voice chat";
     action.dataset.action = mode;
-    action.disabled = Boolean(ended || temporary.pending || modelChangeVersion === chatVersion || voice?.closing || sending?.signal.aborted || activeReply?.finishing
+    action.disabled = Boolean(ended || deleting || temporary.pending || modelChangeVersion === chatVersion
+      || voice?.closing || sending?.signal.aborted || activeReply?.finishing
       || (mode === "send" && !input.value.trim()));
     action.setAttribute("aria-label", label);
     action.title = label;
@@ -336,8 +342,23 @@ export function mountChat(root, onHistoryChange, chatSettings) {
     reply.message.append(notice);
   }
 
+  function offerDelete(user, id, files) {
+    if (!dev || temporary.session || id == null) return;
+    removeTurn.dataset.id = id;
+    removeTurn.onclick = () => {
+      confirmTurn.querySelector(".file-warning").textContent = files === "changed" ? "This turn changed files."
+        : files === "unknown" ? "This turn may have changed files." : "";
+      confirmTurn.querySelector(".unsaved-warning").hidden = !messages.querySelector(".assistant:not([data-turn-id])");
+      confirmTurn.showModal();
+    };
+    user.append(removeTurn);
+  }
+
   function showOutcome(reply, { status, files, error_code, id, unsaved, message, answer_truncated }) {
-    if (id != null) reply.message.dataset.turnId = id;
+    if (id != null) {
+      reply.message.dataset.turnId = id;
+      offerDelete(reply.message.previousElementSibling, id, files);
+    }
     const failed = status === "failed" || unsaved;
     if (!failed && status !== "interrupted") {
       if (answer_truncated) replyNotice(reply, "The answer was cut short because the model reached its output limit.");
@@ -478,7 +499,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
         break;
       case "done":
         if (voiceReply) updateReply(() => {
-          showOutcome(voiceReply.reply, { id: event.turn_id, answer_truncated: event.answer_truncated });
+          showOutcome(voiceReply.reply, { id: event.turn_id, files: event.files, answer_truncated: event.answer_truncated });
           finishReplyActivity(voiceReply.reply);
           appendReplySources(voiceReply.reply);
           if (!session.playbackReply) finishVoiceMessage(voiceReply.reply);
@@ -698,7 +719,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
     const draft = input.value;
     const text = draft.trim();
     const session = temporary.session;
-    if (temporary.pending || ended) return;
+    if (temporary.pending || ended || deleting) return;
     if (!text || sending || modelChangeVersion === chatVersion || activeVoiceReply() || voice?.closing) {
       return;
     }
@@ -745,7 +766,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
         request.signal.throwIfAborted();
         if (capture && (event.type === "model_round" || event.type === "pool_trace")) inspector.record(reply.message, event);
         if (event.type === "done") {
-          showOutcome(reply, { id: event.turn_id, answer_truncated: event.answer_truncated });
+          showOutcome(reply, { id: event.turn_id, files: event.files, answer_truncated: event.answer_truncated });
         } else if (event.type === "tool_call") {
           updateReply(() => updateToolCall(reply, event));
           if (answer && event.sources?.length) renderFrame ??= requestAnimationFrame(renderReply);
@@ -795,6 +816,11 @@ export function mountChat(root, onHistoryChange, chatSettings) {
       if (disconnected && requestId) {
         saved = await recoverReply(id, session, requestId, request);
         if (sending !== request) return;
+        if (saved?.state === "deleted") {
+          uploads.clear();
+          await refreshTurns("This turn was deleted in another tab. File changes remain.");
+          return;
+        }
         if (!session) onHistoryChange(id);
         if (saved?.state === "unsaved") {
           uploads.clear();
@@ -874,8 +900,50 @@ export function mountChat(root, onHistoryChange, chatSettings) {
     }
   });
 
+  confirmTurn.onsubmit = async event => {
+    if (event.submitter?.value !== "delete") return;
+    const version = chatVersion;
+    deleting = true;
+    updateAction();
+    setStatus("Deleting turn…");
+    try {
+      const { user, uploads: names } = await deleteLastTurn(conversationId, removeTurn.dataset.id);
+      if (version !== chatVersion) return;
+      if (!input.value && !uploads.selected) {
+        input.value = user;
+        uploads.restore(names);
+      }
+      await refreshTurns("");
+    } catch (error) {
+      if (version !== chatVersion) return;
+      if (error.status === 409) await refreshTurns(error.message);
+      else setStatus(error.message, true);
+    } finally {
+      if (version === chatVersion) {
+        deleting = false;
+        updateAction();
+        if (desktop.matches) input.focus({ preventScroll: true });
+      }
+    }
+  };
+
+  async function refreshTurns(notice) {
+    const version = chatVersion;
+    contextUsage = null;
+    renderContextUsage();
+    inspector?.close();
+    onHistoryChange(conversationId);
+    const chat = await readConversation(conversationId).catch(() => null);
+    if (version !== chatVersion) return;
+    renderTurns(chat?.turns ?? []);
+    inspector?.reset(messages);
+    setStatus(chat ? notice : "Couldn’t refresh this chat. Copy any draft, then reload the page and open the chat again.", !chat);
+  }
+
   function replaceConversation(id, turns, model) {
     inspector?.reset();
+    confirmTurn.close();
+    deleting = false;
     chatVersion += 1;
     started = id !== null;
     ended = false;
@@ -897,21 +965,29 @@ export function mountChat(root, onHistoryChange, chatSettings) {
     stopVoice();
     renderModels();
     void refreshModels();
+    renderTurns(turns);
+    onHistoryChange(id);
+    if (desktop.matches) input.focus({ preventScroll: true });
+  }
+
+  function renderTurns(turns) {
+    removeTurn.remove();
     messages.replaceChildren();
     for (const turn of turns) {
-      appendMessage(messages, "user", turn.user);
-      if (turn.status !== "failed" && !turn.assistant && !turn.tool_activity.length) continue;
+      const user = appendMessage(messages, "user", turn.user);
+      if (turn.status !== "failed" && !turn.assistant && !turn.tool_activity.length) {
+        offerDelete(user.message, turn.id, turn.files);
+        continue;
+      }
       const reply = appendMessage(messages, "assistant", "");
       reply.content.classList.add("message-markdown");
       restoreToolCalls(reply, turn.tool_activity);
-      reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant, id, null, reply.activity?.sources));
+      reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant, conversationId, null, reply.activity?.sources));
       showOutcome(reply, turn);
       appendReplySources(reply);
       appendReplyActions(reply, turn.assistant);
     }
     log.scrollTop = log.scrollHeight;
-    onHistoryChange(id);
-    if (desktop.matches) input.focus({ preventScroll: true });
   }
 
   return {

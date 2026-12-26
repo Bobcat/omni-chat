@@ -336,11 +336,16 @@ process as unconfirmed.
 | Recovery state | Browser behavior |
 | --- | --- |
 | Saved outcome | Show that turn once, including any failure. |
+| Deleted turn | Refresh the chat. Explain that file changes remain. Leave the draft alone. |
 | Still running | Wait for that attempt. |
 | Confirmed unstarted | Restore the draft only once a late POST with that ID cannot start. |
 | Stopped before any text or outcome | Restore the draft once the attempt ends. Warn if files may have changed. |
 | Ended without saving the turn | Report the unsaved reply and known or possible file changes, including on reconnect. |
 | Unknown ID after restart or other uncertainty | Show “Unconfirmed”. Never resend automatically or assume no file changed. |
+
+[Deleting the last turn](chat-inspector.md#delete-the-last-turn) clears
+its JSON record. The row keeps both IDs reserved. Omit empty records
+from the conversation and snapshots. A late POST cannot reclaim the ID.
 
 Use the same code to rebuild tool rows after a disconnect and when
 reopening a chat. Replace each row with its saved display details.

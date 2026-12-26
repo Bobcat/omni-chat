@@ -38,9 +38,14 @@ export function poolTraces() {
       traces.delete(message);
       return false;
     },
-    clear() {
-      traces.clear();
-      bytes = 0;
+    clear(remaining) {
+      // A redraw can give an earlier saved turn a new message element.
+      for (const [message, trace] of [...traces]) {
+        traces.delete(message);
+        const next = remaining?.get(message.dataset.turnId);
+        if (next) traces.set(next, trace);
+        else bytes -= trace.bytes;
+      }
     },
   };
 }
