@@ -13,7 +13,10 @@ from saved_turn import CODE, HOSTILE, SAVED
 
 
 CALL = SAVED["messages"][1]["tool_calls"][0]
-TOOLS = [{"type": "function", "function": {"name": "run_python", "description": HOSTILE}}]
+TOOLS = [{"type": "function", "function": {"name": name, "description": HOSTILE}}
+         for name in ("web_search", "run_python", "bash")]
+AVAILABLE = {"state": "available", "bytes": 184320}
+CLOSED = {"state": "no_eligible_tools"}
 QUESTION = "Calculate."
 HISTORY = [
     {"role": "user", "content": "Earlier question"},
@@ -24,22 +27,23 @@ MORE = [
     {**SAVED["messages"][1], "reasoning_content": "Returned reasoning"},
     {"role": "tool", "tool_call_id": "c1", "content": '{"stdout":"hello\\nworld"}'},
 ]
-STORED = {
-    **SAVED, "rounds": [*SAVED["rounds"], *[
-        {"number": i, "status": "completed", "assistant_message": 3} for i in range(3, 6)
-    ]],
-}
+STORED = {**SAVED, "transcript_access": True, "rounds": [
+    {**SAVED["rounds"][0], "transcript": AVAILABLE},
+    *[{**SAVED["rounds"][1], "number": i, "transcript": CLOSED} for i in range(2, 6)],
+]}
 
 
 def exchange(n, messages, *, reuse=0):
-    request = {"model": "qwen", "tools": TOOLS, "instructions": f"Prompt {n}", "messages": messages}
+    request = {"model": "qwen", "instructions": f"Prompt {n}", "messages": messages}
     reply = {"output_text": f"Output {n}", "reasoning_text": HOSTILE, "finish_reason": "stop",
              "metrics": {"engine_prompt_tokens": 72, "engine_cached_prompt_tokens": 0}}
     if n == 1:
+        request["tools"] = TOOLS
         reply.update(tool_calls=[CALL], finish_reason="tool_calls")
     return {"type": "pool_trace", "round": n, **({"reuse": reuse} if reuse else {}), "exchange": {
         "round": n, "request": request, "response": reply,
-        "metadata": {"mode": "full", "history_messages": len(HISTORY), "state": "completed"},
+        "metadata": {"mode": "full", "history_messages": len(HISTORY), "state": "completed",
+                     "transcript_access": True, "transcript": AVAILABLE if n == 1 else CLOSED},
     }}
 
 
@@ -116,6 +120,7 @@ def exercise(browser, url, public, screenshots):
                 capture = exchange(1, BASE)
                 capture["exchange"]["request"]["instructions"] = "Second reply"
                 capture["exchange"]["metadata"].update(state="prepared", error_code="model_error")
+                capture["exchange"]["metadata"]["transcript"] = {"state": "too_large"}
                 del capture["exchange"]["response"]
                 stream += [capture, {"type": "error", "unsaved": True, "message": "Save failed"}]
             elif len(requests) == 3:
@@ -151,11 +156,19 @@ def exercise(browser, url, public, screenshots):
     expect(panel).to_contain_text("Cached 0 · Output Unknown")
     expect(panel.locator(".turn-context")).to_have_text("Context · system")
     expect(panel.get_by_text("Earlier question", exact=True)).to_be_hidden()
-    for title in ("System prompt", "Tools (1)"):
+    available = "Transcript access · On · Available · " + page.evaluate("(184320).toLocaleString()") + " bytes"
+    closed = "Transcript access · On · Unavailable · no eligible tools"
+    expect(panel).to_contain_text(available)
+    for title in ("System prompt", "Tools (3)"):
         panel.get_by_text(title, exact=True).click()
+    expect(panel.locator("pre").filter(has_text="invalid.example")).to_be_visible()
     btn("Next round").click()
     expect(panel.get_by_text("Prompt 2", exact=True)).to_be_visible()
-    expect(panel.locator("pre").filter(has_text="invalid.example")).to_be_visible()
+    expect(panel).to_contain_text(closed)
+    expect(panel.get_by_text("Tools (0)", exact=True)).to_be_visible()
+    expect(panel.get_by_text("[]", exact=True)).to_be_visible()
+    if screenshots:
+        page.screenshot(path=screenshots / "tools-closed.png")
     expect(panel.locator(".turn-body > section .turn-reasoning pre")).to_have_text("Returned reasoning")
     expect(panel.locator(".turn-body > section .turn-tool pre").first).to_have_text(CODE)
     panel.get_by_text("Earlier turns (1)", exact=True).click()
@@ -167,10 +180,12 @@ def exercise(browser, url, public, screenshots):
     btn("Raw JSON").click()
     raw = panel.locator(".turn-scroll > pre").text_content()
     assert json.loads(raw)["messages"] == BASE + MORE
+    assert "transcript" not in json.loads(raw)
     btn("Copy JSON").click()
     expect(panel.get_by_text("Copied", exact=True)).to_be_visible()
     assert page.evaluate("navigator.clipboard.readText()") == raw
     btn("Response").click()
+    expect(panel).to_contain_text(closed)
     for _ in range(2):
         btn("Next round").click()
         expect(panel).to_contain_text("Trace gap")
@@ -186,10 +201,14 @@ def exercise(browser, url, public, screenshots):
     assert downloaded.value.suggested_filename == "trace.json"
     records = json.loads(downloaded.value.path().read_bytes())["exchanges"]
     assert records[1]["request"]["messages"] == BASE + MORE
+    assert records[0]["metadata"]["transcript"] == AVAILABLE
+    assert records[1]["metadata"]["transcript"] == CLOSED
     assert [r["metadata"]["state"] for r in records] == ["completed", "completed", "gap", "gap", "completed"]
     assert not turn_reads
     btn("Turn").click()
     expect(panel.locator("[data-round='5']")).to_be_in_viewport()
+    expect(panel.locator("[data-round='1']")).to_contain_text(available)
+    expect(panel.locator("[data-round='5']")).to_contain_text(closed)
     btn("Response").click()
     expect(panel).to_contain_text("Round 5 of 5")
     expect(panel).to_contain_text("Output 5")
@@ -202,6 +221,7 @@ def exercise(browser, url, public, screenshots):
     expect(panel).to_contain_text("Not saved")
     expect(btn("Turn")).to_be_disabled()
     expect(panel).to_contain_text("Second reply")
+    expect(panel).to_contain_text("Transcript access · On · Unavailable · over 8 MiB")
     btn("Response").click()
     expect(panel).to_contain_text("No model output received")
     expect(btn("Raw JSON")).to_be_disabled()

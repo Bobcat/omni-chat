@@ -67,10 +67,20 @@ function showModel(body, display, request, mode, state) {
   body.append(status, model, element("small", `Tool history · ${mode}   /   Thinking · ${thinking}`));
 }
 
+function showTranscript(access, transcript) {
+  const reason = { server: "server", profile: "profile", no_eligible_tools: "no eligible tools", too_large: "over 8 MiB" };
+  const state = transcript?.state;
+  const parts = ["Transcript access", access == null ? "Unknown" : access ? "On" : "Off"];
+  if (state === "available") parts.push("Available", `${transcript.bytes.toLocaleString()} bytes`);
+  else if (reason[state]) parts.push("Unavailable", reason[state]);
+  return element("small", parts.join(" · "), "turn-transcript");
+}
+
 function showExchange({ request, response, metadata }, side, display, expanded) {
   const body = element("div", "", "turn-body");
   if (!request) return element("p", "Trace gap · This round was not captured.");
   showModel(body, display, request, metadata.mode, metadata.state);
+  body.append(showTranscript(metadata.transcript_access, metadata.transcript));
   if (metadata.error_code) body.append(element("p", metadata.error_code.replaceAll("_", " ")));
   body.append(showUsage(response?.metrics));
   if (side === "response") {
@@ -123,12 +133,12 @@ function showMessage({ role, content, reasoning_content, tool_calls, tool_call_i
   return block;
 }
 
-function showRound(step, messages) {
+function showRound(step, { messages, transcript_access }) {
   const block = element("section");
   const heading = element("h3", `Round ${step.number}`);
   heading.append(element("small", [step.status, step.finish_reason?.replaceAll("_", " ")].filter(Boolean).join(" · ")));
   block.dataset.round = step.number;
-  block.append(heading, showUsage(step.metrics));
+  block.append(heading, showTranscript(transcript_access, step.transcript), showUsage(step.metrics));
   if (step.reasoning) {
     const { head, tail, original_bytes } = step.reasoning;
     const gap = original_bytes - new TextEncoder().encode(head + tail).length;
@@ -159,7 +169,7 @@ function showTurn(turn, display) {
   question.append(element("strong", "User", "turn-user"), element("p", turn.messages[0].content));
   for (const name of turn.uploads) question.append(element("small", name));
   body.append(question);
-  for (const step of turn.rounds) body.append(showRound(step, turn.messages));
+  for (const step of turn.rounds) body.append(showRound(step, turn));
   return body;
 }
 

@@ -118,10 +118,12 @@ the Python program from round 1, its result and the answer from round 2.
 | `created_at` | Server time at the start of this turn in ISO 8601 format with its UTC offset. The turn clock uses the same timestamp. |
 | `uploads` | Validated input filenames attached to this message, in order, or `[]`. A later replacement leaves the name in this record. The record keeps no file versions. |
 | `model`, `mode`, `thinking` | Model and context mode at the start of the turn, plus the resolved `reasoning_effort` or `thinking` value sent to LLM Pool when known. |
+| `transcript_access` | The saved chat's preference at the start of this turn. Older turns and Temporary Chat omit it. |
 | `status`, `error_code` | Turn outcome and any safe error code, such as `timeout` or `context_limit_exceeded`. |
 | `messages` | Messages in LLM Pool's `POST /v1/responses` format. LLM Pool translates them for each provider. Keep arguments and results as strings, including any shortening applied by the tool. |
 | `rounds` | One entry per model call, numbered from 1. `assistant_message` is a zero-based index into `messages`. Omit the index if the round produced no message. |
 | `rounds[].status` | A finished round is `completed`, `interrupted`, `timeout` or `failed`. The turn can still succeed after a round times out. |
+| `rounds[].transcript` | The [snapshot decision](chat-inspector.md#transcript-availability-in-each-round) before this model call. Only `available` includes the exact UTF-8 byte count. It means the file was ready. A tool may never have read it. Missing data stays unknown. |
 | `rounds[].finish_reason` | LLM Pool’s reported `stop`, `length`, `tool_calls` or `cancelled` value. Omit other or missing values. A round can be `completed` with `length` if the answer reached its output limit after producing text. |
 | `rounds[].tools` | One entry per requested call in model order. Each has `call_id` and `name`. Record `outcome`, `truncated`, `files`, `wait_ms` and `run_ms` when known. |
 | `rounds[].metrics` | Available token counts, context window, timings and token rate under LLM Pool’s field names. Omit missing measurements. |

@@ -1068,7 +1068,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
     async def test_pool_trace_excludes_http_error_body(self):
         body = '{"detail":"model not loaded"}'
         transport = httpx.MockTransport(lambda request: httpx.Response(409, text=body))
-        trace = PoolTrace("none", 0)
+        trace = PoolTrace("none", 0, True)
         async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
             pool = LLMPool(client, "test-model")
             with self.assertRaisesRegex(PoolError, "Model test-model is unavailable"):
@@ -1108,7 +1108,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         data = f'data: {json.dumps({"metrics": {**metrics, "private": "secret"}})}'
         body = f'event: response.metrics\n{data}\n\nevent: response.completed\ndata: {{}}\n\n'
         transport = httpx.MockTransport(lambda request: httpx.Response(200, text=body))
-        trace = PoolTrace("none", 0)
+        trace = PoolTrace("none", 0, True)
         step = {"number": 1}
         async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
             reply = LLMPool(client, "test-model").stream_reply(
@@ -1136,7 +1136,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
             ]},
             {"role": "tool", "tool_call_id": "py-1", "content": '{"stdout": "42"}'},
         ]
-        trace = PoolTrace("none", 0)
+        trace = PoolTrace("none", 0, True)
         transport = httpx.MockTransport(lambda request: httpx.Response(200, text=body))
         async with httpx.AsyncClient(base_url="http://pool", transport=transport) as client:
             pool = LLMPool(client, "test-model")

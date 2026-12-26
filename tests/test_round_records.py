@@ -102,6 +102,7 @@ class RoundRecordTests(ChatFixture):
         self.assertEqual(self.requests[-1]["messages"][:-2], turn.messages)
         self.assertNotIn("reasoning", repr(turn.messages))
 
+    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", False)
     def test_failed_final_stream_keeps_partial_reasoning_without_an_assistant_message(self):
         self.replies.extend([
             response(tool_calls=[PYTHON]),
@@ -112,6 +113,7 @@ class RoundRecordTests(ChatFixture):
         turn = self.restored()
         self.assertEqual(turn.status, "failed")
         self.assertEqual(turn.rounds[-1], {"number": 2, "status": "failed",
+                                           "transcript": {"state": "server"},
                                            "reasoning": {"original_bytes": 7, "head": "Part é", "tail": ""}})
         self.assertNotIn("provider detail", turn.to_json())
         self.assertNotIn("Part", self.client.get(self.path).text)

@@ -4,12 +4,13 @@ import asyncio
 import json
 from unittest.mock import patch
 
+from app import prompts
 from app.conversation.controller import Conversation
 from app.conversation.store import ChatLimit
 from app.main import app
 from app.tools.run_python import RunPython
 from app.upstreams.llm.trace import MAX_EXCHANGE_BYTES, PoolTrace
-from test_chat_tools import ChatFixture
+from test_chat_tools import ChatFixture, PUBLIC
 from test_round_records import event
 from test_tool_history import BASH, MODE, PYTHON, response
 
@@ -21,6 +22,73 @@ class TraceTests(ChatFixture):
         self.assertIn("no-store", result.headers["cache-control"])
         events = [json.loads(line) for line in result.text.splitlines()]
         return [e for e in events if e["type"] == "pool_trace"], events[-1]
+
+    def test_transcript_restrictions_match_the_saved_record_and_skip_encoding(self):
+        path = self.chat()
+        public = {"Host": "chat.example.test", "X-Forwarded-Proto": "https", "Origin": PUBLIC}
+        for enabled, allow, public_files, runner, expected in (
+            (False, True, True, self.runner, "off"),
+            (False, False, False, self.runner, "off"),
+            (True, False, False, self.runner, "server"),
+            (True, True, True, None, "server"),
+            (True, True, False, self.runner, "profile"),
+        ):
+            with (self.subTest(state=expected, server=allow, profile=public_files),
+                  patch.dict(app.state._state, {"public_files": public_files, "sandbox_pool": runner}),
+                  patch("app.conversation.controller.SANDBOX_CHAT_JSON", allow),
+                  patch("app.conversation.controller.ChatJSON", side_effect=AssertionError("encoded"))):
+                self.client.headers.update(public)
+                self.set_settings(path, "none", enabled)
+                [trace], final = self.send(path, response("Done"))
+                metadata = trace["exchange"]["metadata"]
+                saved = self.client.get(f"{path}/turns/{final['turn_id']}").json()
+                self.assertIs(saved["transcript_access"], enabled)
+                self.assertIs(metadata["transcript_access"], enabled)
+                self.assertEqual(saved["rounds"][0]["transcript"], {"state": expected})
+                self.assertEqual(metadata["transcript"], saved["rounds"][0]["transcript"])
+                self.assertNotIn("/chat.json", self.requests[-1]["instructions"])
+                self.assertNotIn("transcript", self.requests[-1])
+                if public_files and runner:
+                    self.assertIn(prompts.CHAT_FILE_INSTRUCTIONS, self.requests[-1]["instructions"])
+                    self.assertEqual(self.requests[-1]["tools"][0]["function"]["name"], "run_python")
+
+    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", True)
+    def test_snapshot_metadata_follows_actual_round_even_when_tools_close(self):
+        path = self.chat()
+        self.set_settings(path, "none")
+
+        def finish(*args, **kwargs):
+            self.runner.available = False
+            return self.runner.run.return_value
+
+        self.runner.run.side_effect = finish
+        traces, final = self.send(path, response(tool_calls=[PYTHON]), response("Done"))
+        raw = self.runner.run.await_args.kwargs["chat_json"]
+        expected = [{"state": "available", "bytes": len(raw)}, {"state": "no_eligible_tools"}]
+        saved = self.client.get(f"{path}/turns/{final['turn_id']}").json()
+        self.assertEqual([step["transcript"] for step in saved["rounds"]], expected)
+        self.assertEqual([t["exchange"]["metadata"]["transcript"] for t in traces], expected)
+        first, second = [t["exchange"]["request"] for t in traces]
+        self.assertIn(prompts.CHAT_JSON_INSTRUCTIONS, first["instructions"])
+        self.assertNotIn("tools", second)
+        self.assertIn(prompts.CHAT_FILE_INSTRUCTIONS, second["instructions"])
+        self.assertNotIn("/chat.json", second["instructions"])
+        self.assertNotIn("transcript_access", json.dumps(self.requests))
+
+    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", True)
+    def test_available_without_a_tool_call_and_too_large_are_distinct(self):
+        path = self.chat()
+        for limit, state in ((8 << 20, "available"), (1, "too_large")):
+            with patch("app.conversation.controller.MAX_CHAT_BYTES", limit):
+                [trace], final = self.send(path, response("Done"))
+                status = trace["exchange"]["metadata"]["transcript"]
+                self.assertEqual(status["state"], state)
+                saved = self.client.get(f"{path}/turns/{final['turn_id']}").json()
+                self.assertEqual(saved["rounds"][0]["transcript"], status)
+                self.assertEqual("bytes" in status, state == "available")
+                notice = prompts.CHAT_JSON_INSTRUCTIONS if state == "available" else prompts.CHAT_JSON_TOO_LARGE
+                self.assertIn(notice, self.requests[-1]["instructions"])
+        self.runner.run.assert_not_awaited()
 
     @patch(MODE, "full")
     def test_expanded_requests_match_pool_across_turns_and_parallel_calls(self):
@@ -114,7 +182,7 @@ class TraceTests(ChatFixture):
         tools = [{"type": "function", "function": {"name": "report", "parameters": {
             "type": "object", "properties": {"periods": schema}, "required": ["periods"],
         }}}]
-        trace = PoolTrace("none", 0)
+        trace = PoolTrace("none", 0, True)
         trace.start({"messages": [], "tools": tools, "decoding": {}})
         self.assertEqual(trace.event({"number": 1})["exchange"]["request"]["tools"], tools)
 
@@ -148,7 +216,7 @@ class TraceTests(ChatFixture):
         self.assertNotIn("SECRET", json.dumps(terminal))
 
     def test_changed_prefix_skipped_round_and_budget_reset_reuse(self):
-        trace = PoolTrace("minimal", 0)
+        trace = PoolTrace("minimal", 0, True)
 
         def capture(n, text, **fields):
             trace.start({"model": "m", "decoding": {}, "messages": [{"role": "user", "content": text}],

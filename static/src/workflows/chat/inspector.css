@@ -105,6 +105,10 @@
   font-size: .9rem;
 }
 .turn-body h3 small { font-weight: normal; }
+.turn-body .turn-transcript {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
 .turn-scroll p, .turn-scroll pre { margin: .25rem 0 .5rem; white-space: pre-wrap; }
 .turn-scroll pre { font-size: .8rem; line-height: 1.55; }
 .turn-body details { margin-top: .65rem; }

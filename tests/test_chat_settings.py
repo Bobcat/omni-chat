@@ -160,6 +160,16 @@ class ChatSettingsTests(ChatFixture):
                 first, second = self.runner.run.await_args_list
                 self.assertIsNone(first.kwargs["chat_json"])
                 self.assertIsNotNone(second.kwargs["chat_json"])
+                previous, current = json.loads(second.kwargs["chat_json"])["turns"]
+                self.assertFalse(previous["transcript_access"])
+                self.assertEqual([r["transcript"] for r in previous["rounds"]], [{"state": "off"}] * 2)
+                self.assertEqual(previous["messages"][2]["role"], "tool")
+                self.assertTrue(current["transcript_access"])
+                self.assertEqual(current["rounds"], [])
+                for turn, enabled in zip(self.client.get(chat).json()["turns"], (False, True), strict=True):
+                    saved = self.client.get(f"{chat}/turns/{turn['id']}").json()
+                    self.assertIs(saved["transcript_access"], enabled)
+                    self.assertNotIn("transcript_access", turn)
                 for index in (-4, -3):
                     self.assertNotIn("/chat.json", self.requests[index]["instructions"])
                 self.assertEqual(self.requests[-2]["messages"][2]["role"], "tool")

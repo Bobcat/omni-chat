@@ -349,6 +349,12 @@ def files_enabled(request: HTTPConnection) -> bool:
             and (is_direct_local_request(request) or (getattr(state, "public_files", False) and public_request(request))))
 
 
+def file_restriction(request: HTTPConnection) -> str | None:
+    if files_enabled(request):
+        return None
+    return "server" if getattr(request.app.state, "sandbox_pool", None) is None else "profile"
+
+
 def valid_file_url(request: Request) -> bool:
     # Require exactly one lossless decode and literal separators between components.
     raw = request.scope.get("raw_path")
@@ -460,12 +466,9 @@ async def list_models(request: Request, response: Response) -> dict:
     unloaded = [name for name, entry in catalog.items() if not entry["is_loaded"]]
     preferences = request.app.state.new_chat_models
     default = preferred_model(preferences, models)
-    blocked = None if files_enabled(request) else "profile"
-    if not SANDBOX_CHAT_JSON or getattr(request.app.state, "sandbox_pool", None) is None:
-        blocked = "server"
     result = {"default_model": default, "models": list(models), "model_controls": models,
               "unloaded_models": unloaded, "chat_defaults": default_chat_settings(),
-              "transcript_blocked": blocked}
+              "transcript_blocked": file_restriction(request) if SANDBOX_CHAT_JSON else "server"}
     switch = getattr(request.app.state, "model_switch", None)
     if switch is not None and direct_local:
         result.update(locked_model=switch.locked_model, loadable_models=loadable_models(catalog, switch.locked_model))
@@ -802,7 +805,8 @@ async def send_message(
             async with aclosing(conversation.reply(
                 state.llm_pool, text, handlers=reply_tools(request, owner, conversation, chat_id=chat["id"]),
                 request_id=request_id, uploads=uploads, public=public, on_unsaved_stop=unsaved_stop,
-                controls=controls, settings=chat["settings"], trace_pool="dev" in request.query_params,
+                controls=controls, settings=chat["settings"], file_restriction=file_restriction(request),
+                trace_pool="dev" in request.query_params,
             )) as events:
                 async for event in events:
                     if event.get("turn_id") is not None or event.get("unsaved"):
@@ -889,6 +893,7 @@ async def voice_session(
             socket, conversation, state.asr_pool, state.llm_pool, settings, state.tts_pool,
             language=None if language == "auto" else language or settings.language,
             controls=controls, settings_for_reply=spoken_settings, public=not is_direct_local_request(socket),
+            file_restriction=file_restriction(socket),
             tools_for_reply=lambda: reply_tools(socket, owner, conversation, chat_id=chat["id"]),
         )
         await session.run()
