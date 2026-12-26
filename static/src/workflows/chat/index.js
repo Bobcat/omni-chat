@@ -348,6 +348,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
     removeTurn.onclick = () => {
       confirmTurn.querySelector(".file-warning").textContent = files === "changed" ? "This turn changed files."
         : files === "unknown" ? "This turn may have changed files." : "";
+      confirmTurn.querySelector(".unsaved-warning").hidden = !messages.querySelector(".assistant:not([data-turn-id])");
       confirmTurn.showModal();
     };
     user.append(removeTurn);
@@ -931,13 +932,12 @@ export function mountChat(root, onHistoryChange, chatSettings) {
     contextUsage = null;
     renderContextUsage();
     inspector?.close();
-    messages.replaceChildren();
     onHistoryChange(conversationId);
     const chat = await readConversation(conversationId).catch(() => null);
     if (version !== chatVersion) return;
     renderTurns(chat?.turns ?? []);
     inspector?.reset(messages);
-    setStatus(chat ? notice : "Couldn’t refresh this chat. Reopen it to see the latest messages.", !chat);
+    setStatus(chat ? notice : "Couldn’t refresh this chat. Copy any draft, then reload the page and open the chat again.", !chat);
   }
 
   function replaceConversation(id, turns, model) {

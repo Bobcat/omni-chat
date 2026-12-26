@@ -91,18 +91,20 @@ def exercise(browser, url, *, touch=False, dev=True, screenshots=None):
         page.locator("#composer-action").click()
         expect(draft).to_be_editable()
 
-    def offer(warning):
+    def offer(warning, *, unsaved=False):
         expect(remove).to_have_count(1)
-        expect(page.locator(".user").last.locator("#delete-last-turn")).to_have_count(1)
+        question = page.locator(".user").nth(-2 if unsaved else -1)
+        expect(question.locator("#delete-last-turn")).to_have_count(1)
         if touch:
             expect(remove).to_have_css("opacity", "1")
             remove.tap()
         else:
-            page.locator(".user").last.hover()
+            question.hover()
             expect(remove).to_have_css("opacity", "1")
             remove.click()
         expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
         expect(dialog.locator(".file-warning")).to_have_text(warning)
+        expect(dialog.locator(".unsaved-warning")).to_be_visible(visible=unsaved)
 
     def confirm():
         dialog.get_by_role("button", name="Delete", exact=True).click()
@@ -140,14 +142,22 @@ def exercise(browser, url, *, touch=False, dev=True, screenshots=None):
     dialog.get_by_role("button", name="Cancel").click()
     assert not deletes
     offer("This turn changed files.")
+    if not touch:
+        refresh = []
+        page.route("**/api/conversations/chat", lambda route: refresh.append(route), times=1)
     confirm()
+    if not touch:
+        expect(draft).to_have_value("Again")
+        expect(page.locator("#inspector")).to_be_hidden()
+        pending.pop().fulfill(json={"messages": []})
+        expect(users).to_have_text(["First", "Again"])
+        refresh.pop().fulfill(json={"id": "chat", "model": "qwen", "turns": history})
     expect(users).to_have_text(["First"])
     expect(draft).to_have_value("Again")
     expect(page.locator("#uploads [data-saved] bdi")).to_have_text("report.pdf")
     assert deletes == [6] and len(posts) == 2 and puts == [b"pdf"]
     if not touch:
         expect(page.locator("#inspector")).to_be_hidden()
-        pending.pop().fulfill(json={"messages": []})
         inspect.first.click()
         expect(page.locator("#inspector")).to_contain_text("Prompt 1")
         expect(page.locator("#turn-number")).to_have_text("Turn 1")
@@ -192,6 +202,27 @@ def exercise(browser, url, *, touch=False, dev=True, screenshots=None):
     expect(page.locator(".reply-notice")).to_contain_text("could not be saved")
     expect(remove).to_have_count(0)
     assert deletes == [6, 9, 10, 9, 3, 12] and puts == [b"pdf"]
+    send("Keep this")
+    send("Delete this")
+    send("Unsaved")
+    offer("This turn changed files.", unsaved=True)
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(users).to_have_text(["Unsaved", "Keep this", "Delete this", "Unsaved"])
+    expect(page.locator(".reply-notice")).to_have_count(2)
+    offer("This turn changed files.", unsaved=True)
+    page.route("**/api/conversations/chat", lambda route: route.fulfill(status=503), times=1)
+    confirm()
+    expect(page.locator("#chat-status")).to_contain_text("reload the page")
+    expect(draft).to_have_value("Unsaved")
+    assert [turn["user"] for turn in history] == ["Keep this"]
+    page.reload()
+    if touch:
+        page.locator("#privacy-continue").click()
+        page.locator("#sidebar-toggle").click()
+    page.locator(".chat-history-open").click()
+    expect(users).to_have_text(["Keep this"])
+    offer("This turn changed files.")
+    dialog.get_by_role("button", name="Cancel").click()
     assert not errors, errors
     assert not page.evaluate("window.cspViolations")
     page.close()

@@ -471,6 +471,8 @@ An unsaved reply has no stored turn to delete.
 Include the same `files` status on live completion, recovery and reopen.
 For `changed`, add “This turn changed files.” For `unknown`, add “This
 turn may have changed files.” Deletion cannot restore overwritten files.
+If the chat also shows unsaved messages, warn that refreshing the saved
+history will remove them from the screen.
 
 Send the selected turn ID. Recheck owner, expiry and idle state on the
 server. Serialize deletion with new turns and file changes. An active
