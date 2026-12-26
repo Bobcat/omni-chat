@@ -621,7 +621,7 @@ change on both profiles. Check its box after approval and merge.
 
 - [x] **1. Saved Turn** — inspect a stored reply on desktop, even after reopening.
 - [x] **2. Desktop Request and Response** — follow a captured text reply by round.
-- [ ] **3. Chat settings** — choose both values for new and existing chats.
+- [x] **3. Chat settings** — choose both values for new and existing chats.
 - [ ] **4. Transcript status** — explain availability in each round.
 - [ ] **5. Delete last turn** — repeat a question against the same history.
 - [ ] **6. Files** — list and download current inputs and outputs.
@@ -794,7 +794,7 @@ net changes in parentheses. Link the code commits used for the count.
 | 0. Baseline | 4,209 | 2,719 | 1,612 | 285 | 8,825 | [OmniChat `66017ad`](https://github.com/Bobcat/omni-chat/commit/66017ad5999ca95dc9b2bcd88b1637b7f31257ae) |
 | 1. Saved Turn | 4,227 (+18) | 2,899 (+180) | 1,713 (+101) | 300 (+15) | 9,139 (+314) | [Saved Turn `8c7cad6`](https://github.com/Bobcat/omni-chat/commit/8c7cad62f4147b4e2a9ed6b0a7a07e36aa6584bd) · [Review fixes `ddcf20e`](https://github.com/Bobcat/omni-chat/commit/ddcf20e9ffeb76ea3b6101a13d406a4b85af9433) |
 | 2. Desktop Request and Response | 4,295 (+68) | 3,018 (+119) | 1,726 (+13) | 312 (+12) | 9,351 (+212) | [Inspector `a1793a5`](https://github.com/Bobcat/omni-chat/commit/a1793a5118a141bdc5699e189e16f3db76da84e5) · [Review fixes `1d909ed`](https://github.com/Bobcat/omni-chat/commit/1d909ed664298a6ed37fabdb576f74262287743d) |
-| 3. Chat settings | | | | | | |
+| 3. Chat settings | 4,344 (+49) | 3,144 (+126) | 1,805 (+79) | 355 (+43) | 9,648 (+297) | [Chat settings `3469b86`](https://github.com/Bobcat/omni-chat/commit/3469b866aae9c4ce0e525c16b50c4355077ab50b) · [Review fixes `f980d2f`](https://github.com/Bobcat/omni-chat/commit/f980d2f396cf4d14e30633caa862004c95c1d02b) |
 | 4. Transcript status | | | | | | |
 | 5. Delete last turn | | | | | | |
 | 6. Files | | | | | | |
