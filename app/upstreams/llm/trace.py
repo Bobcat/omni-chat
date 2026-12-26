@@ -20,15 +20,6 @@ def _message(data):
     return message
 
 
-def _definition(tool):
-    function = tool["function"]
-    schema = function["parameters"]
-    properties = {name: _fields(prop, "type", "description", "pattern", "minimum", "maximum", "minLength", "maxLength")
-                  for name, prop in schema["properties"].items()}
-    parameters = {**_fields(schema, "type", "additionalProperties"), "required": schema["required"], "properties": properties}
-    return {"type": tool["type"], "function": {**_fields(function, "name", "description"), "parameters": parameters}}
-
-
 class PoolTrace:
     """One pending exchange. Only the previous message prefix survives delivery."""
 
@@ -63,7 +54,7 @@ class PoolTrace:
                               "stream", "stream_batch_ms", "parallel_tool_calls")
             request["decoding"] = _fields(payload["decoding"], "use_recommended", "max_tokens")
             if "tools" in payload:
-                request["tools"] = [_definition(tool) for tool in payload["tools"]]
+                request["tools"] = payload["tools"]
             messages = request["messages"] = [_message(m) for m in payload["messages"]]
             metadata = {"mode": self.mode, "history_messages": self.history, "state": self.state}
             if error:

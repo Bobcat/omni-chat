@@ -90,6 +90,34 @@ class TraceTests(ChatFixture):
         self.assertEqual(asyncio.run(stop(False)), asyncio.run(stop(True)))
         self.runner.run.assert_not_awaited()
 
+    def test_final_trace_follows_the_save_even_if_delivery_is_interrupted(self):
+        async def stop():
+            self.replies.append(response("Done", finish_reason="stop"))
+            saved = []
+            stream = Conversation(save_turn=saved.append).reply(app.state.llm_pool, "Question", trace_pool=True)
+            async for item in stream:
+                if item["type"] == "pool_trace":
+                    await stream.aclose()
+                    break
+            [turn] = saved
+            self.assertEqual((turn.status, turn.assistant), ("completed", "Done"))
+
+        asyncio.run(stop())
+
+    def test_empty_answer_includes_the_error_in_the_final_exchange(self):
+        [record], terminal = self.send(self.chat(), response(finish_reason="stop"))
+        self.assertEqual(record["exchange"]["metadata"]["error_code"], "model_error")
+        self.assertEqual(terminal["type"], "error")
+
+    def test_tool_schema_matches_the_definition_sent_to_the_model(self):
+        schema = {"type": "array", "items": {"enum": ["day", "week"]}, "default": ["day"]}
+        tools = [{"type": "function", "function": {"name": "report", "parameters": {
+            "type": "object", "properties": {"periods": schema}, "required": ["periods"],
+        }}}]
+        trace = PoolTrace("none", 0)
+        trace.start({"messages": [], "tools": tools, "decoding": {}})
+        self.assertEqual(trace.event({"number": 1})["exchange"]["request"]["tools"], tools)
+
     def test_partial_prefix_and_bad_events_never_replay_transport_data(self):
         for end in ("", "event: response.completed\ndata: SECRET\n",
                     event("failed", error={"message": "SECRET", "code": "provider"})):

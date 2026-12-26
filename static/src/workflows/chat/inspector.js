@@ -74,7 +74,7 @@ function showExchange({ request, response, metadata }, side, display, expanded) 
   if (metadata.error_code) body.append(element("p", metadata.error_code.replaceAll("_", " ")));
   body.append(showUsage(response?.metrics));
   if (side === "response") {
-    if (!response) body.append(element("p", "No response received"));
+    if (!response) body.append(element("p", "No model output received"));
     else {
       if (response.finish_reason) body.append(element("small", `Finish · ${response.finish_reason}`));
       if (response.reasoning_text) body.append(section("Reasoning", response.reasoning_text, "turn-reasoning"));
@@ -264,7 +264,8 @@ export function mountInspector(root, { display, mobile, copyButton }) {
     button.scrollIntoView({ block: "nearest" });
     index = 0;
     expanded = {};
-    if (exchanges || saved) show(exchanges ? "request" : "turn");
+    if (saved && !exchanges?.some(exchange => exchange.request)) show("turn");
+    else if (exchanges) show("request");
     else {
       rounds.hidden = true;
       for (const tab of tabs) tab.setAttribute("aria-pressed", "false");

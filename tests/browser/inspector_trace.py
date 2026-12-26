@@ -89,8 +89,17 @@ def exercise(browser, url, public, screenshots):
         if path.endswith("/turns/19"):
             turn_reads.append(path)
             return route.fulfill(json=STORED)
+        if path.endswith("/turns/21"):
+            return route.fulfill(json={**SAVED, "status": "interrupted", "rounds": [
+                {"number": 1, "status": "interrupted", "assistant_message": 1}
+            ], "messages": [{"role": "user", "content": QUESTION}, {"role": "assistant", "content": "Partial"}]})
         if path.endswith("/status"):
             assert requests[-1][1] in path
+            if len(requests) == 4:
+                return route.fulfill(json={"state": "saved", "turns": [{
+                    "id": 21, "request_id": requests[-1][1], "assistant": "Partial",
+                    "status": "interrupted", "tool_activity": [],
+                }]})
             return route.fulfill(json={"state": "stopped", "turns": []})
         if path.endswith("/messages"):
             requests.append((urlsplit(req.url).query, req.post_data_json["request_id"]))
@@ -111,6 +120,8 @@ def exercise(browser, url, public, screenshots):
                 stream += [capture, {"type": "error", "unsaved": True, "message": "Save failed"}]
             elif len(requests) == 3:
                 stream += [exchange(1, BASE), {"type": "model_round", "round": 2}]
+            elif len(requests) == 4:
+                stream += [{"type": "model_round", "round": 1}, {"type": "delta", "text": "Partial"}]
             else:
                 stream = [{"type": "delta", "text": "OK."}, {"type": "done", "turn_id": 20}]
             return route.fulfill(content_type="application/x-ndjson", body="".join(json.dumps(e) + "\n" for e in stream))
@@ -192,7 +203,7 @@ def exercise(browser, url, public, screenshots):
     expect(btn("Turn")).to_be_disabled()
     expect(panel).to_contain_text("Second reply")
     btn("Response").click()
-    expect(panel).to_contain_text("No response received")
+    expect(panel).to_contain_text("No model output received")
     expect(btn("Raw JSON")).to_be_disabled()
     inspect.first.click()
     expect(panel).to_contain_text("Prompt 1")
@@ -215,11 +226,18 @@ def exercise(browser, url, public, screenshots):
     expect(panel).to_contain_text("Round 1 of 2")
     btn("Next round").click()
     expect(panel).to_contain_text("Trace gap")
+    send()
+    expect(inspect).to_have_count(4)
+    inspect.last.click()
+    expect(btn("Turn")).to_have_attribute("aria-pressed", "true")
+    expect(panel).to_contain_text("Partial")
+    btn("Request").click()
+    expect(panel).to_contain_text("Trace gap")
     page.set_viewport_size({"width": 390, "height": 760})
     expect(panel).to_be_hidden()
     send()
     page.set_viewport_size({"width": 1440, "height": 900})
-    expect(inspect).to_have_count(4)
+    expect(inspect).to_have_count(5)
     inspect.first.click()
     expect(panel).to_contain_text("Prompt 1")
     page.locator("#new-chat").click()
@@ -232,7 +250,7 @@ def exercise(browser, url, public, screenshots):
         if page.locator("#privacy-continue").is_visible():
             page.locator("#privacy-continue").click()
     send()
-    assert [query for query, _ in requests] == ["dev", "dev", "dev", "", ""]
+    assert [query for query, _ in requests] == ["dev", "dev", "dev", "dev", "", ""]
     assert len(set(key for _, key in requests)) == len(requests)
     assert not errors, errors
     assert not page.evaluate("window.cspViolations")

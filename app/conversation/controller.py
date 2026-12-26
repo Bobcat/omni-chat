@@ -233,18 +233,17 @@ class Conversation:
                         step["assistant_message"] = len(turn.messages)
                         turn.messages.append({"role": "assistant", "content": round_text})
 
-                parsed_calls = [self._tool_call(call) for call in calls]
-                if calls:
-                    turn.messages[-1]["tool_calls"] = [
-                        {"id": key, "type": "function", "function": {"name": name, "arguments": arguments}}
-                        for key, name, arguments in parsed_calls
-                    ]
-                    step["tools"] = [{"call_id": key, "name": name} for key, name, _ in parsed_calls]
-                if trace and trace.pending:
-                    yield trace.event(step)
                 if not calls:
                     step["status"] = "completed"
                     break
+                parsed_calls = [self._tool_call(call) for call in calls]
+                turn.messages[-1]["tool_calls"] = [
+                    {"id": key, "type": "function", "function": {"name": name, "arguments": arguments}}
+                    for key, name, arguments in parsed_calls
+                ]
+                step["tools"] = [{"call_id": key, "name": name} for key, name, _ in parsed_calls]
+                if trace and trace.pending:
+                    yield trace.event(step)
                 reject_batch = any(name not in offered for _, name, _ in parsed_calls)
                 if reject_batch:
                     if not seen_ids or tools_closed:
