@@ -264,7 +264,7 @@ export function mountInspector(root, { display, copyButton, onInspect }) {
       else if (exchange.prompt_text) download.before(copyButton("Copy prompt", exchange.prompt_text));
     }
     scroll.replaceChildren(body);
-    scroll.scrollTop = 0;
+    scroll.scrollTo(0, 0);
     if (saved && index) body.querySelector(`[data-round="${index + 1}"]`)?.scrollIntoView({ block: "start" });
     raw.hidden = side === "prompt";
     raw.disabled = !json;

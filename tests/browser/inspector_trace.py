@@ -18,6 +18,7 @@ TOOLS = [{"type": "function", "function": {"name": name, "description": HOSTILE}
 AVAILABLE = {"state": "available", "bytes": 184320}
 CLOSED = {"state": "no_eligible_tools"}
 QUESTION = "Calculate."
+FIRST_PROMPT = "First\n" + ("x" * 130 + "\n") * 40
 PROMPT = f"  <|system|> café ☃\n\t<|user|> {HOSTILE}\n<|tool|> hello\nworld\n" + ("é" * 130 + "\n") * 40
 HISTORY = [
     {"role": "user", "content": "Earlier question"},
@@ -170,7 +171,7 @@ def exercise(browser, url, public, screenshots):
                     stream.append({"type": "model_round", "round": n})
                     if capture:
                         if n in (1, 2):
-                            capture["exchange"]["prompt_text"] = PROMPT if n == 2 else "First"
+                            capture["exchange"]["prompt_text"] = PROMPT if n == 2 else FIRST_PROMPT
                         stream.append(capture)
                 stream += [{"type": "delta", "text": "Result."}, {"type": "done", "turn_id": 19}]
             elif len(requests) == 2:
@@ -265,8 +266,11 @@ def exercise(browser, url, public, screenshots):
     expect(panel.get_by_text("Copied", exact=True)).to_be_visible()
     assert page.evaluate("navigator.clipboard.readText()") == PROMPT
     btn("Previous round").click()
-    assert rendered.text_content() == "First"
+    assert rendered.text_content() == FIRST_PROMPT
+    scroll.evaluate("el => el.scrollTo(400, 120)")
+    assert scroll.evaluate("el => el.scrollLeft > 0 && el.scrollTop > 0")
     btn("Next round").click()
+    assert scroll.evaluate("el => el.scrollLeft === 0 && el.scrollTop === 0")
     expect(rendered).to_have_css("white-space", "pre")
     btn("Next round").click()
     expect(panel).to_contain_text("Rendered prompt unavailable for this round")
@@ -291,7 +295,7 @@ def exercise(browser, url, public, screenshots):
     assert records[1]["request"]["messages"] == BASE + MORE
     assert records[0]["metadata"]["transcript"] == AVAILABLE
     assert records[1]["metadata"]["transcript"] == CLOSED
-    assert [r.get("prompt_text") for r in records] == ["First", PROMPT, None, None, None]
+    assert [r.get("prompt_text") for r in records] == [FIRST_PROMPT, PROMPT, None, None, None]
     assert downloaded.value.path().read_bytes().count(b'"prompt_text"') == 2
     assert [r["metadata"]["state"] for r in records] == ["completed", "completed", "gap", "gap", "completed"]
     assert not turn_reads
