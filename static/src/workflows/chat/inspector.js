@@ -279,7 +279,7 @@ export function mountInspector(root, { display, mobile, copyButton }) {
   close.onclick = () => clear(true);
   document.addEventListener("keydown", event => {
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-    if (selected && !root.hidden && !document.querySelector("dialog[open]")) clear(true);
+    if (selected && !root.hidden && !document.querySelector("dialog[open], :popover-open")) clear(true);
   });
   new ResizeObserver(([entry]) => {
     if (root.hidden) return;

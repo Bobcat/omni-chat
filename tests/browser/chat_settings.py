@@ -157,6 +157,16 @@ def exercise(browser, url, *, public, mobile, screenshots):
     expect(access).not_to_be_checked()
     expect(access).to_be_disabled()
     capture("blocked")
+    page.route("**/api/models", lambda route: route.fulfill(status=503))
+    load(page)
+    sidebar()
+    options.click()
+    edit.click()
+    expect(dialog.get_by_role("switch")).to_be_checked()
+    dialog.get_by_role("switch").click()
+    dialog.get_by_role("button", name="Save").click()
+    expect(dialog).to_be_hidden()
+    assert chats["first"] == {**OFF, "tool_history_mode": "placeholder"}
     assert not errors, errors
     assert not page.evaluate("window.cspViolations")
     context.close()

@@ -189,9 +189,12 @@ different intervals.
 
 ### Model context
 
-`tool_history_mode` controls what OmniChat sends automatically from
-earlier turns. It defaults to **None**. The mode never changes the
-stored record or limits what a tool can read from `/chat.json`.
+Each saved chat's **Tool history** setting controls what OmniChat sends
+automatically from earlier turns. The server's `tool_history_mode`
+(default **None**) applies to Temporary Chat and provides the starting
+value for new chats unless the browser has a saved preference. Changing
+it leaves existing chats alone. See [which values apply](chat-inspector.md#which-values-apply).
+The mode leaves the stored record and access to `/chat.json` unchanged.
 
 At the start of a turn, select the model and mode. Build the eligible
 history once. Text and voice use the same rules, including after a
@@ -361,11 +364,12 @@ through the existing input directory. In phase 4, deploy the dedicated
 mount. An explicit request to look up the first turn should work even
 when a model rarely consults the file on its own.
 
-One server setting, `sandbox_chat_json`, enables the mount for authorized
-Python and Bash calls. Default it to `false` in `config/settings.json`.
-Enable it at rollout through `config/local.json`. When disabled, skip
-serialization and omit both the file and its instructions. Keep the
-same tools either way.
+The server setting `sandbox_chat_json` enables the mount for authorized
+Python and Bash calls. It defaults to `false` in `config/settings.json`.
+Enable it at rollout through `config/local.json`. Saved chats also require
+[Transcript access](chat-inspector.md#which-values-apply) to be On.
+When either setting blocks access, skip serialization and omit both the
+file and its instructions. Keep the same tools either way.
 
 When enabled, give every call the complete recorded chat, even in None.
 Include failed turns, original tool results and retained reasoning.
