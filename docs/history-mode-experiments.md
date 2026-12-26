@@ -1,6 +1,6 @@
 # Tool history, transcript access and the cost of a follow-up
 
-26 December 2026 · [Results](#results) · [Decision](#decision) · [Qwen 4](#follow-up-with-qwen-4) · [All profiles](#same-104-trials-across-models)
+26 December 2026 · [Results](#results) · [Decision](#decision) · [Qwen 4](#follow-up-with-qwen-4) · [All profiles](#same-104-trials-across-models) · [Gemma retest](#gemma-4-on-vllm-0350)
 
 **Full without `/chat.json` cost the least per correct answer in short
 chats** on all three profiles in the first run. In large chats, Placeholder with
@@ -888,6 +888,9 @@ Prices require all 26 turns to have usage data. Seconds include failures.
 
 ### Why Gemma needed a separate check
 
+These results use vLLM 0.25.1. See the [retest on 0.35.0](#gemma-4-on-vllm-0350)
+for the streaming fix and updated scores.
+
 Gemma rejected all 26 long Full prompts in each thinking setting.
 The four identical 13/26 scores with thinking off hide two different
 outcomes. Full answered every short question correctly.
@@ -964,3 +967,110 @@ a failure mode on this build. We cannot assign that cause to every error.
 - Gemma did not report reasoning token counts. The original Muse Glimmer
   reported zero even when the stream contained reasoning. The tables
   leave both breakdowns blank and use reported total output for cost.
+
+## Gemma 4 on vLLM 0.35.0
+
+**Gemma with thinking on answered all 52 calculations correctly when
+the history fit.** The same set scored 1/52 on vLLM 0.25.1. On the
+original histories, it went from 0/52 to 38/52. The other 14 calculations
+exceeded the context window before generation.
+
+### Streaming diagnosis
+
+The local NVIDIA template ends a tool result with `<tool_response|>`.
+It leaves no reasoning channel open. Gemma can answer directly at that
+point. With thinking on, the 0.25.1 streaming parser assumed it was
+inside a reasoning channel. LLM Pool received an empty answer and
+rejected the reply. [vLLM issue #48217](https://github.com/vllm-project/vllm/issues/48217)
+describes the mismatch. [The fix](https://github.com/vllm-project/vllm/pull/48262)
+checks whether the prompt actually ends inside an open channel.
+
+We replayed three post-tool requests with five seeds each. In every
+matched comparison, both versions received the same prompt tokens and
+generated the same token IDs. All 15 generations stopped normally
+without opening or closing a reasoning channel.
+
+| vLLM | Correct amount in streamed content | Correct amount in non-streamed content |
+| --- | ---: | ---: |
+| 0.25.1 | 0/15 | 15/15 |
+| 0.35.0 | 15/15 | 15/15 |
+
+A separate tool-loop check used seven short calculations in four
+conditions. All tool calls succeeded. With thinking on, correct
+answers went from 0/28 to 28/28. With thinking off, both builds
+scored 28/28. LLM Pool's error handling stayed unchanged.
+
+### History benchmark after the upgrade
+
+We ran 312 new turns using the same scripts, synthetic data and
+sampling settings. For each thinking setting we ran 52 short trials
+once and 52 long trials at each size. Each row includes the short
+trials. **Rows** counts sensor readings per unrelated tool result.
+**On** in a history column means the sandbox can read `/chat.json`.
+**Failed** counts technical failures among the 104 attempts per row.
+
+| Rows | Thinking | Full off | Full on | Placeholder off | Placeholder on | Calculations | Failed |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 290 | On | 13/26 | 13/26 | 13/26 | 21/26 | 38/52 | 27 |
+| 290 | Off | 13/26 | 13/26 | 13/26 | 13/26 | 38/52 | 26 |
+| 180 | On | 26/26 | 26/26 | 13/26 | 19/26 | 52/52 | 4 |
+| 180 | Off | 26/26 | 26/26 | 13/26 | 13/26 | 52/52 | 0 |
+
+- With 290 rows, all 26 long Full prompts exceeded the 20,480-token
+  window in each thinking setting. The upgrade did not change that limit.
+- With 180 rows, Full scored 26/26 in every condition. Gemma never
+  opened the transcript in Full.
+- With Placeholder and file access, thinking on recovered 8/13 codes
+  at 290 rows and 6/13 at 180. Thinking off never looked up the file
+  and recovered no codes. Across both Placeholder conditions at 290
+  rows, thinking off gave 15 wrong codes and admitted 11 misses.
+- All four failures at 180 rows concerned missing codes with thinking
+  on. Two transcript reads filled the context. One turn reached the
+  output cap. Another ended in a model error after eight Bash calls.
+
+<details>
+<summary>Gemma 4 on 0.35.0 · tokens and cost</summary>
+
+Inputs and outputs are means across priced attempts. Reasoning uses
+vLLM's counts, including the small counts reported with thinking off.
+Seconds include failed attempts. Prices use the [same tariff](#token-cost)
+and require all 26 attempts to have usage data.
+
+| Rows | Thinking | History / access | Codes | Orders | Lookup turns | Priced | Input | Cached | Output | Reasoning | s | $/1k correct | Cold |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 290 | On | Full off | 7/13 | 6/13 | 0 | 13 | 1,323 | 975 | 188 | 127 | 0.3 | — | — |
+| 290 | On | Full on | 7/13 | 6/13 | 0 | 13 | 1,328 | 935 | 159 | 99 | 0.3 | — | — |
+| 290 | On | Placeholder off | 0/13 | 13/13 | 0 | 25 | 1,816 | 1,275 | 901 | 797 | 3.7 | — | — |
+| 290 | On | Placeholder on | 8/13 | 13/13 | 8 | 26 | 6,284 | 2,964 | 868 | 777 | 3.5 | 2.55 | 3.62 |
+| 290 | Off | Full off | 7/13 | 6/13 | 0 | 13 | 1,184 | 926 | 60 | 1 | 0.2 | — | — |
+| 290 | Off | Full on | 7/13 | 6/13 | 0 | 13 | 1,279 | 935 | 60 | 1 | 0.2 | — | — |
+| 290 | Off | Placeholder off | 0/13 | 13/13 | 0 | 26 | 1,530 | 1,113 | 106 | 1 | 0.5 | 0.52 | 1.17 |
+| 290 | Off | Placeholder on | 0/13 | 13/13 | 0 | 26 | 1,625 | 1,167 | 105 | 1 | 0.6 | 0.54 | 1.23 |
+| 180 | On | Full off | 13/13 | 13/13 | 0 | 26 | 12,055 | 4,721 | 215 | 149 | 1.2 | 2.49 | 3.87 |
+| 180 | On | Full on | 13/13 | 13/13 | 0 | 26 | 12,088 | 4,741 | 183 | 121 | 1.1 | 2.45 | 3.85 |
+| 180 | On | Placeholder off | 0/13 | 13/13 | 0 | 25 | 1,704 | 1,183 | 922 | 832 | 3.8 | — | — |
+| 180 | On | Placeholder on | 6/13 | 13/13 | 8 | 24 | 3,975 | 1,712 | 1,034 | 939 | 4.1 | — | — |
+| 180 | Off | Full off | 13/13 | 13/13 | 0 | 26 | 11,923 | 4,706 | 63 | 1 | 0.8 | 2.27 | 3.65 |
+| 180 | Off | Full on | 13/13 | 13/13 | 0 | 26 | 12,020 | 4,741 | 62 | 1 | 0.8 | 2.29 | 3.68 |
+| 180 | Off | Placeholder off | 0/13 | 13/13 | 0 | 26 | 1,529 | 1,118 | 111 | 1 | 0.6 | 0.53 | 1.18 |
+| 180 | Off | Placeholder on | 0/13 | 13/13 | 0 | 26 | 1,625 | 1,157 | 108 | 1 | 0.6 | 0.55 | 1.24 |
+
+</details>
+
+### Local rollout checks
+
+The server kept the NVIDIA NVFP4 weights, template, 4 GiB KV cache,
+six-token MTP draft and eight concurrent slots. LLM Pool now advertises
+thinking on by default for Gemma. In a desktop browser we checked the
+default, an explicit switch to Off and a Python calculation. The
+Inspector showed both rendered prompts and both matched `trace.json`.
+
+A synthetic image with a printed code passed in both thinking settings
+on each build. For speed we timed five warm requests per prompt with
+thinking off and temperature zero. Each generated 512 tokens. The table
+shows median output tokens per second including time to first token.
+
+| Prompt | 0.25.1 | 0.35.0 |
+| --- | ---: | ---: |
+| Dutch story | 171.1 | 185.3 |
+| Counting sequence | 500.2 | 587.6 |
