@@ -13,8 +13,9 @@ intact.
 
 **Inspect** opens one reply beside the chat. Start with **Request** in
 round 1 to see what OmniChat sent before the model took any action.
-Switch to **Response** to see what came back. **Turn** shows what OmniChat
-kept, including the results of tools it ran.
+**Prompt** shows how the serving engine formatted that request when
+available. **Response** shows what came back. **Turn** shows what
+OmniChat kept, including the results of tools it ran.
 
 ```text
                             One user turn
@@ -24,9 +25,9 @@ kept, including the results of tools it ran.
           Saved chat record                  Live exchange
            SQLite · ChatTurn              OmniChat ↔ LLM Pool
                  │                                  │
-                 │                         ┌────────┴────────┐
-               Turn                     Request           Response
-                 │                         └────────┬────────┘
+                 │                      ┌───────────┼───────────┐
+               Turn                  Request      Prompt     Response
+                 │                      └───────────┼───────────┘
              turn.json                         trace.json
          After reopening             While this chat stays open
 ```
@@ -62,7 +63,7 @@ listener. Keep existing file permissions, quotas, queue priorities,
 privacy confirmation and retention rules. Temporary Chat keeps its
 current settings and behavior throughout this project.
 
-### One Inspector, three views
+### One Inspector, four views
 
 On desktop, dock one panel on the right. Keep the conversation and
 composer visible. The panel and chat scroll independently. Mark the
@@ -76,7 +77,7 @@ technology. Selecting a different reply updates the open panel.
 │           Hoeveel geld staat open? │ Turn 2                   ‹ Round 1 of 2 ›│
 │                                    │ Qwen 3.8 27B · Minimal · Thinking off    │
 │  Activity · 3 tool calls           │                                          │
-│  Er staat € 91.763,57 open.        │ Turn    [Request]    Response            │
+│  Er staat € 91.763,57 open.        │ Turn   [Request]   Prompt   Response     │
 │                                    │                                          │
 │        Welke categorie staat       │ Transcript access                        │
 │        bovenaan?                   │ On · Available · 184,320 bytes           │
@@ -94,14 +95,15 @@ technology. Selecting a different reply updates the open panel.
 ```
 
 The sketch uses illustrative values. Show only Turn in phase 1. Add
-Request and Response in phase 2 and Files in phase 6. Opening Files
-requires no selected reply or developer mode. Keep the selected reply
-when switching tabs in the same chat.
+Request and Response in phase 2, Files in phase 6 and Prompt in phase 7b.
+Open Files without a selected reply or developer mode. Keep the
+selected reply when switching tabs in the same chat.
 
 | View | Source | What the user can inspect |
 | --- | --- | --- |
 | Turn | One [saved turn](chat-transcript.md#the-chatjson-format), fetched on demand | Question, attached names, model, time, answer, retained reasoning, calls, results, timings and outcome |
 | Request | Selected fields from the actual outbound request | Instructions, ordered messages, tool definitions and model settings for this round |
+| Prompt | Template output returned by the serving engine | The rendered text for this call, including any instructions and delimiters the template added |
 | Response | Selected fields from the incoming stream | Returned text, reasoning when supplied, structured calls, finish reason, usage and timing for this round |
 
 Offer Inspect once the reply ends, including after Stop or failure.
@@ -123,7 +125,7 @@ is None. The [reasoning limit](chat-transcript.md#reasoning) applies
 to the saved turn. A live response can contain more. Opening Turn from
 Response 5 scrolls to round 5. Switching back keeps that round selected.
 
-**Request** and **Response** share a round selector. Preserve the
+**Request**, **Prompt** and **Response** share a round selector. Preserve the
 selected side and the expanded state of System prompt and Tools as the
 user changes rounds. Disable the arrows at the ends. Show the selected
 round's model, history mode, thinking setting, transcript status and
@@ -333,6 +335,36 @@ Use explicit user actions for copying and downloading. Explain in
 **Privacy & data** that an inspection or download can include programs,
 file excerpts, results and model reasoning. A user can include sensitive
 data in a message even when transport credentials are excluded.
+
+### Rendered prompt
+
+On desktop with `?dev`, show **Rendered prompt · vLLM** as inert
+monospace text. Preserve whitespace. Allow toggling line wrap and
+copy the original string with **Copy prompt**. Keep role boundaries in
+Request. User text can contain identical delimiters. Tokenization,
+truncation and multimodal processing can change the eventual input.
+Use the engine's token counts.
+
+Keep the prompt once in `trace.json` as `exchanges[i].prompt_text`.
+Mention sensitive content in **Privacy & data** and show **Includes
+rendered prompts** before export when present. Keep Raw JSON and Copy
+JSON scoped to their existing views. A missing prompt shows **Rendered
+prompt unavailable for this round**. Never retry a call or reconstruct
+the text. Prompts share the trace's lifetime, including on deletion.
+
+Prioritize Request and Response within the existing limits. Measure the
+expanded exchange first, then include the prompt only if the combined
+JSON fits, including escaping and field overhead. In the browser, drop
+older prompt strings before sacrificing ordinary exchanges. Clear any
+affected view and refresh its export. Keep the existing gap and prefix
+reuse rules for the base exchange.
+
+**Cache observation.** On Glimmer 1.5, Low and Extra high rendered as
+`Reasoning strength: 8.` and `Reasoning strength: 512.` With one tool
+and fixed synthetic input, the prompts shared 2,358 leading bytes.
+Low → Low → Extra high → Extra high → Low gave 0 → 2,560 → 0 → 2,560 →
+2,560 cached tokens out of 2,670 each time. This result depends on the
+template and cache state. It is not a release criterion.
 
 ### Two settings for a saved chat
 
@@ -613,8 +645,8 @@ lookups separately from correct answers.
 
 Leave the mobile Inspector, Temporary Chat controls, live voice capture,
 whole-chat export, compaction, prompt tuning and model management for
-separate work. Keep the existing LLM Pool and Sandbox Pool protocols.
-This project needs no new model tool.
+separate work. Only phase 7 extends the LLM Pool API. Keep the Sandbox
+Pool protocol and model tools unchanged.
 
 ## Implementation phases
 
@@ -627,6 +659,8 @@ change on both profiles. Check its box after approval and merge.
 - [x] **4. Transcript status** — explain availability in each round.
 - [x] **5. Delete last turn** — repeat a question against the same history.
 - [ ] **6. Files** — list and download current inputs and outputs.
+- [ ] **7a. LLM Pool** — return the rendered prompt on eligible requests.
+- [ ] **7b. Prompt** — inspect and export template output per round.
 
 ### 1. Saved Turn
 
@@ -739,6 +773,27 @@ that an upload called `chat.json` downloads its own bytes. Check Files
 after deleting the last turn. Test narrow screens without `?dev` and
 confirm that no mobile Inspector or live capture appears.
 
+### 7a. LLM Pool
+
+Accept an optional `return_prompt_text` flag on `/v1/responses`. Enable
+it only for verified local vLLM streaming configurations on both sites.
+Check the engine and template for support and private additions. Read
+only the first chunk's nonempty string and send it in
+`response.completed` as `metadata.prompt_text`. Ignore later nulls,
+malformed or unsolicited fields and oversized prompts. Keep the shared
+metadata filter, logging and remote requests unchanged.
+
+Verify identical model payloads apart from the flag, with and without
+tools. Test an unsupported build and Stop before completion.
+
+### 7b. Prompt
+
+Request the field only for eligible live captures. Add the Prompt view
+and export to the existing Inspector. Verify two rounds with a tool
+result, two thinking settings, a missing completion and an older pool.
+Check Unicode, fake role markers, both byte limits, deletion and reopen.
+Compare the two profiles. Keep saved turns and future requests unchanged.
+
 ### Pull requests and reviews
 
 Use one feature branch from `main` and one PR per phase. Follow the
@@ -786,10 +841,12 @@ or avoidable API fields. Keep access and recovery checks intact.
 | 4. Transcript status | +18 to +40 | +12 to +25 | +4 to +12 | 0 to +4 | +34 to +81 |
 | 5. Delete last turn | +35 to +60 | +40 to +70 | +10 to +24 | +8 to +16 | +93 to +170 |
 | 6. Files | +55 to +95 | +45 to +85 | +35 to +65 | +8 to +20 | +143 to +265 |
-| **All phases** | **+233 to +425** | **+377 to +650** | **+206 to +387** | **+58 to +125** | **+874 to +1,587** |
+| **Phases 1–6** | **+233 to +425** | **+377 to +650** | **+206 to +387** | **+58 to +125** | **+874 to +1,587** |
+| 7b. Prompt | +12 to +25 | +30 to +52 | +7 to +12 | +3 to +6 | +52 to +95 |
+| **OmniChat total** | **+245 to +450** | **+407 to +702** | **+213 to +399** | **+61 to +131** | **+926 to +1,682** |
 
-Python and JavaScript account for **+610 to +1,075** lines. Before
-design review the total estimate was +909 to +1,662 across all four
+In phases 1–6 Python and JavaScript account for **+610 to +1,075**
+lines. Before design review the estimate was +909 to +1,662 across all four
 columns. The panel and shared rendering now fall in phase 1. Phase 2
 reuses them and drops the stream event list. Keeping empty rows avoids
 a table rebuild in phase 3 and a separate deletion marker in phase 5.
@@ -810,3 +867,13 @@ net changes in parentheses. Link the code commits used for the count.
 | 4. Transcript status | 4,375 (+31) | 3,153 (+9) | 1,809 (+4) | 355 (0) | 9,692 (+44) | [Transcript status `846dc30`](https://github.com/Bobcat/omni-chat/commit/846dc30bbde41f2a8d0f4fdb1e3b1341bbce6408) |
 | 5. Delete last turn | 4,416 (+41) | 3,244 (+91) | 1,822 (+13) | 370 (+15) | 9,852 (+160) | [Delete last turn `7d71f66`](https://github.com/Bobcat/omni-chat/commit/7d71f661f56ceedc6da2c5d2d7df48e4482d7058) · [Review fixes `c74eeb9`](https://github.com/Bobcat/omni-chat/commit/c74eeb9603fdfcf84c8ba1971d915747307573fb) |
 | 6. Files | | | | | | |
+| 7b. Prompt | | | | | | |
+
+Count LLM Pool separately using the same Python rules. Record its
+baseline just before phase 7a. Together 7a and 7b add an estimated
+**77 to 140** production lines across both repositories.
+
+| LLM Pool | Estimated Python Δ | Python LOC | Commit hashes |
+| --- | ---: | ---: | --- |
+| Baseline | | | |
+| 7a. Rendered prompt | +25 to +45 | | |
