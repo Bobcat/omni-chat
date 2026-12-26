@@ -1,0 +1,496 @@
+# Automatic history compaction
+
+**Auto (compaction)** starts with Full. As the conversation grows,
+OmniChat replaces large results from older tool calls with short labels.
+It keeps the program that produced each result. A follow-up question
+about the calculation often needs only that program.
+
+**Allow access to chat.json** lets the model look up missing details.
+Even with access on, OmniChat offers the file only when the selected
+history mode has left something out. With access off, Auto still compacts.
+
+```text
+                    Original ChatTurn records
+                               │
+                 ┌─────────────┴─────────────┐
+                 ▼                           ▼
+         Build earlier history        Complete snapshot
+                 │                    Only if history lost
+                 │                    details, access is on,
+                 │                    a tool can read it
+                 │                    and the snapshot fits
+                 ▼                           ▼
+            Model prompt              Read-only /chat.json
+                 ▲                           │
+                 └── Excerpt from a tool ────┘
+```
+
+Compaction runs in OmniChat without a model call. It leaves the original
+messages intact. Switching to a model with a larger window can bring
+older turns back in Full.
+
+## Design
+
+### What the experiments tell us
+
+In the [history experiments](history-mode-experiments.md#same-104-trials-across-models),
+Full without the file scored **167/182** across the seven profiles other
+than Gemma. Placeholder with the file scored **163/182**. Full without
+the file cost less per correct answer in short chats in all eight
+measurable profiles. In large chats Placeholder with the file cost less
+in all five measurable comparisons.
+
+The old **Full + On** offered the file even when the answer was already
+in the prompt. Some models read enough of it to fill the window.
+[Gemma on vLLM 0.35.0](history-mode-experiments.md#history-benchmark-after-the-upgrade)
+shows the other risk. With thinking off it recovered none of the 13
+missing codes, even with access on.
+
+These runs compared fixed modes. They did not test Auto, the thresholds
+below or the index.
+
+### What the user sees
+
+Use the same controls in **Settings → New chats** and **Chat settings**
+on desktop and mobile, on both sites. Keep all five choices visible.
+Auto is opt-in. Preserve existing defaults and saved choices.
+
+| History mode | What goes into the next request | With file access on |
+| --- | --- | --- |
+| Auto (compaction) | Start in Full. Shorten older turns when space runs low. | Only after an actual omission |
+| Full | Keep questions, answers, calls, arguments and recorded results. | Never |
+| Placeholder | Keep calls and arguments. Replace every result with its status. | When a result is omitted |
+| Minimal | Add tool names and outcomes to the answer. | When tool details are omitted |
+| None | Keep the question and answer. | When tool details are omitted |
+
+**Allow access to chat.json** · Let the model look up earlier conversation
+details that are missing from its context.
+
+**Off** always prevents a mount. **On** gives permission. It never forces
+a mount. Keep the preference when switching modes, including Full.
+Update Privacy & data to explain that an available file contains the
+whole recorded conversation, including retained reasoning and failed
+turns. Turning access off leaves the saved chat and its files intact.
+
+Reuse the [settings lifetime](chat-inspector.md#which-values-apply).
+Read the pair once per saved text or voice turn. Browser defaults apply
+only to new chats. Keep the keys `tool_history_mode` and
+`transcript_access`. Add `auto` to the accepted modes. Temporary Chat
+keeps its server defaults, local models and in-memory storage. Apply the
+same omission test there without adding a settings screen.
+
+### What Auto keeps
+
+A turn starts with a user message. A round consists of one model call
+and any tools it requests. Start each projection from the original
+[stored turns](chat-transcript.md#model-context). Never compact a label.
+
+| Level | Earlier turn in the prompt |
+| --- | --- |
+| Full | The existing Full history for that turn |
+| Selective Placeholder | Full with each tool result over 500 UTF-8 bytes replaced by a label |
+| Index | One line with the question, tool names and uploaded file names |
+| Removed | One shared notice for the oldest turns beyond the index budget |
+
+Only Auto moves between levels. The user-selected Placeholder still
+replaces **every** result. Within a turn Auto can keep a 48-byte code
+and omit a 7 KiB table. Measure the recorded tool message's `content`
+before escaping it for transport. Leave the call ID, tool name, arguments
+and result order intact. Keep the recorded outcome in the label.
+
+Follow the current rules for interrupted turns and incomplete call pairs.
+A failed turn occupies a position in the file but contributes no history
+or index line. Earlier reasoning, the clock and upload notices already
+fall outside Full. Their absence alone never triggers a lookup file.
+Neither does a tool result shortened before the model first saw it.
+
+### When to compact
+
+Estimate the whole first prompt of each Auto turn. Use **70%** of the
+context window as the trigger and **40%** as the target. Keep both
+in server configuration with
+`0 < target < trigger < 100`. The input ceiling is the context window
+minus the requested output budget. It can fall below the trigger.
+
+| Window | 70% trigger, rounded | 40% target, rounded |
+| ---: | ---: | ---: |
+| 20,480 | 14,336 | 8,192 |
+| 32,768 | 22,938 | 13,107 |
+| 262,144 | 183,501 | 104,858 |
+
+1. Keep the previous boundaries while the prompt fits both the trigger
+   and the input ceiling. This lets more turns accumulate before another
+   change to the cached prefix.
+2. Above either limit, shorten the oldest Full turns first. Pass over
+   turns with no large results without claiming any savings. Stop when
+   the estimate reaches the target or the lower input ceiling.
+3. If still above target, move the oldest shortened turns into the index
+   once phase 3 ships. This also works for conversations without tools.
+4. Protect the two most recent eligible turns. If the prompt fits the
+   input ceiling, accept a result above 40% to keep those turns in Full.
+   If necessary, shorten their large results too, oldest first. Only
+   index a protected turn if the prompt would still exceed the ceiling.
+5. Keep the new question, current instructions and offered tools. When
+   nothing else can shrink, allow the normal context error to surface.
+
+For example, a 32,768-token model receives an estimated 24,000-token
+prompt. Replacing two old results saves about 6,000 tokens each after
+labels. At 12,000 tokens Auto stops. The next 1,000-token question
+does not restore those results. If the last two turns alone account for
+15,000 tokens, Auto can stop there while they still fit.
+
+### Estimating the prompt
+
+Use the loaded model's `context_limit_tokens` from the existing
+[LLM Pool model list](https://github.com/Bobcat/llm-pool/blob/main/docs/runtime-admin-api.md).
+Pass it through OmniChat's model controls. Use the same output allowance
+as the request builder. Count cached prompt tokens as occupied space.
+Keep the existing decoding settings.
+
+Use the last comparable round's measured prompt as a starting point.
+Add the final answer and new question. Remove reasoning carried only
+inside the old loop. Account for changes in history, tools, instructions
+and turn-specific notices. A prompt measurement predates its answer.
+
+For consecutive rounds with unchanged history and tools, estimate the
+combined size of the intervening results from
+`prompt[k+1] − prompt[k] − output[k]`. Add back reasoning tokens included
+in output but absent from the next prompt. A parallel batch gives one
+combined estimate. Never charge the whole difference to each call.
+Subtract the cost of labels and any new lookup instructions from the
+expected savings.
+
+Phase 0 compares estimates with recorded requests. Include cold starts,
+missing metrics, model switches and mixed text, code and numeric output.
+Use measurements only from a comparable model and prompt. If the window
+is unknown, use a measured window for the same loaded configuration
+when available. Otherwise defer percentage-based compaction until a
+measurement or a context rejection arrives.
+
+A fixed estimate of one token per three bytes missed most of the cost
+of the numeric test data. These are medians over 13 paired long cases
+per profile, with transcript access off. The last column measures the
+whole prompt difference, including the small result and labels.
+
+| Profile | Rows per sensor result | Three large results, bytes ÷ 3 | Measured Full − Placeholder tokens |
+| --- | ---: | ---: | ---: |
+| Glimmer 1.5 Extra high | 290 | 7,264 | 20,875 |
+| Inkling 2 Mini Extra high | 290 | 7,264 | 21,750 |
+| Gemma 4 On | 180 | 4,514 | 13,498 |
+
+Choose the simplest fallback that survives the replay. Report the
+largest underestimates and unnecessary compactions as well as the median.
+Keep the calculation local. No per-request tokenizer service or model
+call is planned.
+
+### Saving and restoring boundaries
+
+Store two zero-based positions with the Auto turn that used them.
+`full_from` is enough until the index ships. Positions count original
+turns, including failed ones. The current question is outside the ranges.
+
+```text
+ Earlier turns      0   1   2   3   4   5   6   7   │ 8 current
+                   └───┬───┘   └───┬───┘   └─┬─┘   │
+                 Index/Removed  Selective   Full    │
+                                Placeholder         │
+                               ↑           ↑
+                      placeholder_from=3   full_from=6
+```
+
+The index cap determines how much of the first range remains visible.
+A boundary can cross a text-only turn without omitting any content.
+Use the actual projection to decide whether anything is missing.
+
+Resume from the last applicable Auto turn. Store the final boundaries
+after any retry. Reopening or deleting the last turn then needs no
+separate chat-level state. With unchanged settings and the same model,
+the boundaries only advance. A failed request does not advance them.
+
+Start from zero on entry from a fixed mode, on a model or window change,
+or when the previous record has no boundaries. A switch to a larger
+window can restore everything. Compare against the window used for the
+previous decision. Keep that value with the decision when round metrics
+cannot supply it. Old records need no rewrite.
+
+Rebuilding the same history must produce the same messages under the
+same conditions. The entire request can still change with the clock,
+tool availability and current instructions. Keep the original messages
+and results in SQLite and in every snapshot. Save no second copy of the
+projected history.
+
+### Offering the file per round
+
+Check the following conditions in order before each model call,
+including a retry. The first match determines the Inspector state.
+Keep authorization and the [existing snapshot timing](chat-inspector.md#transcript-availability-in-each-round).
+
+| Condition | State | What happens |
+| --- | --- | --- |
+| Access off | `off` | Skip serialization |
+| Server or profile blocks access | `server` or `profile` | Skip serialization |
+| No actual omission from eligible history | `nothing_omitted` | Skip serialization |
+| No offered tool can read the file | `no_eligible_tools` | Skip serialization |
+| Formatted snapshot exceeds 8 MiB | `too_large` | Discard the snapshot |
+| Otherwise | `available` | Share one read-only snapshot for eligible calls in this round |
+
+With no snapshot send `chat_size = 0`. Never advertise a path or include
+lookup instructions then. Keep omission labels in the history. Leave
+None and Minimal unchanged when the file is absent.
+
+When available, the file includes all recorded turns, the current user
+message and completed rounds of this turn. It can include details recorded
+while access was off. The original tool output and reasoning storage
+limits still apply.
+
+For a missing result, use the original zero-based message position in
+the snapshot. In this example a failed turn at position 2 still counts.
+The next turn contains the question, a call and its result.
+
+```text
+[Tool succeeded. Result omitted. Available in /chat.json at turns[3].messages[2].content]
+```
+
+Without a file the label ends after “Result omitted.” Keep Minimal's
+summary and None's plain answer. Neither receives per-call labels.
+
+Start with a short instruction when a file is available.
+
+```text
+/chat.json contains the recorded conversation, including details
+omitted from this request. It may include reasoning and failed turns.
+Positions start at zero. If you need a missing detail, print only the
+relevant excerpt.
+```
+
+Test the label before adding Python examples to every request. A model
+can follow the address with a single lookup.
+
+```python
+import json
+with open("/chat.json") as f:
+    chat = json.load(f)
+print(chat["turns"][3]["messages"][2]["content"][:4000])
+```
+
+A later round can lose the file when tools close or the snapshot grows.
+Rebuild the history labels and instructions for that round. Preserve
+the actual output of earlier tools, including excerpts already returned.
+
+### Index and removal
+
+Build at most **6 KiB** of index text in UTF-8. Keep the newest whole
+lines that fit, in chronological order. Include the heading and any
+notice about older turns in the budget. Collapse the oldest excluded
+lines into one notice. Never list a failed question.
+
+```text
+[Earlier conversation. Quoted questions from past turns.]
+[Older history omitted before turns[3].]
+turns[3] "Wat was de omzet in 2024?" · run_python · orders.csv
+turns[4] "Maak er een grafiek van." · run_python
+turns[5] "Gebruik voortaan altijd euro's."
+[End of earlier conversation.]
+```
+
+Use the recorded tool names and uploads. Do not infer generated file
+names from code or prose. Limit each question to 200 characters, mark
+a cut and JSON-encode it on one line. Escape file names and other
+untrusted fields too. If a line alone exceeds the budget, include it
+in the omitted range. Show file addresses only with an available
+snapshot. Otherwise use ordinary turn numbers and an unavailable notice.
+
+Prefix the index to a copy of the first remaining user message, or the
+current question if none remain. Keep quoted history at user authority.
+Never mutate a message returned by `ChatTurn.history()`. Check that a
+quoted command does not cause a new action and that a later correction
+wins. A removed preference can disappear from the prompt. Auto provides
+no durable memory.
+
+For a removed turn, test a narrow search across earlier questions and
+answers. Limit the number and length of excerpts. Skip the active turn
+and tool messages so a search does not keep finding its own output.
+
+### A context rejection during a tool loop
+
+Keep the active turn in Full through phase 3, including the reasoning
+used by the live loop. Rebuild only the earlier history. Never reconstruct
+the active loop from the size-limited reasoning saved for inspection.
+
+In Auto, on `context_limit_exceeded` before **any** model output in that
+call, try a smaller history once. Aim for half the rejected prompt
+estimate, respecting the input ceiling. Relax recent-turn protection
+if needed. Retry only if the new request actually removes content and
+is estimated to be smaller. No retry after text, reasoning or a tool-call
+fragment, on Stop, on timeout or on a second rejection.
+
+For example, Python has already saved a chart when round 2 is refused.
+Keep the call, result and file changes. Repeat only the refused model
+request with shorter earlier history. Never restart the turn, replay
+Python, publish its files again or reset the tool limits and deadlines.
+If earlier history cannot shrink, show the existing context error.
+
+### Inspector
+
+**Turn** shows the recorded mode and final Auto boundaries after
+reopening. Show **On · Nothing omitted** for `nothing_omitted`.
+**Available** means a snapshot was ready. It does not prove a read.
+Leave missing historical metadata unknown.
+
+For a live capture, show the rejected request and the retry separately
+with their own history lengths and snapshot states. Each model call
+gets its own round number. Mark the rejected round and keep the final
+turn outcome separate. Keep existing capture limits. Reuse earlier
+messages only when the prefix still matches. **Request** shows the
+projected history. **Prompt** can show template output when the engine
+returns it. Neither view changes the saved messages.
+
+### Outside this project
+
+No model-written summaries, permanent memories, new file APIs, change
+to tool output limits or model-specific rules. Keep the current ownership,
+retention, file limits and model permissions. Public visitors still use
+local models only. A model switch never grants file access.
+
+## Implementation phases
+
+Review this design first. Check each phase after approval and merge.
+Phases 0 and 2 supply measurements. Phase 4 is conditional.
+
+- [ ] **0. Token estimates** — replay measured prompts offline and select a fallback.
+- [ ] **1. Auto and file access** — ship selective Placeholder and conditional snapshots.
+- [ ] **2. Model experiments** — compare answers, lookups, context and cost.
+- [ ] **3. Index and removal** — bound earlier history even without tools.
+- [ ] **4. Active loop, if needed** — shorten earlier results within one turn.
+
+### 0. Token estimates
+
+Replay synthetic conversations with known prompt counts. Predict each
+request using only information available before that call. Hold out
+cases for validation. Compare the byte estimate with measured round
+differences. Include numeric tables, code, prose, Unicode, parallel
+calls, missing usage, changing tools, reasoning and model switches.
+
+Record predicted and actual trigger crossings, the size after compaction
+and errors near the input ceiling. Use matched requests where the
+shorter prompt was measured. Mark simulated savings separately. Publish
+the method and errors before choosing a fallback for phase 1.
+
+### 1. Auto and file access
+
+Implement the settings, estimate, thresholds, selective labels,
+`full_from`, conditional snapshots, one retry and Inspector changes
+together. Until phase 3, Auto can shorten only earlier tool results.
+Long text-only chats can still exceed the window.
+
+- Test all five modes with access on and off, with and without tools.
+  Verify both profiles, desktop and mobile settings, saved text, voice
+  and Temporary Chat. Check the actual sandbox mount and prompt.
+- Cover 499, 500 and 501 UTF-8 bytes, mixed batches, failed and
+  interrupted turns, tool withdrawal and the 8 MiB boundary.
+- Generate histories and verify that projecting them leaves the source
+  records and a snapshot of the same records byte-identical. Resolve
+  every address against the file. Check reopening, deletion, mode and
+  model switches, and a change of window under the same model name.
+- Reject the first call and a later call after a successful file write.
+  Check both attempts in the Inspector, one tool execution, one saved
+  result and unchanged output files. Exercise every no-retry case.
+
+### 2. Model experiments
+
+Use Qwen 3.8 Extra high and Off, and Glimmer 1.5 Extra high. Reuse the
+[scoring and token prices](history-mode-experiments.md) and the original
+26 cases per profile. Run the new comparisons on matched configurations.
+Report any change in model build or sampling.
+
+| Run | Trials | Comparison |
+| --- | ---: | --- |
+| Labels | 78 | Fixed Placeholder + On against the earlier label and instructions |
+| Auto | 78 | Auto + On against Full + Off and Placeholder + On |
+| Large relevant result | Additional paired cases | Put the only correct value inside an omitted result |
+| Window size | Additional Gemma 4 On and Off cases | Compare 180 and 290 rows per result on the current build |
+
+The original codes take **43–52 bytes** and the totals **20 bytes**.
+Auto keeps both. Include a large result with the fact near the end,
+a question already answered in visible text and an access-off control.
+Vary whether the relevant turn comes first or last.
+
+Run the normal policy first. If necessary use a separate 60% trigger
+to exercise compaction. Report which turns actually compacted and which
+stayed Full. Never count an untriggered case as a successful lookup.
+
+Count correct answers, invented values, honest misses, needed and
+needless lookups, peak context, context failures, latency, input,
+cached input, output and cost per correct answer including failures.
+Break down failures by first request and later rounds. Decide whether
+to change the default only after these results. If single-turn failures
+dominate, review phase 4 before phase 3.
+
+### 3. Index and removal
+
+Add `placeholder_from`, the bounded index and one omission notice.
+Test forty-turn chats with and without tools. Ask about an earlier
+answer, a script, a corrected preference and a removed fact. Compare
+lookup behavior with and without the snapshot. Include long single
+lines, Unicode, instruction-like questions, consecutive failed turns
+and a chat with no remaining Full turn. Verify a bounded index and
+unchanged original records after repeated compactions.
+
+### 4. Active loop, if needed
+
+Proceed only if measured failures persist after earlier history has
+been shortened. Review the change to the Full-loop rule first. In Auto
+only, try replacing the oldest completed results of the active turn
+before the next call. Keep calls paired, retain the latest batch and
+live reasoning, and leave the recorded results intact. Recheck file
+availability and addresses. Test a one-turn PDF task, parallel calls,
+Stop and a completed write. If this phase proves unnecessary, record
+the decision and leave the loop in Full.
+
+### Pull requests and reviews
+
+Use one feature branch from `main` and one PR per phase. Follow the
+[review workflow](../AGENTS.md#review-files). Supply the PR link,
+base, exact target, checks and relevant browser or experiment evidence.
+Ask for findings by severity and a separate architectural assessment.
+Address findings before merging. After approval, record each phase's
+totals and code commits below. Verify the count against the merge.
+
+## Lines of code by phase
+
+Use the [Inspector counting rules](chat-inspector.md#lines-of-code-by-phase).
+Count tracked Python in `app/`, JavaScript in `static/src/`, app-owned
+CSS and HTML. Exclude tests, experiments, docs, generated files, vendor
+code, the shared SPA foundation, blanks and comment-only lines. No
+changes to LLM Pool or Sandbox Pool are expected.
+
+### Estimated changes
+
+Each range is the net production change from the preceding phase.
+Keep estimates fixed once implementation starts. Discuss the diff as it
+approaches the upper bound. Look for duplicated history construction,
+token accounting or UI state before adding another abstraction.
+
+| Phase | Python Δ | JavaScript Δ | CSS Δ | HTML Δ | Total Δ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0. Token estimates | 0 | 0 | 0 | 0 | 0 |
+| 1. Auto and file access | +155 to +255 | +12 to +26 | 0 to +5 | +4 to +9 | +171 to +295 |
+| 2. Model experiments | 0 | 0 | 0 | 0 | 0 |
+| 3. Index and removal | +55 to +90 | 0 to +6 | 0 | 0 | +55 to +96 |
+| **Through phase 3** | **+210 to +345** | **+12 to +32** | **0 to +5** | **+4 to +9** | **+226 to +391** |
+| 4. Active loop, if needed | +35 to +65 | 0 to +5 | 0 | 0 | +35 to +70 |
+| **Including phase 4** | **+245 to +410** | **+12 to +37** | **0 to +5** | **+4 to +9** | **+261 to +461** |
+
+### Measured totals
+
+Keep the baseline fixed. Enter totals with deltas in parentheses.
+Link the reviewed commits, including fixes. Separate unrelated changes.
+
+| Phase | Python LOC | JavaScript LOC | CSS LOC | HTML LOC | Total LOC | Commit hashes |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Baseline | 4,478 | 3,426 | 1,884 | 391 | 10,179 | [OmniChat `7066015`](https://github.com/Bobcat/omni-chat/commit/7066015d20065941588b0390ea8d83ae9212dbfa) |
+| 0. Token estimates | | | | | | |
+| 1. Auto and file access | | | | | | |
+| 2. Model experiments | | | | | | |
+| 3. Index and removal | | | | | | |
+| 4. Active loop, if needed | | | | | | |
