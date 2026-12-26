@@ -79,8 +79,18 @@ export async function syncVoiceCookie(id) {
   await request(`/api/conversations/${id}/voice/cookie`, { method: "POST" });
 }
 
-export function outputDownloadUrl(id, parts) {
-  return `/api/conversations/${encodeURIComponent(id)}/output/${parts.map(encodeURIComponent).join("/")}`;
+export async function listFiles(id, signal) {
+  const response = await request(`/api/conversations/${id}/files`, { signal });
+  return response.json();
+}
+
+export function fileUrl(id, tree, parts) {
+  return `/api/conversations/${encodeURIComponent(id)}/${tree}/${parts.map(encodeURIComponent).join("/")}`;
+}
+
+export async function downloadFile(id, tree, path) {
+  const response = await request(fileUrl(id, tree, path.split("/")));
+  return response.blob();
 }
 
 export async function uploadFile({ id, session }, file, signal, replace = false) {

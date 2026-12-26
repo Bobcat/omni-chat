@@ -67,6 +67,8 @@ def check_voice(browser, url):
         json={"id": "test", "model": "local"} if r.request.method == "POST" else [],
     ))
     page.route("**/voice/cookie", lambda r: r.fulfill(status=204))
+    outputs = []
+    page.route("**/test/files", lambda r: r.fulfill(json={"input": [], "output": outputs}))
     page.route("**/test/turns/42", lambda r: r.fulfill(json={
         "model": "local", "mode": "none", "created_at": SAVED["created_at"], "uploads": [],
         "status": "interrupted", "reasoning_truncated": False,
@@ -74,8 +76,11 @@ def check_voice(browser, url):
         "rounds": [{"number": 1, "assistant_message": 1, "status": "completed"}],
     }))
     page.goto(url + "?dev")
+    page.evaluate("document.body.dataset.files = '1'")
     page.locator("#composer-action").click()
     expect(page.locator("#chat-status")).to_have_text("Listening…")
+    page.locator("#files-toggle").click()
+    expect(page.locator("#chat-files")).to_contain_text("No files")
     socket = sockets[0]
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "empty", "text": "Stop", "audio": True}))
     socket.send(json.dumps({"type": "delta", "text": "Never played."}))
@@ -87,7 +92,9 @@ def check_voice(browser, url):
     expect(page.locator(".assistant")).to_have_count(0)
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "voice", "text": "Spoken question", "audio": True}))
     socket.send(json.dumps({"type": "delta", "text": "Played. Not heard."}))
+    outputs.append({"path": "voice.txt", "size": 123})
     socket.send(json.dumps({"type": "done"}))
+    expect(page.locator("#chat-files bdi")).to_have_text("voice.txt")
     expect(page.locator(".assistant .message-text")).to_have_text("Played. Not heard.")
     inspect = page.get_by_role("button", name="Inspect", exact=True)
     expect(inspect).to_have_count(0)

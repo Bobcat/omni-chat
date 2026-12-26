@@ -80,10 +80,16 @@ class PublicFileTests(ChatFixture):
         self.assertEqual((call["public"], call["fairness_key"]), (True, self.owner))
         self.assertEqual(call["files"][0].data, b"one")
         self.assertFalse(self.requests[0]["allow_remote"])
+        self.assertEqual(self.client.get(self.url + "/files").json(), {
+            "input": [{"path": "a", "size": 3}], "output": [{"path": "x", "size": 7}],
+        })
+        self.assertEqual(self.client.get(self.url + "/input/a").content, b"one")
         self.assertEqual(self.client.get(self.url + "/output/x").content, b"private")
         self.client.cookies.clear()
         del self.client.headers["cookie"]
         second = self.chat()
+        self.assertEqual(self.client.get(self.url + "/files").status_code, 404)
+        self.assertEqual(self.client.get(self.url + "/input/a").status_code, 404)
         self.assertEqual(self.client.get(self.url + "/output/x").status_code, 404)
         self.assertEqual(self.client.put(self.url + "/input/a", content=b"two").status_code, 404)
         self.assertEqual(self.client.post(self.url + "/messages", json={"text": "test"}).status_code, 404)
@@ -156,7 +162,7 @@ class PublicFileTests(ChatFixture):
                     for _ in range(7):
                         pending.append(asyncio.create_task(client.get(url, headers=public)))
                         await arrived.get()
-                    with patch.object(files.ChatFiles, "open_output") as opened:
+                    with patch.object(files.ChatFiles, "open_download") as opened:
                         denied = await client.get(url, headers=public)
                         self.assertEqual(denied.status_code, 503)
                         self.assertNotIn("set-cookie", denied.headers)
@@ -505,6 +511,87 @@ class DownloadTests(ChatFixture):
     def save(self, *entries):
         self.access._save(self.access._load(), entries)
 
+    def test_listing_and_downloads_follow_current_tree(self):
+        url = self.chat_url + "/files"
+        empty = self.client.get(url)
+        self.assertEqual(empty.json(), {"input": [], "output": []})
+        self.assertFalse(self.directory.exists())
+        self.assertNotIn("set-cookie", empty.headers)
+        self.assertEqual(empty.headers["cache-control"], "no-store")
+        upload = self.chat_url + "/input/chat.json"
+        self.assertEqual(self.client.put(upload, content=b"original").status_code, 200)
+        self.save(*OLD, Entry("output/chat.json", b"", 3))
+        self.assertEqual(self.client.get(url).json(), {
+            "input": [{"path": "chat.json", "size": 8}],
+            "output": [{"path": "chat.json", "size": 0}, {"path": "é + 1/binary", "size": 9}],
+        })
+        response = self.client.get(upload)
+        self.assertEqual(response.content, b"original")
+        self.assertEqual(response.headers["content-disposition"], "attachment; filename*=UTF-8''chat.json")
+        self.assertEqual(response.headers["content-type"], "application/octet-stream")
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.headers["x-content-type-options"], "nosniff")
+        self.assertEqual(self.client.get(self.url + "chat.json").content, b"")
+        self.assertEqual(self.client.put(upload + "?replace=true", content=b"updated").status_code, 200)
+        self.save()
+        self.assertEqual(self.client.get(upload).content, b"updated")
+        self.assertEqual(self.client.get(self.url + "chat.json").status_code, 404)
+        self.assertEqual(self.client.get(url).json(), {"input": [{"path": "chat.json", "size": 7}], "output": []})
+
+    def test_full_listing_never_loads_bytes(self):
+        self.save(*(Entry(f"output/{i:03}", b"", 0) for i in reversed(range(files.MAX_ENTRIES))))
+        os.truncate(self.directory / "output/000", files.MAX_BYTES)
+        with patch("app.files.os.fdopen", side_effect=AssertionError), patch("app.files.os.read", side_effect=AssertionError):
+            rows = self.client.get(self.chat_url + "/files").json()["output"]
+        self.assertEqual(len(rows), files.MAX_ENTRIES)
+        self.assertEqual(rows[0], {"path": "000", "size": files.MAX_BYTES})
+        self.assertEqual(rows[-1], {"path": "255", "size": 0})
+
+    def test_listing_and_input_access_wait_for_lock_and_recheck_expiry(self):
+        upload = self.chat_url + "/input/a"
+        self.client.put(upload, content=b"x")
+        urls = (self.chat_url + "/files", upload)
+        for url in urls:
+            for headers in ({"Cookie": ""}, {"Origin": PUBLIC}, {"X-Temporary-Key": "abc"},
+                            {"Sec-Fetch-Site": "cross-site"}, {"Via": "proxy"}):
+                response = self.client.get(url, headers=headers)
+                self.assertEqual(response.status_code, 404 if "Cookie" in headers else 403)
+                self.assertEqual(response.headers["cache-control"], "no-store")
+            with patch.object(app.state, "sandbox_pool", None):
+                self.assertEqual(self.client.get(url).status_code, 403)
+
+        async def exercise():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=LOCAL,
+                                         headers=self.client.headers) as client:
+                for expire in (False, True):
+                    async with self.access.lock:
+                        tasks = [asyncio.create_task(client.get(url)) for url in urls]
+                        await asyncio.sleep(0)
+                        self.assertTrue(all(not task.done() for task in tasks))
+                        if expire:
+                            with self.store._connect() as db:
+                                db.execute("UPDATE guests SET expires_at=0")
+                        else:
+                            self.save(*NEW)
+                    listing, download = await asyncio.gather(*tasks)
+                    if expire:
+                        self.assertEqual((listing.status_code, download.status_code), (404, 404))
+                    else:
+                        self.assertEqual(listing.json()["output"], [{"path": "renamed", "size": 3}])
+                        self.assertEqual(download.content, b"x")
+
+        asyncio.run(exercise())
+
+    def test_input_rejects_links_and_unsafe_names(self):
+        self.save(*NEW)
+        (self.directory / "input/link").symlink_to(self.directory / "output/renamed")
+        for path in ("link", "%2e%2e/output/renamed", "x%2flink", "x%252flink", "a%00b", "a%5Cb", "a" * 256):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(self.chat_url + "/input/" + path).status_code, 404)
+        error = self.client.get(self.chat_url + "/files")
+        self.assertEqual(error.status_code, 503)
+        self.assertEqual(error.headers["cache-control"], "no-store")
+
     @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
     def test_download_after_reopening_without_tool_history(self):
         name = "rapporten/café + Q&A (1).csv"
@@ -751,7 +838,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         for disconnect in (False, True):
             original = b"a" * 150000
             await self.access.save(await self.access.load(), (Entry("output/file", original, 1),))
-            source = self.access.open_output("file")
+            source = self.access.open_download("output", "file")
             response = DownloadResponse(source, "file", AsyncExitStack())
             chunks = []
 
@@ -777,7 +864,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         await self.access.save(await self.access.load(), NEW)
         resources = AsyncExitStack()
         await resources.enter_async_context(self.store.quota.downloads)
-        source = self.access.open_output("renamed")
+        source = self.access.open_download("output", "renamed")
         response = DownloadResponse(source, "renamed", resources)
         blocked = asyncio.Event()
 
@@ -951,6 +1038,26 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("tool_calls", turn.history("full")[-1])
                     self.assertCountEqual(await self.access.load(), NEW)
                     await self.access.save(NEW, ())
+
+    async def test_cancelled_listing_keeps_lock_until_worker_finishes(self):
+        started, finish = threading.Event(), threading.Event()
+
+        def pause():
+            started.set()
+            return finish.wait(5)
+
+        with patch.object(self.access, "_list_files", pause):
+            listing = asyncio.create_task(self.access.list_files())
+            try:
+                self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                listing.cancel()
+                await asyncio.sleep(0)
+                self.assertTrue(self.access.lock.locked())
+            finally:
+                finish.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await listing
+        self.assertFalse(self.access.lock.locked())
 
     async def test_cancelled_save_holds_the_same_lock_until_the_worker_finishes(self):
         started, finish = threading.Event(), threading.Event()

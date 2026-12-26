@@ -27,7 +27,8 @@ if (viewport) {
 
 const chat = document.querySelector("#chat");
 const chatSettings = mountChatSettings(() => { if (mobile.matches) settings.back(); });
-const { newConversation, restoreConversation, stopListening } = mountChat(chat, (id) => history.refresh(id), chatSettings);
+const { newConversation, restoreConversation, stopListening, refreshFiles } =
+  mountChat(chat, (id) => history.refresh(id), chatSettings);
 const sidebar = document.querySelector("#sidebar");
 const sidebarToggle = document.querySelector("#sidebar-toggle");
 const sidebarContent = document.querySelector("#sidebar-content");
@@ -36,6 +37,7 @@ const settingsButton = document.querySelector("#open-settings");
 const settings = mountSettings(mobile, chatSettings, (open, inSheet) => {
   if (open) stopListening();
   chat.hidden = open && !inSheet;
+  if (!open) refreshFiles();
   if (open) settingsButton.setAttribute("aria-current", "page");
   else settingsButton.removeAttribute("aria-current");
 });

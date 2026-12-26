@@ -420,7 +420,7 @@ def check_composer(browser, url, mobile):
     assert page.locator(".composer-controls").evaluate("(row) => row.scrollWidth <= row.clientWidth")
     context.locator("span").click()
     expect(context).to_have_js_property("open", True)
-    page.mouse.click(page.viewport_size["width"] - 12, 12)
+    page.mouse.click(page.viewport_size["width"] // 2, 12)
     expect(context).to_have_js_property("open", False)
 
     user = page.locator(".message.user")

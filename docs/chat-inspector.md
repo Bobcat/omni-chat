@@ -658,7 +658,7 @@ change on both profiles. Check its box after approval and merge.
 - [x] **3. Chat settings** — choose both values for new and existing chats.
 - [x] **4. Transcript status** — explain availability in each round.
 - [x] **5. Delete last turn** — repeat a question against the same history.
-- [ ] **6. Files** — list and download current inputs and outputs.
+- [x] **6. Files** — list and download current inputs and outputs.
 - [ ] **7a. LLM Pool** — return the rendered prompt on eligible requests.
 - [ ] **7b. Prompt** — inspect and export template output per round.
 
@@ -866,7 +866,7 @@ net changes in parentheses. Link the code commits used for the count.
 | 3. Chat settings | 4,344 (+49) | 3,144 (+126) | 1,805 (+79) | 355 (+43) | 9,648 (+297) | [Chat settings `3469b86`](https://github.com/Bobcat/omni-chat/commit/3469b866aae9c4ce0e525c16b50c4355077ab50b) · [Review fixes `f980d2f`](https://github.com/Bobcat/omni-chat/commit/f980d2f396cf4d14e30633caa862004c95c1d02b) |
 | 4. Transcript status | 4,375 (+31) | 3,153 (+9) | 1,809 (+4) | 355 (0) | 9,692 (+44) | [Transcript status `846dc30`](https://github.com/Bobcat/omni-chat/commit/846dc30bbde41f2a8d0f4fdb1e3b1341bbce6408) |
 | 5. Delete last turn | 4,416 (+41) | 3,244 (+91) | 1,822 (+13) | 370 (+15) | 9,852 (+160) | [Delete last turn `7d71f66`](https://github.com/Bobcat/omni-chat/commit/7d71f661f56ceedc6da2c5d2d7df48e4482d7058) · [Review fixes `c74eeb9`](https://github.com/Bobcat/omni-chat/commit/c74eeb9603fdfcf84c8ba1971d915747307573fb) |
-| 6. Files | | | | | | |
+| 6. Files | 4,459 (+43) | 3,371 (+127) | 1,873 (+51) | 390 (+20) | 10,093 (+241) | [Files `fd575b2`](https://github.com/Bobcat/omni-chat/commit/fd575b20052fdfb1f045945aaf414cd4b152ac47) · [Review fixes `b6402be`](https://github.com/Bobcat/omni-chat/commit/b6402bed7fd649c3902e9685aec15b4c85a8ccc6) |
 | 7b. Prompt | | | | | | |
 
 Count LLM Pool separately using the same Python rules. Record its
@@ -875,5 +875,5 @@ baseline just before phase 7a. Together 7a and 7b add an estimated
 
 | LLM Pool | Estimated Python Δ | Python LOC | Commit hashes |
 | --- | ---: | ---: | --- |
-| Baseline | | | |
+| Baseline | | 11,021 | [LLM Pool `1500e7e`](https://github.com/Bobcat/llm-pool/commit/1500e7e3a8e1f68e7bfc1e271e3a0f2a8378c091) |
 | 7a. Rendered prompt | +25 to +45 | | |

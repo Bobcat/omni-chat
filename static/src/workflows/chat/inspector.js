@@ -173,9 +173,9 @@ function showTurn(turn, display) {
   return body;
 }
 
-export function mountInspector(root, { display, mobile, copyButton }) {
+export function mountInspector(root, { display, copyButton, onInspect }) {
   const panel = root.querySelector("#inspector");
-  const close = panel.querySelector("header > button");
+  const close = panel.querySelector("header > button:last-child");
   const rounds = panel.querySelector(".turn-rounds");
   const [prev, next] = rounds.querySelectorAll("button");
   const views = panel.querySelector(".turn-views");
@@ -259,6 +259,7 @@ export function mountInspector(root, { display, mobile, copyButton }) {
   }
 
   function inspect(button, id) {
+    onInspect();
     clear();
     selected = button;
     chatId = id;
@@ -287,16 +288,6 @@ export function mountInspector(root, { display, mobile, copyButton }) {
   prev.onclick = () => { index--; show(side); };
   next.onclick = () => { index++; show(side); };
   close.onclick = () => clear(true);
-  document.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-    if (selected && !root.hidden && !document.querySelector("dialog[open], :popover-open")) clear(true);
-  });
-  new ResizeObserver(([entry]) => {
-    if (root.hidden) return;
-    const fits = !mobile.matches && entry.contentRect.width >= 760;
-    root.toggleAttribute("data-inspect", fits);
-    if (!fits && selected) clear();
-  }).observe(root);
 
   function add(message, chatId) {
     const button = element("button", "Inspect", "inspect-turn");
