@@ -20,9 +20,13 @@ No live model calls, user chats or production changes were involved.
 1. Start with the previous comparable round's prompt and output counts.
    Subtract reasoning that leaves the context at the turn boundary.
    Include the new question and changes to the instructions, tools,
-   transient messages and projected history. Cached input occupies space.
+   transient messages and projected history. Save one estimated header
+   count per round, including instructions, tools, clock and upload
+   notice. Apply its change next time, assuming zero change for records
+   without it. Cached input occupies space.
 2. Prefer positive reasoning counts. If only the original byte count
-   is available, use one token per three bytes, rounded up. This also
+   is available, divide by four, round up and cap at the measured
+   output for that round when available. This also
    covers a reported zero with nonempty reasoning. Use the original
    size even when the saved excerpt was shortened.
 3. For an old batch measured between two comparable model calls, use
@@ -45,11 +49,15 @@ units = len(re.findall(r"\d|[^\w \t]{1,2}", text))
 tokens = (len(text.encode("utf-8")) + 4 * units + 4) // 5
 ```
 
-This charges one token per unit and one per five remaining bytes,
-rounded up. Count the raw content once. For the request header and each
-message with an empty content field, use one token per three UTF-8 bytes.
-The replay uses the instructions plus compact JSON for the tools, and
-compact JSON for each message envelope including any tool arguments.
+The formula above defines the rule. Add four per match to the full
+byte count, divide by five and round up. Count raw content once.
+
+The original replay below used bytes ÷ 3 for headers and message
+envelopes, including arguments. In a follow-up we used the same
+fallback for those fields as for content. The recorded median error
+fell from 203 to 156.5 and p95 rose from 663 to 763. The validation
+median fell from 1,257.5 to 1,225. Miss and early counts stayed the
+same. Use the single formula in phase 1.
 
 This is a common rule for all models. It can overcount decimal tables
 and undercount identifiers. In production, avoid building a list of
@@ -153,6 +161,21 @@ With unchanged tools the last method had a median error of 2 tokens
 across 47 cases. With tools withdrawn it was 68 across 67 cases.
 Against the input ceiling alone it caught all 16 crossings and gave
 one early warning.
+
+Within each template the history text cancels out of the follow-up
+calculation. The 114 cases exercise only eight combinations of template
+and tool availability. They check arithmetic. They cannot establish
+the expected error in live chats. On Qwen 3.8 the signed errors were
+−14 tokens with unchanged tools and +178 when withdrawn. On Glimmer
+1.5 they were −1 and +446. Across all 176 eligible cases the median
+absolute error was 17 and p95 was 446. These runs did not test tools
+returning after a round without tools.
+
+We also checked missing reasoning counts against 858 recorded turns
+with complete counts. With bytes ÷ 3 the median absolute error was
+50 tokens and p95 was 501. Capping each estimate at the round's output
+reduced them to 36 and 242. Using bytes ÷ 4 with the cap reduced them
+to 30 and 197. This is the phase 1 rule.
 
 ### Replacing a batch
 

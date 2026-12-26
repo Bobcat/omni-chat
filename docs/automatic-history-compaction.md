@@ -163,11 +163,14 @@ combined estimate. Never charge the whole difference to each call.
 Subtract the cost of labels and any new lookup instructions from the
 expected savings.
 
-The [phase 0 replay](compaction-token-estimates.md) selected a fallback
-for content without a comparable measurement. Count each digit and
-each pair or singleton of symbols separately. Estimate one token per
-unit and one per five remaining UTF-8 bytes. For missing reasoning
-counts use the original bytes divided by three, rounded up.
+Use the [phase 0 formula](compaction-token-estimates.md#fallback)
+for unmeasured text, message envelopes and request headers. Record
+one estimated header token count per round for instructions, tools,
+clock and upload notice. Apply the difference on the next turn. Assume
+no change if the previous count is absent.
+
+For missing reasoning counts divide original bytes by four, round up
+and cap at the round's measured output when available.
 
 After a model switch, drop the old token measurements. If the window
 is unknown, skip the percentage checks and rely on a context rejection.
@@ -366,7 +369,7 @@ local models only. A model switch never grants file access.
 Review this design first. Check each phase after approval and merge.
 Phases 0 and 2 supply measurements. Phase 4 is conditional.
 
-- [ ] **0. Token estimates** — replay measured prompts offline and select a fallback.
+- [x] **0. Token estimates** — replay measured prompts offline and select a fallback.
 - [ ] **1. Auto and file access** — ship selective Placeholder and conditional snapshots.
 - [ ] **2. Model experiments** — compare answers, lookups, context and cost.
 - [ ] **3. Index and removal** — bound earlier history even without tools.
@@ -506,7 +509,7 @@ Link the reviewed commits, including fixes. Separate unrelated changes.
 | Phase | Python LOC | JavaScript LOC | CSS LOC | HTML LOC | Total LOC | Commit hashes |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Baseline | 4,478 | 3,426 | 1,884 | 391 | 10,179 | [OmniChat `7066015`](https://github.com/Bobcat/omni-chat/commit/7066015d20065941588b0390ea8d83ae9212dbfa) |
-| 0. Token estimates | | | | | | |
+| 0. Token estimates | 4,478 (0) | 3,426 (0) | 1,884 (0) | 391 (0) | 10,179 (0) | [Benchmark `2c4356f`](https://github.com/Bobcat/omni-chat/commit/2c4356f79646880d7e92e158a991c9330e171185) |
 | 1. Auto and file access | | | | | | |
 | 2. Model experiments | | | | | | |
 | 3. Index and removal | | | | | | |
