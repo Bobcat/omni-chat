@@ -163,10 +163,19 @@ combined estimate. Never charge the whole difference to each call.
 Subtract the cost of labels and any new lookup instructions from the
 expected savings.
 
-Phase 0 compares estimates with recorded requests. Include cold starts,
-missing metrics, model switches and mixed text, code and numeric output.
-Use measurements only from a comparable model and prompt. If the window
+Use the [phase 0 formula](compaction-token-estimates.md#fallback)
+for unmeasured text, message envelopes and request headers. Record
+one estimated header token count per round for instructions, tools,
+clock and upload notice. Apply the difference on the next turn. Assume
+no change if the previous count is absent.
+
+For missing reasoning counts divide original bytes by four, round up
+and cap at the round's measured output when available.
+
+After a model switch, drop the old token measurements. If the window
 is unknown, skip the percentage checks and rely on a context rejection.
+Keep the calculation local. No per-request tokenizer service or model
+call is planned.
 
 A fixed estimate of one token per three bytes missed most of the cost
 of the numeric test data. These are medians over 13 paired long cases
@@ -178,11 +187,6 @@ whole prompt difference, including the small result and labels.
 | Glimmer 1.5 Extra high | 290 | 7,264 | 20,875 |
 | Inkling 2 Mini Extra high | 290 | 7,264 | 21,750 |
 | Gemma 4 On | 180 | 4,514 | 13,498 |
-
-Choose the simplest fallback that survives the replay. Report the
-largest underestimates and unnecessary compactions as well as the median.
-Keep the calculation local. No per-request tokenizer service or model
-call is planned.
 
 ### Saving and restoring boundaries
 
@@ -365,7 +369,7 @@ local models only. A model switch never grants file access.
 Review this design first. Check each phase after approval and merge.
 Phases 0 and 2 supply measurements. Phase 4 is conditional.
 
-- [ ] **0. Token estimates** — replay measured prompts offline and select a fallback.
+- [x] **0. Token estimates** — replay measured prompts offline and select a fallback.
 - [ ] **1. Auto and file access** — ship selective Placeholder and conditional snapshots.
 - [ ] **2. Model experiments** — compare answers, lookups, context and cost.
 - [ ] **3. Index and removal** — bound earlier history even without tools.
@@ -381,8 +385,8 @@ calls, missing usage, changing tools, reasoning and model switches.
 
 Record predicted and actual trigger crossings, the size after compaction
 and errors near the input ceiling. Use matched requests where the
-shorter prompt was measured. Mark simulated savings separately. Publish
-the method and errors before choosing a fallback for phase 1.
+shorter prompt was measured. Mark simulated savings separately. See the
+[offline results and phase 1 rule](compaction-token-estimates.md).
 
 ### 1. Auto and file access
 
@@ -505,7 +509,7 @@ Link the reviewed commits, including fixes. Separate unrelated changes.
 | Phase | Python LOC | JavaScript LOC | CSS LOC | HTML LOC | Total LOC | Commit hashes |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Baseline | 4,478 | 3,426 | 1,884 | 391 | 10,179 | [OmniChat `7066015`](https://github.com/Bobcat/omni-chat/commit/7066015d20065941588b0390ea8d83ae9212dbfa) |
-| 0. Token estimates | | | | | | |
+| 0. Token estimates | 4,478 (0) | 3,426 (0) | 1,884 (0) | 391 (0) | 10,179 (0) | [Benchmark `2c4356f`](https://github.com/Bobcat/omni-chat/commit/2c4356f79646880d7e92e158a991c9330e171185) |
 | 1. Auto and file access | | | | | | |
 | 2. Model experiments | | | | | | |
 | 3. Index and removal | | | | | | |
