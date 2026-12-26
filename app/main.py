@@ -702,14 +702,39 @@ async def receive_upload(request: Request, files: ChatFiles | TemporaryFiles, na
     return {"name": name}
 
 
-@app.get("/api/conversations/{conversation_id}/output/{path:path}")
-async def download_output(conversation_id: UUID, path: str, request: Request) -> StreamingResponse:
+def saved_files(request: Request, conversation_id: UUID) -> tuple[str, ChatFiles]:
     if (not files_enabled(request) or "x-temporary-key" in request.headers
             or request.headers.get("sec-fetch-site", "none") not in {"same-origin", "none"}
             or ("origin" in request.headers and not same_origin(request))):
-        raise HTTPException(403, "Downloads are unavailable.")
+        raise HTTPException(403, "Chat files are unavailable.")
     owner, chat = require_chat(request, conversation_id)
-    files = request.app.state.chat_store.files_for(owner, chat["id"])
+    return owner, request.app.state.chat_store.files_for(owner, chat["id"])
+
+
+@app.get("/api/conversations/{conversation_id}/files")
+async def list_files(conversation_id: UUID, request: Request) -> Response:
+    _, files = saved_files(request, conversation_id)
+    try:
+        listing = await files.list_files()
+    except PermissionError:
+        raise HTTPException(404, "Chat not found.") from None
+    except (OSError, ValueError):
+        raise HTTPException(503, "Could not list chat files.") from None
+    return JSONResponse(listing, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/conversations/{conversation_id}/input/{name}")
+async def download_input(conversation_id: UUID, name: str, request: Request) -> StreamingResponse:
+    return await download_file(request, conversation_id, "input", name)
+
+
+@app.get("/api/conversations/{conversation_id}/output/{path:path}")
+async def download_output(conversation_id: UUID, path: str, request: Request) -> StreamingResponse:
+    return await download_file(request, conversation_id, "output", path)
+
+
+async def download_file(request: Request, conversation_id: UUID, tree: str, path: str) -> StreamingResponse:
+    owner, files = saved_files(request, conversation_id)
     if not valid_file_url(request):
         raise HTTPException(404, "File not found.")
     resources = AsyncExitStack()
@@ -722,7 +747,7 @@ async def download_output(conversation_id: UUID, path: str, request: Request) ->
                     raise HTTPException(503, "Too many downloads. Try again later.")
                 await resources.enter_async_context(slot)
             try:
-                source = await run_in_threadpool(files.open_output, path)
+                source = await run_in_threadpool(files.open_download, tree, path)
             except (OSError, ValueError):
                 raise HTTPException(404, "File not found.") from None
         response = DownloadResponse(source, path.rsplit("/", 1)[-1], resources)
@@ -938,7 +963,7 @@ async def voice_session(
 async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
     response = await http_exception_handler(request, exc)
     if (request.url.path.startswith("/api/temporary/")
-            or request.scope.get("endpoint") in (download_output, get_turn, delete_last_turn)):
+            or request.scope.get("endpoint") in (list_files, download_input, download_output, get_turn, delete_last_turn)):
         response.headers["Cache-Control"] = "no-store"
     return response
 

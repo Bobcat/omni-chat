@@ -134,6 +134,8 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
     expect(welcome.locator("svg")).to_have_css("width", "32px")
     expect(welcome.locator("use")).to_have_attribute("href", "#temporary-bubble")
     expect(page.locator("#temporary-bubble .temporary-check")).to_be_visible()
+    expect(page.locator("#files-toggle")).to_be_hidden()
+    expect(page.locator("#chat-files")).to_be_hidden()
     expect(page.locator("#voice-language")).to_be_hidden()
     expect(page.locator("#add-files")).to_be_hidden()
     expect(page.locator("#chat-model")).to_contain_text("local")

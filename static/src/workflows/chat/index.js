@@ -4,6 +4,7 @@ import {
 } from "../../api-client.js";
 import { temporaryChat } from "./temporary.js";
 import { uploadPicker } from "./uploads.js";
+import { mountFiles } from "./files.js";
 import { openAudioCapture } from "./audio-capture.js";
 import { AudioPlayback } from "./audio-playback.js";
 import { languagePicker } from "./language-picker.js";
@@ -115,7 +116,27 @@ export function mountChat(root, onHistoryChange, chatSettings) {
   let lockedModel = null;
   let modelControls = {};
   let modelDisplay = {};
-  const inspector = dev ? mountInspector(root, { display: () => modelDisplay, mobile, copyButton }) : null;
+  const inspector = dev ? mountInspector(root, {
+    display: () => modelDisplay, copyButton, onInspect: () => chatFiles.close(),
+  }) : null;
+  const chatFiles = mountFiles(root, () => conversationId, inspector);
+  new ResizeObserver(([entry]) => {
+    if (root.hidden) return;
+    const wide = !mobile.matches && entry.contentRect.width >= 760;
+    root.toggleAttribute("data-wide", wide);
+    root.toggleAttribute("data-inspect", dev && wide);
+    if (!wide) inspector?.close();
+    if (chatFiles.panel.open && chatFiles.panel.matches(":modal") === wide) {
+      chatFiles.close();
+      chatFiles.open();
+    }
+  }).observe(root);
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || root.hidden
+        || document.querySelector(":modal, :popover-open")) return;
+    if (chatFiles.panel.open) chatFiles.panel.requestClose();
+    else inspector?.close(true);
+  });
   let readingModels;
   let modelChangeVersion = null;
   let loadingModel = null;
@@ -138,6 +159,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
       setStatus("Temporary Chat ended.");
       newChat.hidden = false;
     } else if (reason === "started") {
+      chatFiles.reset();
       if (!temporaryOptions?.models.includes(selectedModel)) selectedModel = temporaryOptions?.default_model ?? null;
       setStatus("");
       onHistoryChange(null);
@@ -210,6 +232,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
   }
 
   function updateAction() {
+    chatFiles.button.hidden = document.body.dataset.files !== "1" || Boolean(temporary.session) || ended;
     removeTurn.hidden = Boolean(sending || voice || deleting || modelChangeVersion === chatVersion);
     uploads.update(ended || (temporary.session && !temporary.session.files), Boolean(sending || temporary.pending || voice));
     temporary.render(Boolean(!uploads.selected && temporaryOptions?.models.length && modelChangeVersion === null),
@@ -354,7 +377,8 @@ export function mountChat(root, onHistoryChange, chatSettings) {
     user.append(removeTurn);
   }
 
-  function showOutcome(reply, { status, files, error_code, id, unsaved, message, answer_truncated }) {
+  function showOutcome(reply, { status, files, error_code, id, unsaved, message, answer_truncated }, live = true) {
+    if (live && (files === "changed" || files === "unknown" || unsaved)) chatFiles.refresh();
     if (id != null) {
       reply.message.dataset.turnId = id;
       offerDelete(reply.message.previousElementSibling, id, files);
@@ -421,6 +445,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
 
   function finishInterruptedReply() {
     if (!voiceReply) return;
+    chatFiles.refresh();
     interruptToolCalls(voiceReply.reply);
     finishReplyActivity(voiceReply.reply, "Interrupted");
     if (!voiceReply.reply.text.data.trim() && !hasReplyActivity(voiceReply.reply)) {
@@ -751,7 +776,8 @@ export function mountChat(root, onHistoryChange, chatSettings) {
       if (!session) id = await getConversation();
       else if (!currentModel()) throw new Error("Select a loaded model.");
       request.signal.throwIfAborted();
-      const names = uploads.selected ? await uploads.send({ id, session }, request.signal) : [];
+      const names = uploads.selected
+        ? await uploads.send({ id, session }, request.signal).finally(() => void chatFiles.refresh()) : [];
       request.signal.throwIfAborted();
       input.value = "";
       user = appendMessage(messages, "user", text);
@@ -830,6 +856,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
           return;
         }
         if (!["saved", "stopped", "unstarted"].includes(saved?.state)) {
+          chatFiles.refresh();
           uploads.clear();
           updateReply(renderAnswer);
           interruptToolCalls(reply);
@@ -928,6 +955,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
   };
 
   async function refreshTurns(notice) {
+    chatFiles.refresh();
     const version = chatVersion;
     contextUsage = null;
     renderContextUsage();
@@ -941,6 +969,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
   }
 
   function replaceConversation(id, turns, model) {
+    chatFiles.reset();
     inspector?.reset();
     confirmTurn.close();
     deleting = false;
@@ -983,7 +1012,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
       reply.content.classList.add("message-markdown");
       restoreToolCalls(reply, turn.tool_activity);
       reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant, conversationId, null, reply.activity?.sources));
-      showOutcome(reply, turn);
+      showOutcome(reply, turn, false);
       appendReplySources(reply);
       appendReplyActions(reply, turn.assistant);
     }
@@ -993,6 +1022,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
   return {
     newConversation: () => navigate(),
     restoreConversation: (chat) => navigate(chat),
+    refreshFiles: chatFiles.refresh,
     stopListening: () => { if (voice) stopVoice(); },
   };
 }

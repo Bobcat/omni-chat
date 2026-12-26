@@ -92,6 +92,11 @@
     </aside>
     <div class="sidebar-scrim" aria-hidden="true"></div>
     <main id="chat" class="main-content chat" aria-label="Chat">
+      <button id="files-toggle" type="button" aria-label="Files" title="Files" aria-controls="chat-files" hidden>
+        <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
+          <path d="M3 7V5a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 2h18"/>
+        </svg>
+      </button>
       <button id="temporary-toggle" type="button" aria-pressed="false" aria-label="Temporary Chat"
         title="Start Temporary Chat" hidden>
         <span>Temporary Chat</span>
@@ -226,6 +231,7 @@
       </div>
       <aside id="inspector" aria-labelledby="inspector-title" hidden>
         <header>
+          <button type="button" class="switch-pane">Files</button>
           <h2 id="inspector-title">Inspector</h2>
           <span id="turn-number"></span>
           <div class="turn-rounds" hidden>
@@ -248,6 +254,20 @@
           <a download="turn.json">Download JSON</a>
         </footer>
       </aside>
+      <dialog id="chat-files" aria-labelledby="files-title">
+        <header>
+          <h2 id="files-title">Files</h2>
+          <button type="button" class="switch-pane">Inspector</button>
+          <button type="button" aria-label="Close Files" title="Close Files (Esc)">×</button>
+        </header>
+        <p role="status"></p>
+        <div class="file-groups"></div>
+        <template>
+          <button type="button"><bdi></bdi><small></small>
+            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+          </button>
+        </template>
+      </dialog>
     </main>
     <main id="settings-page" class="main-content" aria-label="Settings" hidden>
       <section id="appearance-options" aria-labelledby="appearance-title">

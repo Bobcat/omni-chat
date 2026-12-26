@@ -1,4 +1,5 @@
 import { downloadTemporary, endTemporary, startTemporary, temporaryStatus } from "../../api-client.js";
+import { saveBlob } from "./files.js";
 
 export function temporaryChat(root, { changed, mobile, hasChatContent, notice }) {
   const button = root.querySelector("#temporary-toggle");
@@ -187,11 +188,7 @@ export function temporaryChat(root, { changed, mobile, hasChatContent, notice })
       try {
         const blob = await downloadTemporary(current, parts, request.signal);
         if (request.signal.aborted) return;
-        const link = document.createElement("a");
-        link.download = parts.at(-1);
-        link.href = URL.createObjectURL(blob);
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 0);
+        saveBlob(blob, parts.at(-1));
       } catch (error) {
         if (request.signal.aborted) return;
         if (error.status === 404) await check(current);

@@ -188,7 +188,7 @@ def _entry(directory: int, name: str, remaining: int):
             yield fd, info
 
 
-def _entries(chat: int):
+def _entries(chat: int, *, create: bool = True):
     count = 0
     remaining = MAX_BYTES
 
@@ -209,7 +209,14 @@ def _entries(chat: int):
                         remaining -= info.st_size
 
     for name in ("input", "output"):
-        with _folder(chat, name) as folder:
+        with ExitStack() as stack:
+            if create:
+                folder = stack.enter_context(_folder(chat, name))
+            else:
+                try:
+                    folder, _ = stack.enter_context(_open(chat, name, os.O_DIRECTORY))
+                except FileNotFoundError:
+                    continue
             yield from visit(folder, name)
 
 
@@ -422,10 +429,31 @@ class ChatFiles:
                         raise ValueError("Invalid input file")
         return checked
 
-    def open_output(self, path: str) -> BinaryIO:
-        check_path("output/" + path)
+    async def list_files(self) -> dict[str, list]:
+        async with self.lock:
+            return await _io(self._list_files)
+
+    def _list_files(self) -> dict[str, list]:
+        files = {"input": [], "output": []}
+        with ExitStack() as stack:
+            try:
+                chat = stack.enter_context(self._directory())
+            except FileNotFoundError:
+                return files
+            for path, _, info in _entries(chat, create=False):
+                if stat.S_ISREG(info.st_mode):
+                    tree, name = path.split("/", 1)
+                    files[tree].append({"path": name, "size": info.st_size})
+        for rows in files.values():
+            rows.sort(key=lambda row: row["path"])
+        return files
+
+    def open_download(self, tree: str, path: str) -> BinaryIO:
+        check_path(tree + "/" + path)
+        if tree == "input" and _input_name(path) != path:
+            raise ValueError("Invalid input name")
         *folders, name = path.split("/")
-        with self._directory("output", *folders) as directory:
+        with self._directory(tree, *folders) as directory:
             with _entry(directory, name, MAX_BYTES) as (fd, info):
                 if not stat.S_ISREG(info.st_mode):
                     raise ValueError("Expected a file")

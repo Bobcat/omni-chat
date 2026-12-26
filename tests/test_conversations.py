@@ -276,7 +276,9 @@ class ConversationRoutesTests(unittest.TestCase):
     def test_legacy_file_routes_and_request_fields_are_gone(self):
         chat = f"/api/conversations/{self.new_chat()}"
         key = str(uuid4())
-        for method, route in (("GET", "files"), ("POST", "files"), ("POST", "attachments"),
+        self.assertEqual(self.client.get(f"{chat}/files").status_code, 403)
+        self.assertEqual(self.client.post(f"{chat}/files").status_code, 405)
+        for method, route in (("POST", "attachments"),
                               ("GET", f"files/{key}/download"), ("GET", f"jobs/{key}"), ("GET", f"jobs/{key}/download")):
             with self.subTest(method=method, route=route):
                 self.assertEqual(self.client.request(method, f"{chat}/{route}").status_code, 404)

@@ -1,4 +1,4 @@
-import { outputDownloadUrl } from "../../api-client.js";
+import { fileUrl } from "../../api-client.js";
 import { addMathRules, renderMath } from "./math.js";
 
 const CHAT_MARKDOWN_TAGS = [
@@ -54,7 +54,7 @@ markdown.renderer.rules.link_open = (tokens, index, options, environment, render
     tokens[index].attrSet("data-download", String(environment.downloads.push(parts) - 1));
     return renderer.renderToken(tokens, index, options);
   }
-  if (parts && environment.conversationId) tokens[index].attrSet("href", outputDownloadUrl(environment.conversationId, parts));
+  if (parts && environment.conversationId) tokens[index].attrSet("href", fileUrl(environment.conversationId, "output", parts));
   tokens[index].attrSet("target", "_blank");
   tokens[index].attrSet("rel", "noopener noreferrer");
   return renderer.renderToken(tokens, index, options);

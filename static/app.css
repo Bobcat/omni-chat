@@ -1554,7 +1554,7 @@ button:disabled {
   }
 }
 
-#temporary-toggle {
+#temporary-toggle, #files-toggle {
   position: absolute;
   top: max(.6rem, env(safe-area-inset-top));
   right: max(.85rem, env(safe-area-inset-right));
@@ -1571,11 +1571,11 @@ button:disabled {
   padding-inline: .7rem;
 }
 
-#temporary-toggle[hidden], #temporary-toggle[aria-pressed="false"] :is(span, .temporary-check) {
+#temporary-toggle[hidden], #files-toggle[hidden], #temporary-toggle[aria-pressed="false"] :is(span, .temporary-check) {
   display: none;
 }
 
-:is(#temporary-toggle, #temporary-welcome) svg {
+:is(#temporary-toggle, #temporary-welcome, #files-toggle, #chat-files) svg {
   fill: none;
   stroke: currentColor;
   stroke-width: 1.7;
@@ -1609,8 +1609,8 @@ button:disabled {
 }
 .temporary-chat #temporary-welcome { margin-block: auto; }
 @media (min-width: 601px) {
-  #temporary-toggle { background: var(--bg); }
-  #temporary-toggle:hover { background: var(--hover); }
+  #temporary-toggle, #files-toggle { background: var(--bg); }
+  #temporary-toggle:hover, #files-toggle:hover { background: var(--hover); }
   .temporary-chat .sidebar { display: none; }
   .temporary-chat .app-container { background: black; padding: .85rem; }
   .temporary-chat #chat { border-radius: 1rem; }
@@ -1625,7 +1625,7 @@ button:disabled {
   .temporary-chat #temporary-welcome { margin-bottom: 0; }
 }
 @media (max-width: 600px) {
-  #temporary-toggle { z-index: 1001; top: calc(2px + env(safe-area-inset-top)); right: .35rem; }
-  .sidebar.expanded ~ #chat #temporary-toggle { visibility: hidden; }
+  #temporary-toggle, #files-toggle { z-index: 1001; top: calc(2px + env(safe-area-inset-top)); right: .35rem; }
+  .sidebar.expanded ~ #chat :is(#temporary-toggle, #files-toggle) { visibility: hidden; }
   #temporary-toggle span { display: none; }
 }
