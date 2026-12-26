@@ -116,26 +116,91 @@ class TraceTests(ChatFixture):
             messages[:0] = a["request"]["messages"]
             for exchange, actual in zip((a, b), self.requests[-2:]):
                 self.assertEqual(exchange["request"], {k: v for k, v in actual.items()
-                                                       if k not in ("fairness_key", "allow_remote")})
+                                                       if k not in ("fairness_key", "allow_remote", "return_prompt_text")})
             saved = self.client.get(f"{path}/turns/{final['turn_id']}").json()
             self.assertNotIn("metadata", saved)
             self.assertNotIn("instructions", json.dumps(saved))
             self.assertNotIn("SECRET", json.dumps(saved))
+
+    def test_prompt_is_local_live_only_on_both_sites(self):
+        path = self.chat()
+        marker = "één ☃ <|system|> \n"
+        metadata = {"prompt_text": marker, "other": "SECRET"}
+        self.replies.append(response("Ordinary", metadata=metadata))
+        normal = self.client.post(path + "/messages", json={"text": "Question"})
+        self.assertNotIn("return_prompt_text", self.requests[-1])
+        self.assertNotIn("prompt_text", normal.text)
+        for headers in ({}, {"Host": "chat.example.test", "X-Forwarded-Proto": "https", "Origin": PUBLIC}):
+            with patch.dict(app.state._state, {"public_files": True}):
+                self.client.headers.update(headers)
+                traces, final = self.send(path, response(tool_calls=[PYTHON], metadata=metadata),
+                                          response("Answer", metadata={"prompt_text": marker + "result"}))
+            self.assertTrue(all(r["return_prompt_text"] for r in self.requests[-2:]))
+            self.assertEqual([t["exchange"]["prompt_text"] for t in traces], [marker, marker + "result"])
+            self.assertNotIn("SECRET", json.dumps(traces))
+            saved = self.client.get(f"{path}/turns/{final['turn_id']}").json()
+            self.assertNotIn("één", json.dumps(saved, ensure_ascii=False))
+            self.assertNotIn("prompt_text", json.dumps(saved))
+        self.assertNotIn("één", json.dumps(self.requests, ensure_ascii=False))
+
+    def test_remote_and_older_pool_keep_base_trace_without_prompt(self):
+        path = self.chat()
+        [record], _ = self.send(path, response("Old pool"))
+        self.assertTrue(self.requests[-1]["return_prompt_text"])
+        self.assertNotIn("prompt_text", record["exchange"])
+        self.assertEqual(record["exchange"]["response"]["output_text"], "Old pool")
+        self.assertEqual(self.client.put(path + "/model", json={"model": "remote"}).status_code, 204)
+        [record], _ = self.send(path, response("Remote", metadata={"prompt_text": "SECRET"}))
+        self.assertNotIn("return_prompt_text", self.requests[-1])
+        self.assertNotIn("SECRET", json.dumps(record))
+
+    def test_prompt_budget_counts_json_escaping_and_expanded_messages(self):
+        trace = PoolTrace("none", 0, False)
+        payload = {"decoding": {}, "messages": [{"role": "user", "content": "x" * 100}], "return_prompt_text": True}
+
+        def capture(n, info):
+            trace.start(payload)
+            trace.state = "completed"
+            trace.completed = {"metadata": info}
+            return trace.event({"number": n})
+
+        prompt = 'é"\\\n☃' * 40
+        info = {"prompt_text": prompt}
+        first = capture(1, info)["exchange"]
+        self.assertEqual(first["prompt_text"], prompt)
+        size = len(json.dumps(first, ensure_ascii=False, separators=(",", ":")).encode())
+        with patch("app.upstreams.llm.trace.MAX_EXCHANGE_BYTES", size):
+            self.assertEqual(capture(2, info)["exchange"]["prompt_text"], prompt)
+        with patch("app.upstreams.llm.trace.MAX_EXCHANGE_BYTES", size - 1):
+            event = capture(3, info)
+            self.assertNotIn("prompt_text", event["exchange"])
+            self.assertEqual(event["reuse"], 1)
+        for bad in (None, [], {"prompt_text": ""}, {"prompt_text": ["bad"]}, {"prompt_text": "\ud800"}):
+            self.assertNotIn("prompt_text", capture(4, bad)["exchange"])
+
+    def test_large_completion_keeps_the_answer_and_prefix_when_prompt_does_not_fit(self):
+        traces, final = self.send(self.chat(), response(tool_calls=[PYTHON], metadata={
+            "prompt_text": "🙂" * (MAX_EXCHANGE_BYTES // 4),
+        }), response("Answer"))
+        self.assertEqual(final["type"], "done")
+        self.assertNotIn("prompt_text", traces[0]["exchange"])
+        self.assertIn("reuse", traces[1])
 
     def test_prepared_request_matches_with_and_without_capture_after_system_merge(self):
         async def send(capture):
             self.replies.append(response("Done"))
             return [e async for e in Conversation().reply(
                 app.state.llm_pool, "Question", trace_pool=capture, uploads=["é.pdf"],
-                controls={"ordered_system_messages": False, "reasoning_effort": "low"},
+                controls={"ordered_system_messages": False, "reasoning_effort": "low", "can_request_prompt": True},
             )]
 
         with patch("app.conversation.model.datetime") as clock:
             clock.now.return_value.astimezone.return_value.isoformat.return_value = "2026-01-01"
             ordinary, inspected = asyncio.run(send(False)), asyncio.run(send(True))
-        self.assertEqual(self.requests[0], self.requests[1])
+        self.assertEqual({**self.requests[0], "return_prompt_text": True}, self.requests[1])
         self.assertEqual(ordinary, [e for e in inspected if e["type"] != "pool_trace"])
         request = inspected[-2]["exchange"]["request"]
+        self.assertNotIn("return_prompt_text", request)
         self.assertEqual(request["instructions"].count("é.pdf"), 1)
         self.assertEqual(request["messages"], [{"role": "user", "content": "Question"}])
         self.assertEqual(request["reasoning_effort"], "low")
@@ -194,6 +259,7 @@ class TraceTests(ChatFixture):
                                            event("reasoning_text.delta", delta="why") + end)
             exchange = record["exchange"]
             self.assertEqual(exchange["metadata"]["state"], "partial")
+            self.assertNotIn("prompt_text", exchange)
             self.assertEqual(exchange["metadata"]["error_code"], "model_error")
             self.assertEqual(exchange["response"], {"output_text": "One two", "reasoning_text": "why"})
             self.assertNotIn("SECRET", json.dumps([record, terminal]))

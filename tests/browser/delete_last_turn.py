@@ -68,6 +68,7 @@ def exercise(browser, url, *, touch=False, dev=True, screenshots=None):
                 return route.fulfill(body="")
             events = [exchange(1, []), {"type": "delta", "text": "Done."},
                       {"type": "done", "turn_id": turn["id"], "files": turn["files"]}]
+            events[0]["exchange"]["prompt_text"] = "Rendered " + data["text"]
             return route.fulfill(body="".join(json.dumps(event) + "\n" for event in events))
         if path.endswith("/status"):
             if posts[-1]["text"] == "Recover":
@@ -130,6 +131,8 @@ def exercise(browser, url, *, touch=False, dev=True, screenshots=None):
         page.keyboard.press("Escape")
         expect(dialog).to_be_hidden()
         inspect.last.click()
+        page.locator('#inspector [value="prompt"]').click()
+        expect(page.locator(".turn-prompt pre")).to_have_text("Rendered Again")
         page.locator("#inspector").get_by_role("button", name="Turn", exact=True).click()
         expect(page.locator(".turn-scroll")).to_contain_text("Loading turn")
     if screenshots:
@@ -160,6 +163,8 @@ def exercise(browser, url, *, touch=False, dev=True, screenshots=None):
         expect(page.locator("#inspector")).to_be_hidden()
         inspect.first.click()
         expect(page.locator("#inspector")).to_contain_text("Prompt 1")
+        page.locator('#inspector [value="prompt"]').click()
+        expect(page.locator(".turn-prompt pre")).to_have_text("Rendered First")
         expect(page.locator("#turn-number")).to_have_text("Turn 1")
     send("Again")
     expect(users).to_have_text(["First", "Again"])

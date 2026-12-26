@@ -112,6 +112,7 @@ class LLMPool:
                 name: {
                     **controls,
                     "remote": models[name]["remote"],
+                    "can_request_prompt": models[name]["resolved_backend"] == "vllm_serve",
                     "max_output_tokens": models[name]["capabilities"]["max_output_tokens"],
                     "ordered_system_messages": models[name]["capabilities"].get("ordered_system_messages") is True,
                 }
@@ -149,6 +150,7 @@ class LLMPool:
         ordered_system_messages: bool = True,
         max_output_tokens: int = 4096,
         allow_remote: bool = False,
+        can_request_prompt: bool = False,
         trace: PoolTrace | None = None,
         with_context_usage: bool = False,
         round_details: dict[str, Any] | None = None,
@@ -192,6 +194,8 @@ class LLMPool:
             if not allow_remote:
                 payload["parallel_tool_calls"] = True
         if trace:
+            if can_request_prompt and not allow_remote:
+                payload["return_prompt_text"] = True
             trace.start(payload)
         # A model can emit a tool frame as text even after its tools are withdrawn.
         # Only structured tool_calls are executable, and raw frames are not chat text.

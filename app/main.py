@@ -516,6 +516,8 @@ async def reply_controls(
     }
     if controls.get("remote"):
         options["allow_remote"] = True
+    elif controls.get("can_request_prompt"):
+        options["can_request_prompt"] = True
     if reasoning_effort is None and thinking in (None, "default") and controls.get("reasoning_default"):
         if controls["reasoning_efforts"]:
             reasoning_effort = controls["reasoning_default"]

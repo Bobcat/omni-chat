@@ -76,13 +76,17 @@ function showTranscript(access, transcript) {
   return element("small", parts.join(" · "), "turn-transcript");
 }
 
-function showExchange({ request, response, metadata }, side, display, expanded) {
+function showExchange({ request, response, metadata, prompt_text }, side, display, expanded) {
   const body = element("div", "", "turn-body");
-  if (!request) return element("p", "Trace gap · This round was not captured.");
+  if (!request) return side === "prompt" ? showPrompt() : element("p", "Trace gap · This round was not captured.");
   showModel(body, display, request, metadata.mode, metadata.state);
   body.append(showTranscript(metadata.transcript_access, metadata.transcript));
   if (metadata.error_code) body.append(element("p", metadata.error_code.replaceAll("_", " ")));
   body.append(showUsage(response?.metrics));
+  if (side === "prompt") {
+    body.append(showPrompt(prompt_text, expanded));
+    return body;
+  }
   if (side === "response") {
     if (!response) body.append(element("p", "No model output received"));
     else {
@@ -115,6 +119,20 @@ function showExchange({ request, response, metadata }, side, display, expanded) 
     body.append(earlier);
   }
   for (let i = history; i < messages.length; i++) body.append(showMessage(messages[i], i === history));
+  return body;
+}
+
+function showPrompt(text, expanded) {
+  if (!text) return element("p", "Rendered prompt unavailable for this round");
+  const body = element("div", "", "turn-prompt");
+  const wrap = element("input");
+  wrap.type = "checkbox";
+  wrap.checked = expanded.wrap ?? true;
+  wrap.onchange = () => { expanded.wrap = wrap.checked; };
+  const label = element("label");
+  label.append(wrap, "Wrap lines");
+  body.append(label, element("strong", "Rendered prompt · vLLM"),
+    element("small", "Template output before tokenization. Counts above come from the engine."), element("pre", text));
   return body;
 }
 
@@ -206,6 +224,15 @@ export function mountInspector(root, { display, copyButton, onInspect }) {
     selected = exchanges = null;
   }
 
+  function refreshExport() {
+    const scope = actions.querySelector("small");
+    const label = views.querySelector("[aria-pressed=true]").textContent;
+    scope.textContent = side === "turn" ? "turn.json" : `Selected fields · ${label}`;
+    if (side !== "turn" && exchanges.some(e => e.prompt_text)) scope.textContent += " · Includes rendered prompts";
+    if (download.protocol === "blob:") URL.revokeObjectURL(download.href);
+    download.href = "#";
+  }
+
   async function show(view) {
     clearView();
     side = view;
@@ -233,12 +260,13 @@ export function mountInspector(root, { display, copyButton, onInspect }) {
       }
     } else {
       body = showExchange(exchange, side, display(), expanded);
-      json = JSON.stringify(exchange[side], null, 2);
+      if (side !== "prompt") json = JSON.stringify(exchange[side], null, 2);
+      else if (exchange.prompt_text) download.before(copyButton("Copy prompt", exchange.prompt_text));
     }
     scroll.replaceChildren(body);
     scroll.scrollTop = 0;
     if (saved && index) body.querySelector(`[data-round="${index + 1}"]`)?.scrollIntoView({ block: "start" });
-    actions.querySelector("small").textContent = saved ? "turn.json" : `Selected fields · ${side === "request" ? "Request" : "Response"}`;
+    raw.hidden = side === "prompt";
     raw.disabled = !json;
     raw.onclick = () => {
       const showRaw = raw.getAttribute("aria-pressed") !== "true";
@@ -249,7 +277,7 @@ export function mountInspector(root, { display, copyButton, onInspect }) {
     if (json) download.before(copyButton("Copy JSON", json));
     download.download = saved ? "turn.json" : "trace.json";
     download.textContent = saved ? "Download JSON" : "Download trace.json";
-    download.href = "#";
+    refreshExport();
     download.onclick = () => {
       if (download.protocol === "blob:") return;
       const data = saved ? json : JSON.stringify({ exchanges });
@@ -299,7 +327,11 @@ export function mountInspector(root, { display, copyButton, onInspect }) {
   }
   return {
     add,
-    record: (message, event) => traces.record(message, event, selected?.parentElement),
+    record(message, event) {
+      if (!traces.record(message, event, selected?.parentElement) || side === "turn") return;
+      if (side === "prompt" && !exchanges[index].prompt_text) show(side);
+      else refreshExport();
+    },
     keepInterrupted: traces.keepInterrupted,
     close: clear,
     reset(messages) {
