@@ -82,7 +82,8 @@ def compact(turns: list[ChatTurn], turn: ChatTurn, active: list[dict], header: i
             if start and linked:
                 header += tokens(prompts.CHAT_JSON_INSTRUCTIONS)
             last = previous.rounds[-1] if previous.rounds else {}
-            if not start or (last.get("transcript", {}).get("state") == "available") == linked:
+            state = last.get("transcript", {}).get("state")
+            if not start or state is None or (state == "available") == linked:
                 size = _previous_size(previous, header)
         if not window:
             return start

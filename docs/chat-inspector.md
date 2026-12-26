@@ -79,7 +79,7 @@ technology. Selecting a different reply updates the open panel.
 │  Activity · 3 tool calls           │                                          │
 │  Er staat € 91.763,57 open.        │ Turn   [Request]   Prompt   Response     │
 │                                    │                                          │
-│        Welke categorie staat       │ Transcript access                        │
+│        Welke categorie staat       │ chat.json access                         │
 │        bovenaan?                   │ On · Available · 184,320 bytes           │
 │                                    │                                          │
 │ ▌Hardware, met € 27.438,45.        │ ▸ System prompt            ▸ Tools (3)   │
@@ -392,7 +392,7 @@ Browser defaults                       Saved with this chat
                                       Start of text or voice turn
                                                   │
                            ┌──────────────────────┴────────────────────┐
-                     History mode                              Transcript access
+                     History mode                              chat.json access
                   Build earlier history                   Check each model round
 ```
 

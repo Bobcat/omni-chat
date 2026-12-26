@@ -209,7 +209,8 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all("transcript" not in step for step in current.rounds))
 
     async def test_no_snapshot_for_full_or_when_nothing_was_omitted(self):
-        failed = next(t for t in records() if t.status == "failed")
+        failed = records()[0]
+        failed.status = "failed"
         plain = ChatTurn([{"role": "user", "content": "hello"}], "local")
         for mode in ("none", "minimal", "placeholder", "full", "auto"):
             with patch.object(controller, "TOOL_HISTORY_MODE", mode), patch.object(

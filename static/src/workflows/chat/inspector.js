@@ -70,7 +70,7 @@ function showModel(body, display, request, mode, state) {
 function showTranscript(access, transcript) {
   const reason = { server: "server", profile: "profile", no_eligible_tools: "no eligible tools", too_large: "over 8 MiB" };
   const state = transcript?.state;
-  const parts = ["Transcript access", access == null ? "Unknown" : access ? "On" : "Off"];
+  const parts = ["chat.json access", access == null ? "Unknown" : access ? "On" : "Off"];
   if (state === "available") parts.push("Available", `${transcript.bytes.toLocaleString()} bytes`);
   else if (state === "nothing_omitted") parts.push("Nothing omitted");
   else if (reason[state]) parts.push("Unavailable", reason[state]);

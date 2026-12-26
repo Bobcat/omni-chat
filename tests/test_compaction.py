@@ -98,6 +98,17 @@ class AutoHistoryTests(unittest.TestCase):
         b["header_tokens"] += 1
         self.assertEqual(_saving(old, question(), 0), fallback)
 
+    def test_temporary_chat_reuses_measured_prompt_after_compaction(self):
+        previous = batch(1500)
+        previous.mode, previous.context_window, previous.full_from = "auto", 10000, 1
+        previous.rounds[0].pop("reasoning")
+        previous.rounds[1]["metrics"] = {"engine_prompt_tokens": 9300, "engine_output_tokens": 80}
+        current = question()
+        turns = [batch(2000), previous]
+        self.assertEqual(compact(turns, current, current.messages, 0, 1024, True), 2)
+        previous.rounds[1]["transcript"] = {"state": "off"}
+        self.assertEqual(compact(turns, current, current.messages, 0, 1024, True), 1)
+
     def test_resume_only_for_matching_mode_model_and_window_and_skip_failures(self):
         old, failed, _ = records()
         previous = question()
@@ -135,8 +146,8 @@ class AutoRetryTests(ChatFixture):
         events = [json.loads(line) for line in result.text.splitlines()]
         return [e for e in events if e["type"] == "pool_trace"], events[-1]
 
-    def seed(self):
-        self.runner.run.return_value = ProgramResult("12345" * 800)
+    def seed(self, repeats=800):
+        self.runner.run.return_value = ProgramResult("12345" * repeats)
         _, final = self.send(response(tool_calls=[PYTHON]), response("Done"))
         self.assertEqual(final["type"], "done")
         self.runner.run.reset_mock()
@@ -180,6 +191,16 @@ class AutoRetryTests(ChatFixture):
         self.assertEqual(self.client.delete(url).status_code, 200)
         self.send(response("Again"))
         self.assertEqual(self.requests[-1]["messages"][2], first["request"]["messages"][2])
+
+    def test_each_call_can_retry_once_in_the_same_turn(self):
+        self.seed(1800)
+        self.seed()
+        _, final = self.send(REFUSED, response(tool_calls=[PYTHON]), REFUSED, response("Recovered"))
+        self.assertEqual(final["type"], "done")
+        saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
+        self.assertEqual([r["status"] for r in saved["rounds"]], ["context_limit_exceeded", "completed"] * 2)
+        self.assertEqual(saved["full_from"], 2)
+        self.runner.run.assert_awaited_once()
 
     def test_later_rejection_preserves_live_reasoning_and_published_output(self):
         self.seed()

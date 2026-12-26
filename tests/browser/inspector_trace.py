@@ -215,8 +215,8 @@ def exercise(browser, url, public, screenshots):
     expect(panel).to_contain_text("Cached 0 · Output Unknown")
     expect(panel.locator(".turn-context")).to_have_text("Context · system")
     expect(panel.get_by_text("Earlier question", exact=True)).to_be_hidden()
-    available = "Transcript access · On · Available · " + page.evaluate("(184320).toLocaleString()") + " bytes"
-    closed = "Transcript access · On · Unavailable · no eligible tools"
+    available = "chat.json access · On · Available · " + page.evaluate("(184320).toLocaleString()") + " bytes"
+    closed = "chat.json access · On · Unavailable · no eligible tools"
     expect(panel).to_contain_text(available)
     for title in ("System prompt", "Tools (3)"):
         panel.get_by_text(title, exact=True).click()
@@ -318,7 +318,7 @@ def exercise(browser, url, public, screenshots):
     expect(panel).to_contain_text("Not saved")
     expect(btn("Turn")).to_be_disabled()
     expect(panel).to_contain_text("Second reply")
-    expect(panel).to_contain_text("Transcript access · On · Unavailable · over 8 MiB")
+    expect(panel).to_contain_text("chat.json access · On · Unavailable · over 8 MiB")
     btn("Prompt").click()
     expect(panel).to_contain_text("Rendered prompt unavailable for this round")
     expect(panel).not_to_contain_text("Includes rendered prompts")
