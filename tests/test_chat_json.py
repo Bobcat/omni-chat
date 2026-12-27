@@ -312,8 +312,7 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
             {"state": "available", "bytes": 2}, {"state": "no_eligible_tools"},
         ])
         self.assertIn(prompts.CHAT_JSON_INSTRUCTIONS, self.requests[0][0])
-        self.assertEqual(self.requests[1][1], [])
-        self.assertNotIn("/chat.json", self.requests[1][0])
+        self.assertEqual(self.requests[1][:2], self.requests[0][:2])
 
     async def test_cancellation_releases_the_lock_and_a_new_session_sees_no_previous_chat(self):
         started = asyncio.Event()

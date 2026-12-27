@@ -632,6 +632,7 @@ class TemporaryChatTests(ChatFixture):
             self.assertFalse(session.chat.turns or session.turns)
         self.assert_empty_store()
 
+    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", False)
     def test_structured_history_stays_in_temporary_session_and_is_removed_on_close(self):
         self.registry.options = self.registry.options.model_copy(update={"python": True})
         call = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
@@ -850,7 +851,7 @@ class LimitTests(unittest.TestCase):
                         {"total_file_bytes": 0}, {"public_guest_file_bytes": -1},
                         {"local_file_reserve_bytes": -1}, {"local_file_reserve_bytes": LIMITS.total_file_bytes},
                         {"download_timeout_s": 0},
-                        {"message_chars": True}, {"temporary_idle_s": 0}, {"code_bytes": 4097},
+                        {"message_chars": True}, {"temporary_idle_s": 0}, {"code_bytes": 8193},
                         {"voice_frame_bytes": 1000}, {"voice_frame_bytes": 2561}, {"message_timeout_s": 0},
                         {"unknown": 2}, {"final_reply_reserve_s": 60}):
             with self.subTest(updates=updates), self.assertRaises(ValidationError):

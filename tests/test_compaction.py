@@ -226,6 +226,10 @@ class AutoHistoryTests(unittest.TestCase):
         self.assertEqual(_saving(old, question(), 0), 1000 - retained)
         fallback = sum(tokens(m["content"]) for m in old.messages if m["role"] == "tool") - retained
         self.assertEqual(_saving(old, question(model="other"), 0), fallback)
+        b["prior_reasoning_omitted"] = True
+        self.assertEqual(_previous_size(old, 100), 5250 + 400 - 10)
+        self.assertEqual(_saving(old, question(), 0), fallback)
+        del b["prior_reasoning_omitted"]
         b["header_tokens"] += 1
         self.assertEqual(_saving(old, question(), 0), fallback)
 
@@ -364,7 +368,7 @@ class AutoRetryTests(ChatFixture):
         saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
         self.assertEqual((saved["placeholder_from"], saved["full_from"]), (1, 1))
 
-    def test_index_loses_addresses_when_file_tools_close_without_changing_live_messages(self):
+    def test_index_keeps_addresses_when_file_tools_close(self):
         self.send(response("7" * 5500))
         self.window = 8192
 
@@ -376,15 +380,11 @@ class AutoRetryTests(ChatFixture):
         traces, final = self.send(response(tool_calls=[PYTHON]), response("Done"))
         self.assertEqual(final["type"], "done")
         first, last = [trace["exchange"] for trace in traces]
-        self.assertNotIn("reuse", traces[1])
+        self.assertEqual(traces[1]["reuse"], len(first["request"]["messages"]))
         self.assertIn('turns[0] "Question"', first["request"]["messages"][1]["content"])
         self.assertEqual(last["metadata"]["transcript"]["state"], "no_eligible_tools")
-        question = last["request"]["messages"][1]["content"]
-        self.assertEqual(question.count("Earlier conversation"), 1)
-        self.assertIn("Full history unavailable", question)
-        self.assertIn('Turn 1 "Question"', question)
-        self.assertNotIn("turns[", question)
-        self.assertNotIn("/chat.json", last["request"]["instructions"])
+        self.assertEqual(last["request"]["instructions"], first["request"]["instructions"])
+        self.assertIn("/chat.json", last["request"]["instructions"])
         self.assertEqual(last["request"]["messages"][-1]["role"], "tool")
         snapshot = json.loads(self.runner.run.await_args.kwargs["chat_json"])
         self.assertEqual(snapshot["turns"][0]["messages"][1]["content"], "7" * 5500)

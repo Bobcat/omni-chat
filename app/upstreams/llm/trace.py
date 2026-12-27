@@ -64,7 +64,7 @@ class PoolTrace:
             if self.remaining < 0:
                 return event
             request = _fields(payload, "model", "instructions", "thinking", "reasoning_effort",
-                              "stream", "stream_batch_ms", "parallel_tool_calls")
+                              "stream", "stream_batch_ms", "parallel_tool_calls", "tool_choice")
             request["decoding"] = _fields(payload["decoding"], "use_recommended", "max_tokens")
             if "tools" in payload:
                 request["tools"] = payload["tools"]

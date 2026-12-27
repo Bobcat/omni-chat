@@ -508,6 +508,7 @@ async def reply_controls(
     options: dict[str, str | bool | int] = {
         "ordered_system_messages": controls["ordered_system_messages"],
         "max_output_tokens": controls["max_output_tokens"],
+        "tool_loop_reasoning": controls["tool_loop_reasoning"],
     }
     if "context_limit_tokens" in controls:
         options["context_limit_tokens"] = controls["context_limit_tokens"]

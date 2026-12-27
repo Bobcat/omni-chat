@@ -155,7 +155,8 @@ Keep the existing decoding settings.
 
 Use the last comparable round's measured prompt as a starting point.
 Add the final answer and new question. Remove reasoning carried only
-inside the old loop. If `reasoning.original_bytes` is positive but the
+inside the old loop. When `prior_reasoning_omitted` is set, only subtract
+reasoning from that last completion. If `reasoning.original_bytes` is positive but the
 reasoning token count is zero or absent, estimate from those bytes.
 Account for changes in history, tools, instructions and turn-specific
 notices. A prompt measurement predates its answer.
@@ -244,9 +245,8 @@ Keep authorization and the [existing snapshot timing](chat-inspector.md#transcri
 | Formatted snapshot exceeds 8 MiB | `too_large` | Discard the snapshot |
 | Otherwise | `available` | Share one read-only snapshot for eligible calls in this round |
 
-With no snapshot send `chat_size = 0`. Never advertise a path or include
-lookup instructions then. Keep omission labels in the history. Leave
-None and Minimal unchanged when the file is absent.
+If a sandbox call has no snapshot, send `chat_size = 0` and omit lookup
+instructions and addresses. Keep omission labels in the history.
 
 When available, the file includes all recorded turns, the current user
 message and completed rounds of this turn. It can include details recorded
@@ -283,9 +283,10 @@ with open("/chat.json") as f:
 print(chat["turns"][3]["messages"][2]["content"][:4000])
 ```
 
-A later round can lose the file when tools close or the snapshot grows.
-Rebuild the history labels and instructions for that round. Preserve
-the actual output of earlier tools, including excerpts already returned.
+If the snapshot grows too large, remove its instructions and addresses.
+When file tools close, keep the previous instructions and history labels
+for prefix reuse. Skip serialization and refuse further file calls.
+Preserve any excerpts already returned.
 
 ### Index and removal
 

@@ -82,6 +82,8 @@ DEFAULT_WEB_SEARCH_RECENT_DAYS_DESCRIPTION = (
 
 DEFAULT_RUN_PYTHON_DESCRIPTION = (
     "Run Python offline with the standard library, NumPy, pandas and pypdf."
+    " The Python code MUST NOT exceed {max_bytes} UTF-8 bytes per call."
+    " Longer programs are rejected without execution."
     " Each call starts a fresh Python process. Include all imports and setup the script needs."
     " Print only the needed result, up to 16 KiB per call."
 )
@@ -89,11 +91,16 @@ DEFAULT_BASH_DESCRIPTION = (
     "Run Bash offline with awk, basename, cat, cmp, cp, cut, date, diff, dirname, du, find,"
     " grep, head, jq, ls, mkdir, mv, paste, realpath, rm, rmdir, sed, sleep, sort, stat,"
     " tail, tee, touch, tr, uniq, wc and xargs."
+    " The Bash command MUST NOT exceed {max_bytes} UTF-8 bytes per call."
+    " Longer commands are rejected without execution."
     " Python is unavailable in Bash. Use run_python for Python."
     " Use shopt -s globstar for recursive ** patterns."
     " Each call starts a fresh shell. Scratch files under /tmp/ (256 KiB total) are discarded after each call."
     " Print only the needed result, up to 16 KiB per call."
 )
+CODE_EXHAUSTED = "No more Python or Bash calls are available for this reply."
+SEARCH_EXHAUSTED = "No more web searches are available for this reply."
 DEFAULT_TOOLS_CLOSED = (
-    " Tools are closed. Use only verified results. If a calculation failed, say so and omit any unverified number."
+    "Tools are closed. Use only verified results. If a calculation failed, say so and omit any unverified number."
 )
+FINAL_RETRY = "No tool calls are possible. Answer the user now in plain text with only verified results."

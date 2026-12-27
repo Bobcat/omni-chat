@@ -44,7 +44,8 @@ class TestPool:
         }
 
     async def loaded_chat_models(self, *, include_remote=False):
-        return {name: {**controls, "ordered_system_messages": True, "max_output_tokens": 4096}
+        return {name: {**controls, "ordered_system_messages": True, "max_output_tokens": 4096,
+                       "tool_loop_reasoning": "always"}
                 for name, controls in self.models.items()}
 
     async def chat_models(self, *, include_remote=False):
@@ -112,7 +113,7 @@ class ConversationRoutesTests(unittest.TestCase):
             {"name": name, "is_loaded": True, "resolved_backend": backend, "capabilities": {
                 "modalities": ["text"], "multi_turn": True, "tool_calling": True,
                 "ordered_system_messages": True, "reasoning_efforts": ["none", "high"],
-                "max_output_tokens": 4096,
+                "max_output_tokens": 4096, "tool_loop_reasoning": "always",
                 "thinking_modes": ["default", "enabled", "disabled"],
             }}
             for name, backend in (("chat", "vllm_serve"), ("api-model", "openai_remote"))
@@ -203,7 +204,7 @@ class ConversationRoutesTests(unittest.TestCase):
         ]
         self.assertEqual(first["messages"][:-2], local_history)
         self.assertEqual(after_python["messages"][-2]["reasoning_content"], "Calculate.")
-        self.assertEqual(json.loads(after_python["messages"][-1]["content"]), {"stdout": "7\n"})
+        self.assertEqual(json.loads(after_python["messages"][-1]["content"]), {"stdout": "7\n", "code_calls_remaining": 7})
         runner.run.assert_awaited_once()
         self.assertEqual(follow_up["messages"][:-2], local_history + [
             {"role": "user", "content": "First turn."}, {"role": "assistant", "content": "Test answer."},
@@ -384,7 +385,7 @@ class ConversationRoutesTests(unittest.TestCase):
                     "capabilities": {
                         "modalities": ["text"], "multi_turn": True, "tool_calling": True,
                         "ordered_system_messages": True, **self.pool.models[self.pool.model],
-                        "max_output_tokens": 8192, "reasoning_default": "enabled",
+                        "max_output_tokens": 8192, "reasoning_default": "enabled", "tool_loop_reasoning": "always",
                     },
                 }]})
             requests.append(request.content.decode())
@@ -479,7 +480,7 @@ class ConversationRoutesTests(unittest.TestCase):
                     self.assertEqual(result["error"], "Python is temporarily unavailable.")
                     yield "Python is tijdelijk onbeschikbaar."
                 else:
-                    self.assertEqual(result, {"stdout": "333833500"})
+                    self.assertEqual(result, {"stdout": "333833500", "code_calls_remaining": 7})
                     yield f"Resultaat {result['stdout']}."
             elif "run_python" in calls[-1]:
                 yield [{"type": "function", "id": "python-test",
@@ -509,7 +510,7 @@ class ConversationRoutesTests(unittest.TestCase):
                 self.assertEqual([event["status"] for event in unavailable if event["type"] == "tool_call"],
                                  ["failed"])
                 self.assertIn("run_python", calls[-2])
-                self.assertEqual(calls[-1], ["web_search"])
+                self.assertEqual(calls[-1], calls[-2])
                 runner.run.assert_not_awaited()
                 runner.available = True
                 events = send(pilot, pilot_messages)
@@ -943,7 +944,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         controls = {"thinking_modes": ["default"], "reasoning_efforts": ["none", "high"], "reasoning_default": "high"}
         capabilities = {
             "modalities": ["text", "image"], "multi_turn": True, "tool_calling": True,
-            "ordered_system_messages": True, "max_output_tokens": 4096, **controls,
+            "ordered_system_messages": True, "max_output_tokens": 4096, "tool_loop_reasoning": "never", **controls,
         }
         base = {"resolved_backend": "vllm_serve", "is_loaded": True, "capabilities": capabilities}
         entries = [
@@ -963,7 +964,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(base_url="http://pool", transport=httpx.MockTransport(admin)) as client:
             pool = LLMPool(client, "chat", remote_chat_models=["remote"], reasoning_defaults={"remote": "none"})
             local = {**controls, "ordered_system_messages": True, "remote": False, "reasoning_default": "high",
-                     "max_output_tokens": 4096, "can_request_prompt": True}
+                     "max_output_tokens": 4096, "can_request_prompt": True, "tool_loop_reasoning": "never"}
             self.assertEqual(await pool.loaded_chat_models(), {"chat": local})
             self.assertEqual(await pool.loaded_chat_models(include_remote=True), {
                 "chat": local, "remote": {**local, "remote": True, "reasoning_default": "none", "can_request_prompt": False},

@@ -24,6 +24,8 @@ PUBLIC = "https://chat.example.test"
 
 
 class ChatFixture(unittest.TestCase):
+    tool_loop_reasoning = "always"
+
     def setUp(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "chats.sqlite3"
         self.store = ChatStore(database)
@@ -48,7 +50,7 @@ class ChatFixture(unittest.TestCase):
                 "capabilities": {
                     "modalities": ["text"], "multi_turn": True, "tool_calling": True,
                     "thinking_modes": ["default"], "reasoning_efforts": [], "ordered_system_messages": True,
-                    "max_output_tokens": 8192,
+                    "max_output_tokens": 8192, "tool_loop_reasoning": self.tool_loop_reasoning,
                 },
             }
             remote = {**local, "name": "remote", "resolved_backend": "openai_remote",
@@ -111,6 +113,7 @@ class ChatToolTests(ChatFixture):
             self.offer_calls(*programs)
         self.assertIn('"type": "done"', self.client.post(f"{self.chat()}/messages", json={"text": "Calculate."}).text)
         chat = self.chat()
+        self.set_settings(chat, "none", False)
         events = list(self.voice_replies(chat, turns=2))
         self.assertEqual(events, [{"type": "done", "turn_id": turn["id"]}
                                   for turn in self.client.get(chat).json()["turns"]])
@@ -119,15 +122,18 @@ class ChatToolTests(ChatFixture):
         self.assertEqual([tool["function"]["name"] for tool in text["tools"]], ["web_search", "run_python", "bash"])
         self.assertEqual(text["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
                          + prompts.WEB_SEARCH_INSTRUCTIONS + prompts.CHAT_FILE_INSTRUCTIONS)
-        self.assertEqual(after_search["tools"], text["tools"][1:])
-        self.assertEqual(after_search["instructions"], text["instructions"])
-        self.assertEqual(final["instructions"], text["instructions"] + prompts.DEFAULT_TOOLS_CLOSED)
-        self.assertNotIn("tools", final)
+        for request in (after_search, final):
+            self.assertEqual(request["tools"], text["tools"])
+            self.assertEqual(request["instructions"], text["instructions"])
+        self.assertNotIn("tool_choice", after_search)
+        self.assertEqual(final["tool_choice"], "none")
+        self.assertEqual(json.loads(after_search["messages"][-1]["content"])["search_calls_remaining"], 0)
         self.assertEqual(len(self.requests), 9)
         self.assertEqual([r["decoding"]["max_tokens"] for r in self.requests], [4096] * 9)
         for index, voice in enumerate((self.requests[3:6], self.requests[6:])):
             for typed, spoken in zip(self.requests[:3], voice):
                 self.assertEqual(spoken.get("tools"), typed.get("tools"))
+                self.assertEqual(spoken.get("tool_choice"), typed.get("tool_choice"))
                 self.assertEqual(spoken["instructions"], typed["instructions"] + prompts.DEFAULT_VOICE_INSTRUCTIONS)
             last = voice[-1]
             results = [m for m in last["messages"] if m["role"] == "tool"][-len(lookups + programs):]
@@ -233,6 +239,7 @@ class ChatToolTests(ChatFixture):
                          [e for e in live if e["status"] in ("completed", "failed")])
 
     def test_search_remains_available_after_the_execution_budget_runs_out(self):
+        self.tool_loop_reasoning = "except_when_closed"
         chat = self.chat()
         search = WebSearch(None)
         search.search = AsyncMock(return_value=[SearchResult("A source", "https://example.test/", "Answer")])
@@ -240,8 +247,9 @@ class ChatToolTests(ChatFixture):
         app.state.bash_enabled = True
         calls = [{"id": f"py-{i}", "type": "function",
                   "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}} for i in range(8)]
-        self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': calls})}\n")
-        self.offer_calls({"id": "search", "type": "function", "function": {
+        completed = {"tool_calls": calls, "reasoning_text": "Check the result."}
+        self.replies.append(f"event: response.completed\ndata: {json.dumps(completed)}\n")
+        self.offer_calls({**calls[0], "id": "over"}, {"id": "search", "type": "function", "function": {
             "name": "web_search", "arguments": '{"query":"weather","language":"nl"}',
         }})
         response = self.client.post(f"{chat}/messages", json={"text": "Calculate, then search."})
@@ -249,9 +257,15 @@ class ChatToolTests(ChatFixture):
         self.assertEqual(self.runner.run.await_count, 8)
         search.search.assert_awaited_once()
         self.assertEqual([[t["function"]["name"] for t in req["tools"]] for req in self.requests],
-                         [["web_search", "run_python", "bash"], ["web_search"], ["web_search"]])
+                         [["web_search", "run_python", "bash"]] * 3)
+        self.assertTrue(all("tool_choice" not in request for request in self.requests))
+        denied, found = [json.loads(m["content"]) for m in self.requests[-1]["messages"][-2:]]
+        self.assertIn("exhausted", denied["error"])
+        self.assertEqual(denied["code_calls_remaining"], 0)
+        self.assertEqual(found["search_calls_remaining"], LIMITS.search_calls_per_reply - 1)
+        self.assertEqual(self.requests[-1]["messages"][2]["reasoning_content"], "Check the result.")
         results = [m["tool_call_id"] for m in self.requests[-1]["messages"] if m["role"] == "tool"]
-        self.assertEqual(results, [c["id"] for c in calls] + ["search"])
+        self.assertEqual(results, [c["id"] for c in calls] + ["over", "search"])
         for request in self.requests:
             self.assertEqual(request["instructions"].count("attachment:/output/"), 1)
             self.assertNotIn("attachment", json.dumps([request["tools"], request["messages"]]))
@@ -274,6 +288,12 @@ class ChatToolTests(ChatFixture):
             response = self.client.post(f"{chat}/messages", json={"text": "Calculate twice."})
             expected_tools = ["run_python", "bash"]
             self.assertEqual([tool["function"]["name"] for tool in self.requests[0]["tools"]], expected_tools)
+            for tool in self.requests[0]["tools"]:
+                fn = tool["function"]
+                self.assertIn("MUST NOT exceed 4096 UTF-8 bytes per call.", fn["description"])
+                field, = fn["parameters"]["properties"].values()
+                self.assertEqual(field["maxLength"], 4096)
+                self.assertIn("rejected without execution.", fn["description"])
             for request in self.requests:
                 self.assertNotIn("search", request["instructions"].lower())
                 self.assertEqual(request["instructions"],
@@ -317,7 +337,7 @@ class ChatToolTests(ChatFixture):
 
     def test_bash_sends_the_full_command_at_the_program_limit(self):
         chat = self.chat()
-        command = "printf hello\n#" + "x" * (4096 - len("printf hello\n#"))
+        command = "printf hello\n#".ljust(8192, "x")
         call = {"id": "bash", "type": "function", "function": {"name": "bash",
                 "arguments": json.dumps({"command": command})}}
         self.replies.extend([
@@ -334,7 +354,7 @@ class ChatToolTests(ChatFixture):
         self.assertEqual(events[-1], {"type": "done", "turn_id": self.client.get(chat).json()["turns"][-1]["id"]})
         self.assertEqual(self.runner.run.await_args.kwargs["code"], command)
         self.assertEqual(json.loads(self.requests[-1]["messages"][-1]["content"]),
-                         {"stdout": "out", "stderr": "err", "exit_code": 41})
+                         {"stdout": "out", "stderr": "err", "exit_code": 41, "code_calls_remaining": 7})
 
     def test_shared_budget_allows_recovery_after_python_failure(self):
         chat = self.chat()
@@ -369,13 +389,15 @@ class ChatToolTests(ChatFixture):
         self.assertEqual([tool["function"]["name"] for tool in self.requests[2]["tools"]],
                          ["run_python", "bash"])
         self.assertEqual(json.loads(self.requests[2]["messages"][-1]["content"]),
-                         {"error": error, "diagnostic": diagnostic})
-        self.assertNotIn("tools", self.requests[8])
-        self.assertIn(prompts.DEFAULT_TOOLS_CLOSED, self.requests[8]["instructions"])
+                         {"error": error, "diagnostic": diagnostic, "code_calls_remaining": 6})
+        self.assertEqual(self.requests[8]["tool_choice"], "none")
+        self.assertEqual(self.requests[8]["instructions"], self.requests[0]["instructions"])
         results = [m for m in self.requests[8]["messages"] if m["role"] == "tool"]
         self.assertEqual([m["tool_call_id"] for m in results], [f"call-{i}" for i in range(8)])
+        self.assertEqual([json.loads(m["content"])["code_calls_remaining"] for m in results], list(range(7, -1, -1)))
+        self.assertEqual(json.loads(results[-1]["content"])["tool_status"], prompts.DEFAULT_TOOLS_CLOSED)
         self.assertEqual(json.loads(self.requests[2]["messages"][-3]["content"]), {
-            "stdout": "Archive metadata\n", "truncated": True, "stopped": False,
+            "stdout": "Archive metadata\n", "code_calls_remaining": 7, "truncated": True, "stopped": False,
             "stdout_truncated": True, "stderr_truncated": False,
         })
         saved = self.client.get(chat).json()

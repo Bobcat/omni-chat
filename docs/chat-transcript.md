@@ -127,6 +127,7 @@ the Python program from round 1, its result and the answer from round 2.
 | `rounds[].transcript` | The [snapshot decision](chat-inspector.md#transcript-availability-in-each-round) before this model call. Only `available` includes the exact UTF-8 byte count. It means the file was ready. A tool may never have read it. Missing data stays unknown. |
 | `rounds[].finish_reason` | LLM Pool’s reported `stop`, `length`, `tool_calls` or `cancelled` value. Omit other or missing values. A round can be `completed` with `length` if the answer reached its output limit after producing text. |
 | `rounds[].tools` | One entry per requested call in model order. Each has `call_id` and `name`. Record `outcome`, `truncated`, `files`, `wait_ms` and `run_ms` when known. |
+| `rounds[].prior_reasoning_omitted` | Auto records `true` when the request omitted earlier reasoning. The size estimate must avoid subtracting it twice. |
 | `rounds[].header_tokens` | Auto's estimate for instructions, tool definitions, clock and notices. |
 | `rounds[].metrics` | Available token counts, context window, timings and token rate under LLM Pool’s field names. Omit missing measurements. |
 | `rounds[].reasoning` | The retained reasoning for this round, with its original byte count. |
@@ -204,8 +205,8 @@ Text and voice use the same rules, including after a restart or model
 switch. [Auto](automatic-history-compaction.md#what-auto-keeps) starts
 in Full. It can shorten older results and replace older exchanges with a
 [question index](automatic-history-compaction.md#index-and-removal). Check file access each round.
-Include an original result's address in a placeholder only while that
-round has a snapshot.
+Keep existing addresses when the file tools close. In that case the model
+can still see earlier excerpts but cannot read the file again.
 
 | Mode | Assistant text from earlier turns | Tool calls and results sent automatically |
 | --- | --- | --- |
@@ -223,8 +224,9 @@ prefix, placeholders and interruption marker only when building a request.
 **The active loop always runs in Full.** Add the clock, any notice of
 new uploads and the current question once. Append each assistant message
 and its tool results to the working list. Keep the clock and upload
-notice stable. Recompute the tools and instructions as budgets expire.
-Carry the reasoning required by the target model within the active loop.
+notice stable. Keep tool definitions and instructions as budgets expire.
+Add remaining calls and the closing notice only to live tool results.
+Use the target model's [reasoning policy](tool-loop-reasoning.md).
 Never inject stored reasoning from earlier turns into the message list.
 
 The controller builds requests directly from the in-memory records.
@@ -272,8 +274,8 @@ In 126 single-turn trials with thinking enabled, the median was 1,203
 characters and the maximum was 11,875. All fit even at four bytes per
 character. Longer PDF trials recorded only tokens and are excluded.
 At 10,000 turns the reasoning cap alone allows 625 MiB. Eight code
-calls per turn at 4 KiB of code, 16 KiB of stdout and 4 KiB of stderr
-each could add about 1.83 GiB. Both figures exclude search results,
+calls per turn at the 8 KiB code limit, 16 KiB of stdout and 4 KiB of stderr
+each could add about 2.14 GiB. Both figures exclude search results,
 JSON escaping and database overhead.
 
 ### Completing, stopping and failing
@@ -431,7 +433,8 @@ Positions start at zero. A tool message's content is JSON text. Decode it
 with json.loads before reading stdout. Print only the relevant excerpt.
 ```
 
-With no snapshot omit the instructions and any lookup addresses.
+Omit the instructions and lookup addresses when the file is unavailable.
+If file tools close, keep the previous prompt prefix and skip the snapshot.
 Show the reason in the Inspector.
 
 #### Transfer and isolation

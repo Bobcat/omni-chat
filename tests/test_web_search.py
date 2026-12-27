@@ -289,7 +289,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[1]["messages"][-2]["tool_calls"], [call])
         tool_result = requests[1]["messages"][-1]
         self.assertEqual(tool_result["tool_call_id"], call["id"])
-        self.assertEqual(json.loads(tool_result["content"]), {"error": events[1]["error"]})
+        self.assertEqual(json.loads(tool_result["content"]), {"error": events[1]["error"], "search_calls_remaining": 3})
 
     async def test_parallel_searches_and_later_round_keep_model_order(self):
         requests = []
@@ -395,18 +395,19 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertCountEqual(searches, ["slow", "fast"])
         self.assertEqual(events[-1], {"type": "done"})
-        self.assertNotIn("tools", requests[1])
-        self.assertNotIn("parallel_tool_calls", requests[1])
-        self.assertEqual(requests[1]["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
-                         + prompts.WEB_SEARCH_INSTRUCTIONS + prompts.DEFAULT_TOOLS_CLOSED)
+        self.assertEqual(requests[1]["tools"], requests[0]["tools"])
+        self.assertEqual(requests[1]["tool_choice"], "none")
+        self.assertEqual(requests[1]["instructions"], requests[0]["instructions"])
         results = {
             message["tool_call_id"]: json.loads(message["content"])
             for message in requests[1]["messages"] if message["role"] == "tool"
         }
         self.assertEqual(list(results), ["slow", "fast", "excess"])
-        self.assertEqual(results["slow"], {"error": "The search timed out."})
+        self.assertTrue(all(r["search_calls_remaining"] == 0 and r["search_status"] for r in results.values()))
+        self.assertEqual(results["slow"]["error"], "The search timed out.")
         self.assertEqual(results["fast"]["results"][0]["number"], 1)
-        self.assertEqual(results["excess"], {"error": "The search budget for this reply was reached."})
+        self.assertEqual(results["excess"]["error"], "The search budget for this reply was reached.")
+        self.assertEqual(results["excess"]["tool_status"], prompts.DEFAULT_TOOLS_CLOSED)
 
     async def test_raw_tool_frames_after_search_are_not_streamed_or_saved(self):
         frames = [
@@ -423,7 +424,9 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                     if len(requests) == 1:
                         calls = [search_call(str(i), f"winkel {i}") for i in range(4)]
                         return stream(("response.completed", {"tool_calls": calls}))
-                    self.assertNotIn("tools", requests[-1])
+                    self.assertEqual(requests[-1]["tool_choice"], "none")
+                    if len(requests) == 3:
+                        self.assertIn(prompts.FINAL_RETRY, requests[-1]["messages"][-1]["content"])
                     return stream(
                         *(("response.output_text.delta", {"delta": piece}) for piece in [*frames, answer]),
                         ("response.completed", {}),
@@ -444,7 +447,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                     events = await search_reply(chat, pool, "Vergelijk de winkels.", WebSearch(search_client))
 
                 self.assertEqual(len(searches), 4)
-                self.assertEqual(len(requests), 2)
+                self.assertEqual(len(requests), 2 if answer else 3)
                 self.assertEqual("".join(e["text"] for e in events if e["type"] == "delta"), answer)
                 if answer:
                     self.assertEqual(events[-1], {"type": "done"})
@@ -540,6 +543,8 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(cancelled.is_set())
         self.assertEqual(events[-1], {"type": "done"})
-        self.assertEqual(["tools" in request for request in requests], [True, True, False])
+        self.assertTrue(all(r["tools"] == requests[0]["tools"] for r in requests))
+        self.assertEqual([r.get("tool_choice") for r in requests], [None, None, "none"])
+        self.assertIn(prompts.DEFAULT_TOOLS_CLOSED, requests[-1]["messages"][-1]["content"])
         self.assertEqual(requests[-1]["messages"][-1]["tool_call_id"], "weather")
         self.assertEqual(json.loads(requests[-1]["messages"][-1]["content"])["results"][0]["number"], 1)

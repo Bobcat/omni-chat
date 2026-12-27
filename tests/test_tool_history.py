@@ -13,6 +13,7 @@ from app.conversation.temporary import Session
 from app.conversation.tool_selection import select_reply_tools
 from app.main import app
 from app.tools.contract import ToolError
+from app.tools.run_python import ExecutionBudget
 from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
 from test_chat_tools import ChatFixture
@@ -65,6 +66,7 @@ class ToolHistoryTests(ChatFixture):
                     with self.assertRaisesRegex(ValueError, "sandbox_chat_json"):
                         config._process_settings()
 
+    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", False)
     def test_exact_history_and_storage_across_modes_and_model_switches(self):
         for mode in ("none", "minimal", "placeholder", "full"):
             with self.subTest(mode=mode), patch(MODE, mode):
@@ -76,7 +78,8 @@ class ToolHistoryTests(ChatFixture):
                     {"role": "assistant", "content": "", "tool_calls": [PYTHON]},
                     {"role": "tool", "tool_call_id": "p", "content": '{"stdout": "1000\\n"}'},
                 ]
-                self.assertEqual(active[-2:], pair)
+                self.assertEqual(active[-2], pair[0])
+                self.assertEqual(json.loads(active[-1]["content"]), {"stdout": "1000\n", "code_calls_remaining": 7})
                 with self.store._connect() as db:
                     raw = db.execute("SELECT record FROM turns ORDER BY id DESC LIMIT 1").fetchone()[0]
                 self.assertEqual(json.loads(raw)["messages"][1:3], pair)
@@ -133,6 +136,109 @@ class ToolHistoryTests(ChatFixture):
         self.assertNotIn("reasoning_content", json.dumps(history))
         self.assertNotIn("step.", json.dumps(history))
 
+    def test_model_policy_controls_only_prior_reasoning_in_open_and_closed_requests(self):
+        second = {**PYTHON, "id": "p2"}
+        for policy in ("always", "except_when_closed", "never"):
+            with self.subTest(policy=policy), patch("app.conversation.tool_selection.ExecutionBudget",
+                                                   return_value=ExecutionBudget(2)):
+                self.tool_loop_reasoning = policy
+                chat = self.chat()
+                self.set_settings(chat, "auto", False)
+                self.replies.extend([
+                    response(tool_calls=[PYTHON], reasoning_text="First."),
+                    response("Checking.", tool_calls=[second], reasoning_text="Second."),
+                ])
+                closed = self.ask(chat, "Calculate.", "Done.")
+                opened = self.requests[-2]["messages"]
+                self.assertTrue(self.requests[-2]["tools"])
+                self.assertEqual(self.requests[-1]["tools"], self.requests[-2]["tools"])
+                self.assertEqual(self.requests[-1]["tool_choice"], "none")
+                self.assertNotIn("tool_loop_reasoning", self.requests[-1])
+                self.assertEqual(opened[2].get("reasoning_content"), None if policy == "never" else "First.")
+                self.assertEqual([m["reasoning_content"] for m in closed if "reasoning_content" in m],
+                                 ["First.", "Second."] if policy == "always" else [])
+                self.assertEqual([m["content"] for m in closed[2::2]], ["", "Checking."])
+                self.assertEqual([m["tool_calls"] for m in closed[2::2]], [[PYTHON], [second]])
+                self.assertEqual([m["tool_call_id"] for m in closed[3::2]], ["p", "p2"])
+                results = [json.loads(m["content"]) for m in closed[3::2]]
+                self.assertEqual([result["stdout"] for result in results], ["2\n"] * 2)
+                self.assertEqual([result["code_calls_remaining"] for result in results], [1, 0])
+                self.assertEqual(results[-1]["tool_status"], prompts.DEFAULT_TOOLS_CLOSED)
+                with self.store._connect() as db:
+                    row = db.execute("SELECT record FROM turns ORDER BY id DESC LIMIT 1").fetchone()
+                rounds = json.loads(row[0])["rounds"]
+                self.assertEqual([s["reasoning"]["head"] for s in rounds[:2]], ["First.", "Second."])
+                self.assertEqual([s.get("prior_reasoning_omitted", False) for s in rounds],
+                                 [False, policy == "never", policy != "always"])
+
+    def test_closed_tools_allow_one_plain_text_retry_without_execution(self):
+        for kind in ("structured", "filtered", "repeated"):
+            with self.subTest(kind=kind), patch("app.conversation.tool_selection.ExecutionBudget",
+                                              return_value=ExecutionBudget(1)):
+                chat = self.chat()
+                if kind == "structured":
+                    self.assertEqual(self.client.put(chat + "/model", json={"model": "remote"}).status_code, 204)
+                self.requests.clear()
+                self.runner.run.reset_mock()
+                self.replies.extend([
+                    response(tool_calls=[PYTHON], reasoning_text="Calculate."),
+                    response("\n<tool_call><function=run_python>extra</function></tool_call>\n") if kind == "filtered" else
+                    response(tool_calls=[{**PYTHON, "id": "extra"}]),
+                    response(tool_calls=[{**PYTHON, "id": "again"}]) if kind == "repeated" else response("Done."),
+                ])
+                stream = self.client.post(chat + "/messages?dev", json={"text": "Calculate."})
+                events = [json.loads(line) for line in stream.text.splitlines()]
+                self.assertEqual(events[-1]["type"], "error" if kind == "repeated" else "done")
+                self.assertEqual(len([e for e in events if e["type"] == "pool_trace"]), 3)
+                self.runner.run.assert_awaited_once()
+                first, closed, retry = self.requests
+                for request in (closed, retry):
+                    self.assertEqual(request["tools"], first["tools"])
+                    self.assertEqual(request["instructions"], first["instructions"])
+                    self.assertEqual(request["tool_choice"], "none")
+                    self.assertEqual(request["messages"][2]["reasoning_content"], "Calculate.")
+                self.assertIn(prompts.FINAL_RETRY, retry["messages"][-1]["content"])
+                with self.store._connect() as db:
+                    record = json.loads(db.execute("SELECT record FROM turns ORDER BY id DESC LIMIT 1").fetchone()[0])
+                self.assertNotRegex(str(record["messages"]), "calls_remaining|tool_status|<tool_call>")
+
+    def test_consecutive_refusals_close_unused_search_without_running_more_code(self):
+        chat = self.chat()
+        search = app.state.web_search = WebSearch(None)
+        search.search = AsyncMock()
+        self.replies.extend(response(tool_calls=[{**PYTHON, "id": str(i)}]) for i in range(3))
+        with patch("app.conversation.tool_selection.ExecutionBudget", return_value=ExecutionBudget(1)):
+            self.ask(chat, "Calculate.", "Done.")
+        self.assertEqual([r.get("tool_choice") for r in self.requests], [None, None, None, "none"])
+        self.runner.run.assert_awaited_once()
+        search.search.assert_not_awaited()
+
+    def test_oversize_programs_return_errors_and_allow_a_retry_within_the_shared_budget(self):
+        app.state.bash_enabled = True
+        chat = self.chat()
+        retry = "# " + "é" * 4095
+        self.replies.extend([
+            response(tool_calls=[call("p", "run_python", code="é" * 4097)]),
+            response(tool_calls=[call("b", "bash", command="x" * 8193)]),
+            response(tool_calls=[call("retry", "run_python", code=retry)]),
+        ])
+        with patch("app.conversation.tool_selection.ExecutionBudget", return_value=ExecutionBudget(3)):
+            messages = self.ask(chat, "Calculate.", "Done.")
+        self.runner.run.assert_awaited_once()
+        self.assertEqual(self.runner.run.await_args.kwargs["code"], retry)
+        results = [m for m in messages if m["role"] == "tool"]
+        self.assertEqual([m["tool_call_id"] for m in results], ["p", "b", "retry"])
+        bodies = [json.loads(m["content"]) for m in results]
+        self.assertEqual([r["code_calls_remaining"] for r in bodies], [2, 1, 0])
+        self.assertEqual(bodies[0]["error"], "Python code is 8194 UTF-8 bytes. Limit it to 4096 bytes per call.")
+        self.assertEqual(bodies[1]["error"], "Bash code is 8193 UTF-8 bytes. Limit it to 4096 bytes per call.")
+        self.assertEqual(bodies[2]["stdout"], "2\n")
+        self.assertNotIn("tool_choice", self.requests[-2])
+        self.assertEqual(self.requests[-1]["tool_choice"], "none")
+        saved = self.client.get(chat).json()["turns"][-1]
+        self.assertEqual([row["status"] for row in saved["tool_activity"]], ["failed", "failed", "completed"])
+
+    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", False)
     def test_multiple_rounds_replay_exact_pairs_without_reasoning_and_respect_mode_changes(self):
         chat = self.chat()
         app.state.bash_enabled = True
@@ -152,6 +258,11 @@ class ToolHistoryTests(ChatFixture):
         self.assertEqual(active[2]["reasoning_content"], "internal thoughts")
         self.assertIn("private detail", active[4]["content"])
         exchanges = [{k: v for k, v in msg.items() if k != "reasoning_content"} for msg in active[2:]]
+        for message in exchanges:
+            if message["role"] == "tool":
+                body = json.loads(message["content"])
+                del body["code_calls_remaining"]
+                message["content"] = json.dumps(body)
         self.assertEqual([msg["content"] for msg in exchanges if msg["role"] == "assistant"],
                          ["Checking.\n\nOne.", "Retrying."])
         with self.store._connect() as db:
@@ -180,6 +291,7 @@ class ToolHistoryTests(ChatFixture):
         self.set_settings(chat, "none")
         self.replies.append(response("Working.", tool_calls=[PYTHON]))
         pair = self.ask(chat, "First.", "Done.")[2:]
+        pair[1] = {**pair[1], "content": json.dumps({"stdout": "2\n"})}
         app.state.conversations.clear()
         app.state.chat_store = ChatStore(self.store.path)
         self.set_settings(chat, "full")
@@ -297,9 +409,11 @@ class ToolHistoryTests(ChatFixture):
         self.assertEqual([m["tool_calls"] for m in active if "tool_calls" in m], [first, second])
         self.assertEqual(active[2]["reasoning_content"], "Reasoning.")
         self.assertEqual([json.loads(m["content"]) for m in active if m["role"] == "tool"], [
-            {"error": "A previous job was cancelled."}, {"error": "Service stopped."},
-            {"stdout": "private", "stderr": "", "exit_code": 7}, {"stdout": "secret"},
-            {"error": "Bash was cancelled.", "files": "discarded: cancelled"},
+            {"error": "A previous job was cancelled.", "code_calls_remaining": 6},
+            {"error": "Service stopped.", "search_calls_remaining": 3},
+            {"stdout": "private", "stderr": "", "exit_code": 7, "code_calls_remaining": 6},
+            {"stdout": "secret", "code_calls_remaining": 4},
+            {"error": "Bash was cancelled.", "files": "discarded: cancelled", "code_calls_remaining": 4},
         ])
         self.assertNotIn("[Tools used:", json.dumps(active))
         with self.store._connect() as db:

@@ -63,11 +63,13 @@ class ProgramResult:
     files_error: str | None = None
 
 
-def valid_code(code: str) -> bool:
+def encode_program(code: object) -> bytes | None:
+    if not isinstance(code, str) or not code.strip() or "\0" in code:
+        return None
     try:
-        return bool(code.strip()) and "\0" not in code and len(code.encode("utf-8")) <= MAX_CODE_BYTES
+        return code.encode("utf-8")
     except UnicodeError:
-        return False
+        return None
 
 
 def valid_runner_text(value: str) -> bool:
@@ -143,7 +145,8 @@ class SandboxPool:
         if profile not in ("python", "bash"):
             raise ValueError("Expected a code profile")
         name = "Python" if profile == "python" else "Bash"
-        if not isinstance(code, str) or not valid_code(code):
+        source_bytes = encode_program(code)
+        if source_bytes is None or len(source_bytes) > MAX_CODE_BYTES:
             raise SandboxError(f"Invalid {name} code for this profile.")
         if chat_json is not None and (not isinstance(chat_json, bytes) or not 0 < len(chat_json) <= MAX_CHAT_BYTES):
             raise ValueError("Invalid chat snapshot")
@@ -154,7 +157,6 @@ class SandboxPool:
         loop = asyncio.get_running_loop()
         run_id = secrets.token_hex(16)
         admitted = False
-        source_bytes = code.encode("utf-8")
         parts = request_parts(files)
         header = {"run_id": run_id, "profile": profile, "access": "public" if public else "local",
                   "fairness_key": fairness_key, "chat_size": len(chat_json) if chat_json else 0,

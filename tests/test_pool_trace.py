@@ -71,9 +71,9 @@ class TraceTests(ChatFixture):
         self.assertEqual([t["exchange"]["metadata"]["transcript"] for t in traces], expected)
         first, second = [t["exchange"]["request"] for t in traces]
         self.assertIn(prompts.CHAT_JSON_INSTRUCTIONS, first["instructions"])
-        self.assertNotIn("tools", second)
-        self.assertIn(prompts.CHAT_FILE_INSTRUCTIONS, second["instructions"])
-        self.assertNotIn("/chat.json", second["instructions"])
+        self.assertEqual(first["tools"], second["tools"])
+        self.assertEqual(first["instructions"], second["instructions"])
+        self.assertEqual(second["tool_choice"], "none")
         self.assertNotIn("transcript_access", json.dumps(self.requests))
 
     @patch("app.conversation.controller.SANDBOX_CHAT_JSON", True)

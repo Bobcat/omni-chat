@@ -81,7 +81,7 @@ class Limits(BaseModel):
     reply_timeout_s: PositiveInt
     final_reply_reserve_s: PositiveInt
     message_timeout_s: PositiveInt
-    code_bytes: PositiveInt = Field(le=4096)
+    code_bytes: PositiveInt = Field(le=8192)
     code_calls_per_reply: PositiveInt
     code_diagnostic_bytes: PositiveInt = Field(le=512)
     tool_argument_overhead_chars: PositiveInt

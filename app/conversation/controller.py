@@ -13,13 +13,19 @@ from app.conversation.compaction import HistoryIndex, compact, encoded, tokens
 from app.conversation.instructions import reply_instructions
 from app.conversation.model import ChatJSON, ChatTurn, TurnReasoning, tool_event
 from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
-from app.upstreams.llm.client import ContextLimitExceeded, LLMPool, PoolError, output_budget
+from app.upstreams.llm.client import ContextLimitExceeded, LLMPool, PoolError, ToolInsteadOfAnswer, output_budget
 from app.upstreams.llm.trace import PoolTrace
 from app.upstreams.sandbox.client import MAX_CHAT_BYTES
 
 
 REPLY_TIMEOUT_S = LIMITS.reply_timeout_s
 FINAL_REPLY_RESERVE_S = LIMITS.final_reply_reserve_s
+
+
+def _with_status(message: dict, **fields) -> dict:
+    # Live instructions must stay out of saved results and future Full history.
+    content = json.dumps({**json.loads(message["content"]), **fields}, ensure_ascii=False)
+    return {**message, "content": content}
 
 
 def default_chat_settings() -> ChatSettings:
@@ -136,6 +142,7 @@ class Conversation:
         interrupted = any(turn.status == "interrupted" for turn in self.turns)
         controls = dict(controls or {})
         window = controls.pop("context_limit_tokens", None)
+        replay = controls.pop("tool_loop_reasoning", "always")
         turn = ChatTurn([user], self.model, uploads=list(uploads or ()), request_id=request_id, mode=mode,
                         public=public, thinking=controls.get("reasoning_effort") or controls.get("thinking"))
         if not self.temporary:
@@ -171,20 +178,23 @@ class Conversation:
             round_number = 0
             retrying = False
             projection = None
+            linked = False
+            final_retry = False
+            refusals = 0
+            tools = [handler.definition for handler in handlers.values()]
+            base = reply_instructions(spoken=spoken, interrupted=interrupted, handlers=handlers)
+            if auto:
+                header = tokens(base + context) + encoded(tools)
             while True:
                 tools_closed |= tool_deadline is not None and loop.time() >= tool_deadline
-                offered = {} if tools_closed else {
+                available = {} if tools_closed else {
                     name: handler for name, handler in handlers.items()
                     if not seen_ids or handler.available
                 }
-                tools_closed |= bool(seen_ids) and not offered
-                tools = [handler.definition for handler in offered.values()]
-                instructions = reply_instructions(spoken=spoken, interrupted=interrupted,
-                                                  tools_closed=tools_closed, handlers=handlers)
-                eligible = any(h.file_access for h in offered.values())
+                tools_closed |= bool(seen_ids) and not available
+                eligible = any(h.file_access for h in available.values())
                 can_read = settings.transcript_access and not blocked and eligible
                 if auto:
-                    header = tokens(instructions + context) + encoded(tools)
                     if not round_number:
                         turn.placeholder_from, turn.full_from = await asyncio.to_thread(
                             compact, self.turns, turn, active[1:], header, reserve, can_read,
@@ -204,15 +214,14 @@ class Conversation:
                         writer = await asyncio.to_thread(ChatJSON, self.turns, limit=MAX_CHAT_BYTES)
                     reasoning.finish(turn)
                     chat_json = writer.render(turn)
-                    if chat_json is None:
-                        transcript = {"state": "too_large"}
-                    else:
-                        transcript = {"state": "available", "bytes": len(chat_json)}
-                        instructions += prompts.CHAT_JSON_INSTRUCTIONS
-                key = (turn.full_from, chat_json is not None, turn.placeholder_from)
+                    linked = chat_json is not None
+                    transcript = {"state": "available", "bytes": len(chat_json)} if linked else {"state": "too_large"}
+                # Keep the last projection when file tools close. No new snapshot is needed.
+                instructions = base + (prompts.CHAT_JSON_INSTRUCTIONS if linked else "")
+                key = (turn.full_from, linked, turn.placeholder_from)
                 if key != projection:
                     history = self._model_history(mode, *key)
-                    index = HistoryIndex(self.turns, turn.placeholder_from, chat_json is not None).text()
+                    index = HistoryIndex(self.turns, turn.placeholder_from, linked).text()
                     projection = key
                     if trace:
                         trace.history = len(history)
@@ -221,13 +230,22 @@ class Conversation:
                 round_reasoning = None
                 round_number += 1
                 step = {"number": round_number, "status": "running"}
+                if tools_closed and replay == "except_when_closed":
+                    for message in active:
+                        message.pop("reasoning_content", None)
+                    replay = "never"
                 if auto:
-                    step["header_tokens"] = header + (tokens(prompts.CHAT_JSON_INSTRUCTIONS) if chat_json else 0)
+                    if replay == "never" and reasoning.total:
+                        step["prior_reasoning_omitted"] = True
+                    step["header_tokens"] = header + (tokens(prompts.CHAT_JSON_INSTRUCTIONS) if linked else 0)
                 if not self.temporary:
                     step["transcript"] = transcript
                 turn.rounds.append(step)
                 yield {"type": "model_round", "round": round_number}
                 messages = history + active
+                if tools_closed:
+                    notice = prompts.FINAL_RETRY if final_retry else prompts.DEFAULT_TOOLS_CLOSED
+                    messages[-1] = _with_status(messages[-1], tool_status=notice)
                 if index:
                     first = 0 if history else 1  # The active question follows the clock.
                     messages[first] = {**messages[first], "content": index + messages[first]["content"]}
@@ -235,6 +253,7 @@ class Conversation:
                     messages,
                     model=self.model or None,
                     tools=tools,
+                    tools_closed=tools_closed,
                     instructions=instructions,
                     round_details=step,
                     **controls,
@@ -243,7 +262,7 @@ class Conversation:
                 try:
                     async with aclosing(upstream) as events:
                         while True:
-                            delta_deadline = tool_deadline if tools and not round_chunks else deadline
+                            delta_deadline = tool_deadline if available and not round_chunks else deadline
                             if delta_deadline is not None and loop.time() >= delta_deadline:
                                 raise TimeoutError
                             async with asyncio.timeout_at(delta_deadline):
@@ -272,12 +291,21 @@ class Conversation:
                                 break
                             round_chunks.append(chunk)
                             yield {"type": "delta", "text": chunk}
+                except ToolInsteadOfAnswer:
+                    if not tools_closed or final_retry:
+                        raise
+                    round_chunks.clear()  # A filtered frame can leave whitespace, never answer text.
+                    step["status"] = "failed"
+                    if trace and trace.pending:
+                        yield trace.event(step, "model_error")
+                    final_retry = True
+                    continue
                 except ContextLimitExceeded as exc:
                     if not auto or retrying or round_chunks or "reasoning" in step or exc.emitted:
                         raise
                     boundary = await asyncio.to_thread(
                         compact, self.turns, turn, active[1:], step["header_tokens"], reserve,
-                        can_read and transcript["state"] != "too_large", retry=True,
+                        linked or (can_read and not omitted), retry=True,
                     )
                     if boundary == (turn.placeholder_from, turn.full_from):
                         raise
@@ -288,7 +316,7 @@ class Conversation:
                         yield trace.event(step, exc.code)
                     continue
                 except TimeoutError:
-                    if deadline is None or not tools or round_chunks or not tool_deadline <= loop.time() < deadline:
+                    if deadline is None or not available or round_chunks or not tool_deadline <= loop.time() < deadline:
                         raise
                     step["status"] = "timeout"
                     retrying = False
@@ -313,12 +341,13 @@ class Conversation:
                 step["tools"] = [{"call_id": key, "name": name} for key, name, _ in parsed_calls]
                 if trace and trace.pending:
                     yield trace.event(step)
-                reject_batch = any(name not in offered for _, name, _ in parsed_calls)
-                if reject_batch:
-                    if not seen_ids or tools_closed:
-                        raise PoolError("llm-pool requested an unavailable tool.")
-                    # Return a result for the rejected call before asking for the answer.
-                    tools_closed = True
+                unknown = any(name not in handlers for _, name, _ in parsed_calls)
+                if (unknown and not seen_ids) or final_retry:
+                    raise PoolError("llm-pool requested an unavailable tool.")
+                final_retry = tools_closed
+                # Bound repeated requests for a spent budget while other tools are still open.
+                refusals = refusals + 1 if all(name not in available for _, name, _ in parsed_calls) else 0
+                tools_closed |= unknown or refusals >= 2
 
                 for call_id, _, _ in parsed_calls:
                     if call_id in seen_ids:
@@ -329,12 +358,12 @@ class Conversation:
 
                 batch = []
                 for (_, name, arguments), tool in zip(parsed_calls, step["tools"]):
-                    if reject_batch:
+                    if unknown or final_retry:
                         if name not in handlers:
                             tool["unknown"] = True
                         batch.append((tool, None, None, ToolError("No tools are available for the rest of this reply.")))
                         continue
-                    handler = offered[name]
+                    handler = handlers[name]
                     try:
                         prepared = handler.prepare(arguments)
                     except MalformedToolArguments as exc:
@@ -435,10 +464,12 @@ class Conversation:
 
                 step["status"] = "completed"
                 assistant, *tool_messages = turn.messages[step["assistant_message"]:]
-                if round_reasoning is not None:
+                if round_reasoning is not None and replay != "never":
                     assistant = {**assistant, "reasoning_content": round_reasoning}
                 retrying = False
-                active.extend([assistant, *tool_messages])
+                active.append(assistant)
+                for message, (_, handler, _, _) in zip(tool_messages, batch, strict=True):
+                    active.append(_with_status(message, **handler.budget_status()) if handler else message)
 
             if not turn.assistant.strip():
                 raise PoolError("The model returned an empty reply.")
