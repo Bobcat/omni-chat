@@ -16,10 +16,6 @@ class PoolError(RuntimeError):
     pass
 
 
-class ToolInsteadOfAnswer(PoolError):
-    pass
-
-
 class ContextLimitExceeded(PoolError):
     code = "context_limit_exceeded"
     emitted = False
@@ -288,15 +284,18 @@ class LLMPool:
                                 has_answer_text |= bool(tail.strip())
                                 if tail:
                                     yield tail
-                                if text_filter.discarded and not has_answer_text and not calls:
-                                    raise ToolInsteadOfAnswer("The model tried to call a tool instead of answering.")
-                            if not has_answer_text and not calls and completed.get("finish_reason") == "length":
-                                raise PoolError(
-                                    "The model used its output limit before answering. "
-                                    "Try a lower thinking setting or a shorter request."
-                                )
+                                if text_filter.discarded and not tools_closed and not has_answer_text and not calls:
+                                    raise PoolError("The model tried to call a tool instead of answering.")
                             if calls:
                                 yield calls
+                            elif not has_answer_text:
+                                if reason == "length":
+                                    raise PoolError(
+                                        "The model used its output limit before answering. "
+                                        "Try a lower thinking setting or a shorter request."
+                                    )
+                                if tools_closed and reason not in ("stop", None):
+                                    raise PoolError("The model returned an empty reply.")
                             return
                         elif event == "response.failed":
                             _check_reply_error(line.removeprefix("data:"), "error", emitted)

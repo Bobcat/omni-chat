@@ -304,6 +304,11 @@ of only unavailable calls, when all tools are unavailable or when the
 execution deadline arrives. Keep the closing message and counters out of
 saved results. The live Inspector request shows them.
 
+In the original A and A+B trials, Gemma and Glimmer never triggered the
+extra answer attempt. The current controller also retries once when a
+closed round ends normally with no visible answer, including a response
+containing only reasoning. It keeps tools closed for that retry.
+
 The model sees a 4,096-byte program limit. OmniChat and Sandbox Pool
 accept up to 8,192 UTF-8 bytes to allow for estimation errors. A longer
 program within the argument size guard costs one call and returns an
@@ -325,6 +330,10 @@ the extracted text. It did not grade the layout or amounts.
 | Qwen 4, Qwen 3.8 and Inkling 2 Mini, short tasks | 10/12 | 10/12 | 11/12 |
 | DeepSeek Flash Max, short tasks | 8/12 | 10/12 | 12/12 |
 | DeepSeek Flash Max, CSV to PDF | 1/3 | 3/3 | 0/3 |
+
+Glimmer sometimes printed raw `atem` tool syntax as an answer. The filter
+missed it in 2/16 baseline turns and 3/16 A turns. We saw no such output
+in the 16 A+B turns. The filter still does not recognise this syntax.
 
 With eight fixed code calls and one unread file, Qwen 4, Qwen 3.8 and
 Inkling each stopped asking for more tools under A+B. Extra generation

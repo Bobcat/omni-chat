@@ -172,7 +172,13 @@ class ToolHistoryTests(ChatFixture):
                                  [False, policy == "never", policy != "always"])
 
     def test_closed_tools_allow_one_plain_text_retry_without_execution(self):
-        for kind in ("structured", "filtered", "repeated"):
+        closed_responses = {
+            "structured": response(tool_calls=[{**PYTHON, "id": "extra"}]),
+            "filtered": response("\n<tool_call><function=run_python>extra</function></tool_call>\n"),
+            "empty": response(finish_reason="stop"),
+            "reasoning": response(reasoning_text="Still thinking.", finish_reason="stop"),
+        }
+        for kind, closing in closed_responses.items():
             with self.subTest(kind=kind), patch("app.conversation.tool_selection.ExecutionBudget",
                                               return_value=ExecutionBudget(1)):
                 chat = self.chat()
@@ -180,15 +186,10 @@ class ToolHistoryTests(ChatFixture):
                     self.assertEqual(self.client.put(chat + "/model", json={"model": "remote"}).status_code, 204)
                 self.requests.clear()
                 self.runner.run.reset_mock()
-                self.replies.extend([
-                    response(tool_calls=[PYTHON], reasoning_text="Calculate."),
-                    response("\n<tool_call><function=run_python>extra</function></tool_call>\n") if kind == "filtered" else
-                    response(tool_calls=[{**PYTHON, "id": "extra"}]),
-                    response(tool_calls=[{**PYTHON, "id": "again"}]) if kind == "repeated" else response("Done."),
-                ])
+                self.replies[:] = [response(tool_calls=[PYTHON], reasoning_text="Calculate."), closing, response("Done.")]
                 stream = self.client.post(chat + "/messages?dev", json={"text": "Calculate."})
                 events = [json.loads(line) for line in stream.text.splitlines()]
-                self.assertEqual(events[-1]["type"], "error" if kind == "repeated" else "done")
+                self.assertEqual(events[-1]["type"], "done")
                 self.assertEqual(len([e for e in events if e["type"] == "pool_trace"]), 3)
                 self.runner.run.assert_awaited_once()
                 first, closed, retry = self.requests
@@ -200,7 +201,36 @@ class ToolHistoryTests(ChatFixture):
                 self.assertIn(prompts.FINAL_RETRY, retry["messages"][-1]["content"])
                 with self.store._connect() as db:
                     record = json.loads(db.execute("SELECT record FROM turns ORDER BY id DESC LIMIT 1").fetchone()[0])
-                self.assertNotRegex(str(record["messages"]), "calls_remaining|tool_status|<tool_call>")
+                self.assertNotRegex(str(record["messages"]), "calls_remaining|tool_status|<tool_call>|Still thinking")
+                if kind != "structured":
+                    self.assertNotIn("assistant_message", record["rounds"][1])
+                if kind == "reasoning":
+                    self.assertEqual(record["rounds"][1]["reasoning"]["head"], "Still thinking.")
+
+    def test_closed_retry_is_bounded_even_after_a_visible_preamble(self):
+        for last in (response(finish_reason="stop"), response(tool_calls=[{**PYTHON, "id": "again"}])):
+            with self.subTest(last=last), patch("app.conversation.tool_selection.ExecutionBudget",
+                                               return_value=ExecutionBudget(1)):
+                self.requests.clear()
+                self.runner.run.reset_mock()
+                self.replies[:] = [response("Checking.", tool_calls=[PYTHON]),
+                                   response(tool_calls=[{**PYTHON, "id": "extra"}]), last]
+                stream = self.client.post(self.chat() + "/messages", json={"text": "Calculate."})
+                self.assertEqual(json.loads(stream.text.splitlines()[-1])["type"], "error")
+                self.assertEqual(len(self.requests), 3)
+                self.runner.run.assert_awaited_once()
+
+    def test_unsuccessful_finish_on_closure_does_not_retry(self):
+        for reason in ("length", "cancelled", "content_filter"):
+            with self.subTest(reason=reason), patch("app.conversation.tool_selection.ExecutionBudget",
+                                                   return_value=ExecutionBudget(1)):
+                self.requests.clear()
+                self.replies.extend([response(tool_calls=[PYTHON]), response(reasoning_text="Wait.", finish_reason=reason)])
+                stream = self.client.post(self.chat() + "/messages", json={"text": "Calculate."})
+                self.assertEqual(json.loads(stream.text.splitlines()[-1])["type"], "error")
+                if reason == "length":
+                    self.assertIn("used its output limit", stream.text)
+                self.assertEqual(len(self.requests), 2)
 
     def test_consecutive_refusals_close_unused_search_without_running_more_code(self):
         chat = self.chat()

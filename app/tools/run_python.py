@@ -53,8 +53,10 @@ class RunPython(ReplyTool):
         self._serial = files.lock if files is not None else serial or asyncio.Lock()
 
     @property
-    def available(self) -> bool:
-        return self._budget.remaining > 0 and self.runner.available
+    def unavailable_reason(self) -> str | None:
+        if not self._budget.remaining:
+            return "The shared Python and Bash budget is exhausted for this reply."
+        return None if self.runner.available else f"{self._name} is temporarily unavailable."
 
     def budget_status(self) -> dict[str, int | str]:
         if self._budget.remaining:
@@ -62,10 +64,8 @@ class RunPython(ReplyTool):
         return {"code_calls_remaining": 0, "code_status": prompts.CODE_EXHAUSTED}
 
     def prepare(self, arguments: str) -> PreparedCall:
-        if not self.available:
-            if self._budget.remaining:
-                raise ToolError(f"{self._name} is temporarily unavailable.")
-            raise ToolError("The shared Python and Bash budget is exhausted for this reply.")
+        if reason := self.unavailable_reason:
+            raise ToolError(reason)
         self._budget.remaining -= 1
         if len(arguments) > 6 * MAX_CODE_BYTES + LIMITS.tool_argument_overhead_chars:
             raise MalformedToolArguments(self._argument_error)

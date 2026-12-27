@@ -13,7 +13,7 @@ from app.conversation.compaction import HistoryIndex, compact, encoded, tokens
 from app.conversation.instructions import reply_instructions
 from app.conversation.model import ChatJSON, ChatTurn, TurnReasoning, tool_event
 from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
-from app.upstreams.llm.client import ContextLimitExceeded, LLMPool, PoolError, ToolInsteadOfAnswer, output_budget
+from app.upstreams.llm.client import ContextLimitExceeded, LLMPool, PoolError, output_budget
 from app.upstreams.llm.trace import PoolTrace
 from app.upstreams.sandbox.client import MAX_CHAT_BYTES
 
@@ -187,12 +187,13 @@ class Conversation:
                 header = tokens(base + context) + encoded(tools)
             while True:
                 tools_closed |= tool_deadline is not None and loop.time() >= tool_deadline
-                available = {} if tools_closed else {
-                    name: handler for name, handler in handlers.items()
-                    if not seen_ids or handler.available
-                }
-                tools_closed |= bool(seen_ids) and not available
-                eligible = any(h.file_access for h in available.values())
+                # A returning runner must wait for the next round's file snapshot.
+                unavailable = {name: reason for name, handler in handlers.items()
+                               if seen_ids and (reason := handler.unavailable_reason)}
+                tools_closed |= bool(seen_ids) and len(unavailable) == len(handlers)
+                eligible = not tools_closed and any(
+                    handler.file_access and name not in unavailable for name, handler in handlers.items()
+                )
                 can_read = settings.transcript_access and not blocked and eligible
                 if auto:
                     if not round_number:
@@ -262,7 +263,7 @@ class Conversation:
                 try:
                     async with aclosing(upstream) as events:
                         while True:
-                            delta_deadline = tool_deadline if available and not round_chunks else deadline
+                            delta_deadline = tool_deadline if not tools_closed and not round_chunks else deadline
                             if delta_deadline is not None and loop.time() >= delta_deadline:
                                 raise TimeoutError
                             async with asyncio.timeout_at(delta_deadline):
@@ -291,15 +292,6 @@ class Conversation:
                                 break
                             round_chunks.append(chunk)
                             yield {"type": "delta", "text": chunk}
-                except ToolInsteadOfAnswer:
-                    if not tools_closed or final_retry:
-                        raise
-                    round_chunks.clear()  # A filtered frame can leave whitespace, never answer text.
-                    step["status"] = "failed"
-                    if trace and trace.pending:
-                        yield trace.event(step, "model_error")
-                    final_retry = True
-                    continue
                 except ContextLimitExceeded as exc:
                     if not auto or retrying or round_chunks or "reasoning" in step or exc.emitted:
                         raise
@@ -316,7 +308,7 @@ class Conversation:
                         yield trace.event(step, exc.code)
                     continue
                 except TimeoutError:
-                    if deadline is None or not available or round_chunks or not tool_deadline <= loop.time() < deadline:
+                    if deadline is None or tools_closed or round_chunks or not tool_deadline <= loop.time() < deadline:
                         raise
                     step["status"] = "timeout"
                     retrying = False
@@ -326,13 +318,21 @@ class Conversation:
                     continue
                 finally:
                     round_text = "".join(round_chunks)
-                    if calls or round_text:
+                    if calls or round_text.strip():
                         step["assistant_message"] = len(turn.messages)
                         turn.messages.append({"role": "assistant", "content": round_text})
 
                 if not calls:
-                    step["status"] = "completed"
-                    break
+                    if (round_text if tools_closed else turn.assistant).strip():
+                        step["status"] = "completed"
+                        break
+                    if not tools_closed or final_retry:
+                        raise PoolError("The model returned an empty reply.")
+                    step["status"] = "failed"
+                    if trace and trace.pending:
+                        yield trace.event(step, "model_error")
+                    final_retry = True
+                    continue
                 parsed_calls = [self._tool_call(call) for call in calls]
                 turn.messages[-1]["tool_calls"] = [
                     {"id": key, "type": "function", "function": {"name": name, "arguments": arguments}}
@@ -346,7 +346,7 @@ class Conversation:
                     raise PoolError("llm-pool requested an unavailable tool.")
                 final_retry = tools_closed
                 # Bound repeated requests for a spent budget while other tools are still open.
-                refusals = refusals + 1 if all(name not in available for _, name, _ in parsed_calls) else 0
+                refusals = refusals + 1 if all(name in unavailable for _, name, _ in parsed_calls) else 0
                 tools_closed |= unknown or refusals >= 2
 
                 for call_id, _, _ in parsed_calls:
@@ -365,6 +365,8 @@ class Conversation:
                         continue
                     handler = handlers[name]
                     try:
+                        if name in unavailable:
+                            raise ToolError(unavailable[name])
                         prepared = handler.prepare(arguments)
                     except MalformedToolArguments as exc:
                         tool.update(outcome="failed", error=str(exc))
@@ -471,8 +473,6 @@ class Conversation:
                 for message, (_, handler, _, _) in zip(tool_messages, batch, strict=True):
                     active.append(_with_status(message, **handler.budget_status()) if handler else message)
 
-            if not turn.assistant.strip():
-                raise PoolError("The model returned an empty reply.")
             terminal = {"type": "done"}
         except (asyncio.CancelledError, GeneratorExit):
             reasoning.finish(turn)

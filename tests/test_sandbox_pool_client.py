@@ -147,7 +147,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         tool = RunPython(runner, owner="guest")
         for number in range(8):
             tool.prepare(json.dumps({"code": f"print({number})"}))
-        self.assertFalse(tool.available)
+        self.assertIn("exhausted", tool.unavailable_reason)
         with self.assertRaises(ToolError):
             tool.prepare('{"code":"print(3)"}')
         runner.run.assert_not_called()
