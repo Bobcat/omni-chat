@@ -373,7 +373,7 @@ See [automatic history compaction](automatic-history-compaction.md#what-auto-kee
 
 | History mode | Example from the row-count turn |
 | --- | --- |
-| Auto (compaction) | Start in Full. Keep the small result even when older results over 500 UTF-8 bytes are shortened. |
+| Auto (compaction) | Start in Full. Shorten large results first, then index older questions if needed. |
 | Full | Keep `c1`, the program and `{"stdout":"1000\n"}`. |
 | Placeholder | Keep `c1` and the program. Send the status and, when available, the result's address in `/chat.json`. |
 | Minimal | Prefix the answer with `[Tools used: run_python (succeeded)]` and a blank line. |
@@ -469,9 +469,10 @@ Include `bytes` only for `available`. Reuse the length of the prepared
 bytes. Share the same facts with the live Inspector.
 
 Full, failed turns and missing earlier reasoning alone never trigger
-a snapshot. Show Auto's final `full_from` on Turn. A context rejection
-and its retry have separate Request views, each with its own history
-and availability.
+a snapshot. On Turn, show **Index before** when `placeholder_from` is
+positive. Show **Full from** for every recorded `full_from`.
+A context rejection and its retry have separate Request views, each
+with its own history and availability.
 
 For example, round 1 can offer three tools and prepare 184,320 bytes.
 If tools close before round 2, the preference stays On, the tool
@@ -622,7 +623,7 @@ read a file, skip a tool or answer incorrectly.
 | Minimal | Text with ordered outcomes | Same history + readable transcript |
 | Placeholder | Calls, arguments and status placeholders | Add lookup addresses and a readable transcript |
 | Full | Calls, arguments and original results | Same history without a transcript |
-| Auto (compaction) | Full until results are omitted | Only add addresses and a transcript after an omission |
+| Auto (compaction) | Full until results or earlier messages are omitted | Only add addresses and a transcript after an omission |
 
 Assume eligible tools and a snapshot within the size limit. Compare
 the first request of the follow-up turn. Account for the clock, labels

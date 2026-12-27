@@ -8,7 +8,7 @@ from unittest.mock import patch
 import httpx
 
 from app.config import LIMITS, Limits
-from app.conversation.compaction import compact, message_tokens, tokens, _previous_size, _saving
+from app.conversation.compaction import HistoryIndex, compact, message_tokens, tokens, _previous_size, _saving
 from app.conversation.controller import Conversation
 from app.conversation.model import ChatJSON, ChatTurn
 from app.main import app
@@ -28,6 +28,137 @@ def batch(size):
     turn = records()[0]
     turn.messages[3]["content"] = "é" * (size // 2) + "1" * (size % 2)
     return turn
+
+
+def exchange(i, size=1200):
+    return ChatTurn([{"role": "user", "content": f"Question {i}"},
+                     {"role": "assistant", "content": str(i % 10) * size}], "first")
+
+
+class HistoryIndexTests(unittest.TestCase):
+    def test_one_line_per_question_and_original_positions_even_after_failures(self):
+        old, failed, incomplete = records()
+        failed.messages[0] = {"role": "user", "content": "never quote this"}
+        old.messages[0] = {"role": "user", "content": 'Do this\n"now"\u0085\u2028\u2029' + "🐈" * 250}
+        old.uploads = ['bad"\nname.csv', 'é.txt']
+        turns = [failed, failed, old, incomplete]
+        before = ChatJSON(turns).render()
+        for linked in (False, True):
+            index = HistoryIndex(turns, len(turns), linked).text()
+            rows = [s for s in index.splitlines() if not s.startswith("[") and s]
+            self.assertEqual(len(rows), 2)
+            self.assertNotIn("never quote", index)
+            self.assertEqual("unavailable" in index, not linked)
+            self.assertEqual("turns[" in index, linked)
+            line = rows[0].removeprefix("turns[2] " if linked else "Turn 3 ")
+            self.assertEqual([json.loads(s) for s in line.split(" · ")],
+                             [old.user[:199] + "…", "web_search", "run_python", *old.uploads])
+            self.assertNotIn("run_python", rows[-1])
+            self.assertNotIn("private", index)
+        self.assertEqual(ChatJSON(turns).render(), before)
+        self.assertFalse(HistoryIndex(turns, 2, True).text())
+
+    def test_cap_includes_framing_keeps_whole_lines_and_skips_an_oversized_entry(self):
+        turns = [exchange(i) for i in range(40)]
+        for t in turns:
+            t.messages[0]["content"] += "🐈" * 150
+        for linked in (True, False):
+            index = HistoryIndex(turns, 40, linked).text()
+            self.assertLessEqual(len(index.encode()), 6144)
+            self.assertEqual(index.count("Older history omitted"), 1)
+            ids = [int(i) for i in re.findall(r"Question (\d+)", index)]
+            self.assertEqual(ids, list(range(40 - len(ids), 40)))
+            self.assertEqual(len(ids), 9)
+        turns[-2].uploads = [f"{i}" + "é" * 110 for i in range(30)]
+        self.assertEqual(HistoryIndex(turns, 39, True).text().count("Question"), 0)
+        self.assertIn("Older history omitted", HistoryIndex(turns, 39, True).text())
+        self.assertEqual(HistoryIndex(turns, 40, True).text().count("Question"), 1)
+
+    def test_notice_fits_even_when_newer_lines_alone_fill_the_budget(self):
+        turns = [exchange(0), exchange(1)]
+        turns[1].uploads = ["x"]
+        padding = 6144 - len(HistoryIndex(turns, 2, True).text().encode())
+        turns[1].uploads[0] += "x" * padding
+        self.assertEqual(len(HistoryIndex(turns, 2, True).text().encode()), 6144)
+        turns[0].messages[0]["content"] += "x"
+        index = HistoryIndex(turns, 2, True).text()
+        self.assertLessEqual(len(index.encode()), 6144)
+        self.assertEqual(index.count("Older history omitted"), 1)
+        self.assertNotIn("Question", index)
+
+    def test_forty_turns_protect_recent_pair_and_resume_both_boundaries(self):
+        for tools in (False, True):
+            turns = [exchange(i) for i in range(40)]
+            if tools:
+                turns[36] = batch(3500)
+            original = ChatJSON(turns).render()
+            current = question(20000)
+            a, b = compact(turns, current, current.messages, 50, 4000, True)
+            self.assertTrue(0 < a <= b <= 38)
+            self.assertEqual(a < b, tools)
+            projected = Conversation(turns)._model_history("auto", b, True, a)
+            self.assertEqual(projected[-4:], turns[38].messages + turns[39].messages)
+            self.assertEqual("turns[36].messages[3]" in str(projected), tools)
+            current.placeholder_from, current.full_from = a, b
+            saved = ChatTurn(**json.loads(current.to_json()))
+            next_turn = question(20000)
+            self.assertEqual(compact(turns + [saved], next_turn, next_turn.messages, 50, 4000, True), (a, b))
+            tighter = compact(turns, saved, saved.messages, 50, 4000, True, retry=True)
+            self.assertGreater(tighter[0], a)
+            self.assertGreaterEqual(tighter[1], b)
+            self.assertEqual(compact(turns, saved, saved.messages, 50, 4000, True, retry=True), tighter)
+            self.assertEqual(ChatJSON(turns).render(), original)
+            larger = question(200000)
+            self.assertEqual(compact(turns + [saved], larger, larger.messages, 50, 4000, True), (0, 0))
+
+    def test_reopened_interrupted_turn_counts_existing_index_toward_trigger(self):
+        turns = [exchange(i, 2000) for i in range(43)]
+        for old in turns[:40]:
+            old.messages[0]["content"] += "é" * 140
+        last = turns[-1]
+        last.status, last.mode, last.context_window = "interrupted", "auto", 10000
+        last.placeholder_from = last.full_from = 40
+        turns[-1] = ChatTurn(**json.loads(last.to_json()))
+        current = question()
+        plain = message_tokens(Conversation(turns[40:])._model_history("full") + current.messages)
+        self.assertLess(plain, 7000)
+        self.assertGreater(plain + HistoryIndex(turns, 40, False).cost, 7000)
+        self.assertEqual(compact(turns, current, current.messages, 0, 1024, False), (41, 41))
+
+    def test_advancing_index_and_reopen_keep_identical_lines_and_cost(self):
+        turns = [exchange(i) for i in range(90)]
+        for i, t in enumerate(turns):
+            if i % 11 in (2, 3):
+                t.status = "failed"
+            t.uploads = [f"file-{j}.txt" for j in range(i % 12)]
+            t.messages[0]["content"] += "🌙" * (i % 201)
+        turns[40].uploads = ["z" * 220] * 32
+        for linked in (False, True):
+            running = HistoryIndex(turns, 0, linked)
+            for i, t in enumerate(turns):
+                if t.status != "failed":
+                    running.add(i, t)
+                restored = HistoryIndex(turns, i + 1, linked)
+                self.assertEqual(running.text(), restored.text())
+                self.assertEqual(running.cost, restored.cost)
+                self.assertLessEqual(len(restored.text().encode()), 6144)
+
+    def test_expensive_upload_names_do_not_force_a_recent_turn_into_the_index(self):
+        turns = [exchange(0, 800), exchange(1, 1), exchange(2, 3400), exchange(3, 3400)]
+        turns[1].uploads = [str(i) + "y" * 180 + ".csv" for i in range(24)]
+        current = question()
+        # Indexing just the first turn fits the ceiling. Adding the uploads costs more than it saves.
+        self.assertEqual(compact(turns, current, current.messages, 0, 2700, False), (1, 1))
+
+    def test_only_touch_recent_pair_above_ceiling_and_only_retry_if_smaller(self):
+        turns = [exchange(i, 3700) for i in range(2)]
+        current = question()
+        for linked in (True, False):
+            self.assertEqual(compact(turns, current, current.messages, 0, 2400, linked), (0, 0))
+            self.assertEqual(compact(turns, current, current.messages, 0, 3000, linked), (1, 1))
+            self.assertEqual(compact(turns, current, current.messages, 0, 8500, linked), (2, 2))
+            current.full_from = 0
+            self.assertEqual(compact([exchange(0, 1)], current, current.messages, 0, 1000, linked, retry=True), (0, 0))
 
 
 class AutoHistoryTests(unittest.TestCase):
@@ -78,7 +209,7 @@ class AutoHistoryTests(unittest.TestCase):
             active = current.messages
             header = size - message_tokens(Conversation(history)._model_history("full") + active)
             self.assertGreaterEqual(header, 0)
-            self.assertEqual(compact(history, current, active, header, reserve, False), expected)
+            self.assertEqual(compact(history, current, active, header, reserve, False)[1], expected)
 
     def test_reasoning_header_and_cached_usage_then_one_delta_for_the_whole_batch(self):
         old = batch(2500)
@@ -105,9 +236,9 @@ class AutoHistoryTests(unittest.TestCase):
         previous.rounds[1]["metrics"] = {"engine_prompt_tokens": 9300, "engine_output_tokens": 80}
         current = question()
         turns = [batch(2000), previous]
-        self.assertEqual(compact(turns, current, current.messages, 0, 1024, True), 2)
+        self.assertEqual(compact(turns, current, current.messages, 0, 1024, True)[1], 2)
         previous.rounds[1]["transcript"] = {"state": "off"}
-        self.assertEqual(compact(turns, current, current.messages, 0, 1024, True), 1)
+        self.assertEqual(compact(turns, current, current.messages, 0, 1024, True), (0, 1))
 
     def test_resume_only_for_matching_mode_model_and_window_and_skip_failures(self):
         old, failed, _ = records()
@@ -117,7 +248,7 @@ class AutoHistoryTests(unittest.TestCase):
                                            ("first", 20000, "auto", 0), ("first", 10000, "full", 0)]:
             current = question(window, model)
             previous.mode = mode
-            self.assertEqual(compact([old, previous, failed], current, current.messages, 0, 1024, False), start)
+            self.assertEqual(compact([old, previous, failed], current, current.messages, 0, 1024, False), (0, start))
 
 
 REFUSED = event("failed", error={"code": "context_limit_exceeded"})
@@ -191,6 +322,73 @@ class AutoRetryTests(ChatFixture):
         self.assertEqual(self.client.delete(url).status_code, 200)
         self.send(response("Again"))
         self.assertEqual(self.requests[-1]["messages"][2], first["request"]["messages"][2])
+
+    def test_index_only_retry_prefixes_the_current_question_and_keeps_stored_text(self):
+        for access in (True, False):
+            with self.subTest(access=access):
+                self.path = self.chat()
+                self.set_settings(self.path, "auto", access)
+                _, original = self.send(response("7" * 2200))
+                traces, final = self.send(REFUSED, response("Recovered"))
+                self.assertEqual(final["type"], "done")
+                retry = traces[-1]["exchange"]
+                self.assertEqual(retry["metadata"]["history_messages"], 0)
+                self.assertEqual(retry["metadata"]["transcript"]["state"], "available" if access else "off")
+                system, user = retry["request"]["messages"]
+                self.assertEqual(system["role"], "system")
+                self.assertNotIn("Earlier conversation", system["content"])
+                self.assertEqual(user["role"], "user")
+                self.assertTrue(user["content"].endswith("]\n\nQuestion"))
+                self.assertIn('turns[0] "Question"' if access else 'Turn 1 "Question"', user["content"])
+                self.assertNotIn("777", user["content"])
+                self.assertEqual("turns[" in user["content"], access)
+                self.assertEqual("/chat.json" in retry["request"]["instructions"], access)
+                app.state.conversations.clear()
+                saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
+                self.assertEqual((saved["placeholder_from"], saved["full_from"]), (1, 1))
+                self.assertEqual(saved["messages"][0]["content"], "Question")
+                old = self.client.get(f"{self.path}/turns/{original['turn_id']}").json()
+                self.assertEqual(old["messages"][1]["content"], "7" * 2200)
+                self.send(response("Next"))
+                self.assertEqual(self.requests[-1]["messages"][0], user)
+                self.assertEqual(self.requests[-1]["messages"][-1]["content"], "Question")
+
+    def test_retry_can_move_only_the_index_boundary(self):
+        self.seed(1800)
+        self.window = 8192
+        traces, final = self.send(REFUSED, response("Recovered"))
+        first, retry = [trace["exchange"] for trace in traces]
+        self.assertIn("turns[0].messages[2]", first["request"]["messages"][2]["content"])
+        self.assertEqual(retry["metadata"]["history_messages"], 0)
+        self.assertIn('turns[0] "Question"', retry["request"]["messages"][1]["content"])
+        saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
+        self.assertEqual((saved["placeholder_from"], saved["full_from"]), (1, 1))
+
+    def test_index_loses_addresses_when_file_tools_close_without_changing_live_messages(self):
+        self.send(response("7" * 5500))
+        self.window = 8192
+
+        def finish(*args, **kwargs):
+            self.runner.available = False
+            return self.runner.run.return_value
+
+        self.runner.run.side_effect = finish
+        traces, final = self.send(response(tool_calls=[PYTHON]), response("Done"))
+        self.assertEqual(final["type"], "done")
+        first, last = [trace["exchange"] for trace in traces]
+        self.assertNotIn("reuse", traces[1])
+        self.assertIn('turns[0] "Question"', first["request"]["messages"][1]["content"])
+        self.assertEqual(last["metadata"]["transcript"]["state"], "no_eligible_tools")
+        question = last["request"]["messages"][1]["content"]
+        self.assertEqual(question.count("Earlier conversation"), 1)
+        self.assertIn("Full history unavailable", question)
+        self.assertIn('Turn 1 "Question"', question)
+        self.assertNotIn("turns[", question)
+        self.assertNotIn("/chat.json", last["request"]["instructions"])
+        self.assertEqual(last["request"]["messages"][-1]["role"], "tool")
+        snapshot = json.loads(self.runner.run.await_args.kwargs["chat_json"])
+        self.assertEqual(snapshot["turns"][0]["messages"][1]["content"], "7" * 5500)
+        self.assertEqual(snapshot["turns"][1]["messages"][0]["content"], "Question")
 
     def test_each_call_can_retry_once_in_the_same_turn(self):
         self.seed(1800)

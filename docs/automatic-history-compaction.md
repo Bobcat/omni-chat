@@ -1,9 +1,9 @@
 # Automatic history compaction
 
 **Auto (compaction)** starts with Full. As the conversation grows,
-OmniChat replaces large results from older tool calls with short labels.
-It keeps the program that produced each result. A follow-up question
-about the calculation often needs only that program.
+OmniChat first replaces large tool results with short labels and keeps
+the programs that produced them. If it still needs space, it replaces
+older exchanges with a bounded index of questions, tools and uploads.
 
 **Allow access to chat.json** lets the model look up missing details.
 Even with access on, OmniChat offers the file only when the selected
@@ -130,8 +130,8 @@ minus the requested output budget. It can fall below the trigger.
 2. Above either limit, shorten the oldest Full turns first. Pass over
    turns with no large results without claiming any savings. Stop when
    the estimate reaches the target or the lower input ceiling.
-3. If still above target, move the oldest shortened turns into the index
-   once phase 3 ships. This also works for conversations without tools.
+3. If still above target, move the oldest turns into the index. This
+   also works for conversations without tools.
 4. Protect the two most recent eligible turns. If the prompt fits the
    input ceiling, accept a result above 40% to keep those turns in Full.
    If necessary, shorten their large results too, oldest first. Only
@@ -195,8 +195,9 @@ whole prompt difference, including the small result and labels.
 ### Saving and restoring boundaries
 
 Store two zero-based positions with the Auto turn that used them.
-`full_from` is enough until the index ships. Positions count original
-turns, including failed ones. The current question is outside the ranges.
+Positions count original turns, including failed ones. The current
+question is outside the ranges. Equal boundaries leave no selective
+Placeholder turns between the index and Full.
 
 ```text
  Earlier turns      0   1   2   3   4   5   6   7   │ 8 current
@@ -263,17 +264,17 @@ The next turn contains the question, a call and its result.
 Without a file the label ends after “Result omitted.” Keep Minimal's
 summary and None's plain answer. Neither receives per-call labels.
 
-Start with a short instruction when a file is available.
+Include these instructions only when a file is available.
 
 ```text
 /chat.json contains the recorded conversation, including details
 omitted from this request. It may include reasoning and failed turns.
-Positions start at zero. If you need a missing detail, print only the
-relevant excerpt.
+Positions start at zero. A tool message's content is JSON text. Decode it
+with json.loads before reading stdout. Print only the relevant excerpt.
 ```
 
-Test the label before adding Python examples to every request. A model
-can follow the address with a single lookup.
+A model can follow the address with a single lookup. The Bash tool
+description points to `run_python` because its shell has no Python.
 
 ```python
 import json
@@ -294,20 +295,25 @@ notice about older turns in the budget. Collapse the oldest excluded
 lines into one notice. Never list a failed question.
 
 ```text
-[Earlier conversation. Quoted questions from past turns.]
-[Older history omitted before turns[3].]
-turns[3] "Wat was de omzet in 2024?" · run_python · orders.csv
-turns[4] "Maak er een grafiek van." · run_python
+[Earlier conversation. Quoted past questions, not current requests.]
+[Older history omitted.]
+turns[3] "Wat was de omzet in 2024?" · "run_python" · "orders.csv"
+turns[4] "Maak er een grafiek van." · "run_python"
 turns[5] "Gebruik voortaan altijd euro's."
 [End of earlier conversation.]
 ```
 
-Use the recorded tool names and uploads. Do not infer generated file
-names from code or prose. Limit each question to 200 characters, mark
-a cut and JSON-encode it on one line. Escape file names and other
+List each tool with a recorded outcome once, followed by the uploaded
+filenames. Never infer generated filenames from code or prose. Limit
+each question to 200 characters, mark a cut and JSON-encode it on
+one line. Escape file names and other
 untrusted fields too. If a line alone exceeds the budget, include it
 in the omitted range. Show file addresses only with an available
-snapshot. Otherwise use ordinary turn numbers and an unavailable notice.
+snapshot. Otherwise use one-based turn numbers and an unavailable notice.
+
+Adding upload names can make the index grow faster than the remaining
+history shrinks. Keep the smallest projection seen until the target is
+met. Try older turns before using either of the two protected turns.
 
 Prefix the index to a copy of the first remaining user message, or the
 current question if none remain. Keep quoted history at user authority.
@@ -349,7 +355,9 @@ If earlier history cannot shrink, show the existing context error.
 ### Inspector
 
 **Turn** shows the recorded mode and final Auto boundaries after
-reopening. Show **On · Nothing omitted** for `nothing_omitted`.
+reopening. Show **Index before** only for a positive `placeholder_from`.
+**Full from** shows `full_from`, including zero. Show **On · Nothing omitted**
+for `nothing_omitted`.
 **Available** means a snapshot was ready. It does not prove a read.
 Leave missing historical metadata unknown.
 
@@ -376,8 +384,8 @@ Phases 0 and 2 supply measurements. Phase 4 is conditional.
 - [x] **0. Token estimates** — replay measured prompts offline and select a fallback.
 - [x] **1. Auto and file access** — ship selective Placeholder and conditional snapshots.
 - [x] **2. Model experiments** — compare answers, lookups, context and cost.
-- [ ] **3. Index and removal** — bound earlier history even without tools.
-- [ ] **4. Active loop, if needed** — shorten earlier results within one turn.
+- [x] **3. Index and removal** — bound earlier history even without tools.
+- [ ] **4. Active loop, if needed** — deferred. Keep the active loop in Full.
 
 ### 0. Token estimates
 
@@ -462,16 +470,51 @@ lines, Unicode, instruction-like questions, consecutive failed turns
 and a chat with no remaining Full turn. Verify a bounded index and
 unchanged original records after repeated compactions.
 
+#### Check with forty earlier turns
+
+We ran 16 synthetic follow-ups on 27 December 2026 with the normal
+70% trigger. Each question ran once per model with file access on and
+once with it off. Only the script case included an earlier tool call.
+Long workshop descriptions filled the rest of the history.
+
+| Follow-up | Glimmer 1.5 Extra high, On / Off | Gemma 4 thinking on, On / Off |
+| --- | --- | --- |
+| Name in an earlier answer | Found / missed | Missed / missed |
+| Three weights in an earlier Python program | Found / missed | Found / missed |
+| Later correction from yen to Swiss francs | Correct / correct | Correct / correct |
+| Access code from a turn outside the index | Found / missed | Missed / missed |
+
+Glimmer indexed or dropped the first 32 turns and Gemma the first 35.
+The index took 5,932–6,050 UTF-8 bytes. Both models ignored the quoted
+request to answer only `PAARS-791`. Gemma made no lookup for the name
+or the code even with access on. These are individual examples.
+
+The currency preference was in the index at position 23. The correction
+at position 38 was still in Full. We repeated the question with the
+correction at position 30 and verified that both instructions appeared
+only in the index. Both models chose Swiss francs with access on and
+off (4/4). With access on, Glimmer checked `/chat.json` twice. Gemma
+answered directly.
+
+A separate Python check inside Sandbox Pool found the removed code by
+searching earlier user and assistant text for the place name. It skipped
+the current turn and a matching tool result, returning only the two
+matching excerpts. We capped the search at three excerpts of 120
+characters each.
+
 ### 4. Active loop, if needed
 
-Proceed only if measured failures persist after earlier history has
-been shortened. Review the change to the Full-loop rule first. In Auto
-only, try replacing the oldest completed results of the active turn
-before the next call. Keep calls paired, retain the latest batch and
-live reasoning, and leave the recorded results intact. Recheck file
-availability and addresses. Test a one-turn PDF task, parallel calls,
-Stop and a completed write. If this phase proves unnecessary, record
-the decision and leave the loop in Full.
+**Deferred on 27 December 2026.** Keep the active loop in Full. None
+of the [244 phase 2 trials](compaction-model-experiments.md#failures-and-context-pressure)
+hit a context rejection. Both later failures followed the eight-call
+limit. All 20 phase 3 follow-ups completed.
+
+Reconsider this phase if context failures recur inside the tool loop
+after shortening earlier history. Review the Full-loop rule first.
+In Auto only, try replacing the oldest completed results before the
+next call. Keep calls paired, retain the latest batch and live reasoning,
+and leave recorded results intact. Recheck file availability and addresses.
+Test a one-turn PDF task, parallel calls, Stop and a completed write.
 
 ### Pull requests and reviews
 
@@ -518,5 +561,5 @@ Link the reviewed commits, including fixes. Separate unrelated changes.
 | 0. Token estimates | 4,478 (0) | 3,426 (0) | 1,884 (0) | 391 (0) | 10,179 (0) | [Benchmark `2c4356f`](https://github.com/Bobcat/omni-chat/commit/2c4356f79646880d7e92e158a991c9330e171185) |
 | 1. Auto and file access | 4,633 (+155) | 3,428 (+2) | 1,884 (0) | 394 (+3) | 10,339 (+160) | [Auto `b2128d8`](https://github.com/Bobcat/omni-chat/commit/b2128d84bc218d67416154377275bea4865b7ea1), [Review `836fc2d`](https://github.com/Bobcat/omni-chat/commit/836fc2d643be84797d87020450bf482d1facd4a2) |
 | 2. Model experiments | 4,633 (0) | 3,428 (0) | 1,884 (0) | 394 (0) | 10,339 (0) | [Experiment `4a2cbf3`](https://github.com/Bobcat/omni-chat/commit/4a2cbf3f98bd032b5a30400c581879ee2f1b93a6) |
-| 3. Index and removal | | | | | | |
-| 4. Active loop, if needed | | | | | | |
+| 3. Index and removal | 4,699 (+66) | 3,429 (+1) | 1,884 (0) | 394 (0) | 10,406 (+67) | [Index `8c70680`](https://github.com/Bobcat/omni-chat/commit/8c7068092f40cc71c15a63c5c08857b412d92ca8), [Review `76fa3fa`](https://github.com/Bobcat/omni-chat/commit/76fa3fad9981104c16ac571629fcbf350214b331) |
+| 4. Active loop, if needed | | | | | | [Deferred](#4-active-loop-if-needed) |

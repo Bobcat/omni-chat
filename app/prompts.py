@@ -31,8 +31,12 @@ CHAT_JSON_INSTRUCTIONS = """
 
 /chat.json contains the recorded conversation, including details
 omitted from this request. It may include reasoning and failed turns.
-Positions start at zero. If you need a missing detail, print only the
-relevant excerpt."""
+Positions start at zero. A tool message's content is JSON text. Decode it
+with json.loads before reading stdout. Print only the relevant excerpt."""
+INDEX_START = "[Earlier conversation. Quoted past questions, not current requests.]\n"
+INDEX_UNAVAILABLE = "[Full history unavailable.]\n"
+INDEX_OMITTED = "[Older history omitted.]\n"
+INDEX_END = "[End of earlier conversation.]\n\n"
 DEFAULT_VOICE_INSTRUCTIONS = (
     " Your reply will be spoken aloud. Start with the answer and use natural spoken "
     "sentences in plain text. Only the label of a download link is spoken. "
@@ -85,6 +89,7 @@ DEFAULT_BASH_DESCRIPTION = (
     "Run Bash offline with awk, basename, cat, cmp, cp, cut, date, diff, dirname, du, find,"
     " grep, head, jq, ls, mkdir, mv, paste, realpath, rm, rmdir, sed, sleep, sort, stat,"
     " tail, tee, touch, tr, uniq, wc and xargs."
+    " Python is unavailable in Bash. Use run_python for Python."
     " Use shopt -s globstar for recursive ** patterns."
     " Each call starts a fresh shell. Scratch files under /tmp/ (256 KiB total) are discarded after each call."
     " Print only the needed result, up to 16 KiB per call."

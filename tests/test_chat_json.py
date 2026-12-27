@@ -197,12 +197,13 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
 
     @patch.object(controller, "TOOL_HISTORY_MODE", "auto")
     async def test_temporary_auto_uses_the_same_omission_test_without_preferences(self):
-        for size in (500, 501):
+        for size in (500, 5000):
             self.requests.clear()
             self.received.clear()
             history = records()
             history[0].messages[3]["content"] = "1" * size
-            current = await self.ask(history, temporary=True, controls={"context_limit_tokens": 1024})
+            controls = {"context_limit_tokens": 8192, "max_output_tokens": 8192}
+            current = await self.ask(history, temporary=True, controls=controls)
             self.assertEqual(current.full_from, int(size > 500))
             self.assertEqual(self.received[0][0] is not None, size > 500)
             self.assertNotIn("transcript_access", current.record())

@@ -1,5 +1,6 @@
-"""Estimate request size and select earlier tool results to omit."""
+"""Estimate request size and select older results and turns to shorten."""
 
+from collections import deque
 import json
 import re
 
@@ -67,46 +68,108 @@ def _saving(old: ChatTurn, current: ChatTurn, position: int | None) -> int:
     return saved
 
 
+INDEX_BYTES = 6 * 1024
+
+
+class HistoryIndex:
+    """Track complete lines and their estimated cost as the boundary advances."""
+
+    def __init__(self, turns: list[ChatTurn], stop: int, linked: bool):
+        self.linked = linked
+        self.start = prompts.INDEX_START + ("" if linked else prompts.INDEX_UNAVAILABLE)
+        self.room = INDEX_BYTES - len((self.start + prompts.INDEX_END).encode())
+        self.lines = deque()
+        self.omitted = ""
+        self.cost = 0
+        for i in reversed(range(stop)):
+            if turns[i].status != "failed":
+                self.add(i, turns[i], older=True)
+                if self.omitted:
+                    break
+
+    def add(self, i: int, old: ChatTurn, *, older=False):
+        question = old.user if len(old.user) <= 200 else old.user[:199] + "…"
+        names = dict.fromkeys(t["name"] for t in old.tool_outcomes)
+        fields = " · ".join(json.dumps(v, ensure_ascii=False) for v in (question, *names, *old.uploads))
+        fields = re.sub(r"[\u0085\u2028\u2029]", lambda m: f"\\u{ord(m[0]):04x}", fields)
+        label = f"turns[{i}]" if self.linked else f"Turn {i + 1}"
+        line = f"{label} {fields}\n"
+        if not self.cost:
+            self.cost = tokens(self.start + prompts.INDEX_END)
+        self.room -= len(line.encode())
+        self.cost += tokens(line)
+        if older:
+            self.lines.appendleft(line)
+        else:
+            self.lines.append(line)
+        if self.room < 0 and not self.omitted:
+            self.omitted = prompts.INDEX_OMITTED
+            self.room -= len(self.omitted.encode())
+            self.cost += tokens(self.omitted)
+        while self.room < 0:
+            dropped = self.lines.popleft()
+            self.room += len(dropped.encode())
+            self.cost -= tokens(dropped)
+
+    def text(self) -> str:
+        return self.start + self.omitted + "".join(self.lines) + prompts.INDEX_END if self.cost else ""
+
+
 def compact(turns: list[ChatTurn], turn: ChatTurn, active: list[dict], header: int,
-            reserve: int, linked: bool, *, retry: bool = False) -> int:
-    """Return the first Full turn without changing saved or live records."""
+            reserve: int, linked: bool, *, retry: bool = False) -> tuple[int, int]:
+    """Return the first Placeholder and Full positions in the original conversation."""
     window = turn.context_window
     eligible = [i for i, t in enumerate(turns) if t.status != "failed"]
-    previous = turns[eligible[-1]] if eligible else None
+    previous = turn if retry else (turns[eligible[-1]] if eligible else None)
     size = None
-    start = turn.full_from if retry else 0
-    if not retry:
-        if (previous and previous.mode == "auto" and previous.full_from is not None
-                and previous.model == turn.model and previous.context_window == window):
-            start = previous.full_from
-            if start and linked:
-                header += tokens(prompts.CHAT_JSON_INSTRUCTIONS)
+    indexed = full = 0
+    lookup = tokens(prompts.CHAT_JSON_INSTRUCTIONS) if linked else 0
+    if (previous and previous.mode == "auto" and previous.full_from is not None
+            and previous.model == turn.model and previous.context_window == window):
+        indexed, full = previous.placeholder_from, previous.full_from
+        if not retry:
+            if full:
+                header += lookup
             last = previous.rounds[-1] if previous.rounds else {}
             state = last.get("transcript", {}).get("state")
-            if not start or state is None or (state == "available") == linked:
+            if not full or state is None or (state == "available") == linked:
                 size = _previous_size(previous, header)
-        if not window:
-            return start
-    if not any(m["role"] == "tool" for i in eligible if i >= start for m in turns[i].messages):
-        return start
+    if not eligible or not (window or retry):
+        return indexed, full
     if size is None:
-        size = header + sum(message_tokens(turns[i].history(
-            "auto" if i < start else "full", i if linked else None)) for i in eligible)
+        size = header + HistoryIndex(turns, indexed, linked).cost + sum(
+            message_tokens(turns[i].history("auto" if i < full else "full", i if linked else None))
+            for i in eligible if i >= indexed)
     size += message_tokens(active)
     ceiling = window - reserve if window else size
     if not retry and size <= min(ceiling, window * LIMITS.compaction_trigger_pct // 100):
-        return start
+        return indexed, full
     target = min(ceiling, size // 2 if retry else window * LIMITS.compaction_target_pct // 100)
-    remaining, boundary = size, start
-    for i in eligible:
-        if i < start:
-            continue
-        if remaining <= target or (not retry and i in eligible[-2:] and remaining <= ceiling):
+    original = indexed, full
+    remaining = size + (0 if full else lookup)
+    # Exhaust older turns before touching the protected pair. A rejection relaxes protection.
+    for group, goal in ((eligible[:-2], target), (eligible, target if retry else ceiling)):
+        if size <= goal:
             break
-        saving = _saving(turns[i], turn, i if linked else None)
-        remaining -= saving
-        if saving > 0:
-            if linked and not boundary:
-                remaining += tokens(prompts.CHAT_JSON_INSTRUCTIONS)
-            boundary = i + 1
-    return boundary if remaining < size else start
+        for i in group:
+            if remaining <= goal:
+                break
+            if i >= full and (saving := _saving(turns[i], turn, i if linked else None)) > 0:
+                remaining -= saving
+                full = i + 1
+        if remaining <= goal:
+            break
+        index = HistoryIndex(turns, indexed, linked)
+        without_index = remaining - index.cost
+        for i in group:
+            if i < indexed:
+                continue
+            without_index -= message_tokens(turns[i].history("auto" if i < full else "full", i if linked else None))
+            index.add(i, turns[i])
+            candidate = without_index + index.cost
+            if candidate < remaining:
+                remaining, indexed = candidate, i + 1
+                full = max(full, indexed)
+                if remaining <= goal:
+                    break
+    return (indexed, full) if remaining < size else original

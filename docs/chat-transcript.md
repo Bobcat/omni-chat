@@ -118,7 +118,7 @@ the Python program from round 1, its result and the answer from round 2.
 | `created_at` | Server time at the start of this turn in ISO 8601 format with its UTC offset. The turn clock uses the same timestamp. |
 | `uploads` | Validated input filenames attached to this message, in order, or `[]`. A later replacement leaves the name in this record. The record keeps no file versions. |
 | `model`, `mode`, `thinking` | Model and context mode at the start of the turn, plus the resolved `reasoning_effort` or `thinking` value sent to LLM Pool when known. |
-| `full_from`, `context_window` | In Auto, the first zero-based turn position kept in Full and the window used for the decision, if known. |
+| `placeholder_from`, `full_from`, `context_window` | Auto's zero-based boundaries after the index and after selective Placeholder, plus the window if known. |
 | `transcript_access` | The saved chat's preference at the start of this turn. Older turns and Temporary Chat omit it. |
 | `status`, `error_code` | Turn outcome and any safe error code, such as `timeout` or `context_limit_exceeded`. |
 | `messages` | Messages in LLM Pool's `POST /v1/responses` format. LLM Pool translates them for each provider. Keep arguments and results as strings, including any shortening applied by the tool. |
@@ -202,13 +202,14 @@ The mode changes the request. The stored messages stay intact.
 
 Text and voice use the same rules, including after a restart or model
 switch. [Auto](automatic-history-compaction.md#what-auto-keeps) starts
-in Full and can shorten older results. Check file access each round.
+in Full. It can shorten older results and replace older exchanges with a
+[question index](automatic-history-compaction.md#index-and-removal). Check file access each round.
 Include an original result's address in a placeholder only while that
 round has a snapshot.
 
 | Mode | Assistant text from earlier turns | Tool calls and results sent automatically |
 | --- | --- | --- |
-| Auto (compaction) | Keep round boundaries | Before `full_from`, replace results over 500 UTF-8 bytes with their status. Otherwise use Full. |
+| Auto (compaction) | Keep round boundaries after the index | Index or omit turns before `placeholder_from`. Replace results over 500 UTF-8 bytes until `full_from`. Keep the rest in Full. |
 | Full | Keep round boundaries | Original calls, arguments and matching result bodies |
 | Placeholder | Keep round boundaries | Original calls and arguments, with a status placeholder under each result's call ID |
 | Minimal | Prefix the visible answer with the ordered tool outcomes | None |
@@ -375,7 +376,8 @@ Enable it at rollout through `config/local.json`. Saved chats also require
 [permission](chat-inspector.md#which-values-apply) from the chat settings.
 [Check availability](chat-inspector.md#transcript-availability-in-each-round)
 before each model call. Only prepare a snapshot if earlier history omits
-tool details and an offered tool can read it. Full never mounts the file.
+messages or tool details and an offered tool can read it. Full never
+mounts the file.
 
 When available, the file contains the entire recorded conversation.
 Include failed turns, original tool results and retained reasoning.
@@ -425,8 +427,8 @@ and text chats.
 ```text
 /chat.json contains the recorded conversation, including details
 omitted from this request. It may include reasoning and failed turns.
-Positions start at zero. If you need a missing detail, print only the
-relevant excerpt.
+Positions start at zero. A tool message's content is JSON text. Decode it
+with json.loads before reading stdout. Print only the relevant excerpt.
 ```
 
 With no snapshot omit the instructions and any lookup addresses.
