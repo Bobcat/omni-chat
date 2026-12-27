@@ -150,7 +150,8 @@ def exercise(browser, url, public, screenshots):
             turn_reads.append(path)
             return route.fulfill(json=STORED)
         if path.endswith("/turns/21"):
-            return route.fulfill(json={**SAVED, "transcript_access": True, "status": "interrupted", "rounds": [
+            return route.fulfill(json={**SAVED, "mode": "auto", "placeholder_from": 0, "full_from": 0,
+                                           "transcript_access": True, "status": "interrupted", "rounds": [
                 {"number": 1, "status": "interrupted", "assistant_message": 1, "transcript": {"state": "nothing_omitted"}}
             ], "messages": [{"role": "user", "content": QUESTION}, {"role": "assistant", "content": "Partial"}]})
         if path.endswith("/status"):
@@ -303,7 +304,7 @@ def exercise(browser, url, public, screenshots):
     expect(panel.locator("[data-round='5']")).to_be_in_viewport()
     expect(panel).not_to_contain_text("Includes rendered prompts")
     expect(panel).to_contain_text("Auto (compaction)")
-    expect(panel).to_contain_text("Placeholder from turns[1]")
+    expect(panel).to_contain_text("Index before turns[1]")
     expect(panel).to_contain_text("Full from turns[3]")
     expect(panel.locator("[data-round='1']")).to_contain_text(available)
     expect(panel.locator("[data-round='5']")).to_contain_text(closed)
@@ -353,6 +354,8 @@ def exercise(browser, url, public, screenshots):
     expect(btn("Turn")).to_have_attribute("aria-pressed", "true")
     expect(panel).to_contain_text("Partial")
     expect(panel).to_contain_text("On · Nothing omitted")
+    expect(panel).to_contain_text("Full from turns[0]")
+    expect(panel).not_to_contain_text("Index before")
     btn("Prompt").click()
     expect(panel).to_contain_text("Rendered prompt unavailable for this round")
     btn("Request").click()

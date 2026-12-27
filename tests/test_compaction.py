@@ -111,6 +111,20 @@ class HistoryIndexTests(unittest.TestCase):
             larger = question(200000)
             self.assertEqual(compact(turns + [saved], larger, larger.messages, 50, 4000, True), (0, 0))
 
+    def test_reopened_interrupted_turn_counts_existing_index_toward_trigger(self):
+        turns = [exchange(i, 2000) for i in range(43)]
+        for old in turns[:40]:
+            old.messages[0]["content"] += "é" * 140
+        last = turns[-1]
+        last.status, last.mode, last.context_window = "interrupted", "auto", 10000
+        last.placeholder_from = last.full_from = 40
+        turns[-1] = ChatTurn(**json.loads(last.to_json()))
+        current = question()
+        plain = message_tokens(Conversation(turns[40:])._model_history("full") + current.messages)
+        self.assertLess(plain, 7000)
+        self.assertGreater(plain + HistoryIndex(turns, 40, False).cost, 7000)
+        self.assertEqual(compact(turns, current, current.messages, 0, 1024, False), (41, 41))
+
     def test_advancing_index_and_reopen_keep_identical_lines_and_cost(self):
         turns = [exchange(i) for i in range(90)]
         for i, t in enumerate(turns):

@@ -469,7 +469,8 @@ Include `bytes` only for `available`. Reuse the length of the prepared
 bytes. Share the same facts with the live Inspector.
 
 Full, failed turns and missing earlier reasoning alone never trigger
-a snapshot. Show Auto's final `placeholder_from` and `full_from` on Turn.
+a snapshot. On Turn, show **Index before** when `placeholder_from` is
+positive. Show **Full from** for every recorded `full_from`.
 A context rejection and its retry have separate Request views, each
 with its own history and availability.
 

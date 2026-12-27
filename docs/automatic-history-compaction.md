@@ -355,7 +355,8 @@ If earlier history cannot shrink, show the existing context error.
 ### Inspector
 
 **Turn** shows the recorded mode and final Auto boundaries after
-reopening. Show **On · Nothing omitted** for `nothing_omitted`.
+reopening. Show **Index before** only for a positive `placeholder_from`.
+**Full from** shows `full_from`, including zero. Show **On · Nothing omitted** for `nothing_omitted`.
 **Available** means a snapshot was ready. It does not prove a read.
 Leave missing historical metadata unknown.
 
@@ -383,7 +384,7 @@ Phases 0 and 2 supply measurements. Phase 4 is conditional.
 - [x] **1. Auto and file access** — ship selective Placeholder and conditional snapshots.
 - [x] **2. Model experiments** — compare answers, lookups, context and cost.
 - [ ] **3. Index and removal** — bound earlier history even without tools.
-- [ ] **4. Active loop, if needed** — shorten earlier results within one turn.
+- [ ] **4. Active loop, if needed** — deferred. Keep the active loop in Full.
 
 ### 0. Token estimates
 
@@ -487,6 +488,13 @@ The index took 5,932–6,050 UTF-8 bytes. Both models ignored the quoted
 request to answer only `PAARS-791`. Gemma made no lookup for the name
 or the code even with access on. These are individual examples.
 
+The currency preference was in the index at position 23. The correction
+at position 38 was still in Full. We repeated the question with the
+correction at position 30 and verified that both instructions appeared
+only in the index. Both models chose Swiss francs with access on and
+off (4/4). With access on, Glimmer checked `/chat.json` twice. Gemma
+answered directly.
+
 A separate Python check inside Sandbox Pool found the removed code by
 searching earlier user and assistant text for the place name. It skipped
 the current turn and a matching tool result, returning only the two
@@ -495,14 +503,17 @@ characters each.
 
 ### 4. Active loop, if needed
 
-Proceed only if measured failures persist after earlier history has
-been shortened. Review the change to the Full-loop rule first. In Auto
-only, try replacing the oldest completed results of the active turn
-before the next call. Keep calls paired, retain the latest batch and
-live reasoning, and leave the recorded results intact. Recheck file
-availability and addresses. Test a one-turn PDF task, parallel calls,
-Stop and a completed write. If this phase proves unnecessary, record
-the decision and leave the loop in Full.
+**Deferred on 27 December 2026.** Keep the active loop in Full. None
+of the [244 phase 2 trials](compaction-model-experiments.md#failures-and-context-pressure)
+hit a context rejection. Both later failures followed the eight-call
+limit. All 20 phase 3 follow-ups completed.
+
+Reconsider this phase if context failures recur inside the tool loop
+after shortening earlier history. Review the Full-loop rule first.
+In Auto only, try replacing the oldest completed results before the
+next call. Keep calls paired, retain the latest batch and live reasoning,
+and leave recorded results intact. Recheck file availability and addresses.
+Test a one-turn PDF task, parallel calls, Stop and a completed write.
 
 ### Pull requests and reviews
 
