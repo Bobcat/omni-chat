@@ -143,7 +143,6 @@
           </svg>
           <h1>Temporary Chat</h1>
           <p>This chat won’t appear in your history and your messages won’t be saved.</p>
-          <button type="button" aria-haspopup="dialog" aria-controls="privacy-notice">Learn more</button>
         </section>
         <div id="messages" class="column messages"></div>
         <p class="column ai-disclaimer">OmniChat is AI and can make mistakes.</p>
@@ -352,37 +351,25 @@
     <div class="dialog-body">
       <h3>Regular chats</h3>
       <p>OmniChat saves your chats, uploaded files and generated files on the server.
-        This includes failed requests and partial replies. OmniChat skips failed turns when building the model’s conversation history.
-        After {{GUEST_RETENTION}} of inactivity, OmniChat deletes all your saved chats and their files.
-        In Recent chats, choose ⋯ then Delete chat to delete a chat and its files.</p>
-      <p class="privacy-detail">Sending a message, uploading a file or downloading a file in any regular chat
-        restarts the period for all your saved chats. Temporary Chat leaves this period unchanged.
-        Clearing your browser cookies removes your access. Your data stays on the server until the period ends.</p>
-      <p class="privacy-detail">{{TURN_LIMIT}}
-        OmniChat saves tool calls, including programs and their results.
-        A tool can save files even if the reply fails. A model you select later can
-        receive this history and work with the chat’s files. Copies you download stay on your device.</p>
-      <p class="privacy-detail">Even failed or interrupted replies can retain up to 64 KiB of the model’s reasoning.
-        The desktop Inspector lets you view, copy or download saved turns and, while the chat stays open,
-        selected fields from text requests and responses. These can include rendered prompts, longer reasoning,
-        earlier messages, programs, tool results and file excerpts.</p>
+        You can delete a chat and its files at any time: in Recent chats, choose ⋯ then Delete chat.
+        After {{GUEST_RETENTION}} of inactivity, OmniChat deletes all your saved chats and their files.</p>
+      <p class="privacy-detail">Sending a message or uploading or downloading a file in a regular chat
+        restarts this period for all your chats. Your chats are linked to this browser by a cookie.
+        If you clear your cookies, you can no longer open or delete them, and they stay on the server until the period ends.
+        Each saved chat also includes the tools the model used and some of its reasoning.</p>
       <h3>Temporary Chat</h3>
-      <p>OmniChat keeps messages and files in memory for this session. Access ends when you close
-        or reload this tab or after <span id="privacy-idle">{{TEMPORARY_IDLE}}</span> of inactivity.</p>
-      <p class="privacy-detail">Copies you download stay on your device.
-        If the server misses the signal that you closed the tab, the inactivity timer still applies.
+      <p>OmniChat keeps messages and files in memory only. They aren’t saved, and the chat won’t appear
+        in your history. Access ends when you close or reload this tab or after
+        <span id="privacy-idle">{{TEMPORARY_IDLE}}</span> of inactivity.</p>
+      <p class="privacy-detail">Files you download stay on your device.
+        If the server doesn’t notice that you closed the tab, it clears the chat once the inactivity period has passed.
         Technical records such as request times may remain.</p>
-      <p id="chat-json-access" hidden>When history leaves out earlier messages or tool results, Python and Bash can read /chat.json
-        in Temporary Chat and in regular chats with access on. It contains the entire recorded conversation,
-        including failed turns, tool results and saved reasoning. The model can quote these details or copy them
-        into files. Chats over 8 MiB have no such file. Turning access off keeps the chat and its files.</p>
       <h3>Voice chat</h3>
-      <p>OmniChat deletes the audio after processing.</p>
+      <p>OmniChat deletes the audio after processing.
+        <span class="privacy-detail">What you say is saved as text in your chat. You can delete it together with the chat.</span></p>
       <h3>Web search</h3>
-      <p>For up-to-date answers, OmniChat can send a query to an external search provider.
+      <p>For up-to-date answers, OmniChat can send a query to an external search provider, also in Temporary Chat.
         The query may include details from your chat.</p>
-      <p class="privacy-detail">In both chat modes, OmniChat can include language and date filters
-        to find more relevant results.</p>
     </div>
     <div class="modal-actions privacy-actions">
       <label><input id="privacy-dismiss" type="checkbox"> Do not show again</label>

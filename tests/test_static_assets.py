@@ -18,8 +18,8 @@ class StaticAssetsTests(TestCase):
         _, _, notice = page.text.partition('<dialog id="privacy-notice"')
         self.assertEqual(re.findall(r"<h3>(.*?)</h3>", notice),
                          ["Regular chats", "Temporary Chat", "Voice chat", "Web search"])
-        self.assertIn("<p>OmniChat deletes the audio after processing.</p>", notice)
-        self.assertIn("OmniChat can include language and date filters", notice)
+        self.assertIn("OmniChat deletes the audio after processing.", notice)
+        self.assertIn("What you say is saved as text in your chat.", notice)
         self.assertIn("external search provider", notice)
         self.assertNotIn("DeepSeek", notice)
 

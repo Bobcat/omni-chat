@@ -270,13 +270,9 @@ def home(request: Request) -> HTMLResponse:
             revision.update(f"{path.relative_to(STATIC_DIR)}:{stat.st_mtime_ns}:{stat.st_size}\n".encode())
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     public_origin = getattr(request.app.state, "public_origin", None)
-    limit = ""
     if public_origin and request.headers.getlist("host") == [public_origin.removeprefix("https://")]:
         html = html.replace('data-public-chat="0"', 'data-public-chat="1"')
-        limit = f"Saved turns share a {LIMITS.public_guest_turn_bytes / 1048576:g} MiB limit per guest, separate from file storage."
     if files_enabled(request):
-        if SANDBOX_CHAT_JSON:
-            html = html.replace('id="chat-json-access" hidden', 'id="chat-json-access"')
         html = html.replace('data-files="0"', 'data-files="1"')
     days = LIMITS.guest_days
     seconds = LIMITS.temporary_idle_s
@@ -284,7 +280,6 @@ def home(request: Request) -> HTMLResponse:
     return HTMLResponse(
         html.replace("{{MESSAGE_CHARS}}", str(MAX_MESSAGE_CHARS))
         .replace("{{INSTANCE_ID}}", INSTANCE_ID)
-        .replace("{{TURN_LIMIT}}", limit)
         .replace("{{GUEST_RETENTION}}", f"{days} day{'s' if days != 1 else ''}")
         .replace("{{TEMPORARY_IDLE}}", f"{amount} {unit}{'s' if amount != 1 else ''}")
         .replace("/static/", f"/assets/{revision.hexdigest()}/"),

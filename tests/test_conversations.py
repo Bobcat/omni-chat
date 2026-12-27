@@ -531,8 +531,6 @@ class ConversationRoutesTests(unittest.TestCase):
                     response = client.get("/")
                 expected = "1" if origin == public else "0"
                 self.assertIn(f'data-public-chat="{expected}"', response.text)
-                self.assertEqual("64 MiB limit per guest" in response.text, origin == public)
-                self.assertIn("OmniChat saves tool calls", response.text)
                 self.assertEqual(response.headers["Cache-Control"], "no-store")
 
     def test_new_chat_evicts_idle_conversations_and_keeps_open_voice(self):

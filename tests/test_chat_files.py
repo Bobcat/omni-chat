@@ -246,16 +246,9 @@ class PublicFileTests(ChatFixture):
             self.assertEqual(self.client.get(url + "/chat.json").status_code, 404)
 
     def test_retention_notice_uses_server_settings_before_models_load(self):
-        with patch("app.main.LIMITS", SimpleNamespace(guest_days=1, temporary_idle_s=90, public_guest_turn_bytes=2**20)):
+        with patch("app.main.LIMITS", SimpleNamespace(guest_days=1, temporary_idle_s=90)):
             html = self.client.get("/").text
         self.assertIn("After 1 day of inactivity", html)
-        self.assertIn("Saved turns share a 1 MiB limit", html)
-        self.assertIn("OmniChat skips failed turns", html)
-        self.assertIn('id="chat-json-access" hidden', html)
-        with patch("app.main.SANDBOX_CHAT_JSON", True):
-            self.assertIn('id="chat-json-access">', self.client.get("/").text)
-            with patch.object(app.state, "public_files", False):
-                self.assertIn('id="chat-json-access" hidden', self.client.get("/").text)
         self.assertIn('id="privacy-idle">90 seconds', html)
         self.assertNotIn("no automatic deletion", html)
 

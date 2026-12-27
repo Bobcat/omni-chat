@@ -144,18 +144,7 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
         expect(page.locator("#sidebar")).to_be_hidden()
     if screenshots:
         page.screenshot(path=screenshots / ("mobile.png" if mobile else "desktop.png"))
-    learn = welcome.get_by_text("Learn more")
-    box = learn.bounding_box()
-    paragraph = welcome.locator("p").bounding_box()
-    assert box["height"] >= 44 and box["y"] >= paragraph["y"] + paragraph["height"]
-    learn.click()
-    privacy = page.get_by_role("dialog", name="Privacy & data")
-    expect(privacy).to_be_visible()
-    expect(privacy.get_by_text("Your connection")).to_have_count(0)
-    expect(privacy.locator("#privacy-dismiss")).to_be_hidden()
-    expect(privacy.locator("#privacy-continue")).to_be_hidden()
-    privacy.get_by_role("button", name="Close", exact=True).click()
-    expect(welcome).to_be_visible()
+    expect(welcome.get_by_role("button")).to_have_count(0)
     if mobile:
         message.tap()
         expect(welcome).to_be_hidden()
@@ -278,7 +267,6 @@ def exercise_public(page, url, mobile, calls):
     # Serve the local shell as a public page without contacting a public host.
     html = page.request.get(url).text().replace('data-public-chat="0"', 'data-public-chat="1"')
     html = html.replace('data-files="0"', 'data-files="1"')
-    html = html.replace('id="chat-json-access" hidden', 'id="chat-json-access"')
     page.route(url, lambda route: route.fulfill(content_type="text/html", body=html))
     start = ("POST", "/api/temporary/start")
     page.add_init_script("""if (!localStorage.getItem('omni-chat.hide-privacy-notice'))
@@ -288,7 +276,6 @@ def exercise_public(page, url, mobile, calls):
     toggle = page.locator("#temporary-toggle")
     details = privacy.locator(".privacy-detail").first
     expect(privacy).to_be_visible()
-    expect(privacy.locator("#chat-json-access")).to_be_visible()
     expect(privacy.locator("#privacy-idle")).to_contain_text("30 minutes")
     expect(privacy.get_by_text("After 365 days of inactivity", exact=False)).to_be_visible()
     expect(privacy.get_by_text("Your connection")).to_have_count(0)
@@ -297,8 +284,7 @@ def exercise_public(page, url, mobile, calls):
     expect(privacy.locator("#privacy-continue")).to_be_in_viewport()
     privacy.locator("#privacy-more").click()
     expect(details).to_be_visible()
-    expect(details).to_contain_text("Temporary Chat leaves this period unchanged")
-    expect(privacy.get_by_text("64 KiB of the model’s reasoning", exact=False)).to_be_visible()
+    expect(details).to_contain_text("If you clear your cookies, you can no longer open or delete them")
     expect(privacy.locator("#privacy-dismiss")).to_be_visible()
     expect(privacy.locator("#privacy-continue")).to_be_visible()
     expect(privacy.locator("#privacy-close")).to_be_hidden()
@@ -336,14 +322,6 @@ def exercise_public(page, url, mobile, calls):
         assert calls.count(start) == count
         expect(page.locator("#add-files")).to_be_visible(visible=count == 2)
         if count == 1:
-            page.locator("#temporary-welcome button").click()
-            expect(privacy).to_be_visible()
-            expect(details).to_be_visible()
-            expect(privacy.locator("#privacy-close")).to_be_visible()
-            expect(privacy.locator("#privacy-continue")).to_be_hidden()
-            expect(privacy.locator("#privacy-dismiss")).to_be_hidden()
-            expect(page.locator("#temporary-dialog")).to_be_hidden()
-            page.keyboard.press("Escape")
             toggle.click()
             expect(toggle).to_have_attribute("aria-pressed", "false")
             page.reload()

@@ -88,13 +88,12 @@ function showPrivacyDetails() {
   notice.querySelector(".dialog-body").scrollTop = 0;
 }
 
-document.querySelector("#temporary-welcome button").addEventListener("click", showPrivacyDetails);
 document.querySelector("#privacy-close").addEventListener("click", () => notice.close());
 notice.addEventListener("close", () => notice.classList.remove("detailed", "read-only"));
 
 if (document.body.dataset.publicChat === "1") {
   const dismiss = document.querySelector("#privacy-dismiss");
-  const noticeVersion = document.querySelector("#chat-json-access").hidden ? "7" : "8";
+  const noticeVersion = "8";
   const storageKey = "omni-chat.hide-privacy-notice";
   let dismissed = false;
   try {

@@ -1595,8 +1595,7 @@ button:disabled {
 #temporary-welcome :is(h1, svg) { color: var(--ink); }
 #temporary-welcome h1 { font-size: 1.25rem; font-weight: 500; margin: .4rem 0; }
 #temporary-welcome p { margin: .3rem 0; text-wrap: balance; }
-#temporary-welcome button { display: block; min-height: 44px; margin-inline: auto; }
-#temporary-welcome button, .temporary-retry, .temporary-new {
+.temporary-retry, .temporary-new {
   color: var(--accent);
   text-decoration: underline;
   text-underline-offset: .15em;
