@@ -37,6 +37,7 @@ class ChatTurn:
     error_code: str | None = None
     rounds: list[dict[str, Any]] = field(default_factory=list)
     transcript_access: bool | None = None
+    placeholder_from: int = 0
     full_from: int | None = None
     context_window: int | None = None
 
@@ -46,7 +47,7 @@ class ChatTurn:
                   "messages": self.messages, "rounds": self.rounds,
                   "reasoning_truncated": self.reasoning_truncated}
         if self.full_from is not None:
-            record["full_from"] = self.full_from
+            record.update(placeholder_from=self.placeholder_from, full_from=self.full_from)
             if self.context_window:
                 record["context_window"] = self.context_window
         if self.transcript_access is not None:

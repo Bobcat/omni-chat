@@ -29,7 +29,7 @@ MORE = [
     {**SAVED["messages"][1], "reasoning_content": "Returned reasoning"},
     {"role": "tool", "tool_call_id": "c1", "content": '{"stdout":"hello\\nworld"}'},
 ]
-STORED = {**SAVED, "mode": "auto", "full_from": 3, "transcript_access": True, "rounds": [
+STORED = {**SAVED, "mode": "auto", "placeholder_from": 1, "full_from": 3, "transcript_access": True, "rounds": [
     {**SAVED["rounds"][0], "transcript": AVAILABLE},
     *[{**SAVED["rounds"][1], "number": i, "transcript": CLOSED} for i in range(2, 6)],
 ]}
@@ -303,6 +303,7 @@ def exercise(browser, url, public, screenshots):
     expect(panel.locator("[data-round='5']")).to_be_in_viewport()
     expect(panel).not_to_contain_text("Includes rendered prompts")
     expect(panel).to_contain_text("Auto (compaction)")
+    expect(panel).to_contain_text("Placeholder from turns[1]")
     expect(panel).to_contain_text("Full from turns[3]")
     expect(panel.locator("[data-round='1']")).to_contain_text(available)
     expect(panel.locator("[data-round='5']")).to_contain_text(closed)

@@ -9,7 +9,7 @@ from typing import Any
 
 from app import prompts
 from app.config import LIMITS, SANDBOX_CHAT_JSON, TOOL_HISTORY_MODE, ChatSettings
-from app.conversation.compaction import compact, encoded, tokens
+from app.conversation.compaction import HistoryIndex, compact, encoded, tokens
 from app.conversation.instructions import reply_instructions
 from app.conversation.model import ChatJSON, ChatTurn, TurnReasoning, tool_event
 from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
@@ -63,8 +63,8 @@ class Conversation:
         numbers = (s["number"] for turn in self.turns for event in turn.tool_activity for s in event.get("sources", ()))
         return max(numbers, default=0) + 1
 
-    def _model_history(self, mode: str, full_from=0, linked=False) -> list[dict[str, Any]]:
-        return [m for i, t in enumerate(self.turns)
+    def _model_history(self, mode: str, full_from=0, linked=False, placeholder_from=0) -> list[dict[str, Any]]:
+        return [m for i, t in enumerate(self.turns) if i >= placeholder_from
                 for m in t.history("full" if mode == "auto" and i >= full_from else mode, i if linked else None)]
 
     def _commit(self, turn: ChatTurn) -> bool:
@@ -186,7 +186,7 @@ class Conversation:
                 if auto:
                     header = tokens(instructions + context) + encoded(tools)
                     if not round_number:
-                        turn.full_from = await asyncio.to_thread(
+                        turn.placeholder_from, turn.full_from = await asyncio.to_thread(
                             compact, self.turns, turn, active[1:], header, reserve, can_read,
                         )
                     omitted = bool(turn.full_from)
@@ -209,9 +209,10 @@ class Conversation:
                     else:
                         transcript = {"state": "available", "bytes": len(chat_json)}
                         instructions += prompts.CHAT_JSON_INSTRUCTIONS
-                key = (turn.full_from, chat_json is not None)
+                key = (turn.full_from, chat_json is not None, turn.placeholder_from)
                 if key != projection:
                     history = self._model_history(mode, *key)
+                    index = HistoryIndex(self.turns, turn.placeholder_from, chat_json is not None).text()
                     projection = key
                     if trace:
                         trace.history = len(history)
@@ -226,8 +227,12 @@ class Conversation:
                     step["transcript"] = transcript
                 turn.rounds.append(step)
                 yield {"type": "model_round", "round": round_number}
+                messages = history + active
+                if index:
+                    first = 0 if history else 1  # The active question follows the clock.
+                    messages[first] = {**messages[first], "content": index + messages[first]["content"]}
                 upstream = pool.stream_reply(
-                    history + active,
+                    messages,
                     model=self.model or None,
                     tools=tools,
                     instructions=instructions,
@@ -274,9 +279,9 @@ class Conversation:
                         compact, self.turns, turn, active[1:], step["header_tokens"], reserve,
                         can_read and transcript["state"] != "too_large", retry=True,
                     )
-                    if boundary == turn.full_from:
+                    if boundary == (turn.placeholder_from, turn.full_from):
                         raise
-                    turn.full_from = boundary
+                    turn.placeholder_from, turn.full_from = boundary
                     retrying = True
                     step["status"] = "context_limit_exceeded"
                     if trace and trace.pending:
