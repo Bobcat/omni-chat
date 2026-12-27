@@ -46,8 +46,12 @@ in the prompt. Some models read enough of it to fill the window.
 shows the other risk. With thinking off it recovered none of the 13
 missing codes, even with access on.
 
-These runs compared fixed modes. They did not test Auto, the thresholds
-below or the index.
+The [Auto experiment](compaction-model-experiments.md) found that Gemma
+answered all 26 long questions that Full rejected. When compaction hid
+the answer itself, Qwen and Glimmer recovered five of six values with
+file access and none without it. They also looked in the file on three
+of six controls where the answer was visible. Keep Auto opt-in and
+retain the 70% trigger. These trials did not test the index.
 
 ### What the user sees
 
@@ -413,6 +417,8 @@ Remove the model's size-limit notice. Keep the reason in the Inspector.
   result and unchanged output files. Exercise every no-retry case.
 
 ### 2. Model experiments
+
+[Results, costs and replay instructions](compaction-model-experiments.md)
 
 Use Qwen 3.8 Extra high and Off, and Glimmer 1.5 Extra high. Reuse the
 [scoring and token prices](history-mode-experiments.md) and the original
