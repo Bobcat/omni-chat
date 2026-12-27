@@ -356,7 +356,8 @@ If earlier history cannot shrink, show the existing context error.
 
 **Turn** shows the recorded mode and final Auto boundaries after
 reopening. Show **Index before** only for a positive `placeholder_from`.
-**Full from** shows `full_from`, including zero. Show **On · Nothing omitted** for `nothing_omitted`.
+**Full from** shows `full_from`, including zero. Show **On · Nothing omitted**
+for `nothing_omitted`.
 **Available** means a snapshot was ready. It does not prove a read.
 Leave missing historical metadata unknown.
 
@@ -383,7 +384,7 @@ Phases 0 and 2 supply measurements. Phase 4 is conditional.
 - [x] **0. Token estimates** — replay measured prompts offline and select a fallback.
 - [x] **1. Auto and file access** — ship selective Placeholder and conditional snapshots.
 - [x] **2. Model experiments** — compare answers, lookups, context and cost.
-- [ ] **3. Index and removal** — bound earlier history even without tools.
+- [x] **3. Index and removal** — bound earlier history even without tools.
 - [ ] **4. Active loop, if needed** — deferred. Keep the active loop in Full.
 
 ### 0. Token estimates
@@ -560,5 +561,5 @@ Link the reviewed commits, including fixes. Separate unrelated changes.
 | 0. Token estimates | 4,478 (0) | 3,426 (0) | 1,884 (0) | 391 (0) | 10,179 (0) | [Benchmark `2c4356f`](https://github.com/Bobcat/omni-chat/commit/2c4356f79646880d7e92e158a991c9330e171185) |
 | 1. Auto and file access | 4,633 (+155) | 3,428 (+2) | 1,884 (0) | 394 (+3) | 10,339 (+160) | [Auto `b2128d8`](https://github.com/Bobcat/omni-chat/commit/b2128d84bc218d67416154377275bea4865b7ea1), [Review `836fc2d`](https://github.com/Bobcat/omni-chat/commit/836fc2d643be84797d87020450bf482d1facd4a2) |
 | 2. Model experiments | 4,633 (0) | 3,428 (0) | 1,884 (0) | 394 (0) | 10,339 (0) | [Experiment `4a2cbf3`](https://github.com/Bobcat/omni-chat/commit/4a2cbf3f98bd032b5a30400c581879ee2f1b93a6) |
-| 3. Index and removal | | | | | | |
-| 4. Active loop, if needed | | | | | | |
+| 3. Index and removal | 4,699 (+66) | 3,429 (+1) | 1,884 (0) | 394 (0) | 10,406 (+67) | [Index `8c70680`](https://github.com/Bobcat/omni-chat/commit/8c7068092f40cc71c15a63c5c08857b412d92ca8), [Review `76fa3fa`](https://github.com/Bobcat/omni-chat/commit/76fa3fad9981104c16ac571629fcbf350214b331) |
+| 4. Active loop, if needed | | | | | | [Deferred](#4-active-loop-if-needed) |
