@@ -163,8 +163,10 @@ async def trial(pool, runner, controls, sample, condition, trigger):
     steps = []
     for req, step in zip(requests, turn.rounds, strict=True):
         state = step["transcript"]["state"]
-        assert req["file_notice"] == (state == "available")
-        assert req["file_notice"] == (permission == "on" and bool(req["omitted"]) and req["tools_hash"] != digest(None))
+        expected = steps[-1]["file_notice"] if state == "no_eligible_tools" and steps else state == "available"
+        assert req["file_notice"] == expected
+        if state != "no_eligible_tools":
+            assert expected == (permission == "on" and bool(req["omitted"]) and req["tools_hash"] != digest(None))
         steps.append({**req, "state": state, "status": step["status"], "finish": step.get("finish_reason"),
                       "metrics": step.get("metrics", {})})
     assert steps and event["type"] in ("done", "error")
@@ -197,6 +199,7 @@ async def run(archive, output, profile):
         entry = (await pool.chat_models())[model]
         assert entry["is_loaded"] and entry["resolved_backend"] == "vllm_serve" and not entry["remote"]
         controls = await reply_controls(pool, model, thinking, effort, include_remote=False)
+        controls.pop("tool_loop_reasoning")  # Match the original baseline, which replayed every round.
         params = {k: entry["definition"].get(k) for k in baseline["settings"]}
         assert params == baseline["settings"], params
         assert controls == {**baseline["controls"], "context_limit_tokens": params["vllm_max_model_len"]}, controls

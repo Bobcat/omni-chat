@@ -130,6 +130,7 @@ class LLMPool:
                     "remote": models[name]["remote"],
                     "can_request_prompt": models[name]["resolved_backend"] == "vllm_serve",
                     **_context_limit(models[name]),
+                    "tool_loop_reasoning": models[name]["capabilities"]["tool_loop_reasoning"],
                     "max_output_tokens": models[name]["capabilities"]["max_output_tokens"],
                     "ordered_system_messages": models[name]["capabilities"].get("ordered_system_messages") is True,
                 }
@@ -162,6 +163,7 @@ class LLMPool:
         instructions: str,
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
+        tools_closed: bool = False,
         thinking: str | None = None,
         reasoning_effort: str | None = None,
         ordered_system_messages: bool = True,
@@ -201,6 +203,8 @@ class LLMPool:
             payload["reasoning_effort"] = reasoning_effort
         if tools:
             payload["tools"] = tools
+            if tools_closed:
+                payload["tool_choice"] = "none"
             if not allow_remote:
                 payload["parallel_tool_calls"] = True
         if trace:
@@ -211,7 +215,7 @@ class LLMPool:
         # Only structured tool_calls are executable, and raw frames are not chat text.
         text_filter = None
         if messages and messages[-1]["role"] == "tool":
-            text_filter = _ToolTextFilter(answer_only=not tools)
+            text_filter = _ToolTextFilter(answer_only=tools_closed or not tools)
         has_answer_text = emitted = False
         try:
             async with self.client.stream("POST", "/v1/responses", json=payload) as response:
@@ -280,15 +284,18 @@ class LLMPool:
                                 has_answer_text |= bool(tail.strip())
                                 if tail:
                                     yield tail
-                                if text_filter.discarded and not has_answer_text and not calls:
+                                if text_filter.discarded and not tools_closed and not has_answer_text and not calls:
                                     raise PoolError("The model tried to call a tool instead of answering.")
-                            if not has_answer_text and not calls and completed.get("finish_reason") == "length":
-                                raise PoolError(
-                                    "The model used its output limit before answering. "
-                                    "Try a lower thinking setting or a shorter request."
-                                )
                             if calls:
                                 yield calls
+                            elif not has_answer_text:
+                                if reason == "length":
+                                    raise PoolError(
+                                        "The model used its output limit before answering. "
+                                        "Try a lower thinking setting or a shorter request."
+                                    )
+                                if tools_closed and reason not in ("stop", None):
+                                    raise PoolError("The model returned an empty reply.")
                             return
                         elif event == "response.failed":
                             _check_reply_error(line.removeprefix("data:"), "error", emitted)

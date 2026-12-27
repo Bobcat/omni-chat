@@ -77,7 +77,7 @@ class RoundRecordTests(ChatFixture):
 
     def test_live_loop_keeps_full_reasoning_but_storage_prefers_stream_and_bounds_the_turn(self):
         self.set_settings(self.path, "full")
-        streamed = "a" * HALF + "omitted" + "b" * HALF
+        streamed = "a" * HALF + "hidden-middle" + "b" * HALF
         completed = streamed + " completion only"
         self.replies.extend([
             event("reasoning_text.delta", delta=streamed) + response(tool_calls=[PYTHON], reasoning_text=completed),
@@ -95,7 +95,7 @@ class RoundRecordTests(ChatFixture):
             "original_bytes": len(streamed), "head": "a" * HALF, "tail": "b" * (HALF - 2),
         })
         self.assertEqual(final["reasoning"], {"original_bytes": 2, "head": "é", "tail": ""})
-        self.assertNotIn("omitted", turn.to_json())
+        self.assertNotIn("hidden-middle", turn.to_json())
         app.state.conversations.clear()
         self.replies.append(response("Again."))
         self.client.post(self.path + "/messages", json={"text": "Repeat"})
@@ -168,7 +168,7 @@ class RoundRecordTests(ChatFixture):
             response("Done.", finish_reason="private text"),
         ])
         controls = {"reasoning_default": "xhigh", "reasoning_efforts": ["none", "xhigh"], "thinking_modes": [],
-                    "max_output_tokens": 8192, "ordered_system_messages": True}
+                    "max_output_tokens": 8192, "ordered_system_messages": True, "tool_loop_reasoning": "always"}
         with patch("app.main.require_loaded_model", return_value=controls):
             stream = self.client.post(self.path + "/messages", json={"text": "Check"})
         turn = self.restored()
@@ -248,7 +248,11 @@ class RoundRecordTests(ChatFixture):
         self.offer_calls(BASH, PYTHON)
         self.client.post(self.path + "/messages", json={"text": "Check"})
         turn = self.restored()
-        self.assertEqual(turn.messages[1:4], self.requests[-1]["messages"][2:])
+        live = self.requests[-1]["messages"][2:]
+        self.assertEqual(turn.messages[1], live[0])
+        for saved, sent in zip(turn.messages[2:4], live[1:], strict=True):
+            self.assertEqual(saved["tool_call_id"], sent["tool_call_id"])
+            self.assertEqual({**json.loads(saved["content"]), "code_calls_remaining": 6}, json.loads(sent["content"]))
         self.assertEqual([(t["call_id"], t["outcome"], t["truncated"]) for t in turn.tool_outcomes],
                          [("b", "failed", True), ("p", "failed", False)])
         self.assertTrue(json.loads(turn.messages[2]["content"])["stopped"])

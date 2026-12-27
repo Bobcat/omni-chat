@@ -30,7 +30,9 @@ def _previous_size(previous: ChatTurn, header: int) -> int | None:
     if not measured.get("engine_prompt_tokens") or "engine_output_tokens" not in measured:
         return None
     size = measured["engine_prompt_tokens"] + measured["engine_output_tokens"]
-    for step in previous.rounds:
+    # Subtract only reasoning included in the measured prompt and its completion.
+    rounds = [last] if last.get("prior_reasoning_omitted") else previous.rounds
+    for step in rounds:
         if step["status"] != "completed":
             continue
         usage = step.get("metrics", {})
@@ -57,7 +59,8 @@ def _saving(old: ChatTurn, current: ChatTurn, position: int | None) -> int:
         following = old.rounds[i + 1] if i + 1 < len(old.rounds) else {}
         next_size = following.get("metrics", {}).get("engine_prompt_tokens")
         before = None
-        if (old.model == current.model and next_size and usage.get("engine_prompt_tokens")
+        if (old.model == current.model and next_size and not following.get("prior_reasoning_omitted")
+                and usage.get("engine_prompt_tokens")
                 and "engine_output_tokens" in usage and step["status"] == "completed"
                 and "header_tokens" in step and step["header_tokens"] == following.get("header_tokens")
                 and usage.get("engine_context_window", old.context_window) == current.context_window):

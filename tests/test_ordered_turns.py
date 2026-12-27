@@ -428,7 +428,8 @@ class OrderedTurnTests(ChatFixture):
         self.assertEqual(record["uploads"], [])
         self.assertEqual(record["mode"], "none")
         self.assertEqual(record["messages"], [
-            {"role": "user", "content": "Question"}, *self.requests[-1]["messages"][2:],
+            {"role": "user", "content": "Question"}, self.requests[-1]["messages"][2],
+            {"role": "tool", "tool_call_id": "p", "content": json.dumps({"stdout": "2\n"})},
             {"role": "assistant", "content": "Done."},
         ])
         self.assertEqual([step["assistant_message"] for step in record["rounds"]], [1, 3])

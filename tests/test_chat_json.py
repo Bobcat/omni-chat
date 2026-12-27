@@ -14,6 +14,7 @@ from app.conversation.store import ChatStore
 from app.conversation.temporary import Session
 from app.conversation.tool_selection import select_reply_tools
 from app.files import TemporaryFiles
+from app.tools.web_search import WebSearch
 from app.upstreams.sandbox.client import MAX_CHAT_BYTES, ProgramResult, SandboxError
 from app.upstreams.sandbox.files import Entry
 from evals.eval_chat_json import CASES, HINT, NOTICE, PATH, fixture, trial
@@ -293,6 +294,38 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([tool["outcome"] for tool in turn.tool_outcomes], ["failed", "failed"])
         self.assertCountEqual(released, ["chat", "files"] * 2 + ["chat"])
 
+    async def test_returning_runner_waits_for_a_round_with_a_snapshot(self):
+        runner = Mock(available=True, run=self.capture)
+        search = WebSearch(None)
+
+        async def offline_search(request):
+            runner.available = False
+            return []
+
+        async def stream(messages, *, round_details, instructions, **kwargs):
+            self.assertIn(prompts.CHAT_JSON_INSTRUCTIONS, instructions)
+            match round_details["number"]:
+                case 1:
+                    yield [SEARCH]
+                case 2:
+                    self.assertEqual(round_details["transcript"]["state"], "no_eligible_tools")
+                    runner.available = True
+                    yield [PYTHON]
+                case 3:
+                    self.assertIn("error", json.loads(messages[-1]["content"]))
+                    yield [BASH]
+                case _:
+                    yield "OK"
+
+        search.search = offline_search
+        handlers = select_reply_tools(search, owner="guest", runner=runner, files=self.files, allow_bash=True)
+        with patch.object(self, "stream_reply", stream), patch(MODE, "placeholder"):
+            async for event in Conversation(records()).reply(self, "test", handlers=handlers):
+                pass
+        self.assertEqual(event["type"], "done")
+        [received] = self.received
+        self.assertIsNotNone(received[0])
+
     async def test_no_snapshot_on_final_round_without_file_tools(self):
         class LastCall:
             available = True
@@ -312,8 +345,7 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
             {"state": "available", "bytes": 2}, {"state": "no_eligible_tools"},
         ])
         self.assertIn(prompts.CHAT_JSON_INSTRUCTIONS, self.requests[0][0])
-        self.assertEqual(self.requests[1][1], [])
-        self.assertNotIn("/chat.json", self.requests[1][0])
+        self.assertEqual(self.requests[1][:2], self.requests[0][:2])
 
     async def test_cancellation_releases_the_lock_and_a_new_session_sees_no_previous_chat(self):
         started = asyncio.Event()

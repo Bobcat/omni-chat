@@ -234,8 +234,8 @@ any response.
 
 A `trace.json` download contains an `exchanges` array in round order.
 Keep annotations outside the model payload. This excerpt shows round 2
-after tools closed. It omits `instructions`, which includes the clock
-for this request.
+after tools closed. It omits the instructions and tool definitions
+and shows only stdout from the live result.
 
 ```json
 {
@@ -247,6 +247,7 @@ for this request.
     "transcript": {"state": "no_eligible_tools"}
   },
   "request": {
+    "tool_choice": "none",
     "messages": [
       {"role": "user", "content": "Hoeveel rijen zijn 100 batches van 10?"},
       {
@@ -458,7 +459,7 @@ in order at the same point where the controller prepares the snapshot.
 | Preference Off | Off | Skip serialization and the file instructions |
 | Server or profile blocks access | Unavailable · server or profile | Skip serialization and the file instructions |
 | No eligible history was shortened | On · Nothing omitted | Skip serialization and the file instructions |
-| No offered tool can read chat files | Unavailable · no eligible tools | No snapshot or transcript notice |
+| No tool can still read chat files | Unavailable · no eligible tools | Skip the snapshot. Keep any earlier notice. |
 | Formatted snapshot exceeds 8 MiB | Unavailable · over 8 MiB | No file or lookup instructions |
 | Snapshot fits | Available · exact byte count | Existing availability notice and one read-only snapshot for eligible calls |
 
@@ -475,10 +476,9 @@ A context rejection and its retry have separate Request views, each
 with its own history and availability.
 
 For example, round 1 can offer three tools and prepare 184,320 bytes.
-If tools close before round 2, the preference stays On, the tool
-count becomes zero and the reason is `no_eligible_tools`. Show the
-actual instructions in both rounds. A reference to files in the
-prompt does not prove that the pool received a tool definition.
+If all tools close before round 2, the preference stays On and the
+reason is `no_eligible_tools`. The request still has three definitions
+and the same instructions. Its `tool_choice` is now `"none"`.
 
 Keep the existing [snapshot timing](chat-transcript.md#read-only-chatjson-in-the-sandbox).
 The file includes earlier turns, even failed ones, their recorded results

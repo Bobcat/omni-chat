@@ -136,20 +136,26 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(runner.available)
 
 
-    async def test_pilot_schema_refuses_extra_duplicate_and_oversize_arguments(self):
+    async def test_pilot_schema_refuses_malformed_arguments(self):
         runner = SimpleNamespace(available=True, run=AsyncMock())
         self.assertEqual(RunPython.definition["function"]["parameters"]["required"], ["code"])
         for arguments in ('{"code":"1","code":"2"}', '{"code":"1","path":"input.txt"}', "[]", "null", "",
-                          json.dumps({"code": "é" * 2049}), json.dumps({"code": "\ud800"})):
+                          json.dumps({"code": " " * 4097}), json.dumps({"code": "a" * 4096 + "\0"}),
+                          json.dumps({"code": 42}), json.dumps({"code": "\ud800"})):
             with self.subTest(arguments=arguments), self.assertRaises(MalformedToolArguments):
                 RunPython(runner, owner="guest").prepare(arguments)
         tool = RunPython(runner, owner="guest")
         for number in range(8):
             tool.prepare(json.dumps({"code": f"print({number})"}))
-        self.assertFalse(tool.available)
+        self.assertIn("exhausted", tool.unavailable_reason)
         with self.assertRaises(ToolError):
             tool.prepare('{"code":"print(3)"}')
         runner.run.assert_not_called()
+
+    async def test_sandbox_client_rejects_oversize_programs_before_connecting(self):
+        for profile in ("python", "bash"):
+            with self.assertRaisesRegex(SandboxError, "Invalid .* code"):
+                await self.runner().run(0, code="é" * 4097, profile=profile, fairness_key="guest")
 
 
     def test_pilot_denies_proxy_nonlocal_and_wrong_listener_requests(self):
@@ -200,7 +206,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(messages[-3]["tool_calls"], calls)
                 self.assertEqual(messages[-3]["reasoning_content"], reasoning)
                 self.assertEqual([json.loads(message["content"]) for message in messages if message["role"] == "tool"],
-                                 [{"stdout": stdout} for stdout in expected])
+                                 [{"stdout": stdout, "code_calls_remaining": 6} for stdout in expected])
                 yield "The results are 111 and 222."
                 yield {"type": "model_reasoning", "text": "Combine the tool results."}
 
@@ -258,7 +264,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(events[-1], {"type": "done"})
         self.assertEqual(requests[1][-2:], [
             {"role": "assistant", "content": "", "tool_calls": CALL},
-            {"role": "tool", "tool_call_id": CALL[0]["id"], "content": '{"error": "Python timed out."}'},
+            {"role": "tool", "tool_call_id": CALL[0]["id"], "content": '{"error": "Python timed out.", "code_calls_remaining": 7}'},
         ])
         self.assertEqual(requests[2][:-2], [
             {"role": "user", "content": "Try the calculation."},
@@ -277,10 +283,10 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                 runner.available = False
                 yield CALL
             else:
-                self.assertEqual(messages[-1], {
-                    "role": "tool", "tool_call_id": CALL[0]["id"],
-                    "content": '{"error": "Python is temporarily unavailable."}',
-                })
+                self.assertEqual(messages[-1]["tool_call_id"], CALL[0]["id"])
+                result = json.loads(messages[-1]["content"])
+                self.assertEqual(result["error"], "Python is temporarily unavailable.")
+                self.assertIn("Tools are closed", result["tool_status"])
                 yield "Python was unavailable."
 
         pool = SimpleNamespace(stream_reply=stream_reply)
@@ -374,7 +380,8 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             pool = SimpleNamespace(
                 stream_reply=stream_reply,
                 loaded_chat_models=AsyncMock(return_value={
-                    "test-model": {"ordered_system_messages": True, "max_output_tokens": 4096},
+                    "test-model": {"ordered_system_messages": True, "max_output_tokens": 4096,
+                                   "tool_loop_reasoning": "always"},
                 }),
             )
             with patch.dict(app.state._state, {

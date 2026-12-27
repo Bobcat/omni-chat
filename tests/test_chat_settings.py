@@ -103,7 +103,8 @@ class ChatSettingsTests(ChatFixture):
         chat = self.chat()
         self.set_settings(chat, "none", False)
         self.ask(chat)
-        original = self.requests[-1]["messages"][2:]
+        live = self.requests[-1]["messages"][2:]
+        original = [live[0], {**live[1], "content": json.dumps({"stdout": "2\n"})}]
         first = self.client.get(chat).json()["turns"][0]
         for mode in ("none", "minimal", "placeholder", "full", "auto"):
             for access in (False, True):
@@ -129,7 +130,7 @@ class ChatSettingsTests(ChatFixture):
                     available = access and mode not in ("full", "auto")
                     for request in self.requests[-2:]:
                         self.assertEqual(prompts.CHAT_JSON_INSTRUCTIONS in request["instructions"], available)
-                    self.assertEqual(self.requests[-1]["messages"][-2:], original)
+                    self.assertEqual(self.requests[-1]["messages"][-2:], live)
                     data = self.runner.run.await_args.kwargs["chat_json"]
                     if available:
                         saved, current = json.loads(data)["turns"]

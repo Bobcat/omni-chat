@@ -163,15 +163,19 @@ class SearchTurn:
         self.next_source = first_source
 
     @property
-    def available(self) -> bool:
-        return self.budget > 0
+    def unavailable_reason(self) -> str | None:
+        return None if self.budget else "The search budget for this reply was reached."
+
+    def budget_status(self) -> dict[str, int | str]:
+        if self.budget:
+            return {"search_calls_remaining": self.budget}
+        return {"search_calls_remaining": 0, "search_status": prompts.SEARCH_EXHAUSTED}
 
     def prepare(self, arguments: str) -> PreparedCall:
-        allowed = self.available
-        self.budget = max(0, self.budget - 1)
+        if reason := self.unavailable_reason:
+            raise WebSearchError(reason)
+        self.budget -= 1
         request = self.search.prepare(arguments)
-        if not allowed:
-            raise WebSearchError("The search budget for this reply was reached.")
 
         async def run(deadline: float) -> list[SearchResult]:
             now = asyncio.get_running_loop().time()

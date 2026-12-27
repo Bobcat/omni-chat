@@ -276,9 +276,9 @@ class StoredChatTests(ChatFixture):
             ProgramResult("again", output=()),
         ]
         bash, python = self.ask(BASH, PYTHON)
-        self.assertEqual(bash, {"stdout": "different", "stderr": "", "exit_code": 1})
+        self.assertEqual(bash, {"stdout": "different", "stderr": "", "exit_code": 1, "code_calls_remaining": 6})
         self.assertEqual(python, {"error": "Python did not complete successfully.",
-                                  "diagnostic": "ValueError on line 3: stopped"})
+                                  "diagnostic": "ValueError on line 3: stopped", "code_calls_remaining": 6})
         self.assertEqual(self.runner.run.await_args_list[1].kwargs["files"], OLD)
         self.assertFalse((self.path / "output/é + 1").exists())
         self.assertEqual((self.path / "output/renamed").read_bytes(), b"new")
@@ -330,7 +330,8 @@ class StoredChatTests(ChatFixture):
         self.runner.run.return_value = ProgramResult("changed", "warning", 1, output=NEW)
         with patch("app.files._write_tree", side_effect=OSError("private error")):
             [uncertain] = self.ask(BASH)
-        self.assertEqual(uncertain, {"stdout": "changed", "stderr": "warning", "exit_code": 1, "files": "unknown"})
+        self.assertEqual(uncertain, {"stdout": "changed", "stderr": "warning", "exit_code": 1,
+                                     "files": "unknown", "code_calls_remaining": 7})
         self.assertEqual((self.path / "output/é + 1/binary").read_bytes(), OLD[1].data)
 
     def test_same_guest_chats_are_separate_and_deleting_one_keeps_the_other(self):

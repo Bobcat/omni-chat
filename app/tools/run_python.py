@@ -7,7 +7,11 @@ from app import prompts
 from app.config import LIMITS
 from app.files import ChatFiles, TemporaryFiles, UploadLimit
 from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ReplyTool, ToolError
-from app.upstreams.sandbox.client import MAX_CODE_BYTES, ProgramResult, SandboxError, SandboxPool, valid_code
+from app.upstreams.sandbox.client import MAX_CODE_BYTES, ProgramResult, SandboxError, SandboxPool, encode_program
+
+
+# Allow for inaccurate byte estimates without encouraging longer programs.
+ADVERTISED_CODE_BYTES = min(MAX_CODE_BYTES, 4096)
 
 
 @dataclass
@@ -19,16 +23,16 @@ class RunPython(ReplyTool):
     _name = "Python"
     _profile = "python"
     _code_field = "code"
-    _argument_error = f"Provide one Python code string of up to {MAX_CODE_BYTES} UTF-8 bytes."
+    _argument_error = f"Provide one Python code string of up to {ADVERTISED_CODE_BYTES} UTF-8 bytes."
 
     definition = {
         "type": "function",
         "function": {
             "name": "run_python",
-            "description": prompts.DEFAULT_RUN_PYTHON_DESCRIPTION,
+            "description": prompts.DEFAULT_RUN_PYTHON_DESCRIPTION.format(max_bytes=ADVERTISED_CODE_BYTES),
             "parameters": {
                 "type": "object",
-                "properties": {"code": {"type": "string", "maxLength": MAX_CODE_BYTES}},
+                "properties": {"code": {"type": "string", "maxLength": ADVERTISED_CODE_BYTES}},
                 "required": ["code"],
                 "additionalProperties": False,
             },
@@ -49,14 +53,19 @@ class RunPython(ReplyTool):
         self._serial = files.lock if files is not None else serial or asyncio.Lock()
 
     @property
-    def available(self) -> bool:
-        return self._budget.remaining > 0 and self.runner.available
+    def unavailable_reason(self) -> str | None:
+        if not self._budget.remaining:
+            return "The shared Python and Bash budget is exhausted for this reply."
+        return None if self.runner.available else f"{self._name} is temporarily unavailable."
+
+    def budget_status(self) -> dict[str, int | str]:
+        if self._budget.remaining:
+            return {"code_calls_remaining": self._budget.remaining}
+        return {"code_calls_remaining": 0, "code_status": prompts.CODE_EXHAUSTED}
 
     def prepare(self, arguments: str) -> PreparedCall:
-        if not self.available:
-            if self._budget.remaining:
-                raise ToolError(f"{self._name} is temporarily unavailable.")
-            raise ToolError(f"{self._name} is not available for another call in this reply.")
+        if reason := self.unavailable_reason:
+            raise ToolError(reason)
         self._budget.remaining -= 1
         if len(arguments) > 6 * MAX_CODE_BYTES + LIMITS.tool_argument_overhead_chars:
             raise MalformedToolArguments(self._argument_error)
@@ -65,9 +74,14 @@ class RunPython(ReplyTool):
             fields = json.loads(arguments, object_pairs_hook=tuple)
         except (ValueError, RecursionError):
             raise MalformedToolArguments(self._argument_error) from None
-        if (not isinstance(fields, tuple) or len(fields) != 1 or fields[0][0] != self._code_field
-                or not isinstance(code := fields[0][1], str) or not valid_code(code)):
+        if not isinstance(fields, tuple) or len(fields) != 1 or fields[0][0] != self._code_field:
             raise MalformedToolArguments(self._argument_error)
+        code = fields[0][1]
+        source = encode_program(code)
+        if source is None:
+            raise MalformedToolArguments(self._argument_error)
+        if len(source) > MAX_CODE_BYTES:
+            raise ToolError(f"{self._name} code is {len(source)} UTF-8 bytes. Limit it to {ADVERTISED_CODE_BYTES} bytes per call.")
         ready = asyncio.get_running_loop().create_future()
 
         def admitted() -> None:
