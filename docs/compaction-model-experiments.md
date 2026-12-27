@@ -122,10 +122,16 @@ access on, the models also looked in the file on **3/6 controls**.
 Nobody invented a code. Glimmer declined to give the old search code
 once even though Full included it.
 
-Qwen Off tried to read the old Python result eight times. The final
-script searched for a line starting with `120` in the tool message's
-`content`. That string still contained JSON with escaped line breaks.
-The program needed to decode the result before splitting `stdout`.
+When the answer itself left the prompt, recovery cost more than Full.
+Across the six old Python and search questions both modes scored 5/6.
+Auto + On averaged 5.3 rounds and Full + Off took one. Per 1,000 correct
+answers, Auto cost $11.78 with measured caching ($33.69 cold) and Full
+cost $9.01 ($9.14 cold).
+
+Qwen Off ignored the result address and searched only assistant messages
+on its first four attempts. It then ran the same program four times,
+looking for a line starting with `120` in the tool message's JSON text.
+It needed to decode that string before splitting `stdout` into lines.
 The turn ended without an answer. Its peak was under 17,000 tokens in
 a 32,768-token window. The nine model requests together used 145,622
 input tokens. This was the most expensive priced turn in the new trials.
@@ -171,8 +177,8 @@ Cached tokens still occupy context.
 | Long | New Placeholder | 33/39 | 2,325 | 322 | 3.2 | $2.82 | $4.78 |
 | Long | Auto | 36/39 | 15,622 | 244 | 5.1 | $5.51 | $11.87 |
 
-On long chats, Auto saved about a third of the comparison cost against
-Full with the measured cache hits. Fixed Placeholder was cheaper still.
+In these long chats the answer stayed visible. Auto saved about a third
+against Full with measured caching. Fixed Placeholder was cheaper still.
 In short chats Auto sent Full, so small differences reflect variation
 between runs.
 
@@ -183,9 +189,11 @@ with `model_error`.
 
 - **First request.** Qwen Off tried to repeat the search with Auto + Off.
   The follow-up offered no search tool.
-- **Later rounds.** Qwen Off failed after the eight Python lookups above.
-  Qwen Extra high failed on round nine of a new Placeholder calculation
-  after six unnecessary lookups. The final round lacked usage counts.
+- **Later rounds.** Both turns used all eight allowed Python and Bash
+  calls. OmniChat withdrew the tools and round nine failed in each case.
+  Qwen Off used all eight for the lookups above. Qwen Extra high spent
+  six on unnecessary lookups during a new Placeholder calculation.
+  Its final round lacked usage counts.
 
 Four later Auto rounds and six archived Full rounds exceeded the input
 ceiling (window minus requested output). None ended in `length`.

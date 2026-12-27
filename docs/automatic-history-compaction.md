@@ -375,7 +375,7 @@ Phases 0 and 2 supply measurements. Phase 4 is conditional.
 
 - [x] **0. Token estimates** — replay measured prompts offline and select a fallback.
 - [x] **1. Auto and file access** — ship selective Placeholder and conditional snapshots.
-- [ ] **2. Model experiments** — compare answers, lookups, context and cost.
+- [x] **2. Model experiments** — compare answers, lookups, context and cost.
 - [ ] **3. Index and removal** — bound earlier history even without tools.
 - [ ] **4. Active loop, if needed** — shorten earlier results within one turn.
 
@@ -517,6 +517,6 @@ Link the reviewed commits, including fixes. Separate unrelated changes.
 | Baseline | 4,478 | 3,426 | 1,884 | 391 | 10,179 | [OmniChat `7066015`](https://github.com/Bobcat/omni-chat/commit/7066015d20065941588b0390ea8d83ae9212dbfa) |
 | 0. Token estimates | 4,478 (0) | 3,426 (0) | 1,884 (0) | 391 (0) | 10,179 (0) | [Benchmark `2c4356f`](https://github.com/Bobcat/omni-chat/commit/2c4356f79646880d7e92e158a991c9330e171185) |
 | 1. Auto and file access | 4,633 (+155) | 3,428 (+2) | 1,884 (0) | 394 (+3) | 10,339 (+160) | [Auto `b2128d8`](https://github.com/Bobcat/omni-chat/commit/b2128d84bc218d67416154377275bea4865b7ea1), [Review `836fc2d`](https://github.com/Bobcat/omni-chat/commit/836fc2d643be84797d87020450bf482d1facd4a2) |
-| 2. Model experiments | | | | | | |
+| 2. Model experiments | 4,633 (0) | 3,428 (0) | 1,884 (0) | 394 (0) | 10,339 (0) | [Experiment `4a2cbf3`](https://github.com/Bobcat/omni-chat/commit/4a2cbf3f98bd032b5a30400c581879ee2f1b93a6) |
 | 3. Index and removal | | | | | | |
 | 4. Active loop, if needed | | | | | | |
