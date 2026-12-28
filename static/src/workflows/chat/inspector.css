@@ -121,7 +121,7 @@ body:not([data-files="1"]) #inspector .switch-pane { display: none; }
 }
 :is(#inspector, #chat-files) :is(button, a) { padding: .4rem .55rem; font-size: .8rem; }
 :is(#inspector, #chat-files) :where(button:enabled, a):hover, .inspect-turn:hover { background: var(--hover); }
-#inspector footer [aria-pressed=true], .inspect-turn[aria-expanded=true] {
+#inspector footer [aria-pressed=true], #chat-files button[aria-pressed=true], .inspect-turn[aria-expanded=true] {
   color: var(--accent);
   background: var(--user-bubble);
 }

@@ -10,6 +10,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from composer_actions import RECORD_CSP_VIOLATIONS
 from inspector_trace import exchange
+from pdf_samples import check_pdf
 from saved_turn import SAVED
 
 
@@ -24,7 +25,7 @@ def drag_divider(page, handle, dx):
 
 def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots=None):
     page = browser.new_page(viewport={"width": 375 if mobile else 1320, "height": 800},
-                            is_mobile=mobile, has_touch=mobile)
+                            is_mobile=mobile, has_touch=mobile, device_scale_factor=(2 if mobile else 1.25) if not dev else 1)
     page.set_default_timeout(5000)
     page.add_init_script(RECORD_CSP_VIOLATIONS)
     errors, requests, waiting = [], [], []
@@ -363,6 +364,8 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         expect(page.locator(".inspect-turn")).to_be_focused()
         hold = False
         toggle.click()
+    if not dev:
+        check_pdf(page, listing, mobile, screenshots, lambda dx: drag_divider(page, handle, dx))
     if dev and not mobile:
         page.set_viewport_size({"width": 1080, "height": 800})
         expect(page.locator(".chat-log")).to_have_css("width", "400px")

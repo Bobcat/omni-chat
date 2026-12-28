@@ -257,8 +257,20 @@ async def lifespan(app: FastAPI):
                 await asyncio.gather(temporary_task, return_exceptions=True)
 
 
+class ChatAssets(StaticFiles):
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        # A worker inherits its script response's policy.
+        try:
+            response = await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            exc.headers = {**(exc.headers or {}), "Content-Security-Policy": CHAT_CONTENT_SECURITY_POLICY}
+            raise
+        response.headers["Content-Security-Policy"] = CHAT_CONTENT_SECURITY_POLICY
+        return response
+
+
 app = FastAPI(title="OmniChat", lifespan=lifespan)
-app.mount("/assets/{revision}", StaticFiles(directory=STATIC_DIR), name="static")
+app.mount("/assets/{revision}", ChatAssets(directory=STATIC_DIR), name="static")
 
 
 @app.get("/", include_in_schema=False)
