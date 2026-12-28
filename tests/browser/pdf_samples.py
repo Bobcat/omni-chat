@@ -80,6 +80,151 @@ def form_pdf():
     ])
 
 
+def mixed_pdf(count=200):
+    kids = b" ".join(b"%d 0 R" % (4 + 2 * i) for i in range(count))
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count %d /Kids [%s] /Resources << /Font << /F 3 0 R >> >> >>" % (count, kids),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    for i in range(count):
+        w, h, angle = [(360, 540, 0), (360, 540, 90), (640, 400, 180), (400, 640, 270)][i % 4]
+        objects.extend([
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Rotate %d /Contents %d 0 R >>"
+            % (w, h, angle, 5 + i * 2),
+            stream(b"BT /F 26 Tf 40 %d Td (Sheet %d) Tj ET" % (h // 2, i + 1)),
+        ])
+    return document(objects)
+
+
+def paragraph_pdf(count=3, *, columns=False):
+    if columns:
+        # Leave a blank line after R08 opposite an occupied line in the left column.
+        left = b" T* ".join(b"(L%02d) Tj" % n for n in range(1, 23))
+        right = b" T* ".join(b"(R%02d) Tj" % n if n != 9 else b"" for n in range(1, 15))
+        text = b"BT /F 12 Tf 18 TL 30 485 Td " + left + b" ET BT 200 485 Td " + right + b" ET"
+    else:
+        lines = b" T* ".join(b"(Line %d of the paragraph) Tj" % n for n in range(1, 13))
+        text = b"BT /F 15 Tf 32 TL 30 485 Td " + lines + b" ET"
+    return document([
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count %d /Kids [%s] >>" % (count, b"3 0 R " * count),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 540] /Contents 4 0 R "
+        b"/Resources << /Font << /F 5 0 R >> >> >>",
+        stream(text),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ])
+
+
+def check_selection(page, scroll):
+    from playwright.sync_api import expect
+
+    def line(n, row):
+        return scroll.locator(f'[data-page="{n}"] .pdf-text span').nth(row - 1).evaluate("""el => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          return range.getBoundingClientRect().toJSON();
+        }""")
+
+    def past_end(rect, *, below=False):
+        y = rect["y"] + rect["height"] / 2
+        page.mouse.move(rect["x"] + rect["width"] - 1, y, steps=20)
+        if below:
+            y = rect["bottom"] + 4
+        page.mouse.move(rect["x"] + rect["width"] + 15, y, steps=5)
+
+    def check_lines(*numbers):
+        selected = page.evaluate("getSelection().toString()")
+        expected = " ".join(f"Line {n} of the paragraph" for n in numbers)
+        assert " ".join(selected.split()) == expected, selected
+
+    start = line(1, 2)
+    canvas = scroll.locator('[data-page="1"] canvas').element_handle()
+    page.mouse.move(start["x"] + 1, start["y"] + start["height"] / 2)
+    page.mouse.down()
+    past_end(start)
+    check_lines(2)
+    past_end(line(1, 5))
+    check_lines(2, 3, 4, 5)
+    # Scroll the first page well beyond the render margin while still dragging.
+    scroll.evaluate("el => el.scrollTop = el.querySelector('.pdf-page').offsetHeight + 220")
+    past_end(line(2, 8), below=True)
+    page.mouse.up()
+    check_lines(*range(2, 13), *range(1, 9))
+    assert canvas.evaluate("c => c.isConnected && !c.width && !c.height")
+    page.evaluate("getSelection().removeAllRanges()")
+    scroll.evaluate("el => el.scrollTop += 30")
+    expect(scroll.locator('[data-page="1"]')).to_have_count(0)
+
+
+def check_columns(page, scroll):
+    for first, last in ((5, 8), (10, 14)):
+        start = scroll.get_by_text(f"R{first:02}", exact=True).bounding_box()
+        end = scroll.get_by_text(f"R{last:02}", exact=True).bounding_box()
+        x = end["x"] + end["width"] - 1
+        y = end["y"] + end["height"] / 2
+        page.mouse.move(start["x"] + 1, start["y"] + start["height"] / 2)
+        page.mouse.down()
+        page.mouse.move(x, y, steps=20)
+        page.mouse.move(x, y + 1.5 * end["height"], steps=10)
+        page.mouse.up()
+        selected = page.evaluate("getSelection().toString()").split()
+        assert selected == [f"R{n:02}" for n in range(first, last + 1)], selected
+
+
+def check_scroll(page, panel):
+    from playwright.sync_api import expect
+
+    scroll = panel.locator(".pdf-scroll")
+    field = panel.get_by_role("textbox", name="Page number")
+    first = scroll.locator('[data-page="1"]')
+    text = first.locator(".pdf-text span")
+    expect(text).to_have_text("Sheet 1")
+    old_canvas = first.locator("canvas").element_handle()
+    second = scroll.locator('[data-page="2"]')
+    expect(second.locator(".pdf-text")).to_have_text("Sheet 2")
+    field.fill("8")
+    second.evaluate("el => el.scrollIntoView({block: 'center'})")
+    expect(field).to_have_value("2")
+    position = scroll.evaluate("el => el.scrollTop")
+    field.blur()
+    assert scroll.evaluate("el => el.scrollTop") == position
+    for n in (2, 3, 4):
+        field.fill(str(n))
+        field.press("Enter")
+        box = scroll.locator(f'[data-page="{n}"]')
+        expect(box.locator(".pdf-text")).to_have_text(f"Sheet {n}")
+        # Check the ink against the selectable span, including on rotated pages.
+        assert box.evaluate("""box => {
+          const c = box.querySelector("canvas"), rect = c.getBoundingClientRect();
+          const text = box.querySelector(".pdf-text span").getBoundingClientRect();
+          const pixels = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+          let total = 0, inside = 0;
+          for (let i = 0; i < pixels.length; i += 4) {
+            if (pixels[i] > 100 || !pixels[i+3]) continue;
+            const x = rect.x + (i/4 % c.width) * rect.width / c.width;
+            const y = rect.y + Math.floor(i/4 / c.width) * rect.height / c.height;
+            total++;
+            if (x >= text.left - 2 && x <= text.right + 2 && y >= text.top - 2 && y <= text.bottom + 2) inside++;
+          }
+          return total > 0 && inside > total * .95;
+        }"""), n
+    field.evaluate("""el => {
+      for (const n of [100, 8, 177, 19, 151, 200]) {
+        el.value = n;
+        el.dispatchEvent(new Event('change'));
+      }
+    }""")
+    expect(scroll.locator('[data-page="200"] .pdf-text')).to_have_text("Sheet 200")
+    expect(field).to_have_value("200")
+    assert old_canvas.evaluate("c => !c.isConnected && !c.width && !c.height")
+    assert scroll.locator("canvas").count() <= 6
+    scroll.evaluate("el => el.scrollTop = 0")
+    expect(field).to_have_value("1")
+    expect(text).to_have_text("Sheet 1")
+    expect(scroll.locator('[data-page="200"]')).to_have_count(0)
+
+
 def check_pdf(page, listing, mobile, screenshots, drag):
     from playwright.sync_api import expect
 
@@ -105,14 +250,14 @@ def check_pdf(page, listing, mobile, screenshots, drag):
     page.evaluate("window.dispatchEvent(new Event('focus'))")
     view = panel.get_by_role("button", name="Open /output/test.PDF")
     view.click()
-    canvas = panel.locator("canvas")
+    canvas = panel.locator('[data-page="3"] canvas')
     number = panel.get_by_role("textbox", name="Page number")
     back = panel.get_by_role("button", name="Back to Files")
     scroll = panel.locator(".pdf-scroll")
 
     def painted(number):
         page.wait_for_function("""n => {
-          const c = document.querySelector('.pdf-scroll canvas');
+          const c = document.querySelector(`[data-page="${n}"] canvas`);
           if (!c?.width || document.querySelector('.pdf-toolbar input').value !== String(n)) return false;
           const ctx = c.getContext('2d', { willReadFrequently: true });
           if (n <= 2) {
@@ -161,18 +306,18 @@ def check_pdf(page, listing, mobile, screenshots, drag):
         page.set_viewport_size({**viewport, "height": 420})
         page.wait_for_function("""() => {
           const el = document.querySelector('.pdf-scroll');
-          return el.clientHeight > 0 && el.scrollHeight > el.clientHeight;
+          return el.clientHeight > 0 && el.clientHeight < 420;
         }""")
         scroll.evaluate("e => e.scrollTop = (e.scrollHeight - e.clientHeight) * .6")
         center = "e => (e.scrollTop + e.clientHeight / 2) / e.scrollHeight"
         anchor = scroll.evaluate(center)
         before = canvas.evaluate("c => c.width")
         drag(-110)
-        page.wait_for_function("w => document.querySelector('.pdf-scroll canvas').width > w", arg=before)
+        page.wait_for_function("""w => document.querySelector('[data-page="3"] canvas').width > w""", arg=before)
         painted(3)
         assert abs(scroll.evaluate(center) - anchor) < .02, (anchor, scroll.evaluate(center))
         drag(110)
-        page.wait_for_function("w => document.querySelector('.pdf-scroll canvas').width === w", arg=before)
+        page.wait_for_function("""w => document.querySelector('[data-page="3"] canvas').width === w""", arg=before)
         painted(3)
     active_color = fit.evaluate("el => getComputedStyle(el).backgroundColor")
     panel.get_by_title("Zoom in").click()
@@ -186,7 +331,8 @@ def check_pdf(page, listing, mobile, screenshots, drag):
     expect(fit).to_have_attribute("aria-pressed", "true")
     page.set_viewport_size(viewport)
     page.wait_for_function("""() => {
-      const c = document.querySelector('.pdf-scroll canvas');
+      const c = document.querySelector('[data-page="3"] canvas');
+      if (!c?.width) return false;
       return Math.abs(c.width - c.offsetWidth * devicePixelRatio) < 6
         && Math.abs(c.height - c.offsetHeight * devicePixelRatio) < 6;
     }""")
@@ -208,8 +354,29 @@ def check_pdf(page, listing, mobile, screenshots, drag):
         back.click()
     expect(view).to_be_focused()
     expect(panel.locator(".file-preview")).to_have_attribute("tabindex", "0")
+    data = mixed_pdf()
+    view.click()
+    check_scroll(page, panel)
+    back.click()
+    if not mobile:
+        data = paragraph_pdf()
+        view.click()
+        check_selection(page, scroll)
+        back.click()
+        data = paragraph_pdf(1, columns=True)
+        view.click()
+        check_columns(page, scroll)
+        back.click()
+    data = paragraph_pdf(20_001)
+    view.click()
+    expect(panel.locator(".file-preview")).to_contain_text("20,000 pages")
+    expect(panel.locator("canvas")).to_have_count(0)
+    expect(panel.get_by_role("button", name="Download", exact=True)).to_be_enabled()
+    back.click()
     data = form_pdf()
     view.click()
+    expect(panel.get_by_title("Previous page")).to_be_disabled()
+    expect(panel.get_by_title("Next page")).to_be_disabled()
     # Test the label, filled widget and stamp independently, one in each third.
     page.wait_for_function("""() => {
       const c = document.querySelector('.pdf-scroll canvas');
@@ -221,6 +388,19 @@ def check_pdf(page, listing, mobile, screenshots, drag):
     }""")
     expect(scroll.locator("a, input, button")).to_have_count(0)
     assert not external, external
+    if not mobile:
+        # A narrow panel temporarily fits the whole page and clamps scrollTop to zero.
+        page.set_viewport_size({**viewport, "height": 500})
+        drag(-160)
+        page.wait_for_function("document.querySelector('.pdf-scroll').scrollHeight > 540")
+        scroll.evaluate("el => el.scrollTop = 151")
+        page.wait_for_function("document.querySelector('.pdf-scroll').scrollTop > 145")
+        drag(240)
+        page.wait_for_function("document.querySelector('.pdf-scroll').scrollTop === 0")
+        drag(-240)
+        page.wait_for_function("Math.abs(document.querySelector('.pdf-scroll').scrollTop - 151) <= 1")
+        drag(160)
+        page.set_viewport_size(viewport)
     back.click()
     data = b"broken PDF"
     view.click()
@@ -233,7 +413,7 @@ def check_pdf(page, listing, mobile, screenshots, drag):
     page.route("**/pdf.worker.min.mjs", lambda route: route.abort(), times=1)
     view.click()
     expect(panel.locator(".file-preview")).to_contain_text("Could not display this PDF")
-    expect(canvas).to_have_count(0)
+    expect(panel.locator("canvas")).to_have_count(0)
     listing["output"].pop()
     back.click()
     expect(panel.locator(".file-groups bdi")).to_have_count(2)

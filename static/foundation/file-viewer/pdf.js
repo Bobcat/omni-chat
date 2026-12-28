@@ -1,4 +1,4 @@
-import { getDocument, PDFWorker } from "./vendor/pdfjs/6.3.289/legacy/build/pdf.min.mjs";
+import { getDocument, PDFWorker, TextLayer } from "./vendor/pdfjs/6.3.289/legacy/build/pdf.min.mjs";
 
 const root = new URL("./vendor/pdfjs/6.3.289/", import.meta.url);
 const pdfToCss = 96 / 72;
@@ -67,11 +67,18 @@ export function openPdf(host, blob, message) {
   scroll.className = "pdf-scroll";
   scroll.tabIndex = 0;
   scroll.setAttribute("role", "region");
-  const canvas = document.createElement("canvas");
-  scroll.append(canvas);
+  scroll.setAttribute("aria-label", "PDF pages");
+  const stack = document.createElement("div");
+  stack.className = "pdf-stack";
+  scroll.append(stack);
 
   const tabIndex = host.getAttribute("tabindex");
-  let port, worker, task, doc, page, render, timer, resolution;
+  const active = new Set();
+  let pages = [];
+  let port, worker, task, doc, timer, resolution;
+  let painting = 0;
+  let anchor = null;
+  let placed = 0;
   let closed = false;
   let current = 0;
   let scale = 1;
@@ -92,8 +99,9 @@ export function openPdf(host, blob, message) {
     observer.disconnect();
     resolution?.removeEventListener("change", watchResolution);
     if (tabIndex !== null) host.setAttribute("tabindex", tabIndex);
-    render?.cancel();
-    canvas.width = canvas.height = 0;
+    for (const item of active) release(item);
+    pages = [];
+    TextLayer.cleanup();
     if (!port) return;
     // Allow PDF.js to release its fonts and page data, even on a failed load.
     const stop = () => {
@@ -108,81 +116,200 @@ export function openPdf(host, blob, message) {
     });
   }
 
-  function fail(error) {
+  function fail(error, reason = "Could not display this PDF. It may be damaged or unsupported.") {
     if (closed) return;
     dispose();
-    message.textContent = error?.name === "PasswordException"
-      ? "This PDF requires a password."
-      : "Could not display this PDF. It may be damaged or unsupported.";
+    message.textContent = error?.name === "PasswordException" ? "This PDF requires a password." : reason;
     host.replaceChildren(message);
   }
 
-  async function paint(viewport, size) {
+  function release(item, keepText = false) {
+    const view = item.view;
+    if (keepText && !view.canvas.width) return;
+    view.render?.cancel();
+    view.canvas.width = view.canvas.height = 0;
+    view.pdf?.cleanup();
+    if (keepText) return;
+    item.view = null;
+    active.delete(item);
+    view.text?.cancel();
+    view.box.remove();
+  }
+
+  function place(item) {
+    const { box } = item.view;
+    const { cssWidth, cssHeight, step } = item.size;
+    // Keep the canvas on the device pixel grid at fractional zoom.
+    const left = Math.max(8, (scroll.clientWidth - cssWidth) / 2);
+    box.style.left = Math.round(left / step) * step + "px";
+    box.style.top = item.top + "px";
+    box.style.width = cssWidth + "px";
+    box.style.height = cssHeight + "px";
+    box.style.setProperty("--total-scale-factor", item.scale * pdfToCss * item.unit.userUnit);
+    box.style.setProperty("--scale-round-x", step + "px");
+    box.style.setProperty("--scale-round-y", step + "px");
+  }
+
+  function mount(item, before) {
+    const box = document.createElement("div");
+    box.className = "pdf-page";
+    box.dataset.page = item.number;
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", `Page ${item.number} of ${pages.length}`);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 0;
+    const layer = document.createElement("div");
+    layer.className = "pdf-text";
+    box.append(canvas, layer);
+    stack.insertBefore(box, before);
+    item.view = { box, canvas, layer };
+    active.add(item);
+    place(item);
+  }
+
+  async function paint(item) {
+    const view = item.view;
+    const { canvas, layer } = view;
+    view.busy = true;
+    painting++;
     try {
-      render?.cancel();
-      canvas.width = size.w;
-      canvas.height = size.h;
-      render = page.render({ canvas, viewport, transform: size.transform });
-      await render.promise;
+      const pdf = await doc.getPage(item.number);
+      if (item.view !== view) return;
+      view.pdf = pdf;
+      const unit = pdf.getViewport({ scale: pdfToCss });
+      if (unit.width !== item.unit.width || unit.height !== item.unit.height || unit.userUnit !== item.unit.userUnit) {
+        item.unit = unit;
+        layout();
+        if (item.view !== view) return;
+      }
+      const viewport = pdf.getViewport({ scale: item.scale * pdfToCss });
+      const { w, h, transform } = item.size;
+      canvas.width = w;
+      canvas.height = h;
+      view.render = pdf.render({ canvas, viewport, transform });
+      await view.render.promise;
+      if (item.view !== view) return;
+      try {
+        if (view.text) view.text.update({ viewport });
+        else {
+          view.text = new TextLayer({ textContentSource: pdf.streamTextContent(), container: layer, viewport });
+          await view.text.render();
+          // Separate the last line from the next page when copying.
+          if (layer.lastElementChild?.localName === "span") layer.append(document.createElement("br"));
+        }
+      } catch {
+        // A missing text layer still leaves a readable page.
+        layer.replaceChildren();
+      }
     } catch (error) {
-      if (error.name !== "RenderingCancelledException") fail(error);
+      if (item.view === view && error.name !== "RenderingCancelledException") {
+        view.failed = true;
+        view.box.textContent = "Could not display this page.";
+      }
+    } finally {
+      view.busy = false;
+      painting--;
+      refresh();
     }
   }
 
-  function layout(resizing = false) {
-    if (closed || !page || scroll.clientWidth <= 16) return;
-    const oldHeight = canvas.offsetHeight;
+  function refresh() {
+    if (closed || !pages.length) return;
     const top = scroll.scrollTop;
-    const center = (top + scroll.clientHeight / 2) / (oldHeight || 1);
-    if (fitWidth) scale = (scroll.clientWidth - 16) / page.getViewport({ scale: pdfToCss }).width;
-    const viewport = page.getViewport({ scale: scale * pdfToCss });
-    if (!(viewport.width > 0 && viewport.height > 0 && Number.isFinite(viewport.width * viewport.height))) return fail();
-    const size = canvasSize(viewport);
+    const bottom = top + scroll.clientHeight;
+    const near = p => p.top < bottom + 160 && p.top + p.size.cssHeight > top - 160;
+    // Keep selected text in the document even after its canvas leaves the viewport.
+    const selection = getSelection();
+    for (const p of active) {
+      if (!near(p)) release(p, selection?.containsNode(p.view.box, true));
+    }
+    const nearby = pages.filter(p => p.view || near(p));
+    // Keep DOM order for text selection across pages, including when scrolling up.
+    let before = null;
+    for (let i = nearby.length - 1; i >= 0; i--) {
+      const item = nearby[i];
+      if (!item.view) mount(item, before);
+      before = item.view.box;
+    }
+    if (timer) return;
+    nearby.sort((a, b) => Math.abs(a.number - current) - Math.abs(b.number - current));
+    for (const p of nearby) {
+      if (painting >= 2) break;
+      const { canvas, busy, failed } = p.view;
+      if (near(p) && !busy && !failed && (canvas.width !== p.size.w || canvas.height !== p.size.h)) paint(p);
+    }
+  }
+
+  function toolbar(target) {
+    if (target !== current) {
+      number.value = current = target;
+      if ((target === 1 && previous.matches(":focus-visible")) ||
+          (target === pages.length && next.matches(":focus-visible"))) number.focus();
+      previous.disabled = target === 1;
+      next.disabled = target === pages.length;
+    }
+    scale = pages[current - 1].scale;
     zoom.value = Math.round(scale * 100) + "%";
     fit.setAttribute("aria-pressed", String(fitWidth));
     minus.disabled = scale <= 0.25;
     plus.disabled = scale >= 4;
-    canvas.style.width = size.cssWidth + "px";
-    canvas.style.height = size.cssHeight + "px";
-    // Chromium resamples the canvas if its left margin falls between device pixels.
-    const left = Math.max(8, (scroll.clientWidth - size.cssWidth) / 2);
-    canvas.style.marginLeft = Math.round(left / size.step) * size.step + "px";
-    if (top && oldHeight) scroll.scrollTop = center * size.cssHeight - scroll.clientHeight / 2;
-    clearTimeout(timer);
-    if (resizing && render && canvas.width === size.w && canvas.height === size.h) return;
-    timer = setTimeout(() => paint(viewport, size), resizing ? 120 : 0);
   }
 
-  async function goTo(value) {
+  function position() {
+    const item = pages[current - 1];
+    scroll.scrollTop = anchor === null ? item.top - 8
+      : item.top + anchor * item.size.cssHeight - scroll.clientHeight / 2;
+    placed = scroll.scrollTop;
+    refresh();
+  }
+
+  function layout(resizing = false) {
+    if (closed || !pages.length || scroll.clientWidth <= 16) return;
+    const width = scroll.clientWidth - 16;
+    let top = 8;
+    for (const item of pages) {
+      const unit = item.unit;
+      item.scale = fitWidth ? width / unit.width : scale;
+      item.size = canvasSize({ width: unit.width * item.scale, height: unit.height * item.scale });
+      item.top = top;
+      top += item.size.cssHeight + 8;
+    }
+    if (!Number.isFinite(top)) return fail();
+    stack.style.height = top + "px";
+    for (const item of active) place(item);
+    if (resizing) {
+      clearTimeout(timer);
+      timer = setTimeout(() => { timer = null; refresh(); }, 120);
+    }
+    toolbar(current || 1);
+    position();
+  }
+
+  scroll.onscroll = () => {
+    const top = scroll.scrollTop;
+    if (closed || top === placed) return;
+    // Only a new scroll changes the reading anchor. A resize may temporarily clamp scrollTop.
+    placed = top;
+    const center = top + scroll.clientHeight / 2;
+    const item = top <= 0 ? pages[0] : top + scroll.clientHeight >= scroll.scrollHeight - 1
+      ? pages.at(-1) : pages.find(p => p.top + p.size.cssHeight + 4 >= center);
+    anchor = top <= 0 ? null : (center - item.top) / item.size.cssHeight;
+    toolbar(item.number);
+    refresh();
+  };
+
+  function goTo(value) {
     const target = Number(value);
     number.value = current;
-    if (!Number.isInteger(target) || target < 1 || target > doc.numPages || target === current) return;
-    number.value = current = target;
-    if ((target === 1 && previous.matches(":focus-visible")) ||
-        (target === doc.numPages && next.matches(":focus-visible"))) number.focus();
-    previous.disabled = target === 1;
-    next.disabled = target === doc.numPages;
-    scroll.setAttribute("aria-label", `Page ${target} of ${doc.numPages}`);
-    clearTimeout(timer);
-    render?.cancel();
-    render = null;
-    page?.cleanup();
-    page = null;
-    canvas.width = canvas.height = 0;
-    scroll.scrollTo(0, 0);
-    try {
-      const loaded = await doc.getPage(target);
-      if (closed || target !== current) return;
-      page = loaded;
-      layout();
-    } catch (error) {
-      if (target === current) fail(error);
-    }
+    if (!Number.isInteger(target) || target < 1 || target > pages.length) return;
+    anchor = null;
+    toolbar(target);
+    position();
   }
 
   previous.onclick = () => goTo(current - 1);
   next.onclick = () => goTo(current + 1);
-  number.onchange = () => goTo(number.value);
+  number.onchange = () => number.value === String(current) || goTo(number.value);
   number.onkeydown = event => {
     if (event.key === "Enter") goTo(number.value);
   };
@@ -212,13 +339,18 @@ export function openPdf(host, blob, message) {
       });
       doc = await task.promise;
       if (closed) return;
+      if (doc.numPages > 20_000) return fail(null, "Preview is limited to 20,000 pages per PDF.");
       total.textContent = "/ " + doc.numPages;
       number.style.width = Math.max(2, String(doc.numPages).length + 0.5) + "ch";
+      // Estimate unseen pages from the first one until their own dimensions arrive.
+      const first = await doc.getPage(1);
+      if (closed) return;
+      const unit = first.getViewport({ scale: pdfToCss });
+      pages = Array.from({ length: doc.numPages }, (_, i) => ({ number: i + 1, unit }));
       host.removeAttribute("tabindex");
       host.replaceChildren(bar, scroll);
       observer.observe(scroll);
       watchResolution();
-      goTo(1);
     } catch (error) {
       fail(error);
     }
