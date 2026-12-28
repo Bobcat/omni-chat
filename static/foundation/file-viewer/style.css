@@ -76,7 +76,7 @@
 }
 .file-viewer .pdf-scroll canvas {
   display: block;
-  margin: 8px;
+  margin: 8px 0;
   background: white;
   box-shadow: 0 1px 5px #0002;
 }
