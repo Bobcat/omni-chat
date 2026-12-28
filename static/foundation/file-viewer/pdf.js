@@ -1,4 +1,4 @@
-import { AnnotationMode, getDocument, PDFWorker } from "./vendor/pdfjs/6.3.289/legacy/build/pdf.min.mjs";
+import { getDocument, PDFWorker } from "./vendor/pdfjs/6.3.289/legacy/build/pdf.min.mjs";
 
 const root = new URL("./vendor/pdfjs/6.3.289/", import.meta.url);
 const pdfToCss = 96 / 72;
@@ -46,7 +46,7 @@ function canvasSize({ width, height }) {
   const h = round(height * scale, pixels);
   const cssWidth = round(width, css);
   const cssHeight = round(height, css);
-  return { w, h, cssWidth, cssHeight, transform: [w / cssWidth, 0, 0, h / cssHeight, 0, 0] };
+  return { w, h, cssWidth, cssHeight, step: css, transform: [w / cssWidth, 0, 0, h / cssHeight, 0, 0] };
 }
 
 export function openPdf(host, blob, message) {
@@ -70,12 +70,19 @@ export function openPdf(host, blob, message) {
   const canvas = document.createElement("canvas");
   scroll.append(canvas);
 
-  let port, worker, task, doc, page, render, timer;
+  const tabIndex = host.getAttribute("tabindex");
+  let port, worker, task, doc, page, render, timer, resolution;
   let closed = false;
   let current = 0;
   let scale = 1;
   let fitWidth = true;
   const observer = new ResizeObserver(() => layout(true));
+
+  function watchResolution() {
+    resolution = matchMedia(`(resolution: ${devicePixelRatio}dppx)`);
+    resolution.addEventListener("change", watchResolution, { once: true });
+    layout(true);
+  }
 
   function dispose() {
     if (closed) return;
@@ -83,6 +90,8 @@ export function openPdf(host, blob, message) {
     clearTimeout(timer);
     reader.abort();
     observer.disconnect();
+    resolution?.removeEventListener("change", watchResolution);
+    if (tabIndex !== null) host.setAttribute("tabindex", tabIndex);
     render?.cancel();
     canvas.width = canvas.height = 0;
     if (!port) return;
@@ -113,9 +122,7 @@ export function openPdf(host, blob, message) {
       render?.cancel();
       canvas.width = size.w;
       canvas.height = size.h;
-      render = page.render({
-        canvas, viewport, transform: size.transform, annotationMode: AnnotationMode.DISABLE,
-      });
+      render = page.render({ canvas, viewport, transform: size.transform });
       await render.promise;
     } catch (error) {
       if (error.name !== "RenderingCancelledException") fail(error);
@@ -137,6 +144,9 @@ export function openPdf(host, blob, message) {
     plus.disabled = scale >= 4;
     canvas.style.width = size.cssWidth + "px";
     canvas.style.height = size.cssHeight + "px";
+    // Chromium resamples the canvas if its left margin falls between device pixels.
+    const left = Math.max(8, (scroll.clientWidth - size.cssWidth) / 2);
+    canvas.style.marginLeft = Math.round(left / size.step) * size.step + "px";
     if (top && oldHeight) scroll.scrollTop = center * size.cssHeight - scroll.clientHeight / 2;
     clearTimeout(timer);
     if (resizing && render && canvas.width === size.w && canvas.height === size.h) return;
@@ -148,6 +158,8 @@ export function openPdf(host, blob, message) {
     number.value = current;
     if (!Number.isInteger(target) || target < 1 || target > doc.numPages || target === current) return;
     number.value = current = target;
+    if ((target === 1 && previous.matches(":focus-visible")) ||
+        (target === doc.numPages && next.matches(":focus-visible"))) number.focus();
     previous.disabled = target === 1;
     next.disabled = target === doc.numPages;
     scroll.setAttribute("aria-label", `Page ${target} of ${doc.numPages}`);
@@ -195,15 +207,17 @@ export function openPdf(host, blob, message) {
         cMapUrl: new URL("cmaps/", root).href,
         standardFontDataUrl: new URL("standard_fonts/", root).href,
         wasmUrl: new URL("wasm/", root).href,
-        useWorkerFetch: true, useWasm: false, stopAtErrors: true,
-        enableHWA: true, canvasMaxAreaInBytes: 64 * 1024 * 1024,
+        useWorkerFetch: true, useWasm: false, enableHWA: true,
+        maxImageSize: 2 ** 27, canvasMaxAreaInBytes: 64 * 1024 * 1024,
       });
       doc = await task.promise;
       if (closed) return;
       total.textContent = "/ " + doc.numPages;
       number.style.width = Math.max(2, String(doc.numPages).length + 0.5) + "ch";
+      host.removeAttribute("tabindex");
       host.replaceChildren(bar, scroll);
       observer.observe(scroll);
+      watchResolution();
       goTo(1);
     } catch (error) {
       fail(error);

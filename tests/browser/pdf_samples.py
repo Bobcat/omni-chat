@@ -62,6 +62,24 @@ def sample_pdf():
     ])
 
 
+def form_pdf():
+    # A missing XObject must not hide the page text or the two annotation appearances.
+    form = b"/Type /XObject /Subtype /Form /BBox [0 0 220 50] /Resources << /Font << /F 5 0 R >> >>"
+    return document([
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>",
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [6 0 R 7 0 R] "
+        b"/Resources << /Font << /F 5 0 R >> /XObject << >> >> >>",
+        stream(b"/Missing Do BT /F 24 Tf 40 235 Td (Amount) Tj ET"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Amount) /V (1.234,56) /Rect [40 125 260 175] "
+        b"/AP << /N 8 0 R >> >>",
+        b"<< /Type /Annot /Subtype /Stamp /Rect [40 25 260 75] /AP << /N 9 0 R >> >>",
+        stream(b"BT /F 24 Tf 0 10 Td (1.234,56) Tj ET", form),
+        stream(b"BT /F 24 Tf 0 10 Td (PAID) Tj ET", form),
+    ])
+
+
 def check_pdf(page, listing, mobile, screenshots, drag):
     from playwright.sync_api import expect
 
@@ -112,15 +130,23 @@ def check_pdf(page, listing, mobile, screenshots, drag):
     worker = page.workers[0]
     assert worker.url.startswith(origin + "/assets/") and worker.url.endswith("pdf.worker.min.mjs")
     assert scroll.evaluate("el => el.scrollWidth === el.clientWidth")
+    assert panel.locator(".file-preview").evaluate("el => el.tabIndex === -1")
+    assert scroll.evaluate("el => el.tabIndex === 0")
     expect(panel.get_by_title("Previous page")).to_be_disabled()
     if screenshots:
         page.screenshot(path=screenshots / ("pdf-phone.png" if mobile else "pdf-desktop.png"))
     panel.get_by_title("Next page").click()
     painted(2)
-    number.fill("4")
+    panel.get_by_title("Previous page").press("Enter")
+    painted(1)
+    expect(number).to_be_focused()
+    number.fill("3")
     number.press("Enter")
+    painted(3)
+    panel.get_by_title("Next page").press("Enter")
     painted(4)
     expect(panel.get_by_title("Next page")).to_be_disabled()
+    expect(number).to_be_focused()
     panel.get_by_title("Previous page").click()
     painted(3)
     number.fill("99")
@@ -148,8 +174,10 @@ def check_pdf(page, listing, mobile, screenshots, drag):
         drag(110)
         page.wait_for_function("w => document.querySelector('.pdf-scroll canvas').width === w", arg=before)
         painted(3)
+    active_color = fit.evaluate("el => getComputedStyle(el).backgroundColor")
     panel.get_by_title("Zoom in").click()
     expect(fit).to_have_attribute("aria-pressed", "false")
+    assert fit.evaluate("el => getComputedStyle(el).backgroundColor") != active_color
     width = canvas.evaluate("e => e.offsetWidth")
     page.set_viewport_size({"width": 320 if mobile else 720, "height": 600})
     expect(panel.locator(".pdf-toolbar")).to_be_in_viewport()
@@ -179,6 +207,21 @@ def check_pdf(page, listing, mobile, screenshots, drag):
     with worker.expect_event("close"):
         back.click()
     expect(view).to_be_focused()
+    expect(panel.locator(".file-preview")).to_have_attribute("tabindex", "0")
+    data = form_pdf()
+    view.click()
+    # Test the label, filled widget and stamp independently, one in each third.
+    page.wait_for_function("""() => {
+      const c = document.querySelector('.pdf-scroll canvas');
+      if (!c?.width) return false;
+      return [0, 1, 2].every(i => {
+        const pixels = c.getContext('2d').getImageData(0, i*c.height/3, c.width, c.height/3).data;
+        return pixels.some((v, j) => j % 4 === 0 && v < 100 && pixels[j+3] === 255);
+      });
+    }""")
+    expect(scroll.locator("a, input, button")).to_have_count(0)
+    assert not external, external
+    back.click()
     data = b"broken PDF"
     view.click()
     expect(panel.locator(".file-preview")).to_contain_text("Could not display this PDF")
