@@ -158,13 +158,21 @@ body:not([data-files="1"]) #inspector .switch-pane { display: none; }
 #chat:not([data-wide]) .message-copy ~ .inspect-turn { left: 44px; }
 #chat:not([data-wide]) .message:has(> .inspect-turn) .message-copy { width: 44px; height: 44px; place-items: center; }
 #chat-files header { border-bottom: 1px solid var(--line); }
-#chat-files p { margin: 0 1.25rem; color: var(--muted); }
-#chat-files p:not(:empty) { padding-top: 1rem; }
+#chat-files:has(.file-groups[hidden]) .switch-pane,
+#chat-files:modal:has(.file-groups[hidden]) .pane-close { display: none; }
+#chat-files h2 { min-width: 0; max-height: 20dvh; overflow: auto; }
+#chat-files h2 small { display: block; color: var(--muted); font-weight: normal; }
+#chat-files header .file-save { margin-left: auto; color: var(--accent); }
+#chat-files .file-save:not([hidden]) + .pane-close { margin: 0; }
+#chat-files > p { margin: 0 1.25rem; color: var(--muted); }
+#chat-files > p:not(:empty) { padding-top: 1rem; }
 .file-groups { overflow: auto; padding: 0 .7rem 1rem; }
 .file-groups h3 { margin: 1.25rem .55rem .45rem; font-size: .85rem; }
+.file-row { display: flex; }
+.file-row button:first-child { flex: 1; min-width: 0; }
+.file-row button:last-child { flex: none; }
 #chat-files .file-groups button {
   display: flex;
-  width: 100%;
   align-items: center;
   gap: .75rem;
   min-height: 44px;
@@ -173,7 +181,7 @@ body:not([data-files="1"]) #inspector .switch-pane { display: none; }
   font-size: .9rem;
 }
 .file-groups small { margin-left: auto; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
-.file-groups bdi { min-width: 0; white-space: break-spaces; }
+.file-groups bdi { min-width: 0; white-space: break-spaces; overflow-wrap: anywhere; }
 .file-groups svg { flex: none; color: var(--accent); }
 .turn-scroll {
   overflow: auto;

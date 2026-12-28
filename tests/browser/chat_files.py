@@ -35,6 +35,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     listing = {"input": [], "output": []}
     hold = delay_download = False
     downloads = []
+    content = b"csv"
 
     def shell(route):
         html = route.fetch()
@@ -53,7 +54,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
             return route.fulfill(json=[])
         requests.append(request.url)
         if path == "/api/conversations":
-            return route.fulfill(json={"id": "chat", "model": "local"})
+            return route.fulfill(json={"id": chat.split("/")[-1], "model": "local"})
         if path == chat + "/input/chat.json" and request.method == "PUT":
             listing["input"] = [{"path": "chat.json", "size": 6}]
             return route.fulfill(json={"name": "chat.json"})
@@ -81,7 +82,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
             if delay_download:
                 downloads.append(route)
                 return
-            return route.fulfill(content_type="application/octet-stream", body=b"upload" if "input/" in path else b"csv")
+            return route.fulfill(content_type="application/octet-stream", body=b"upload" if "input/" in path else content)
         errors.append(path)
         route.abort()
 
@@ -177,8 +178,80 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     if screenshots:
         page.mouse.move(1, 1)
         page.screenshot(path=screenshots / ("files-mobile.png" if mobile else "files-desktop.png"))
-    upload = panel.get_by_role("button", name="Download /input/chat.json")
+    view = panel.get_by_role("button", name="Open /output/" + nested)
+    preview = panel.locator(".file-preview")
+    go_back = panel.get_by_role("button", name="Back to Files")
+    save = panel.get_by_role("button", name="Download", exact=True)
+    close = panel.get_by_role("button", name="Close Files")
+    before = len(requests)
+    content = ("name,price\ncafé,3.50\n" + "op reis,20.00\n" * 100).encode()
+    if mobile:
+        view.tap()
+    else:
+        view.press("Enter")
+    expect(preview.locator("pre")).to_contain_text("café,3.50")
+    expect(panel.locator("h2")).to_contain_text("/output/reports/")
+    assert close.is_visible() != mobile
+    if screenshots:
+        page.screenshot(path=screenshots / ("preview-mobile.png" if mobile else "preview-desktop.png"))
+    preview.evaluate("e => e.scrollTop = 300")
+    if not mobile:
+        draft.fill("Keep my draft")
+        if dev:
+            drag_divider(page, handle, 64)
+        page.set_viewport_size({"width": 720, "height": 800})
+        expect(page.locator("#chat-files:modal")).to_be_visible()
+        expect(close).to_be_hidden()
+        page.set_viewport_size({"width": 1320, "height": 800})
+        expect(close).to_be_visible()
+        expect(draft).to_have_value("Keep my draft")
+        if dev:
+            drag_divider(page, handle, -64)
+    assert preview.evaluate("e => e.scrollTop") == 300
+    original_bytes, content = content, b"csv"
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    with page.expect_download() as downloaded:
+        save.click()
+    assert downloaded.value.path().read_bytes() == original_bytes
+    assert downloaded.value.suggested_filename == nested.split("/")[-1]
+    assert len(requests) == before + 1
+    page.keyboard.press("Escape")
+    expect(view).to_be_focused()
+    expect(preview).to_be_empty()
+    view.click()
+    expect(preview.locator("pre")).to_have_text("csv")
+    if mobile:
+        go_back.tap()
+    else:
+        go_back.click()
+    expect(view).to_be_focused()
     delay_download = True
+    with page.expect_request("**/output/reports/**"):
+        view.click()
+    expect(panel.get_by_role("status")).to_have_text("Loading file…")
+    expect(save).to_be_hidden()
+    downloads.pop().fulfill(status=503, json={"detail": "Unavailable."})
+    delay_download = False
+    panel.get_by_role("button", name="Retry").click()
+    expect(preview.locator("pre")).to_have_text("csv")
+    go_back.click()
+    expect(view).to_be_focused()
+    source = panel.get_by_role("button", name="Open /input/chat.json")
+    delay_download = True
+    with page.expect_request("**/input/chat.json"):
+        source.click()
+    markup = b'<img src="/never-load">' + b"x" * (256 * 1024)
+    downloads.pop().fulfill(content_type="application/octet-stream", body=markup)
+    expect(preview).to_contain_text("256 KiB")
+    expect(preview.locator("img")).to_have_count(0)
+    assert preview.locator("pre").text_content() == markup[:256 * 1024].decode()
+    assert panel.evaluate("e => e.scrollWidth === e.clientWidth")
+    with page.expect_download() as downloaded:
+        save.click()
+    assert downloaded.value.path().read_bytes() == markup
+    go_back.click()
+    expect(source).to_be_focused()
+    upload = panel.get_by_role("button", name="Download /input/chat.json")
     upload.click()
     expect(upload).to_be_disabled()
     expect(upload).to_contain_text("Downloading…")
@@ -200,7 +273,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         assert downloaded.value.suggested_filename == path.split("/")[-1]
         assert downloaded.value.path().read_bytes() == data
         expect(panel.get_by_role("status")).to_be_empty()
-    panel.get_by_role("button", name="Download /output/chat.json").click()
+    panel.get_by_role("button", name=("Download" if dev else "Open") + " /output/chat.json").click()
     expect(panel).to_contain_text("no longer available")
     expect(rows).to_have_text(["chat.json", nested])
     if not dev:
@@ -237,6 +310,11 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         inspector.get_by_role("button", name="Response").click()
         files.click()
         expect(rows).to_have_count(2)
+        view.click()
+        expect(preview.locator("pre")).to_have_text("csv")
+        expect(panel.locator(".switch-pane")).to_be_hidden()
+        page.keyboard.press("Escape")
+        expect(view).to_be_focused()
         if mobile:
             expect(panel.locator(".switch-pane")).to_be_hidden()
             back.tap()
@@ -276,6 +354,48 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         assert page.evaluate("localStorage.getItem('omni-chat.panel-width')") is None
         expect(panel.get_by_role("status")).to_be_empty()
     if not mobile:
+        groups = panel.locator(".file-groups")
+        listing["input"].extend({"path": f"file-{i}", "size": i} for i in range(40))
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(rows).to_have_count(42)
+        for action in ("return", "scroll", "focus"):
+            view.scroll_into_view_if_needed()
+            top = groups.evaluate("e => e.scrollTop")
+            assert top > 300
+            view.click()
+            expect(preview.locator("pre")).to_have_text("csv")
+            hold = True
+            with page.expect_request("**/files"):
+                go_back.click()
+            expect(panel.get_by_role("status")).to_have_text("Loading files…")
+            if action == "scroll":
+                groups.evaluate("e => e.scrollTop = 180")
+            if action == "focus":
+                draft.focus()
+            waiting.pop().fulfill(json=listing)
+            expect(panel.get_by_role("status")).to_be_empty()
+            hold = False
+            if action == "return":
+                expect(view).to_be_focused()
+                assert groups.evaluate("e => e.scrollTop") == top
+            elif action == "scroll":
+                expect(view).not_to_be_focused()
+                assert groups.evaluate("e => e.scrollTop") == 180
+            else:
+                expect(draft).to_be_focused()
+        del listing["input"][1:]
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(rows).to_have_count(2)
+        delay_download = True
+        with page.expect_request("**/output/reports/**"):
+            view.click()
+        close.click()
+        expect(panel).to_be_hidden()
+        toggle.click()
+        expect(panel.get_by_role("status")).to_be_empty()
+        downloads.pop().fulfill(body=b"late")
+        expect(preview).to_be_hidden()
+        delay_download = False
         hold = True
         draft.fill("Keep my draft")
         page.evaluate("window.dispatchEvent(new Event('focus'))")
@@ -307,6 +427,23 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
             downloads.pop().fulfill(content_type="application/octet-stream", body=b"upload")
         assert downloaded.value.path().read_bytes() == b"upload"
         expect(rows).to_have_count(0)
+        hold = False
+        for number in (2, 3):
+            chat = f"/api/conversations/chat{number}"
+            draft.fill("Create")
+            page.locator("#composer-action").click()
+            expect(draft).to_be_editable()
+            toggle.click()
+            with page.expect_request("**/output/reports/**"):
+                view.click()
+            if number == 2:
+                page.locator("#new-chat").click()
+                expect(panel).to_be_hidden()
+                delay_download = False
+                content = b"new chat"
+        expect(preview.locator("pre")).to_have_text("new chat")
+        downloads.pop().fulfill(body=b"other chat")
+        expect(preview.locator("pre")).to_have_text("new chat")
     else:
         page.keyboard.press("Escape")
         expect(toggle).to_be_focused()
