@@ -118,6 +118,9 @@
   font-size: calc(var(--text-scale-factor) * var(--font-height));
   transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(calc(1 / var(--min-font-size)));
 }
+/* Keep a drag into white space anchored to the last text it crossed. */
+.file-viewer .pdf-scroll:active .pdf-text { -webkit-user-select: none; user-select: none; }
+.file-viewer .pdf-scroll:active .pdf-text span:has(+ br) { padding: 0 100% .5em 0; }
 .file-viewer .pdf-text .markedContent { display: contents; }
 .file-viewer .pdf-text ::selection { background: #347af85c; color: transparent; }
 .file-viewer .pdf-text br::selection { background: transparent; }

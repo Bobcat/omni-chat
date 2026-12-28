@@ -80,9 +80,7 @@ export function openPdf(host, blob, message) {
   let anchor = null;
   let placed = 0;
   let closed = false;
-  let current = 1;
-  previous.disabled = true;
-  number.value = current;
+  let current = 0;
   let scale = 1;
   let fitWidth = true;
   const observer = new ResizeObserver(() => layout(true));
@@ -118,24 +116,24 @@ export function openPdf(host, blob, message) {
     });
   }
 
-  function fail(error) {
+  function fail(error, reason = "Could not display this PDF. It may be damaged or unsupported.") {
     if (closed) return;
     dispose();
-    message.textContent = error?.name === "PasswordException"
-      ? "This PDF requires a password."
-      : "Could not display this PDF. It may be damaged or unsupported.";
+    message.textContent = error?.name === "PasswordException" ? "This PDF requires a password." : reason;
     host.replaceChildren(message);
   }
 
-  function release(item) {
+  function release(item, keepText = false) {
     const view = item.view;
+    if (keepText && !view.canvas.width) return;
+    view.render?.cancel();
+    view.canvas.width = view.canvas.height = 0;
+    view.pdf?.cleanup();
+    if (keepText) return;
     item.view = null;
     active.delete(item);
-    view.render?.cancel();
     view.text?.cancel();
-    view.canvas.width = view.canvas.height = 0;
     view.box.remove();
-    view.pdf?.cleanup();
   }
 
   function place(item) {
@@ -196,6 +194,8 @@ export function openPdf(host, blob, message) {
         else {
           view.text = new TextLayer({ textContentSource: pdf.streamTextContent(), container: layer, viewport });
           await view.text.render();
+          // Separate the last line from the next page when copying.
+          if (layer.lastElementChild?.localName === "span") layer.append(document.createElement("br"));
         }
       } catch {
         // A missing text layer still leaves a readable page.
@@ -217,8 +217,13 @@ export function openPdf(host, blob, message) {
     if (closed || !pages.length) return;
     const top = scroll.scrollTop;
     const bottom = top + scroll.clientHeight;
-    const nearby = pages.filter(p => p.top < bottom + 160 && p.top + p.size.cssHeight > top - 160);
-    for (const p of active) if (!nearby.includes(p)) release(p);
+    const near = p => p.top < bottom + 160 && p.top + p.size.cssHeight > top - 160;
+    // Keep selected text in the document even after its canvas leaves the viewport.
+    const selection = getSelection();
+    for (const p of active) {
+      if (!near(p)) release(p, selection?.containsNode(p.view.box, true));
+    }
+    const nearby = pages.filter(p => p.view || near(p));
     // Keep DOM order for text selection across pages, including when scrolling up.
     let before = null;
     for (let i = nearby.length - 1; i >= 0; i--) {
@@ -231,7 +236,7 @@ export function openPdf(host, blob, message) {
     for (const p of nearby) {
       if (painting >= 2) break;
       const { canvas, busy, failed } = p.view;
-      if (!busy && !failed && (canvas.width !== p.size.w || canvas.height !== p.size.h)) paint(p);
+      if (near(p) && !busy && !failed && (canvas.width !== p.size.w || canvas.height !== p.size.h)) paint(p);
     }
   }
 
@@ -276,7 +281,7 @@ export function openPdf(host, blob, message) {
       clearTimeout(timer);
       timer = setTimeout(() => { timer = null; refresh(); }, 120);
     }
-    toolbar(current);
+    toolbar(current || 1);
     position();
   }
 
@@ -304,7 +309,7 @@ export function openPdf(host, blob, message) {
 
   previous.onclick = () => goTo(current - 1);
   next.onclick = () => goTo(current + 1);
-  number.onchange = () => goTo(number.value);
+  number.onchange = () => number.value === String(current) || goTo(number.value);
   number.onkeydown = event => {
     if (event.key === "Enter") goTo(number.value);
   };
@@ -334,7 +339,7 @@ export function openPdf(host, blob, message) {
       });
       doc = await task.promise;
       if (closed) return;
-      next.disabled = doc.numPages === 1;
+      if (doc.numPages > 20_000) return fail(null, "Preview is limited to 20,000 pages per PDF.");
       total.textContent = "/ " + doc.numPages;
       number.style.width = Math.max(2, String(doc.numPages).length + 0.5) + "ch";
       // Estimate unseen pages from the first one until their own dimensions arrive.
