@@ -100,12 +100,35 @@ function imageSize(type, buffer) {
       while (view.getUint8(at) === 0xff) at++;
       const marker = view.getUint8(at++);
       const length = view.getUint16(at);
-      if (length < 2 || marker === 0xda || marker === 0xd9) break;
       if (marker >= 0xc0 && marker <= 0xc2 && length >= 8) return [view.getUint16(at + 5), view.getUint16(at + 3)];
+      // Only skip length-bearing segments before the frame header.
+      if (length < 2 || (marker !== 0xc4 && marker < 0xdb)) break;
       at += length;
     }
   }
   throw new Error();
+}
+
+function drawImage(canvas, image, area) {
+  const scale = Math.min(1, area.width / image.width, area.height / image.height);
+  if (!scale) return;
+  const pixels = Math.min(1, scale * devicePixelRatio);
+  const w = Math.max(1, Math.round(image.width * pixels));
+  const h = Math.max(1, Math.round(image.height * pixels));
+  canvas.style.width = image.width * scale + "px";
+  canvas.style.height = image.height * scale + "px";
+  if (canvas.width === w && canvas.height === h) return;
+
+  // Large single-step reductions can skip thin lines entirely.
+  let source = image;
+  while (source.width > 2 * w || source.height > 2 * h) {
+    const half = new OffscreenCanvas(Math.ceil(source.width / 2), Math.ceil(source.height / 2));
+    half.getContext("2d").drawImage(source, 0, 0, half.width, half.height);
+    source = half;
+  }
+  canvas.width = w;
+  canvas.height = h;
+  canvas.getContext("2d").drawImage(source, 0, 0, w, h);
 }
 
 export function createFileViewer(host, { renderMarkdown } = {}) {
@@ -166,31 +189,45 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
         return;
       }
       bitmap = await createImageBitmap(blob);
-      if (!host.contains(message)) return;
+      if (!host.contains(message)) return bitmap.close();
       const { width, height } = bitmap;
       // The decoder may rotate the image according to its EXIF orientation.
       if (!((width === w && height === h) || (width === h && height === w))) throw new Error();
       const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
+      canvas.width = canvas.height = 0;
       canvas.role = "img";
       canvas.ariaLabel = name;
-      canvas.getContext("2d").drawImage(bitmap, 0, 0);
       const frame = document.createElement("div");
-      frame.className = "image-frame fit";
+      frame.className = "image-frame";
       frame.tabIndex = 0;
       frame.append(canvas);
+      function paint(area) {
+        if (!host.contains(frame)) return;
+        try {
+          drawImage(canvas, bitmap, area);
+        } catch {
+          clear();
+          notice("Could not display this image.");
+        }
+      }
+      const observer = new ResizeObserver(([entry]) => paint(entry.contentRect));
       const modes = controls("Fit", "Actual size", fit => {
-        frame.classList.toggle("fit", fit);
         frame.scrollTo(0, 0);
+        observer.disconnect();
+        if (fit) observer.observe(frame);
+        else paint(bitmap);
       });
       modes.append(`${width} × ${height}`);
       message.replaceWith(modes, frame);
-      cancel = () => { canvas.width = canvas.height = 0; };
+      observer.observe(frame);
+      cancel = () => {
+        observer.disconnect();
+        bitmap.close();
+        canvas.width = canvas.height = 0;
+      };
     } catch {
-      message.textContent = "Could not display this image.";
-    } finally {
       bitmap?.close();
+      message.textContent = "Could not display this image.";
     }
   }
 

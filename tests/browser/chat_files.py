@@ -51,6 +51,7 @@ def check_images(page, panel, listing, mobile, screenshots):
     frame = preview.locator(".image-frame")
     assert frame.evaluate("f => f.scrollWidth === f.clientWidth && f.scrollHeight === f.clientHeight")
     assert abs(image.bounding_box()["width"] / image.bounding_box()["height"] - 1.5) < .02
+    assert image.evaluate("c => Math.abs(c.width - Math.min(1200, c.clientWidth * devicePixelRatio)) <= 2")
     if screenshots:
         page.screenshot(path=screenshots / ("photo-mobile.png" if mobile else "photo-desktop.png"))
     actual = preview.get_by_role("button", name="Actual size")
@@ -60,10 +61,12 @@ def check_images(page, panel, listing, mobile, screenshots):
         actual.press("Enter")
     expect(actual).to_have_attribute("aria-pressed", "true")
     expect(image).to_have_css("width", "1200px")
+    assert image.evaluate("c => c.width === 1200 && c.height === 800")
     frame.press("End")
     assert frame.evaluate("f => f.scrollWidth > f.clientWidth")
     preview.get_by_role("button", name="Fit", exact=True).click()
     expect(actual).to_have_attribute("aria-pressed", "false")
+    expect(image).not_to_have_css("width", "1200px")
     assert frame.evaluate("f => !f.scrollLeft && !f.scrollTop")
     with page.expect_download() as downloaded:
         download.click()
