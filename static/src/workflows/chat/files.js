@@ -1,5 +1,6 @@
 import { createFileViewer } from "../../../foundation/file-viewer/index.js";
 import { downloadFile, listFiles } from "../../api-client.js";
+import { renderDocumentMarkdown } from "./markdown.js";
 
 export function saveBlob(blob, name) {
   const link = document.createElement("a");
@@ -22,7 +23,7 @@ export function mountFiles(root, chatId, inspector, showPane) {
   const back = panel.querySelector(".file-back");
   const download = panel.querySelector(".file-save");
   const preview = panel.querySelector(".file-preview");
-  const viewer = createFileViewer(preview);
+  const viewer = createFileViewer(preview, { renderMarkdown: renderDocumentMarkdown });
   const downloads = new Map();
   let pending;
   let returnPosition;

@@ -60,27 +60,51 @@ markdown.renderer.rules.link_open = (tokens, index, options, environment, render
   return renderer.renderToken(tokens, index, options);
 };
 
+function imageLabel(tokens, index, options, environment, renderer) {
+  const label = renderer.renderInlineAsText(tokens[index].children, options, environment);
+  return markdown.utils.escapeHtml(label || "Image");
+}
+
 markdown.renderer.rules.image = (tokens, index, options, environment, renderer) => {
-  const image = tokens[index];
-  const { escapeHtml } = markdown.utils;
-  const label = escapeHtml(renderer.renderInlineAsText(image.children, options, environment) || "Image");
+  const label = imageLabel(tokens, index, options, environment, renderer);
   const precedingLink = tokens.slice(0, index).findLast(
     (token) => token.type === "link_open" || token.type === "link_close"
   );
   if (precedingLink?.type === "link_open") return label;
-  const href = escapeHtml(image.attrGet("src"));
+  const href = markdown.utils.escapeHtml(tokens[index].attrGet("src"));
   return `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
 };
 
-export function renderAssistantMarkdown(text, conversationId, download, sources) {
-  const environment = { formulas: [], conversationId, downloads: download ? [] : null, sources };
-  const fragment = window.DOMPurify.sanitize(markdown.render(text, environment), {
+const documentMarkdown = window.markdownit({ html: false });
+addMathRules(documentMarkdown);
+documentMarkdown.renderer.rules.link_open = documentMarkdown.renderer.rules.link_close = () => "";
+documentMarkdown.renderer.rules.image = imageLabel;
+
+export function renderDocumentMarkdown(text) {
+  const article = document.createElement("article");
+  article.className = "message-markdown";
+  article.append(renderMarkdown(documentMarkdown, text, { formulas: [] }));
+  return article;
+}
+
+function renderMarkdown(parser, text, environment) {
+  const html = parser.render(text, environment);
+  // Even a short file can contain thousands of separate KaTeX renders.
+  if (parser === documentMarkdown && environment.formulas.length > 512) throw new RangeError();
+  const fragment = window.DOMPurify.sanitize(html, {
     ALLOWED_TAGS: CHAT_MARKDOWN_TAGS,
     ALLOWED_ATTR: [...CHAT_MARKDOWN_ATTRIBUTES, "data-chat-math", "data-download", "data-citation"],
     ALLOW_ARIA_ATTR: false,
     ALLOW_DATA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,
   });
+  renderMath(fragment, environment.formulas);
+  return fragment;
+}
+
+export function renderAssistantMarkdown(text, conversationId, download, sources) {
+  const environment = { formulas: [], conversationId, downloads: download ? [] : null, sources };
+  const fragment = renderMarkdown(markdown, text, environment);
   if (download) {
     for (const link of fragment.querySelectorAll("a[data-download]")) {
       const parts = environment.downloads[link.dataset.download];
@@ -91,6 +115,5 @@ export function renderAssistantMarkdown(text, conversationId, download, sources)
       });
     }
   }
-  renderMath(fragment, environment.formulas);
   return fragment;
 }

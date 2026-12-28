@@ -21,6 +21,44 @@
   font-size: .875rem;
 }
 
+.file-viewer > .file-modes {
+  position: sticky;
+  left: 0;
+  display: flex;
+  gap: .25rem;
+  margin-bottom: .85rem;
+}
+.file-viewer .file-modes button {
+  padding: .4rem .65rem;
+  min-height: 36px;
+  border: 0;
+  border-radius: .4rem;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.file-viewer .file-modes button:is(:hover, [aria-pressed=true]) {
+  background: var(--hover, var(--active-bg, #8882));
+  color: var(--accent, var(--primary, inherit));
+}
+.file-viewer > table {
+  min-width: 100%;
+  border-collapse: collapse;
+  font: .875rem/1.5 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.file-viewer > table td {
+  padding: .45rem .7rem;
+  vertical-align: top;
+  border: 1px solid var(--line, var(--border, #ccc));
+  white-space: pre;
+}
+.file-viewer > table tr:first-child {
+  font-weight: 600;
+  background: var(--hover, var(--active-bg, #8882));
+}
+
 .file-viewer:has(> .pdf-toolbar) {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
