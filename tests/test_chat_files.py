@@ -191,7 +191,7 @@ class PublicFileTests(ChatFixture):
             now.return_value += 120
             for response in (self.client.get(self.url), self.client.get("/api/conversations"),
                              self.client.get("/api/models"), self.client.post("/api/conversations"),
-                             self.client.get(second + "/output/missing"),
+                             self.client.get(second + "/files"), self.client.get(second + "/output/missing"),
                              self.client.put(self.url + "/input/a", content=b"conflict"),
                              self.client.post(self.url + "/messages", json={"text": ""})):
                 self.assertNotIn("set-cookie", response.headers)

@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/static/foundation/spa-foundation/css/base.css">
   <link rel="stylesheet" href="/static/foundation/spa-foundation/css/shell.css">
   <link rel="stylesheet" href="/static/foundation/spa-foundation/css/preset-modern.css">
+  <link rel="stylesheet" href="/static/foundation/file-viewer/style.css">
   <link rel="stylesheet" href="/static/vendor/katex-0.19.1/katex.min.css">
   <link rel="stylesheet" href="/static/app.css">
   <link rel="stylesheet" href="/static/src/workflows/chat/inspector.css">
@@ -276,16 +277,25 @@
       </dialog>
       <dialog id="chat-files" aria-labelledby="files-title">
         <header>
+          <button type="button" class="file-back" aria-label="Back to Files" hidden>←</button>
           <h2 id="files-title">Files</h2>
           <button type="button" class="switch-pane">Inspector</button>
-          <button type="button" class="pane-close" aria-label="Close Files" title="Close Files (Esc)"></button>
+          <button type="button" class="file-save" aria-label="Download" title="Download" hidden>
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path id="download-icon" d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+          </button>
+          <button type="button" class="pane-close" aria-label="Close Files" title="Close Files"></button>
         </header>
         <p role="status"></p>
+        <p role="alert"></p>
         <div class="file-groups"></div>
+        <div class="file-preview" role="region" aria-labelledby="files-title" tabindex="0" hidden></div>
         <template>
-          <button type="button"><bdi></bdi><small></small>
-            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
-          </button>
+          <div class="file-row">
+            <button type="button"><bdi></bdi></button>
+            <button type="button"><small></small>
+              <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><use href="#download-icon"/></svg>
+            </button>
+          </div>
         </template>
       </dialog>
     </main>
