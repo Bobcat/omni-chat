@@ -51,6 +51,29 @@ header {
   font-size: var(--chrome-font-size);
 }
 
+.split-handle {
+  grid-area: 1 / 2 / -1 / 3;
+  justify-self: start;
+  width: 12px;
+  margin-left: -6px;
+  z-index: 4;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  color: var(--border);
+  background: linear-gradient(currentColor, currentColor) center / 1px 100% no-repeat;
+}
+
+.split-handle:is(:hover, :active, :focus-visible) {
+  color: var(--accent, var(--primary));
+  background-size: 3px 100%;
+}
+
+.split-handle:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -6px;
+}
+
 .modal.hidden {
   display: none;
 }

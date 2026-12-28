@@ -46,7 +46,7 @@ FAILED = {
                 "reasoning": {"original_bytes": 3, "head": "Try", "tail": ""}}],
 }
 HISTORY = [
-    dict(id=19, user=PROMPT, assistant=ANSWER, tool_activity=[], status="completed"),
+    dict(id=19, user=PROMPT, uploads=SAVED["uploads"], assistant=ANSWER, tool_activity=[], status="completed"),
     dict(id=23, user="Try again", assistant="", tool_activity=[], status="failed", error_code="timeout"),
 ]
 
@@ -192,6 +192,7 @@ def exercise(browser, url, *, public=False, dev=True, screenshots=None):
         page.locator("#privacy-continue").click()
     page.get_by_role("button", name="Row count", exact=True).click()
     expect(page.locator(".assistant")).to_have_count(2)
+    expect(page.locator(".user .sent-files bdi")).to_have_text("café.csv")
     inspect = page.get_by_role("button", name="Inspect", exact=True)
     assert not requests
     if not dev:
@@ -201,6 +202,14 @@ def exercise(browser, url, *, public=False, dev=True, screenshots=None):
     panel = page.locator("#inspector")
     draft = page.locator("#message")
     draft.fill("Keep my draft")
+    first = page.locator(".assistant").first
+    page.mouse.move(2, 2)
+    expect(inspect.first).to_have_css("opacity", "0")
+    expect(first.locator(".message-copy")).to_have_css("opacity", "0")
+    expect(inspect.last).to_have_css("opacity", "1")
+    first.hover()
+    expect(inspect.first).to_have_css("opacity", "1")
+    expect(first.locator(".message-copy")).to_have_css("opacity", "1")
     inspect.first.click()
     expect(panel.get_by_role("button", name="Close Inspector")).to_be_focused()
     expect(panel).to_contain_text("café.csv")
@@ -255,26 +264,38 @@ def exercise(browser, url, *, public=False, dev=True, screenshots=None):
     page.keyboard.press("Escape")
     expect(panel).to_be_hidden()
     expect(inspect.first).to_be_focused()
+    expect(inspect.first).to_have_css("opacity", "1")
     expect(draft).to_have_value("Keep my draft")
     inspect.last.click()
     expect(panel).to_contain_text("timeout")
     expect(panel.locator(".turn-transcript")).to_have_text("chat.json access · Off")
     expect(panel).not_to_contain_text(ANSWER)
+    first.hover()
     inspect.first.click()
     expect(panel).to_contain_text("Loading turn")
     inspect.last.click()
     expect(panel).to_contain_text("timeout")
     pending.pop().fulfill(json=SAVED)
     expect(panel).not_to_contain_text(ANSWER)
+    first.hover()
     inspect.first.click()
     expect(panel).to_contain_text("no longer available")
     expect(panel.locator("footer")).to_be_hidden()
+    first.hover()
     inspect.first.click()
     expect(panel).to_contain_text(ANSWER)
     page.set_viewport_size({"width": 390, "height": 820})
-    expect(panel).to_be_hidden()
-    expect(inspect).to_have_count(0)
+    expect(page.locator("#inspector:modal")).to_be_visible()
+    expect(panel).to_contain_text(ANSWER)
+    panel.get_by_role("button", name="Close Inspector").click()
+    expect(inspect.first).to_be_focused()
+    first.hover()
+    inspect.first.click()
+    expect(panel).to_contain_text(ANSWER)
     page.set_viewport_size({"width": 1440, "height": 900})
+    expect(page.locator("#inspector:not(:modal)")).to_be_visible()
+    # Finish expanding the sidebar before the next resize can move focus to the modal.
+    page.locator("#sidebar").evaluate("el => Promise.all(el.getAnimations().map(a => a.finished))")
     expect(draft).to_have_value("Keep my draft")
     check_long_turn(page, panel, screenshots)
     page.locator("#new-chat").click()

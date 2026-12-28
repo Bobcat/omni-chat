@@ -10,6 +10,16 @@ from playwright.sync_api import expect, sync_playwright
 
 from composer_actions import RECORD_CSP_VIOLATIONS
 from inspector_trace import exchange
+from saved_turn import SAVED
+
+
+def drag_divider(page, handle, dx):
+    area = handle.bounding_box()
+    x = area["x"] + area["width"] / 2
+    page.mouse.move(x, 24)
+    page.mouse.down()
+    page.mouse.move(x + dx, 48, steps=4)
+    page.mouse.up()
 
 
 def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots=None):
@@ -47,8 +57,10 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         if path == chat + "/input/chat.json" and request.method == "PUT":
             listing["input"] = [{"path": "chat.json", "size": 6}]
             return route.fulfill(json={"name": "chat.json"})
+        if path == chat + "/turns/1":
+            return route.fulfill(json=SAVED)
         if path == chat + "/messages":
-            events = [exchange(1, []), exchange(2, [])] if dev and not mobile else []
+            events = [exchange(1, []), exchange(2, [])] if dev else []
             create = request.post_data_json["text"] == "Create"
             if create:
                 listing["output"] = [{"path": "chat.json", "size": 4}, {"path": nested, "size": 3}]
@@ -82,31 +94,85 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     panel = page.locator("#chat-files")
     draft = page.locator("#message")
     rows = panel.locator("bdi")
-    expect(toggle).to_be_visible(visible=enabled)
+    handle = page.get_by_role("separator", name="Chat width")
+    expect(handle).to_be_hidden()
+    expect(toggle).to_be_hidden()
+    draft.fill("Create")
     if not enabled:
+        page.locator("#composer-action").click()
+        expect(page.locator(".assistant")).to_contain_text("Done.")
+        expect(toggle).to_be_hidden()
         page.close()
         return
-    draft.fill("Create")
-    expect(page.locator("#add-files")).to_be_visible()
-    page.locator("#upload-picker").set_input_files({"name": "chat.json", "mimeType": "text/plain", "buffer": b"upload"})
+    add = page.locator("#add-files")
+    expect(add).to_be_visible()
+    if mobile and not dev:
+        page.evaluate("""() => {
+            window.showOpenFilePicker = () => Promise.reject(new DOMException("Cancelled", "AbortError"));
+        }""")
+        add.tap()
+        expect(page.locator("#chat-status")).to_be_empty()
+        expect(draft).to_have_value("Create")
+        page.evaluate("""() => {
+            window.showOpenFilePicker = async () => [{ getFile: () => Promise.reject(Error("unreadable")) }];
+        }""")
+        add.tap()
+        expect(page.locator("#chat-status")).to_contain_text("Couldn’t open")
+        page.evaluate("""() => {
+            window.showOpenFilePicker = () => new Promise(resolve => {
+                window.finishPick = () => resolve([{getFile: () => new File([], "old.pdf")}]);
+            });
+        }""")
+        add.tap()
+        page.locator("#sidebar-toggle").tap()
+        page.locator("#new-chat").tap()
+        expect(draft).to_be_empty()
+        page.evaluate("finishPick()")
+        draft.fill("Create")
+        expect(page.locator("#uploads li")).to_have_count(0)
+    if mobile:
+        page.evaluate("""() => {
+            window.showOpenFilePicker = async ({multiple}) => {
+                if (!multiple || !navigator.userActivation.isActive) throw Error("Bad picker options");
+                return ["chat.json", "extra.zip"].map(name => ({getFile: async () => new File(["upload"], name)}));
+            };
+        }""")
+        add.tap()
+        expect(page.locator("#uploads bdi")).to_have_text(["chat.json", "extra.zip"])
+        page.get_by_role("button", name="Remove extra.zip from this message").tap()
+    else:
+        with page.expect_file_chooser() as picker:
+            add.click()
+        picker.value.set_files({"name": "chat.json", "mimeType": "text/plain", "buffer": b"upload"})
     expect(page.locator("#uploads bdi")).to_have_text("chat.json")
     if screenshots:
         page.screenshot(path=screenshots / ("new-mobile.png" if mobile else "new-desktop.png"))
-    toggle.click()
-    expect(panel).to_contain_text("No files in this chat yet.")
+    expect(toggle).to_be_hidden()
     assert not requests
-    if mobile:
-        page.keyboard.press("Escape")
-        expect(toggle).to_be_focused()
     page.locator("#composer-action").click()
     expect(draft).to_be_editable()
-    assert any(r.endswith("/messages?dev" if dev and not mobile else "/messages") for r in requests)
+    expect(toggle).to_be_visible()
+    expect(toggle).to_have_css("color", page.locator("#sidebar-toggle").evaluate("e => getComputedStyle(e).color"))
+    assert any(r.endswith("/messages?dev" if dev else "/messages") for r in requests)
+    if not dev:
+        assert not any("/turns/" in r for r in requests)
+        expect(page.locator(".inspect-turn")).to_have_count(0)
+    toggle.click()
     if mobile:
-        toggle.click()
+        expect(handle).to_be_hidden()
         assert panel.evaluate("el => el.matches(':modal') && el.offsetWidth === innerWidth && el.offsetHeight === innerHeight")
-    else:
-        assert sum(r.endswith("/files") for r in requests) == 2
+    elif dev:
+        expect(handle).to_be_visible()
+        original = panel.bounding_box()["width"]
+        drag_divider(page, handle, -180)
+        assert abs(panel.bounding_box()["width"] - original - 180) <= 1
+        handle.press("ArrowRight")
+        resized = round(panel.bounding_box()["width"])
+        assert abs(resized - original - 164) <= 1
+        assert page.evaluate("localStorage.getItem('omni-chat.panel-width')") == str(resized)
+        expect(handle).to_have_attribute("aria-valuenow", str(round(page.locator(".chat-log").bounding_box()["width"])))
     expect(rows).to_have_text(["chat.json", "chat.json", nested])
+    assert sum(r.endswith("/files") for r in requests) == 1
     expect(panel.locator("h3")).to_have_text(["Uploads", "Generated files"])
     if screenshots:
         page.mouse.move(1, 1)
@@ -137,35 +203,77 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     panel.get_by_role("button", name="Download /output/chat.json").click()
     expect(panel).to_contain_text("no longer available")
     expect(rows).to_have_text(["chat.json", nested])
-    if not dev or mobile:
-        expect(page.locator(".inspect-turn")).to_be_hidden()
+    if not dev:
         expect(panel.locator(".switch-pane")).to_be_hidden()
     else:
+        back = panel.get_by_role("button", name="Close Files")
+        if mobile:
+            assert back.bounding_box()["x"] < 20
+            back.tap()
         page.locator(".inspect-turn").click()
         inspector = page.locator("#inspector")
+        files = inspector.get_by_role("button", name="Files") if mobile else toggle
+        if mobile:
+            expect(page.locator("#inspector:modal")).to_be_visible()
+            expect(toggle).to_be_hidden()
+            expect(files.locator("svg")).to_be_visible()
+            page.set_viewport_size({"width": 320, "height": 568})
+            download = inspector.get_by_role("link", name="Download trace.json")
+            expect(download).to_be_in_viewport(ratio=1)
+            right = download.bounding_box()["x"]
+            assert inspector.evaluate("el => el.scrollWidth === innerWidth && el.scrollHeight === innerHeight")
+            assert inspector.locator("header").bounding_box()["height"] <= 52
+            assert inspector.locator("footer").bounding_box()["height"] <= 52
+            inspector.get_by_role("button", name="Prompt", exact=True).tap()
+            expect(inspector).to_contain_text("Rendered prompt unavailable")
+            assert download.bounding_box()["x"] == right
+            page.set_viewport_size({"width": 375, "height": 800})
+        else:
+            expect(inspector.locator(".switch-pane")).to_be_hidden()
+            expect(inspector).to_have_css("width", f"{resized}px")
+            area = files.bounding_box()
+            assert 0 < inspector.bounding_box()["x"] - area["x"] - area["width"] < 25
         inspector.get_by_role("button", name="Next round").click()
         inspector.get_by_role("button", name="Response").click()
-        inspector.locator(".switch-pane").click()
+        files.click()
         expect(rows).to_have_count(2)
-        panel.locator(".switch-pane").click()
-        expect(inspector).to_contain_text("Round 2 of 2")
+        if mobile:
+            expect(panel.locator(".switch-pane")).to_be_hidden()
+            back.tap()
+        else:
+            panel.locator(".switch-pane").click()
+        expect(files).to_be_focused()
+        expect(inspector).to_contain_text("Round 2/2")
         expect(inspector.locator("[value=response]")).to_have_attribute("aria-pressed", "true")
         hold = True
-        inspector.locator(".switch-pane").click()
+        files.click()
         expect(panel).to_contain_text("Loading files…")
         expect(rows).to_have_count(2)
         waiting.pop().fulfill(json=listing)
         expect(panel.get_by_role("status")).to_be_empty()
         page.keyboard.press("Escape")
+        if mobile:
+            expect(inspector).to_contain_text("Round 2/2")
+            inspector.get_by_role("button", name="Close Inspector").tap()
         expect(page.locator(".inspect-turn")).to_be_focused()
         hold = False
         toggle.click()
+    if dev and not mobile:
+        page.set_viewport_size({"width": 1080, "height": 800})
+        expect(page.locator(".chat-log")).to_have_css("width", "400px")
         page.set_viewport_size({"width": 720, "height": 800})
         expect(page.locator("#chat-files:modal")).to_be_visible()
+        expect(handle).to_be_hidden()
         expect(panel.locator(".switch-pane")).to_be_hidden()
-        expect(page.locator(".inspect-turn")).to_be_hidden()
+        expect(page.locator(".inspect-turn")).to_have_count(1)
         page.set_viewport_size({"width": 1320, "height": 800})
         expect(page.locator("#chat-files:not(:modal)")).to_be_visible()
+        expect(panel).to_have_css("width", f"{resized}px")
+        drag_divider(page, handle, 900)
+        expect(panel).to_have_css("width", "352px")
+        handle.dblclick()
+        assert panel.bounding_box()["width"] == original
+        assert page.evaluate("localStorage.getItem('omni-chat.panel-width')") is None
         expect(panel.get_by_role("status")).to_be_empty()
     if not mobile:
         hold = True
@@ -192,15 +300,16 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         expect(panel).to_contain_text("Loading files…")
         page.locator("#new-chat").click()
         expect(panel).to_be_hidden()
-        toggle.click()
+        expect(handle).to_be_hidden()
+        expect(toggle).to_be_hidden()
         waiting.pop().fulfill(json=listing)
         with page.expect_download() as downloaded:
             downloads.pop().fulfill(content_type="application/octet-stream", body=b"upload")
         assert downloaded.value.path().read_bytes() == b"upload"
-        expect(panel).to_contain_text("No files in this chat yet.")
         expect(rows).to_have_count(0)
-    page.keyboard.press("Escape")
-    expect(toggle).to_be_focused()
+    else:
+        page.keyboard.press("Escape")
+        expect(toggle).to_be_focused()
     assert not errors, errors
     assert not page.evaluate("window.cspViolations")
     page.close()

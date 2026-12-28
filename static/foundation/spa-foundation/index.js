@@ -5,6 +5,8 @@ export { DialogAnchor } from "./DialogAnchor.js";
 export { ModalController } from "./ModalController.js";
 export { createDialogDragController } from "./DialogDragController.js";
 export { bindRouteHotkeys } from "./RouteHotkeys.js";
+export { pickFiles } from "./FilePicker.js";
+export { bindSplitPane } from "./SplitPane.js";
 
 export function createShellPersistence({ storageKey, shellState, getPreset, getRoundedSidebar }) {
     const readSaved = () => {

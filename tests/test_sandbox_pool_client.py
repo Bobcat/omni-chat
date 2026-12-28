@@ -572,6 +572,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(admitted.is_set())
 
     @patch("app.conversation.controller.SANDBOX_CHAT_JSON", True)
+    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
     async def test_expiry_during_admission_sends_no_program_files_or_chat(self):
         access = TemporaryFiles({"input/test": Entry("input/test", b"private", 0)}, lambda: True)
 

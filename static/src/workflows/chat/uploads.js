@@ -1,12 +1,26 @@
+import { pickFiles } from "../../../foundation/spa-foundation/index.js";
 import { uploadFile } from "../../api-client.js";
 
-export function uploadPicker(form, changed) {
+export function uploadPicker(form, { mobile, changed, notice }) {
   const add = form.querySelector("#add-files");
-  const picker = form.querySelector("#upload-picker");
   const list = form.querySelector("#uploads");
   let items = [];
 
-  add.addEventListener("click", () => picker.click());
+  add.addEventListener("click", async () => {
+    const draft = items;
+    let files;
+    try {
+      files = await pickFiles({ multiple: true, preferFileSystem: mobile.matches });
+    } catch {
+      if (items === draft) notice("Couldn’t open the selected files. Try again.", true);
+      return;
+    }
+    if (items !== draft || add.hidden || add.disabled || !files.length) return;
+    append(files);
+    notice("");
+    changed();
+  });
+
   function append(files, saved = false) {
     for (const file of files) {
       const row = document.createElement("li");
@@ -36,13 +50,6 @@ export function uploadPicker(form, changed) {
     item.row.title = "Uploaded to this chat";
   }
 
-  picker.addEventListener("change", () => {
-    if (add.hidden || add.disabled) return;
-    append(picker.files);
-    picker.value = "";
-    changed();
-  });
-
   return {
     get selected() { return items.length > 0; },
     restore(names) { append(names.map(name => ({ name })), true); },
@@ -53,7 +60,6 @@ export function uploadPicker(form, changed) {
     },
     clear() {
       items = [];
-      picker.value = "";
       list.replaceChildren();
     },
     async send(target, signal) {

@@ -65,17 +65,23 @@
         </ul>
       </nav>
       <div id="chat-options" popover role="group" aria-label="Chat options">
-        <button type="button" autofocus>Chat settings</button>
+        <button type="button">Chat settings</button>
         <button type="button">Delete chat</button>
       </div>
       <dialog id="chat-settings" class="modal-card dialog-card" aria-labelledby="chat-settings-title">
         <div class="dialog-topbar">
-          <h2 class="dialog-title" id="chat-settings-title">Chat settings</h2>
+          <h2 class="dialog-title" id="chat-settings-title" tabindex="-1" autofocus>Chat settings</h2>
         </div>
-        <div class="dialog-body">
-          <strong></strong>
-          <p>Applies from your next message.</p>
-        </div>
+        <form class="chat-settings">
+          <div class="dialog-body">
+            <strong></strong>
+            <p>Applies from your next message.</p>
+          </div>
+          <div class="modal-actions">
+            <button type="button">Cancel</button>
+            <button type="submit">Save</button>
+          </div>
+        </form>
       </dialog>
       <dialog id="delete-dialog" class="modal-card dialog-card" aria-labelledby="delete-title" aria-describedby="delete-description">
         <div class="dialog-topbar">
@@ -94,7 +100,7 @@
     <main id="chat" class="main-content chat" aria-label="Chat">
       <button id="files-toggle" type="button" aria-label="Files" title="Files" aria-controls="chat-files" hidden>
         <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
-          <path d="M3 7V5a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 2h18"/>
+          <path id="folder-icon" d="M3 7V5a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 2h18"/>
         </svg>
       </button>
       <button id="temporary-toggle" type="button" aria-pressed="false" aria-label="Temporary Chat"
@@ -108,7 +114,11 @@
           </g>
         </svg>
       </button>
-      <button id="delete-last-turn" type="button" aria-label="Delete last turn" title="Delete last turn" hidden>×</button>
+      <button id="delete-last-turn" type="button" aria-label="Delete last turn" title="Delete last turn" hidden>
+        <svg width="16" height="16" aria-hidden="true" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <path d="m4 4 8 8m0-8-8 8"/>
+        </svg>
+      </button>
       <dialog id="delete-turn" class="modal-card dialog-card" aria-labelledby="delete-turn-title" aria-describedby="delete-turn-description">
         <div class="dialog-topbar">
           <h2 class="dialog-title" id="delete-turn-title">Delete last turn?</h2>
@@ -136,7 +146,7 @@
           <button value="confirm" class="destructive">End chat</button>
         </form>
       </dialog>
-      <section class="chat-log" aria-label="Conversation" tabindex="0">
+      <section id="chat-log" class="chat-log" aria-label="Conversation" tabindex="0">
         <section id="temporary-welcome" class="column" hidden>
           <svg viewBox="0 0 24 24" width="32" height="32" aria-hidden="true">
             <use href="#temporary-bubble"/>
@@ -144,93 +154,102 @@
           <h1>Temporary Chat</h1>
           <p>This chat won’t appear in your history and your messages won’t be saved.</p>
         </section>
+        <template id="sent-file">
+          <li>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5M9 12h6m-6 4h6"/>
+            </svg>
+            <bdi></bdi>
+          </li>
+        </template>
         <div id="messages" class="column messages"></div>
         <p class="column ai-disclaimer">OmniChat is AI and can make mistakes.</p>
-      </section>
-      <div class="composer">
-        <div class="column">
-          <div class="composer-feedback">
-            <p id="voice-preview" class="chat-status"></p>
-            <p id="model-status" class="chat-status" role="status"></p>
-            <p id="chat-status" class="chat-status" role="status"></p>
-          </div>
-          <button type="button" class="temporary-retry" hidden>Check reply</button>
-          <button type="button" class="temporary-new" hidden>Start a new chat</button>
-          <form id="message-form" autocomplete="off">
-            <input id="upload-picker" type="file" multiple hidden>
-            <ul id="uploads" aria-label="Files for this message"></ul>
-            <label for="message" class="visually-hidden">Message</label>
-            <textarea id="message" name="message" rows="1" placeholder="Message OmniChat" maxlength="{{MESSAGE_CHARS}}" required></textarea>
-            <div class="composer-controls">
-              <button id="add-files" class="composer-pill" type="button" aria-label="Add files" title="Add files" hidden>
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                     stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
-              </button>
-              <details id="context-meter" class="context-meter" hidden>
-                <summary aria-label="Context window usage">
-                  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-                    <circle cx="8" cy="8" r="5.5" />
-                    <circle class="context-meter-fill" cx="8" cy="8" r="5.5" pathLength="100" />
-                  </svg>
-                </summary>
-                <span></span>
-              </details>
-              <button id="chat-model" class="composer-pill" type="button" aria-haspopup="dialog" aria-controls="model-menu" aria-expanded="false" disabled>
-                <span class="model-label">Model</span>
-              </button>
-              <div class="composer-actions">
-                <button id="voice-language" class="composer-pill voice-language-picker" type="button" aria-label="Spoken language"
-                  aria-haspopup="dialog" aria-controls="language-menu" aria-expanded="false">
-                  <span class="voice-language-label" aria-hidden="true">Auto</span>
-                </button>
-                <button id="composer-action" class="composer-button" type="button" data-action="voice" aria-label="Start voice chat" title="Start voice chat">
-                  <span class="voice-wave" aria-hidden="true"><span></span></span>
-                  <svg class="send-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M12 19V5m-6 6 6-6 6 6" />
-                  </svg>
-                  <span class="stop-icon" aria-hidden="true"></span>
-                </button>
-              </div>
+        <div class="composer">
+          <div class="column">
+            <div class="composer-feedback">
+              <p id="voice-preview" class="chat-status"></p>
+              <p id="model-status" class="chat-status" role="status"></p>
+              <p id="chat-status" class="chat-status" role="status"></p>
             </div>
-            <dialog id="model-menu" aria-labelledby="model-menu-title">
-              <header class="picker-header dialog-topbar">
-                <button class="picker-close" type="button" aria-label="Close model selector">
-                  <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-                    <path d="m6 9 6 6 6-6" />
-                  </svg>
+            <button type="button" class="temporary-retry" hidden>Check reply</button>
+            <button type="button" class="temporary-new" hidden>Start a new chat</button>
+            <form id="message-form" autocomplete="off">
+              <ul id="uploads" aria-label="Files for this message"></ul>
+              <label for="message" class="visually-hidden">Message</label>
+              <textarea id="message" name="message" rows="1" placeholder="Message OmniChat" maxlength="{{MESSAGE_CHARS}}" required></textarea>
+              <div class="composer-controls">
+                <button id="add-files" class="composer-pill" type="button" aria-label="Add files" title="Add files" hidden>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                       stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
                 </button>
-                <h2 class="dialog-title" id="model-menu-title">Select a model</h2>
-              </header>
-              <p class="chat-status model-menu-status" role="status"></p>
-              <div class="model-menu-options"></div>
-            </dialog>
-            <dialog id="language-menu" aria-labelledby="language-menu-title">
-              <header class="picker-header dialog-topbar">
-                <h2 class="dialog-title" id="language-menu-title">Spoken language</h2>
-                <button class="picker-close" type="button" aria-label="Close language selector">
-                  <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-                    <path class="language-close-sheet" d="m6 9 6 6 6-6" />
-                    <path class="language-close-popover" d="m8 8 8 8m0-8-8 8" />
-                  </svg>
+                <details id="context-meter" class="context-meter" hidden>
+                  <summary aria-label="Context window usage">
+                    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                      <circle cx="8" cy="8" r="5.5" />
+                      <circle class="context-meter-fill" cx="8" cy="8" r="5.5" pathLength="100" />
+                    </svg>
+                  </summary>
+                  <span></span>
+                </details>
+                <button id="chat-model" class="composer-pill" type="button" aria-haspopup="dialog" aria-controls="model-menu" aria-expanded="false" disabled>
+                  <span class="model-label">Model</span>
                 </button>
-              </header>
-              <label class="language-search">
-                <svg class="language-search-icon" viewBox="0 0 24 24" aria-hidden="true">
-                  <circle cx="10.5" cy="10.5" r="6" />
-                  <path d="m15 15 4 4" />
-                </svg>
-                <input type="search" aria-label="Search languages" placeholder="Search languages"
-                  autocomplete="off" autocapitalize="none" spellcheck="false">
-              </label>
-              <div class="language-options"></div>
-            </dialog>
-          </form>
-          <p class="ai-disclaimer">OmniChat is AI and can make mistakes.</p>
+                <div class="composer-actions">
+                  <button id="voice-language" class="composer-pill voice-language-picker" type="button" aria-label="Spoken language"
+                    aria-haspopup="dialog" aria-controls="language-menu" aria-expanded="false">
+                    <span class="voice-language-label" aria-hidden="true">Auto</span>
+                  </button>
+                  <button id="composer-action" class="composer-button" type="button" data-action="voice" aria-label="Start voice chat" title="Start voice chat">
+                    <span class="voice-wave" aria-hidden="true"><span></span></span>
+                    <svg class="send-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M12 19V5m-6 6 6-6 6 6" />
+                    </svg>
+                    <span class="stop-icon" aria-hidden="true"></span>
+                  </button>
+                </div>
+              </div>
+              <dialog id="model-menu" aria-labelledby="model-menu-title">
+                <header class="picker-header dialog-topbar">
+                  <button class="picker-close" type="button" aria-label="Close model selector">
+                    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                      <path d="m6 9 6 6 6-6" />
+                    </svg>
+                  </button>
+                  <h2 class="dialog-title" id="model-menu-title">Select a model</h2>
+                </header>
+                <p class="chat-status model-menu-status" role="status"></p>
+                <div class="model-menu-options"></div>
+              </dialog>
+              <dialog id="language-menu" aria-labelledby="language-menu-title">
+                <header class="picker-header dialog-topbar">
+                  <h2 class="dialog-title" id="language-menu-title">Spoken language</h2>
+                  <button class="picker-close" type="button" aria-label="Close language selector">
+                    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                      <path class="language-close-sheet" d="m6 9 6 6 6-6" />
+                      <path class="language-close-popover" d="m8 8 8 8m0-8-8 8" />
+                    </svg>
+                  </button>
+                </header>
+                <label class="language-search">
+                  <svg class="language-search-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="10.5" cy="10.5" r="6" />
+                    <path d="m15 15 4 4" />
+                  </svg>
+                  <input type="search" aria-label="Search languages" placeholder="Search languages"
+                    autocomplete="off" autocapitalize="none" spellcheck="false">
+                </label>
+                <div class="language-options"></div>
+              </dialog>
+            </form>
+            <p class="ai-disclaimer">OmniChat is AI and can make mistakes.</p>
+          </div>
         </div>
-      </div>
-      <aside id="inspector" aria-labelledby="inspector-title" hidden>
+      </section>
+      <div class="split-handle" role="separator" aria-orientation="vertical" aria-label="Chat width"
+        aria-controls="chat-log message-form" tabindex="0" title="Drag to resize. Double-click to reset."></div>
+      <dialog id="inspector" aria-labelledby="inspector-title">
         <header>
-          <button type="button" class="switch-pane">Files</button>
           <h2 id="inspector-title">Inspector</h2>
           <span id="turn-number"></span>
           <div class="turn-rounds" hidden>
@@ -238,27 +257,34 @@
             <span aria-live="polite"></span>
             <button type="button" aria-label="Next round">›</button>
           </div>
-          <button type="button" aria-label="Close Inspector" title="Close Inspector (Esc)">×</button>
+          <button type="button" class="switch-pane" aria-label="Files" aria-controls="chat-files">
+            <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><use href="#folder-icon"/></svg>
+          </button>
+          <button type="button" class="pane-close" aria-label="Close Inspector" title="Close Inspector (Esc)">
+            <span>×</span>
+            <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m7-7-7 7 7 7"/></svg>
+          </button>
         </header>
         <div class="turn-views" role="group" aria-label="Inspector view">
           <button type="button" value="turn">Turn</button>
           <button type="button" value="request">Request</button>
           <button type="button" value="prompt">Prompt</button>
           <button type="button" value="response">Response</button>
-          <small></small>
         </div>
         <div class="turn-scroll" tabindex="0" role="region"></div>
         <footer hidden>
-          <small></small>
           <button type="button" aria-pressed="false">Raw JSON</button>
           <a download="turn.json">Download JSON</a>
         </footer>
-      </aside>
+      </dialog>
       <dialog id="chat-files" aria-labelledby="files-title">
         <header>
           <h2 id="files-title">Files</h2>
           <button type="button" class="switch-pane">Inspector</button>
-          <button type="button" aria-label="Close Files" title="Close Files (Esc)">×</button>
+          <button type="button" class="pane-close" aria-label="Close Files" title="Close Files (Esc)">
+            <span>×</span>
+            <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m7-7-7 7 7 7"/></svg>
+          </button>
         </header>
         <p role="status"></p>
         <div class="file-groups"></div>
@@ -310,10 +336,6 @@
             <small class="restriction"></small></span>
             <input type="checkbox" name="access" role="switch"></label>
           <small role="status"></small>
-          <div class="modal-actions">
-            <button type="button">Cancel</button>
-            <button type="submit">Save</button>
-          </div>
         </form>
       </section>
     </main>

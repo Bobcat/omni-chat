@@ -2,11 +2,12 @@ import { getChatSettings, saveChatSettings } from "../../api-client.js";
 
 const key = "omni-chat.new-chats";
 
-export function mountChatSettings(onDone) {
+export function mountChatSettings() {
   const defaults = document.querySelector("#new-chats-options form");
   const dialog = document.querySelector("#chat-settings");
-  const saved = defaults.cloneNode(true);
-  dialog.querySelector(".dialog-body").append(saved);
+  const saved = dialog.querySelector("form");
+  const body = dialog.querySelector(".dialog-body");
+  body.append(...defaults.cloneNode(true).children);
   let serverDefaults;
   let editing;
 
@@ -27,7 +28,7 @@ export function mountChatSettings(onDone) {
     form.elements.access.checked = pair?.transcript_access ?? false;
     form.querySelector("fieldset").hidden = !pair;
     form.elements.access.closest("label").hidden = !pair;
-    form.querySelector("[type=submit]").disabled = !pair;
+    if (form === saved) form.querySelector("[type=submit]").disabled = !pair;
     form.querySelector("[role=status]").textContent = status;
   }
 
@@ -56,7 +57,7 @@ export function mountChatSettings(onDone) {
       const pair = await getChatSettings(id, request.signal);
       if (request.signal.aborted) return;
       display(saved, pair);
-      saved.querySelector(":checked").focus();
+      if (body.scrollHeight <= body.clientHeight) saved.querySelector(":checked").focus();
     } catch (error) {
       if (!request.signal.aborted) display(saved, null, error.message);
     }
@@ -70,38 +71,44 @@ export function mountChatSettings(onDone) {
         small.id = `${form === saved ? "chat" : "new"}-${input.value}-${index}`);
       input.setAttribute("aria-describedby", descriptions.join(" "));
     }
-    const status = form.querySelector("[role=status]");
-    form.addEventListener("change", () => { status.textContent = ""; });
-    form.querySelector("[type=button]").onclick = () => {
-      if (form === saved) return dialog.close();
-      reset();
-      onDone();
-    };
-    form.onsubmit = async (event) => {
-      event.preventDefault();
-      const pair = { tool_history_mode: form.elements.mode.value, transcript_access: form.elements.access.checked };
-      if (form === defaults) {
-        try {
-          localStorage.setItem(key, JSON.stringify(pair));
-          status.textContent = "Saved";
-          onDone();
-        } catch {
-          status.textContent = "Could not save settings in this browser.";
-        }
-        return;
-      }
-      form.inert = true;
-      status.textContent = "Saving…";
-      try {
-        await saveChatSettings(editing, pair);
-        dialog.close();
-      } catch (error) {
-        status.textContent = error.message;
-      } finally {
-        form.inert = false;
-      }
-    };
   }
+
+  function values(form) {
+    return { tool_history_mode: form.elements.mode.value, transcript_access: form.elements.access.checked };
+  }
+
+  defaults.onchange = () => {
+    const status = defaults.querySelector("[role=status]");
+    try {
+      localStorage.setItem(key, JSON.stringify(values(defaults)));
+      status.textContent = "";
+    } catch {
+      reset();
+      status.textContent = "Could not save settings in this browser.";
+      status.scrollIntoView({ block: "nearest" });
+    }
+  };
+  window.addEventListener("storage", event => {
+    if (event.key === key || event.key === null) reset();
+  });
+
+  const status = saved.querySelector("[role=status]");
+  saved.onchange = () => { status.textContent = ""; };
+  saved.querySelector("[type=button]").onclick = () => dialog.close();
+  saved.onsubmit = async event => {
+    event.preventDefault();
+    saved.inert = true;
+    status.textContent = "Saving…";
+    try {
+      await saveChatSettings(editing, values(saved));
+      dialog.close();
+    } catch (error) {
+      status.textContent = error.message;
+      status.scrollIntoView({ block: "nearest" });
+    } finally {
+      saved.inert = false;
+    }
+  };
   dialog.oncancel = (event) => { if (saved.inert) event.preventDefault(); };
   return { configure, preference, reset, edit };
 }

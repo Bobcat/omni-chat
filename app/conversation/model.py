@@ -108,7 +108,7 @@ class ChatTurn:
 
     def for_browser(self) -> dict[str, Any]:
         return {
-            "user": self.user, "assistant": self.assistant, "model": self.model,
+            "user": self.user, "uploads": self.uploads, "assistant": self.assistant, "model": self.model,
             "tool_activity": self.tool_activity, "status": self.status, "error_code": self.error_code,
             "id": self.id, "request_id": self.request_id, "files": self.files, **self.answer_notice(),
         }

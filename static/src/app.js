@@ -26,9 +26,10 @@ if (viewport) {
 }
 
 const chat = document.querySelector("#chat");
-const chatSettings = mountChatSettings(() => { if (mobile.matches) settings.back(); });
+const dev = new URLSearchParams(location.search).has("dev");
+const chatSettings = dev ? mountChatSettings() : null;
 const { newConversation, restoreConversation, stopListening, refreshFiles } =
-  mountChat(chat, (id) => history.refresh(id), chatSettings);
+  mountChat(chat, (id) => history.refresh(id), { dev, chatSettings });
 const sidebar = document.querySelector("#sidebar");
 const sidebarToggle = document.querySelector("#sidebar-toggle");
 const sidebarContent = document.querySelector("#sidebar-content");
@@ -50,7 +51,7 @@ const persistence = createShellPersistence({
 });
 const history = mountChatHistory(document.querySelector("#chat-history"), {
   selectChat: settings.close,
-  editSettings: chatSettings.edit,
+  editSettings: chatSettings?.edit,
   openChat: (saved) => {
     if (mobile.matches) shellState.setSidebarOpen(false, "openConversation");
     restoreConversation(saved);

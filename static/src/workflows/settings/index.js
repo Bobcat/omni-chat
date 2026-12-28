@@ -18,7 +18,7 @@ export function mountSettings(mobile, chatSettings, onNavigate) {
 
   function render() {
     const hash = window.location.hash;
-    const open = [SETTINGS, APPEARANCE, NEW_CHATS].includes(hash);
+    const open = hash === SETTINGS || hash === APPEARANCE || (chatSettings !== null && hash === NEW_CHATS);
     const onMobile = open && mobile.matches;
     const nested = onMobile && hash !== SETTINGS;
     const view = onMobile ? hash : open ? "desktop" : "";
@@ -30,13 +30,14 @@ export function mountSettings(mobile, chatSettings, onNavigate) {
     const parent = onMobile ? body : page;
     if (appearance.parentElement !== parent) parent.append(appearance, newChats);
     appearance.hidden = onMobile && hash !== APPEARANCE;
-    newChats.hidden = onMobile && hash !== NEW_CHATS;
+    newChats.hidden = !chatSettings || (onMobile && hash !== NEW_CHATS);
     if (viewChanged && open && !newChats.hidden) chatSettings.reset();
     if (onMobile) {
       title.textContent = !nested ? "Settings" : hash === APPEARANCE ? "Appearance" : "New chats";
       back.setAttribute("aria-label", nested ? "Back to settings" : "Close settings");
       sheet.toggleAttribute("data-nested", nested);
-      openAppearance.hidden = openNewChats.hidden = nested;
+      openAppearance.hidden = nested;
+      openNewChats.hidden = !chatSettings || nested;
       if (!sheet.open) sheet.showModal();
       if (viewChanged) back.focus();
     } else {
@@ -90,7 +91,6 @@ export function mountSettings(mobile, chatSettings, onNavigate) {
   render();
   return {
     open: () => { if (!previousView) navigate(SETTINGS); },
-    back: () => close(),
     close: () => close(true),
   };
 }

@@ -8,14 +8,14 @@ export function saveBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 0);
 }
 
-export function mountFiles(root, chatId, inspector) {
+export function mountFiles(root, chatId, inspector, showPane) {
   const button = root.querySelector("#files-toggle");
   const panel = root.querySelector("#chat-files");
   const status = panel.querySelector("[role=status]");
   const groups = panel.querySelector(".file-groups");
   const template = panel.querySelector("template").content.firstElementChild;
   const switchToFiles = root.querySelector("#inspector .switch-pane");
-  const dismiss = panel.querySelector("header > button:last-child");
+  const dismiss = panel.querySelector(".pane-close");
   const downloads = new Map();
   let pending;
 
@@ -46,7 +46,7 @@ export function mountFiles(root, chatId, inspector) {
     const { signal } = pending;
     status.textContent = "Loading files…";
     try {
-      const files = chatId() ? await listFiles(chatId(), signal) : { input: [], output: [] };
+      const files = await listFiles(chatId(), signal);
       if (signal.aborted) return;
       groups.replaceChildren();
       for (const [tree, title] of [["input", "Uploads"], ["output", "Generated files"]]) {
@@ -89,22 +89,25 @@ export function mountFiles(root, chatId, inspector) {
   }
 
   function open() {
-    if (root.hasAttribute("data-wide")) panel.show();
-    else panel.showModal();
+    showPane(panel);
     dismiss.focus();
     refresh();
   }
 
   button.onclick = switchToFiles.onclick = open;
-  panel.querySelector(".switch-pane").onclick = () => {
+  function backToInspector() {
     close();
-    switchToFiles.focus();
-  };
+    (root.hasAttribute("data-wide") ? button : switchToFiles).focus();
+  }
+
+  panel.querySelector(".switch-pane").onclick = backToInspector;
   panel.oncancel = dismiss.onclick = () => {
+    const inspecting = root.querySelector("#inspector").open;
+    if (inspecting && panel.matches(":modal")) return backToInspector();
     close();
-    if (root.querySelector("#inspector").hidden) button.focus();
-    else inspector.close(true);
+    if (inspecting) inspector.close(true);
+    else button.focus();
   };
   window.addEventListener("focus", () => refresh());
-  return { button, panel, open, close, reset, refresh };
+  return { button, panel, close, reset, refresh };
 }
