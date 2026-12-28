@@ -1,0 +1,197 @@
+"""Synthetic PDF pages for the opt-in browser checks."""
+
+from base64 import b64decode
+from struct import pack
+
+
+def stream(data, attrs=b""):
+    return b"<< /Length %d %s >>\nstream\n" % (len(data), attrs) + data + b"\nendstream"
+
+
+def document(objects):
+    body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for number, obj in enumerate(objects, 1):
+        offsets.append(len(body))
+        body.extend(b"%d 0 obj\n%s\nendobj\n" % (number, obj))
+    xref = len(body)
+    body.extend(b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1))
+    for offset in offsets:
+        body.extend(b"%010d 00000 n \n" % offset)
+    body.extend(b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref))
+    return bytes(body)
+
+
+def scans():
+    # 8x8, blue left half and red right half. Encoded with OpenJPEG.
+    jp2 = b64decode(
+        "/0//UQAvAAAAAAAIAAAACAAAAAAAAAAAAAAACAAAAAgAAAAAAAAAAAADBwEBBwEBBwEB/1IADAAAAAEAAwQEAAH/XAANQEBI"
+        "SFBISFBISFD/ZAAlAAFDcmVhdGVkIGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjD/kAAKAAAAAABgAAH/k8fUAgXD5wQFv8fU"
+        "BAM/z8AIAcHH2gQACHnPwAgIh8faCgAJFVStB8PqBAACXUCsx9oKAAJdQKu/x9oMABcr0G53p8PqBQAX19Juf8faBgAX19P/2Q=="
+    )
+    # JBIG2 page and immediate generic region. MMR paints four black columns in eight rows.
+    def segment(number, kind, payload):
+        return pack(">IBBBI", number, kind, 0, 1, len(payload)) + payload
+
+    bits = "001001101010111" + "111" * 7 + "000000000001" * 2 + "0000"
+    jb2 = (segment(1, 48, pack(">IIIIBH", 8, 8, 0, 0, 0, 0)) +
+           segment(2, 38, pack(">IIIIBB", 8, 8, 0, 0, 0, 1) + int(bits, 2).to_bytes(8, "big")) +
+           segment(3, 49, b""))
+    image = b"/Type /XObject /Subtype /Image /Width 8 /Height 8 "
+    return (stream(jp2, image + b"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode"),
+            stream(jb2, image + b"/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode"))
+
+
+def sample_pdf():
+    page = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %d 0 R /Resources << %s >> >>"
+    return document([
+        b"<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /URI /URI (https://example.invalid/open) >> >>",
+        b"<< /Type /Pages /Count 4 /Kids [3 0 R 4 0 R 5 0 R 6 0 R] >>",
+        page % (7, b"/Font << /F 10 0 R >>"),
+        page % (8, b"/Font << /F 11 0 R >>"),
+        page % (9, b"/XObject << /Scan 13 0 R >>"),
+        page % (9, b"/XObject << /Scan 14 0 R >>"),
+        stream(b"BT /F 42 Tf 70 396 Td (Viewer test) Tj ET"),
+        stream(b"BT /F 48 Tf 70 396 Td <65e5672c8a9e> Tj ET"),
+        stream(b"q 612 0 0 792 0 0 cm /Scan Do Q"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /HeiseiMin-W3 /Encoding /UniJIS-UTF16-H /DescendantFonts [12 0 R] >>",
+        b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiMin-W3 "
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >> >>",
+        *scans(),
+    ])
+
+
+def check_pdf(page, listing, mobile, screenshots, drag):
+    from playwright.sync_api import expect
+
+    panel = page.locator("#chat-files")
+    assert not page.evaluate("""performance.getEntriesByType('resource').some(({name}) =>
+        name.includes('/pdfjs/') || name.endsWith('/file-viewer/pdf.js'))""")
+    requests = []
+    external = []
+
+    def watch(route):
+        url = route.request.url
+        if not url.startswith(origin + "/"):
+            external.append(url)
+            return route.abort()
+        requests.append(url)
+        route.continue_()
+
+    origin = page.evaluate("location.origin")
+    page.context.route("**/*", watch)
+    data = sample_pdf()
+    page.route("**/output/test.PDF", lambda route: route.fulfill(body=data, content_type="application/octet-stream"))
+    listing["output"].append({"path": "test.PDF", "size": len(data)})
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    view = panel.get_by_role("button", name="Open /output/test.PDF")
+    view.click()
+    canvas = panel.locator("canvas")
+    number = panel.get_by_role("textbox", name="Page number")
+    back = panel.get_by_role("button", name="Back to Files")
+    scroll = panel.locator(".pdf-scroll")
+
+    def painted(number):
+        page.wait_for_function("""n => {
+          const c = document.querySelector('.pdf-scroll canvas');
+          if (!c?.width || document.querySelector('.pdf-toolbar input').value !== String(n)) return false;
+          const ctx = c.getContext('2d', { willReadFrequently: true });
+          if (n <= 2) {
+            const pixels = ctx.getImageData(0, c.height * .4, c.width, Math.ceil(c.height * .11)).data;
+            return pixels.some((v, i) => i % 4 === 0 && v < 100 && pixels[i+3] === 255);
+          }
+          const pixel = x => ctx.getImageData(c.width*x, c.height/2, 1, 1).data;
+          const left = pixel(.2), right = pixel(.8);
+          return n === 3 ? left[2] > 180 && left[0] < 60 && right[0] > 200 && right[2] < 80
+                         : left[0] === 0 && left[3] === 255 && right[0] === 255;
+        }""", arg=number)
+
+    painted(1)
+    assert len(page.workers) == 1
+    worker = page.workers[0]
+    assert worker.url.startswith(origin + "/assets/") and worker.url.endswith("pdf.worker.min.mjs")
+    assert scroll.evaluate("el => el.scrollWidth === el.clientWidth")
+    expect(panel.get_by_title("Previous page")).to_be_disabled()
+    if screenshots:
+        page.screenshot(path=screenshots / ("pdf-phone.png" if mobile else "pdf-desktop.png"))
+    panel.get_by_title("Next page").click()
+    painted(2)
+    number.fill("4")
+    number.press("Enter")
+    painted(4)
+    expect(panel.get_by_title("Next page")).to_be_disabled()
+    panel.get_by_title("Previous page").click()
+    painted(3)
+    number.fill("99")
+    number.press("Enter")
+    expect(number).to_have_value("3")
+    for name in ("openjpeg_nowasm_fallback.js", "jbig2_nowasm_fallback.js", "UniJIS-UTF16-H.bcmap"):
+        assert any(url.endswith(name) for url in requests), (name, requests)
+    assert not any(url.endswith(".wasm") for url in requests)
+    fit = panel.get_by_title("Fit width")
+    viewport = page.viewport_size
+    if not mobile:
+        page.set_viewport_size({**viewport, "height": 420})
+        page.wait_for_function("""() => {
+          const el = document.querySelector('.pdf-scroll');
+          return el.clientHeight > 0 && el.scrollHeight > el.clientHeight;
+        }""")
+        scroll.evaluate("e => e.scrollTop = (e.scrollHeight - e.clientHeight) * .6")
+        center = "e => (e.scrollTop + e.clientHeight / 2) / e.scrollHeight"
+        anchor = scroll.evaluate(center)
+        before = canvas.evaluate("c => c.width")
+        drag(-110)
+        page.wait_for_function("w => document.querySelector('.pdf-scroll canvas').width > w", arg=before)
+        painted(3)
+        assert abs(scroll.evaluate(center) - anchor) < .02, (anchor, scroll.evaluate(center))
+        drag(110)
+        page.wait_for_function("w => document.querySelector('.pdf-scroll canvas').width === w", arg=before)
+        painted(3)
+    panel.get_by_title("Zoom in").click()
+    expect(fit).to_have_attribute("aria-pressed", "false")
+    width = canvas.evaluate("e => e.offsetWidth")
+    page.set_viewport_size({"width": 320 if mobile else 720, "height": 600})
+    expect(panel.locator(".pdf-toolbar")).to_be_in_viewport()
+    assert canvas.evaluate("e => e.offsetWidth") == width
+    fit.click()
+    expect(fit).to_have_attribute("aria-pressed", "true")
+    page.set_viewport_size(viewport)
+    page.wait_for_function("""() => {
+      const c = document.querySelector('.pdf-scroll canvas');
+      return Math.abs(c.width - c.offsetWidth * devicePixelRatio) < 6
+        && Math.abs(c.height - c.offsetHeight * devicePixelRatio) < 6;
+    }""")
+    painted(3)
+    assert not external, external
+
+    # Schedule outside the debugger's evaluation so the worker enforces its own CSP.
+    result = worker.evaluate("""() => new Promise(resolve => setTimeout(async () => {
+      const blocked = [];
+      self.addEventListener("securitypolicyviolation", e => blocked.push(e.effectiveDirective));
+      try { new Function("return 1")(); } catch {}
+      try { await WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0])); } catch {}
+      try { await fetch("https://example.invalid/blocked"); } catch {}
+      setTimeout(() => resolve(blocked), 100);
+    }, 0))""")
+    assert result.count("script-src") >= 2 and "connect-src" in result, result
+    assert not external, external
+    with worker.expect_event("close"):
+        back.click()
+    expect(view).to_be_focused()
+    data = b"broken PDF"
+    view.click()
+    expect(panel.locator(".file-preview")).to_contain_text("Could not display this PDF")
+    with page.expect_download() as downloaded:
+        panel.get_by_role("button", name="Download", exact=True).click()
+    assert downloaded.value.path().read_bytes() == data
+    back.click()
+    data = sample_pdf()
+    page.route("**/pdf.worker.min.mjs", lambda route: route.abort(), times=1)
+    view.click()
+    expect(panel.locator(".file-preview")).to_contain_text("Could not display this PDF")
+    expect(canvas).to_have_count(0)
+    listing["output"].pop()
+    back.click()
+    expect(panel.locator(".file-groups bdi")).to_have_count(2)
+    page.context.unroute("**/*", watch)

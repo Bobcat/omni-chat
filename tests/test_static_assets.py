@@ -48,6 +48,21 @@ class StaticAssetsTests(TestCase):
             for dependency in ("api-client.js", "workflows/chat/audio-capture.worklet.js"):
                 self.assertEqual(client.get(f"{prefix}/src/{dependency}").status_code, 200)
 
+    def test_worker_and_assets_use_the_page_policy(self):
+        with closing(TestClient(app)) as client:
+            page = client.get("/")
+            policy = page.headers["Content-Security-Policy"]
+            prefix = re.search(r'(/assets/[^/]+/)', page.text)[1]
+            worker = prefix + "foundation/file-viewer/vendor/pdfjs/6.3.289/legacy/build/pdf.worker.min.mjs"
+            asset = client.get(worker)
+            self.assertEqual(asset.status_code, 200)
+            self.assertIn("javascript", asset.headers["Content-Type"])
+            cached = client.get(worker, headers={"If-None-Match": asset.headers["ETag"]})
+            self.assertEqual(cached.status_code, 304)
+            for response in (asset, cached, client.head(worker), client.get(prefix + "src/app.js"),
+                             client.get(prefix + "missing"), client.post(worker)):
+                self.assertEqual(response.headers["Content-Security-Policy"], policy)
+
     def test_leaf_asset_edit_changes_the_shell_asset_version(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

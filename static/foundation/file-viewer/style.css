@@ -20,3 +20,63 @@
   overflow-wrap: anywhere;
   font-size: .875rem;
 }
+
+.file-viewer:has(> .pdf-toolbar) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  padding: 0;
+}
+.file-viewer .pdf-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  padding: 3px 1px;
+  border-bottom: 1px solid var(--line, var(--border, #ccc));
+  font: .8125rem/1.2 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.file-viewer .pdf-toolbar button {
+  min-width: min(36px, 13%);
+  min-height: 36px;
+  border-radius: .4rem;
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font-size: 1.15rem;
+  cursor: pointer;
+}
+.file-viewer .pdf-toolbar button:disabled { opacity: .4; cursor: default; }
+.file-viewer .pdf-toolbar button:is(:enabled:hover, [aria-pressed=true]) {
+  background: var(--hover, var(--active-bg, #8882));
+  color: var(--accent, var(--primary, inherit));
+}
+.file-viewer .pdf-toolbar input {
+  box-sizing: content-box;
+  padding: .35rem .15rem;
+  border: 1px solid var(--line, var(--border, #ccc));
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 1rem;
+  text-align: center;
+  border-radius: .35rem;
+}
+.file-viewer .pdf-toolbar output { min-width: 5ch; text-align: center; }
+.file-viewer .pdf-scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+  background: #8080801c;
+}
+.file-viewer .pdf-scroll canvas {
+  display: block;
+  margin: 8px auto;
+  background: white;
+  box-shadow: 0 1px 5px #0002;
+}

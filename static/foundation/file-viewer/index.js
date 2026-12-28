@@ -2,11 +2,11 @@ const textLimit = 256 * 1024;
 
 export function createFileViewer(host) {
   host.classList.add("file-viewer");
-  let reader;
+  let cancel;
 
   function clear() {
-    reader?.abort();
-    reader = null;
+    cancel?.();
+    cancel = null;
     host.replaceChildren();
     host.scrollTo(0, 0);
   }
@@ -16,6 +16,7 @@ export function createFileViewer(host) {
     message.className = "file-viewer-notice";
     message.textContent = text;
     host.append(message);
+    return message;
   }
 
   function open(name, blob) {
@@ -24,9 +25,16 @@ export function createFileViewer(host) {
     const truncated = size > textLimit;
     const unsupported = () => notice(`No preview available for ${name} (${size.toLocaleString()} bytes).`);
     if (!size) return notice("This file is empty.");
-    if (/\.pdf$/i.test(name)) return unsupported();
+    if (/\.pdf$/i.test(name)) {
+      const message = notice("Loading PDF…");
+      import("./pdf.js").then(({ openPdf }) => {
+        if (host.contains(message)) cancel = openPdf(host, blob, message);
+      }).catch(() => { message.textContent = "Could not load the PDF viewer."; });
+      return;
+    }
 
-    reader = new FileReader();
+    const reader = new FileReader();
+    cancel = () => reader.abort();
     reader.onerror = () => notice("Could not read the file.");
     reader.onload = () => {
       let text;
