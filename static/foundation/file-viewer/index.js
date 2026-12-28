@@ -212,7 +212,7 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
       }
       const observer = new ResizeObserver(([entry]) => paint(entry.contentRect));
       const modes = controls("Fit", "Actual size", fit => {
-        frame.scrollTo(0, 0);
+        canvas.style.width = canvas.style.height = 0;
         observer.disconnect();
         if (fit) observer.observe(frame);
         else paint(bitmap);
