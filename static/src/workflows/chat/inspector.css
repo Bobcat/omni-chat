@@ -132,15 +132,8 @@ body:not([data-files="1"]) #inspector .switch-pane { display: none; }
   height: var(--viewport-height, 100dvh);
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
-.pane-close svg, :modal .pane-close span { display: none; }
-:modal .pane-close svg {
-  display: block;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
+.pane-close::before { content: "×"; }
+:modal .pane-close::before { content: "←"; }
 :is(#inspector, #chat-files):modal header { gap: 0; padding: 2px 6px; }
 :is(#inspector, #chat-files):modal header .pane-close { order: -1; margin: 0; color: var(--ink); }
 :is(#inspector, #chat-files):modal :is(button, a) { min-width: 44px; min-height: 44px; }

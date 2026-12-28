@@ -165,10 +165,13 @@ def exercise(browser, url, *, public, mobile, screenshots):
         expect(options).to_be_focused()
         expect(options).to_have_css("opacity", "1")
 
-    def open_options():
+    def open_options(*, dismiss_on_release=False):
         if mobile:
             touch("touchStart")
             expect(edit).to_be_focused()
+            if dismiss_on_release:
+                # WebKit can dismiss the popover on pointerup, before touchend.
+                page.locator("#chat-options").evaluate("menu => { menu.hidePopover(); document.activeElement.blur(); }")
             touch("touchEnd")
         else:
             title.hover()
@@ -176,7 +179,7 @@ def exercise(browser, url, *, public, mobile, screenshots):
             options.click()
         expect(edit).to_be_focused()
 
-    open_options()
+    open_options(dismiss_on_release=mobile)
     capture("menu")
     page.keyboard.press("Escape")
     expect(options).to_be_focused()

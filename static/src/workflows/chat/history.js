@@ -19,26 +19,29 @@ export function mountChatHistory(root, { selectChat, openChat, newChat, editSett
     press = null;
   }
 
+  function showOptions(button) {
+    button.focus({ preventScroll: true });
+    button.click();
+  }
+
   list.addEventListener("touchstart", ({ target, touches }) => {
     cancelPress();
     const more = target.closest("li")?.querySelector(".chat-history-options");
     if (touches.length !== 1 || !more?.offsetWidth) return;
-    press = { start: touches[0] };
+    press = {};
     press.timer = setTimeout(() => {
       if (!more.offsetWidth) return;
-      press.opened = true;
-      more.focus({ preventScroll: true });
-      more.click();
+      press.opened = more;
+      showOptions(more);
     }, 500);
   }, { passive: true });
-  list.addEventListener("touchmove", ({ touches: [point] }) => {
-    if (press && !press.opened && Math.hypot(point.clientX - press.start.clientX, point.clientY - press.start.clientY) > 10) {
-      cancelPress();
-    }
-  }, { passive: true });
-  list.addEventListener("touchcancel", cancelPress);
+  list.addEventListener("pointercancel", cancelPress);
   list.addEventListener("touchend", (event) => {
-    if (press?.opened) event.preventDefault();
+    if (press?.opened) {
+      event.preventDefault();
+      // WebKit can dismiss the menu on pointerup before touchend.
+      if (!options.matches(":popover-open")) showOptions(press.opened);
+    }
     cancelPress();
   });
   list.addEventListener("contextmenu", (event) => {
