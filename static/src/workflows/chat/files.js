@@ -67,7 +67,10 @@ export function mountFiles(root, chatId, inspector, showPane) {
       const blob = await downloadFile(chatId(), tree, path, signal);
       if (signal.aborted) return;
       status.textContent = "";
-      download.onclick = () => saveBlob(blob, name);
+      download.onclick = () => {
+        downloadError.textContent = "";
+        saveBlob(blob, name);
+      };
       download.hidden = false;
       viewer.open(name, blob);
     } catch (error) {

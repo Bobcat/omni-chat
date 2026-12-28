@@ -286,6 +286,13 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     expect(failure).to_be_visible()
     expect(upload).to_be_enabled()
     expect(upload).to_contain_text("9 B")
+    source.click()
+    with page.expect_download() as downloaded:
+        save.click()
+    assert downloaded.value.path().read_bytes() == b"upload"
+    expect(failure).to_be_empty()
+    go_back.click()
+    expect(source).to_be_focused()
     for path, data in [("input/chat.json", b"upload"), ("output/" + nested, b"csv")]:
         with page.expect_download() as downloaded:
             panel.get_by_role("button", name="Download /" + path).click()
