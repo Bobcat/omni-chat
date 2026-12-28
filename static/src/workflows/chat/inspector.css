@@ -125,7 +125,7 @@ body:not([data-files="1"]) #inspector .switch-pane { display: none; }
   color: var(--accent);
   background: var(--user-bubble);
 }
-#chat-files[open] { grid-template-rows: auto auto minmax(0, 1fr); }
+#chat-files[open] { grid-template-rows: auto auto auto minmax(0, 1fr); }
 :is(#inspector, #chat-files):modal {
   position: fixed;
   inset: var(--viewport-top, 0) 0 auto;
@@ -166,6 +166,7 @@ body:not([data-files="1"]) #inspector .switch-pane { display: none; }
 #chat-files .file-save:not([hidden]) + .pane-close { margin: 0; }
 #chat-files > p { margin: 0 1.25rem; color: var(--muted); }
 #chat-files > p:not(:empty) { padding-top: 1rem; }
+#chat-files > [role=alert] { color: var(--error); max-height: 20dvh; overflow: auto; }
 .file-groups { overflow: auto; padding: 0 .7rem 1rem; }
 .file-groups h3 { margin: 1.25rem .55rem .45rem; font-size: .85rem; }
 .file-row { display: flex; }

@@ -13,6 +13,7 @@ export function mountFiles(root, chatId, inspector, showPane) {
   const button = root.querySelector("#files-toggle");
   const panel = root.querySelector("#chat-files");
   const status = panel.querySelector("[role=status]");
+  const downloadError = panel.querySelector("[role=alert]");
   const groups = panel.querySelector(".file-groups");
   const template = panel.querySelector("template").content.firstElementChild;
   const switchToFiles = root.querySelector("#inspector .switch-pane");
@@ -24,6 +25,7 @@ export function mountFiles(root, chatId, inspector, showPane) {
   const viewer = createFileViewer(preview);
   const downloads = new Map();
   let pending;
+  let returnPosition;
 
   function startRequest() {
     pending?.abort();
@@ -34,6 +36,7 @@ export function mountFiles(root, chatId, inspector, showPane) {
   function clearPreview() {
     pending?.abort();
     pending = null;
+    returnPosition = null;
     viewer.clear();
     download.onclick = back.onclick = null;
     preview.hidden = back.hidden = download.hidden = true;
@@ -54,7 +57,8 @@ export function mountFiles(root, chatId, inspector, showPane) {
     function returnToList(notice) {
       clearPreview();
       dismiss.focus({ preventScroll: true });
-      refresh(notice, position);
+      returnPosition = { ...position, initialTop: groups.scrollTop };
+      refresh(notice);
     }
     back.onclick = () => returnToList();
     back.focus();
@@ -85,13 +89,15 @@ export function mountFiles(root, chatId, inspector, showPane) {
     downloads.set(key, row);
     row.disabled = true;
     size.textContent = "Downloading…";
-    if (!pending) status.textContent = "";
+    downloadError.textContent = "";
     try {
       saveBlob(await downloadFile(id, tree, path), path.split("/").at(-1));
     } catch (error) {
-      if (id !== chatId() || !panel.open || groups.hidden) return;
-      if (error.status === 404) refresh("That file is no longer available.");
-      else status.textContent = "Could not download this file. Try again.";
+      if (id !== chatId() || !panel.open) return;
+      const missing = error.status === 404;
+      downloadError.textContent = missing ? `/${tree}/${path} is no longer available.`
+        : `Could not download /${tree}/${path}. Try again.`;
+      if (missing) refresh();
     } finally {
       downloads.delete(key);
       row.disabled = false;
@@ -99,16 +105,16 @@ export function mountFiles(root, chatId, inspector, showPane) {
     }
   }
 
-  async function refresh(notice = "", position) {
+  async function refresh(notice = "") {
     if (!panel.open || root.hidden || groups.hidden) return;
     const signal = startRequest();
     status.textContent = "Loading files…";
-    const initialTop = groups.scrollTop;
     try {
       const files = await listFiles(chatId(), signal);
       if (signal.aborted) return;
       const active = document.activeElement;
-      const restore = position && active === dismiss && groups.scrollTop === initialTop;
+      const position = returnPosition;
+      const restore = position && active === dismiss && groups.scrollTop === position.initialTop;
       const focus = groups.contains(active) ? active.ariaLabel : null;
       const top = restore ? position.top : groups.scrollTop;
       let target;
@@ -145,12 +151,16 @@ export function mountFiles(root, chatId, inspector, showPane) {
       if (error.status === 403 || error.status === 404) groups.replaceChildren();
       status.textContent = "Could not load files. Reopen Files to try again.";
     } finally {
-      if (!signal.aborted) pending = null;
+      if (!signal.aborted) {
+        returnPosition = null;
+        pending = null;
+      }
     }
   }
 
   function close() {
     clearPreview();
+    downloadError.textContent = "";
     panel.close();
   }
 
@@ -174,7 +184,12 @@ export function mountFiles(root, chatId, inspector, showPane) {
   panel.querySelector(".switch-pane").onclick = backToInspector;
   panel.oncancel = dismiss.onclick = event => {
     if (event.type === "cancel" && !preview.hidden) {
-      event.preventDefault();
+      if (event.cancelable) event.preventDefault();
+      else {
+        // Browsers limit how often a modal dialog can refuse a close request.
+        panel.close();
+        showPane(panel);
+      }
       return back.click();
     }
     const inspecting = root.querySelector("#inspector").open;

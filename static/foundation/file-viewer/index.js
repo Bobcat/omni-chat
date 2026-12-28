@@ -36,7 +36,7 @@ export function createFileViewer(host) {
       } catch {
         return unsupported();
       }
-      if (/[\x00-\x08\x0b\x0e-\x1f]/.test(text)) return unsupported();
+      if (/[\x00-\x08\x0b\x0e-\x1a\x1c-\x1f]/.test(text)) return unsupported();
       if (truncated) notice(`Preview limited to the first ${textLimit / 1024} KiB.`);
       const pre = document.createElement("pre");
       pre.textContent = text;
