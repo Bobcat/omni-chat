@@ -71,6 +71,43 @@ function tablePreview(text, delimiter, truncated, notice) {
   return table;
 }
 
+// Read only the bounded prefix. DataView rejects truncated headers.
+function imageSize(type, buffer) {
+  const view = new DataView(buffer);
+  const tag = offset => String.fromCharCode(...new Uint8Array(buffer, offset, 4));
+  if (type === "png" && view.getUint32(0) === 0x89504e47 && view.getUint32(4) === 0x0d0a1a0a &&
+      view.getUint32(8) === 13 && tag(12) === "IHDR") {
+    return [view.getUint32(16), view.getUint32(20)];
+  }
+  if (type === "webp" && tag(0) === "RIFF" && tag(8) === "WEBP") {
+    const format = tag(12);
+    if (format === "VP8X" && view.getUint32(16, true) === 10) {
+      const uint24 = offset => view.getUint16(offset, true) + (view.getUint8(offset + 2) << 16);
+      return [1 + uint24(24), 1 + uint24(27)];
+    }
+    if (format === "VP8L" && view.getUint8(20) === 0x2f) {
+      const bits = view.getUint32(21, true);
+      return [1 + (bits & 0x3fff), 1 + ((bits >>> 14) & 0x3fff)];
+    }
+    if (format === "VP8 " && (view.getUint32(22) & 0xffffff) === 0x9d012a) {
+      return [view.getUint16(26, true) & 0x3fff, view.getUint16(28, true) & 0x3fff];
+    }
+  }
+  if ((type === "jpg" || type === "jpeg") && view.getUint16(0) === 0xffd8) {
+    // Skip metadata segments until the baseline or progressive frame header.
+    let at = 2;
+    while (view.getUint8(at++) === 0xff) {
+      while (view.getUint8(at) === 0xff) at++;
+      const marker = view.getUint8(at++);
+      const length = view.getUint16(at);
+      if (length < 2 || marker === 0xda || marker === 0xd9) break;
+      if (marker >= 0xc0 && marker <= 0xc2 && length >= 8) return [view.getUint16(at + 5), view.getUint16(at + 3)];
+      at += length;
+    }
+  }
+  throw new Error();
+}
+
 export function createFileViewer(host, { renderMarkdown } = {}) {
   host.classList.add("file-viewer");
   let cancel;
@@ -90,25 +127,71 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
     return message;
   }
 
-  function show(label, preview, text) {
+  function controls(first, second, select) {
     const modes = document.createElement("div");
     modes.className = "file-modes";
-    const raw = source(text);
-    raw.hidden = true;
-    for (const name of [label, "Source"]) {
+    for (const name of [first, second]) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = name;
-      button.setAttribute("aria-pressed", String(name === label));
+      button.setAttribute("aria-pressed", String(name === first));
       button.onclick = () => {
         for (const item of modes.children) item.setAttribute("aria-pressed", String(item === button));
-        preview.hidden = name === "Source";
-        raw.hidden = !preview.hidden;
-        host.scrollTo(0, 0);
+        select(name === first);
       };
       modes.append(button);
     }
+    return modes;
+  }
+
+  function show(label, preview, text) {
+    const raw = source(text);
+    raw.hidden = true;
+    const modes = controls(label, "Source", formatted => {
+      preview.hidden = !formatted;
+      raw.hidden = formatted;
+      host.scrollTo(0, 0);
+    });
     host.append(modes, preview, raw);
+  }
+
+  async function showImage(name, type, blob, header) {
+    const message = notice("Loading image…");
+    let bitmap;
+    try {
+      const [w, h] = imageSize(type, header);
+      if (!w || !h) throw new Error();
+      if (Math.max(w, h) > 8192 || w * h > 4096 * 4096) {
+        message.textContent = "This image is too large to preview.";
+        return;
+      }
+      bitmap = await createImageBitmap(blob);
+      if (!host.contains(message)) return;
+      const { width, height } = bitmap;
+      // The decoder may rotate the image according to its EXIF orientation.
+      if (!((width === w && height === h) || (width === h && height === w))) throw new Error();
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      canvas.role = "img";
+      canvas.ariaLabel = name;
+      canvas.getContext("2d").drawImage(bitmap, 0, 0);
+      const frame = document.createElement("div");
+      frame.className = "image-frame fit";
+      frame.tabIndex = 0;
+      frame.append(canvas);
+      const modes = controls("Fit", "Actual size", fit => {
+        frame.classList.toggle("fit", fit);
+        frame.scrollTo(0, 0);
+      });
+      modes.append(`${width} × ${height}`);
+      message.replaceWith(modes, frame);
+      cancel = () => { canvas.width = canvas.height = 0; };
+    } catch {
+      message.textContent = "Could not display this image.";
+    } finally {
+      bitmap?.close();
+    }
   }
 
   function open(name, blob) {
@@ -129,6 +212,8 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
     cancel = () => reader.abort();
     reader.onerror = () => notice("Could not read the file.");
     reader.onload = () => {
+      const image = /\.(png|jpe?g|webp)$/i.exec(name);
+      if (image) return showImage(name, image[1].toLowerCase(), blob, reader.result);
       let text;
       try {
         // A capped prefix can end in the middle of a UTF-8 character.

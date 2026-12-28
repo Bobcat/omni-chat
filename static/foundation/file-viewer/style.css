@@ -60,19 +60,32 @@
   background: var(--hover, var(--active-bg, #8882));
 }
 
-.file-viewer:has(> .pdf-toolbar) {
+.file-viewer > .file-modes:has(+ .image-frame) {
+  margin: 0;
+  padding: .5rem;
+  color: var(--muted, inherit);
+}
+.file-viewer .file-modes:has(+ .image-frame) button:last-of-type { margin-right: auto; }
+.file-viewer > .image-frame {
+  display: flex;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: .75rem;
+}
+.file-viewer .image-frame canvas { flex: none; margin: auto; }
+.file-viewer .image-frame.fit canvas { max-width: 100%; max-height: 100%; object-fit: contain; }
+
+.file-viewer:has(> .pdf-toolbar, > .image-frame) {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
   padding: 0;
 }
-.file-viewer .pdf-toolbar {
-  display: flex;
+.file-viewer .pdf-toolbar { display: flex; justify-content: center; padding: 3px 1px; }
+.file-viewer :is(.pdf-toolbar, .file-modes:has(+ .image-frame)) {
   align-items: center;
-  justify-content: center;
   flex-wrap: wrap;
-  padding: 3px 1px;
   border-bottom: 1px solid var(--line, var(--border, #ccc));
   font: .8125rem/1.2 system-ui, sans-serif;
   font-variant-numeric: tabular-nums;

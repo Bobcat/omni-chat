@@ -1,6 +1,7 @@
 """Opt-in Chromium checks for Files. Simulate all API responses, including delayed listings."""
 
 from argparse import ArgumentParser
+from base64 import b64decode
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +22,64 @@ def drag_divider(page, handle, dx):
     page.mouse.down()
     page.mouse.move(x + dx, 48, steps=4)
     page.mouse.up()
+
+
+def check_images(page, panel, listing, mobile, screenshots):
+    preview = panel.locator(".file-preview")
+    back = panel.get_by_role("button", name="Back to Files")
+    download = panel.get_by_role("button", name="Download", exact=True)
+    data = b64decode(page.evaluate("""() => {
+        const c = document.createElement('canvas');
+        c.width = 1200;
+        c.height = 800;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#b7d8f4';
+        ctx.fillRect(0, 0, 1200, 800);
+        ctx.fillStyle = '#15454f';
+        ctx.font = '56px sans-serif';
+        ctx.fillText('Texel', 60, 120);
+        return c.toDataURL().split(',')[1];
+    }"""))
+    page.route("**/input/photo.png", lambda route: route.fulfill(content_type="application/octet-stream", body=data))
+    listing["input"].append({"path": "photo.png", "size": len(data)})
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    view = panel.get_by_role("button", name="Open /input/photo.png")
+    view.click()
+    image = preview.get_by_role("img", name="photo.png")
+    expect(image).to_be_visible()
+    expect(preview).to_contain_text("1200 × 800")
+    frame = preview.locator(".image-frame")
+    assert frame.evaluate("f => f.scrollWidth === f.clientWidth && f.scrollHeight === f.clientHeight")
+    assert abs(image.bounding_box()["width"] / image.bounding_box()["height"] - 1.5) < .02
+    if screenshots:
+        page.screenshot(path=screenshots / ("photo-mobile.png" if mobile else "photo-desktop.png"))
+    actual = preview.get_by_role("button", name="Actual size")
+    if mobile:
+        actual.tap()
+    else:
+        actual.press("Enter")
+    expect(actual).to_have_attribute("aria-pressed", "true")
+    expect(image).to_have_css("width", "1200px")
+    frame.press("End")
+    assert frame.evaluate("f => f.scrollWidth > f.clientWidth")
+    preview.get_by_role("button", name="Fit", exact=True).click()
+    expect(actual).to_have_attribute("aria-pressed", "false")
+    assert frame.evaluate("f => !f.scrollLeft && !f.scrollTop")
+    with page.expect_download() as downloaded:
+        download.click()
+    assert downloaded.value.path().read_bytes() == data
+    back.click()
+    expect(view).to_be_focused()
+    data = b'<svg xmlns="http://www.w3.org/2000/svg"><image href="/never-load"/></svg>'
+    view.click()
+    expect(preview).to_contain_text("Could not display")
+    expect(preview.locator("canvas, img, svg")).to_have_count(0)
+    with page.expect_download() as downloaded:
+        download.click()
+    assert downloaded.value.path().read_bytes() == data
+    listing["input"].pop()
+    back.click()
+    expect(panel.locator(".file-groups bdi")).to_have_count(2)
 
 
 def check_documents(page, panel, listing, screenshots, mobile):
@@ -434,6 +493,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         hold = False
         toggle.click()
     if not dev:
+        check_images(page, panel, listing, mobile, screenshots)
         check_documents(page, panel, listing, screenshots, mobile)
         check_pdf(page, listing, mobile, screenshots, lambda dx: drag_divider(page, handle, dx))
     if dev and not mobile:
