@@ -91,10 +91,11 @@
   box-sizing: border-box;
 }
 .file-viewer .pdf-toolbar > div { display: flex; align-items: center; }
-@container (min-width: 600px) {
+@container (min-width: 28rem) {
   .file-viewer .pdf-toolbar {
     display: grid;
     grid-template-columns: 1fr auto 1fr;
+    column-gap: 8px;
     padding-inline: 8px;
   }
   .file-viewer .pdf-toolbar > div { gap: 4px; }
