@@ -36,6 +36,8 @@ class OrderedTurnTests(ChatFixture):
 
     @patch("app.conversation.controller.SANDBOX_CHAT_JSON", False)
     def test_timeout_before_first_word_saves_only_question_and_failed_round(self):
+        self.set_settings(self.path, "none")
+
         async def stream(*args, **kwargs):
             raise TimeoutError
             yield
@@ -413,9 +415,9 @@ class OrderedTurnTests(ChatFixture):
         self.assertEqual(turns[-1].messages[1]["tool_calls"], [PYTHON])
 
     def test_one_record_contains_the_complete_turn_even_in_none(self):
+        self.set_settings(self.path, "none")
         self.replies.extend([response("Checking.", tool_calls=[PYTHON]), response("Done.")])
-        with patch(MODE, "none"):
-            terminal = self.send()
+        terminal = self.send()
         with self.store._connect() as db:
             row = db.execute("SELECT * FROM turns").fetchone()
         self.assertEqual(set(row.keys()), {"chat_id", "request_id", "id", "record"})

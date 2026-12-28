@@ -287,7 +287,7 @@ class ConversationRoutesTests(unittest.TestCase):
             self.assertEqual(self.client.post(f"{chat}/messages", json={"text": "Hi.", **field}).status_code, 422)
         self.assertFalse(self.pool.calls)
         page = self.client.get("/").text
-        self.assertIn('id="upload-picker" type="file" multiple hidden', page)
+        self.assertIn('id="add-files"', page)
         self.assertNotIn('id="attach-file"', page)
         self.assertNotIn("csv_attachments", self.client.get("/api/models").json())
 

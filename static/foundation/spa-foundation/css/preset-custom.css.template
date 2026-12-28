@@ -1,7 +1,12 @@
 /* Preset template for creating a new visual preset. */
 /* Copy to preset-<name>.css and adjust values as needed. */
-/* Remove or replace the @import line if your preset uses different fonts. */
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap");
+/* Inter 4.1 · https://github.com/rsms/inter/releases/tag/v4.1 */
+@font-face {
+  font-family: "Inter";
+  src: url("../assets/inter/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
 
 :root {
   --ui-font: "Inter", "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, "Noto Sans", "Liberation Sans", sans-serif;

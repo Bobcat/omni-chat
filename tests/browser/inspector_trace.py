@@ -1,4 +1,4 @@
-"""Desktop Inspector tests with synthetic exchanges and a disposable chat."""
+"""Inspector tests with synthetic exchanges and a disposable chat."""
 
 from argparse import ArgumentParser
 import json
@@ -79,7 +79,7 @@ def check_prompt_eviction(page):
         const panel = document.querySelector('#inspector').cloneNode(true);
         root.append(panel);
         const inspector = mountInspector(root, {
-            display: () => ({}), onInspect() {},
+            display: () => ({}), onInspect() {}, showPane: pane => pane.show(),
             copyButton(label) {
                 const button = document.createElement('button');
                 button.textContent = label;
@@ -109,19 +109,16 @@ def check_prompt_eviction(page):
         const removed = [link.getAttribute('href'), panel.querySelector('.turn-scroll').textContent,
                          panel.querySelector('footer').textContent];
         const last = send(1, 'é'.repeat(500000));
-        last.click();
-        const incoming = panel.querySelector('footer').textContent;
         const kept = [first, other, last].map(button => {
             button.click();
             panel.querySelector('[value=response]').click();
             return panel.querySelector('.turn-scroll').textContent.includes('ok');
         });
-        return [before, removed, incoming, kept];
+        return [before, removed, kept];
     }""")
-    before, (href, view, actions), incoming, kept = states
+    before, (href, view, actions), kept = states
     assert before == ["blob:", 500000] and href == "#"
     assert "Rendered prompt unavailable" in view and "Copy prompt" not in actions
-    assert "Includes rendered prompts" not in actions + incoming
     assert kept == [True, True, True]
 
 
@@ -209,6 +206,7 @@ def exercise(browser, url, public, screenshots):
         expect(page.locator("#message")).to_be_editable()
 
     send()
+    page.locator(".assistant").first.hover()
     inspect.first.click()
     expect(btn("Request")).to_have_attribute("aria-pressed", "true")
     expect(btn("Previous round")).to_be_disabled()
@@ -244,11 +242,14 @@ def exercise(browser, url, public, screenshots):
     btn("Copy JSON").click()
     expect(panel.get_by_text("Copied", exact=True)).to_be_visible()
     assert page.evaluate("navigator.clipboard.readText()") == raw
+    download = panel.get_by_role("link", name="Download trace.json")
+    right = download.bounding_box()["x"]
     btn("Prompt").click()
     expect(panel).to_contain_text("Rendered prompt · vLLM")
     expect(panel).to_contain_text(closed)
     expect(panel).to_contain_text("Cached 0 · Output Unknown")
-    expect(panel).to_contain_text("Includes rendered prompts")
+    expect(panel.locator("footer small")).to_have_count(0)
+    assert download.bounding_box()["x"] == right
     expect(panel.locator("img, script")).to_have_count(0)
     expect(btn("Raw JSON")).to_be_hidden()
     expect(btn("Copy JSON")).to_be_hidden()
@@ -302,31 +303,31 @@ def exercise(browser, url, public, screenshots):
     assert not turn_reads
     btn("Turn").click()
     expect(panel.locator("[data-round='5']")).to_be_in_viewport()
-    expect(panel).not_to_contain_text("Includes rendered prompts")
     expect(panel).to_contain_text("Auto (compaction)")
     expect(panel).to_contain_text("Index before turns[1]")
     expect(panel).to_contain_text("Full from turns[3]")
     expect(panel.locator("[data-round='1']")).to_contain_text(available)
     expect(panel.locator("[data-round='5']")).to_contain_text(closed)
     btn("Response").click()
-    expect(panel).to_contain_text("Round 5 of 5")
+    expect(panel).to_contain_text("Round 5/5")
     expect(panel).to_contain_text("Output 5")
     btn("Request").click()
     expect(panel.get_by_text("Prompt 5", exact=True)).to_be_visible()
     send()
     expect(inspect).to_have_count(2)
-    expect(panel).to_contain_text("Round 5 of 5")
+    expect(panel).to_contain_text("Round 5/5")
     inspect.last.click()
     expect(panel).to_contain_text("Not saved")
     expect(btn("Turn")).to_be_disabled()
     expect(panel).to_contain_text("Second reply")
+    expect(panel.locator(".turn-rounds")).to_be_hidden()
     expect(panel).to_contain_text("chat.json access · On · Unavailable · over 8 MiB")
     btn("Prompt").click()
     expect(panel).to_contain_text("Rendered prompt unavailable for this round")
-    expect(panel).not_to_contain_text("Includes rendered prompts")
     btn("Response").click()
     expect(panel).to_contain_text("No model output received")
     expect(btn("Raw JSON")).to_be_disabled()
+    page.locator(".assistant").first.hover()
     inspect.first.click()
     expect(panel).to_contain_text("Prompt 1")
     assert len(turn_reads) == 1
@@ -345,7 +346,7 @@ def exercise(browser, url, public, screenshots):
     expect(inspect).to_have_count(3)
     inspect.last.click()
     expect(panel).to_contain_text("Not saved")
-    expect(panel).to_contain_text("Round 1 of 2")
+    expect(panel).to_contain_text("Round 1/2")
     btn("Next round").click()
     expect(panel).to_contain_text("Trace gap")
     send()
@@ -361,10 +362,14 @@ def exercise(browser, url, public, screenshots):
     btn("Request").click()
     expect(panel).to_contain_text("Trace gap")
     page.set_viewport_size({"width": 390, "height": 760})
-    expect(panel).to_be_hidden()
+    expect(page.locator("#inspector:modal")).to_be_visible()
+    expect(panel).to_contain_text("Trace gap")
+    page.keyboard.press("Escape")
+    expect(inspect.last).to_be_focused()
     send()
     page.set_viewport_size({"width": 1440, "height": 900})
     expect(inspect).to_have_count(5)
+    page.locator(".assistant").first.hover()
     inspect.first.click()
     expect(panel).to_contain_text("Prompt 1")
     page.locator("#new-chat").click()
@@ -377,7 +382,7 @@ def exercise(browser, url, public, screenshots):
         if page.locator("#privacy-continue").is_visible():
             page.locator("#privacy-continue").click()
     send()
-    assert [query for query, _ in requests] == ["dev", "dev", "dev", "dev", "", ""]
+    assert [query for query, _ in requests] == ["dev"] * 5 + [""]
     assert len(set(key for _, key in requests)) == len(requests)
     assert not errors, errors
     assert not page.evaluate("window.cspViolations")

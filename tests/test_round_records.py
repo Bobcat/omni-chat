@@ -104,6 +104,7 @@ class RoundRecordTests(ChatFixture):
 
     @patch("app.conversation.controller.SANDBOX_CHAT_JSON", False)
     def test_failed_final_stream_keeps_partial_reasoning_without_an_assistant_message(self):
+        self.set_settings(self.path, "none")
         self.replies.extend([
             response(tool_calls=[PYTHON]),
             event("reasoning_text.delta", delta="Part ") + event("reasoning_text.delta", delta="é")

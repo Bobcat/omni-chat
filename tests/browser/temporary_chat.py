@@ -12,6 +12,8 @@ from playwright.sync_api import expect, sync_playwright
 def exercise(browser, url, mobile, screenshots, *, public=False):
     size = {"width": 390, "height": 844} if mobile else {"width": 1280, "height": 820}
     page = browser.new_page(viewport=size, is_mobile=mobile, has_touch=mobile)
+    if mobile:
+        page.add_init_script("window.showOpenFilePicker = undefined")
     page.set_default_timeout(4000)
     errors = []
     calls = []
@@ -195,6 +197,7 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
     link = page.get_by_role("link", name="Test answer")
     expect(link).to_have_attribute("href", "#")
     expect(page.locator("#uploads li")).to_have_count(0)
+    expect(page.locator(".user .sent-files bdi")).to_have_text("café +.bin")
     with page.expect_download() as downloaded:
         link.click()
     assert downloaded.value.suggested_filename == "café +.bin"
@@ -244,7 +247,9 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
     toggle.click()
     expect(toggle).to_have_attribute("aria-pressed", "true")
     message.fill("lost draft")
-    page.locator("#upload-picker").set_input_files({"name": "pending", "buffer": b"x", "mimeType": "text/plain"})
+    with page.expect_file_chooser() as picker:
+        page.locator("#add-files").click()
+    picker.value.set_files({"name": "pending", "buffer": b"x", "mimeType": "text/plain"})
     expect(page.locator("#uploads li")).to_have_count(1)
     expired = True
     page.evaluate("window.dispatchEvent(new Event('focus'))")

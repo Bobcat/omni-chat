@@ -194,9 +194,9 @@ function showTurn(turn, display) {
   return body;
 }
 
-export function mountInspector(root, { display, copyButton, onInspect }) {
+export function mountInspector(root, { display, copyButton, showPane, onInspect }) {
   const panel = root.querySelector("#inspector");
-  const close = panel.querySelector("header > button:last-child");
+  const close = panel.querySelector(".pane-close");
   const rounds = panel.querySelector(".turn-rounds");
   const [prev, next] = rounds.querySelectorAll("button");
   const views = panel.querySelector(".turn-views");
@@ -212,7 +212,7 @@ export function mountInspector(root, { display, copyButton, onInspect }) {
     pending?.abort();
     scroll.replaceChildren();
     actions.hidden = true;
-    actions.replaceChildren(actions.querySelector("small"), raw, download);
+    actions.replaceChildren(raw, download);
     raw.onclick = download.onclick = null;
     raw.setAttribute("aria-pressed", "false");
     if (download.href) URL.revokeObjectURL(download.href);
@@ -222,16 +222,12 @@ export function mountInspector(root, { display, copyButton, onInspect }) {
   function clear(restoreFocus = false) {
     clearView();
     selected?.setAttribute("aria-expanded", "false");
-    panel.hidden = true;
+    panel.close();
     if (restoreFocus) selected?.focus();
     selected = exchanges = null;
   }
 
   function refreshExport() {
-    const scope = actions.querySelector("small");
-    const label = views.querySelector("[aria-pressed=true]").textContent;
-    scope.textContent = side === "turn" ? "turn.json" : `Selected fields · ${label}`;
-    if (side !== "turn" && exchanges.some(e => e.prompt_text)) scope.textContent += " · Includes rendered prompts";
     if (download.protocol === "blob:") URL.revokeObjectURL(download.href);
     download.href = "#";
   }
@@ -243,10 +239,10 @@ export function mountInspector(root, { display, copyButton, onInspect }) {
     const exchange = exchanges?.[index];
     for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.value === side));
     scroll.setAttribute("aria-label", saved ? "Saved turn" : side);
-    rounds.hidden = saved || !exchange;
+    rounds.hidden = saved || !exchange || exchanges.length === 1;
     prev.disabled = !index;
     next.disabled = index + 1 === exchanges?.length;
-    rounds.querySelector("span").textContent = exchange ? `Round ${index + 1} of ${exchanges.length}` : "";
+    rounds.querySelector("span").textContent = rounds.hidden ? "" : `Round ${index + 1}/${exchanges.length}`;
     let json, body;
     if (saved) {
       scroll.replaceChildren(element("p", "Loading turn…"));
@@ -266,6 +262,8 @@ export function mountInspector(root, { display, copyButton, onInspect }) {
       if (side !== "prompt") json = JSON.stringify(exchange[side], null, 2);
       else if (exchange.prompt_text) download.before(copyButton("Copy prompt", exchange.prompt_text));
     }
+    if (!exchanges) body.prepend(element("small", "Trace unavailable"));
+    else if (!selected.parentElement.dataset.turnId) body.prepend(element("small", "Not saved"));
     scroll.replaceChildren(body);
     scroll.scrollTo(0, 0);
     if (saved && index) body.querySelector(`[data-round="${index + 1}"]`)?.scrollIntoView({ block: "start" });
@@ -300,8 +298,7 @@ export function mountInspector(root, { display, copyButton, onInspect }) {
     exchanges = traces.get(button.parentElement);
     const saved = Boolean(button.parentElement.dataset.turnId);
     for (const tab of tabs) tab.disabled = tab.value === "turn" ? !saved : !exchanges;
-    views.querySelector("small").textContent = !saved ? "Not saved" : !exchanges ? "Trace unavailable" : "";
-    panel.hidden = false;
+    showPane(panel);
     close.focus({ preventScroll: true });
     button.scrollIntoView({ block: "nearest" });
     index = 0;
@@ -318,7 +315,7 @@ export function mountInspector(root, { display, copyButton, onInspect }) {
   for (const tab of tabs) tab.onclick = () => show(tab.value);
   prev.onclick = () => { index--; show(side); };
   next.onclick = () => { index++; show(side); };
-  close.onclick = () => clear(true);
+  panel.oncancel = close.onclick = () => clear(true);
 
   function add(message, chatId) {
     const button = element("button", "Inspect", "inspect-turn");

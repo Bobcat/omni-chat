@@ -316,7 +316,6 @@ def check_composer(browser, url, mobile):
     )
     page.goto(url, wait_until="domcontentloaded")
     expect(page.locator(".composer-actions .composer-button")).to_have_count(1)
-    expect(page.locator("#upload-picker")).to_be_hidden()
     action = page.locator("#composer-action")
     draft = page.locator("#message")
     model = page.locator("#chat-model")
@@ -787,17 +786,30 @@ def check_delete_chat(browser, url, mobile):
                             is_mobile=mobile, has_touch=mobile)
     page.add_init_script(MOCK_MESSAGES)
     page.goto(url)
+    title = page.get_by_role("button", name="Saved copy", exact=True)
     if mobile:
+        page.locator("#sidebar-toggle").tap()
+        title.tap()
+    else:
         page.locator("#sidebar-toggle").click()
-    page.get_by_role("button", name="Saved copy", exact=True).click()
+        expect(page.locator("#chat-history")).to_be_hidden()
+        expect(page.locator("#new-chat")).to_be_visible()
+        expect(page.locator("#open-settings")).to_be_visible()
+        page.locator("#sidebar-toggle").click()
+        title.click()
     expect(page.get_by_text("Saved prompt")).to_be_visible()
     if mobile:
         page.locator("#sidebar-toggle").click()
     options = page.get_by_role("button", name="Options for Saved copy", exact=True)
+    page.mouse.move(1, 1)
+    expect(options).to_have_css("opacity", "1")
+    assert options.evaluate("e => getComputedStyle(e, '::before').content") == ('"⋮"' if mobile else '"⋯"')
+    expect(page.get_by_role("button", name="Options for Saved local")).to_have_css("opacity", "0")
     remove = page.get_by_role("button", name="Delete chat", exact=True)
     dialog = page.get_by_role("dialog", name="Delete chat?")
     for key in ("Enter", "Escape"):
         options.click()
+        expect(page.locator("#chat-options button")).to_have_text(["Delete chat"])
         remove.click()
         expect(dialog).to_have_accessible_description("You can’t undo this.")
         expect(dialog).not_to_contain_text("Saved copy")
@@ -1076,6 +1088,16 @@ def check_reply_activity(browser, url, mobile):
             expect(reply.locator(".message-text")).to_have_text("An unfinished sentence")
             expect(draft).to_have_value("")
 
+        log = page.locator("#chat-log")
+        assert log.evaluate("el => el.scrollHeight > el.clientHeight && el.getBoundingClientRect().bottom === innerHeight")
+        log.evaluate("el => el.scrollTop = el.scrollHeight")
+        draft.fill("A longer draft\n" * 10)
+        page.wait_for_function("""() => document.querySelector('.assistant:last-child .reply-notice')
+            .getBoundingClientRect().bottom <= document.querySelector('.composer').getBoundingClientRect().top""")
+        position = draft.bounding_box()["y"]
+        log.evaluate("el => el.scrollTop = 0")
+        assert abs(draft.bounding_box()["y"] - position) < 1
+
         draft.fill("Test reasoning")
         action.click()
         expect(summary).to_contain_text("Working…")
@@ -1228,6 +1250,8 @@ def check_math(browser, url, mobile):
 def check_uploads(browser, url, mobile):
     page = browser.new_page(viewport={"width": 360 if mobile else 1440, "height": 850},
                             is_mobile=mobile, has_touch=mobile)
+    if mobile:
+        page.add_init_script("window.showOpenFilePicker = undefined")
     page.add_init_script(MOCK_MESSAGES + """
         const chatFetch = window.fetch;
         window.writes = [];
@@ -1256,11 +1280,18 @@ def check_uploads(browser, url, mobile):
         with page.expect_file_chooser() as picker:
             page.get_by_role("button", name="Add files").click()
         assert picker.value.is_multiple()
+        assert picker.value.element.evaluate("input => input.isConnected && input.hidden")
         picker.value.set_files([
             {"name": name, "mimeType": "text/plain", "buffer": data}
             for name, data in [("cafe\u0301 + A.csv", b"first"), ("two.csv", b"second"), ("remove.txt", b"skip")]
         ])
         rows = page.locator("#uploads li")
+        expect(rows).to_have_count(3)
+        assert not picker.value.element.evaluate("input => input.isConnected")
+        with page.expect_file_chooser() as cancelled:
+            page.get_by_role("button", name="Add files").click()
+        cancelled.value.element.dispatch_event("cancel")
+        assert not cancelled.value.element.evaluate("input => input.isConnected")
         expect(rows).to_have_count(3)
         rows.last.get_by_role("button").click()
         expect(rows).to_have_count(2)
@@ -1287,6 +1318,10 @@ def check_uploads(browser, url, mobile):
         send.click()
         expect(page.get_by_text("Partial reply")).to_be_visible()
         assert page.evaluate("window.lastMessage.uploads") == ["café + A.csv", "two.csv"]
+        sent = page.locator(".message.user").last
+        expect(rows).to_have_count(0)
+        expect(sent.locator(".sent-files bdi")).to_have_text(["café + A.csv", "two.csv"])
+        expect(sent.locator(".message-text")).to_have_text("Total per product")
         calls = page.evaluate("writes")
         assert calls[0] == "/api/conversations" and calls[-1] == "/api/conversations/composer-test/messages"
         assert len(calls) == 8 and [c[1] for c in calls[1:-1]] == ["first"] + ["second"] * 5
@@ -1304,6 +1339,8 @@ def check_uploads(browser, url, mobile):
             page.wait_for_function("id => window.lastMessage.request_id !== id", arg=previous)
             assert page.evaluate("window.lastMessage.uploads") == ["café + A.csv", "two.csv"]
             assert page.evaluate("writes.filter(Array.isArray).length") == 6
+            expect(rows).to_have_count(0)
+            expect(sent.locator(".sent-files bdi")).to_have_text(["café + A.csv", "two.csv"])
         page.evaluate("window.completeReply()")
         expect(rows).to_have_count(0)
         draft.fill("Follow-up")
@@ -1312,6 +1349,7 @@ def check_uploads(browser, url, mobile):
         expect(page.locator(".message.assistant").last.locator(".message-text")).to_have_text("Partial reply")
         assert page.evaluate("window.lastMessage.text") == "Follow-up"
         assert "uploads" not in page.evaluate("window.lastMessage")
+        expect(sent.locator(".sent-files")).to_have_count(0)
     finally:
         page.close()
 

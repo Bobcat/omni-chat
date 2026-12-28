@@ -117,6 +117,10 @@
   color: var(--ink);
 }
 
+#settings-sheet:has(#new-chats-options:not([hidden])) {
+  max-height: calc(var(--viewport-height, 100dvh) - max(.75rem, env(safe-area-inset-top)));
+}
+
 #settings-sheet[open] {
   display: flex;
   flex-direction: column;
@@ -266,7 +270,8 @@
   font-size: .85rem;
 }
 #chat-settings strong { display: block; overflow-wrap: anywhere; }
-#chat-settings .chat-settings, #settings-sheet .chat-settings { margin-top: 1rem; }
+#chat-settings form { display: flex; flex-direction: column; min-height: 0; }
+#chat-settings fieldset, #settings-sheet .chat-settings { margin-top: 1rem; }
 .chat-settings { font-size: .88rem; }
 .chat-settings fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .chat-settings legend { padding: 0; font-weight: 600; }
@@ -289,7 +294,7 @@
 .chat-settings input { flex: none; margin: .2rem 0 0; accent-color: var(--accent); cursor: inherit; }
 .chat-settings input[type=radio] { width: 1rem; height: 1rem; }
 .chat-settings input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.chat-settings > label { margin-top: .45rem; padding-top: .8rem; border-top: 1px solid var(--line); }
+.chat-settings label:has([role=switch]) { margin-top: .45rem; padding-top: .8rem; border-top: 1px solid var(--line); }
 .chat-settings [role=switch] {
   appearance: none;
   width: 2.25rem;
@@ -309,7 +314,6 @@
 .chat-settings [role=switch]:checked::before { margin-left: auto; }
 .chat-settings label:has(:disabled) { cursor: default; }
 .chat-settings :disabled { opacity: .6; }
-.chat-settings .modal-actions { padding: .65rem 0 0; }
 .chat-settings [type=submit] { background: var(--accent); color: var(--surface); }
 
 #chat-options {
@@ -334,5 +338,6 @@
   border-radius: .5rem;
   width: 100%;
 }
-#chat-options button:last-child { color: var(--error); border-top: 1px solid var(--line); border-radius: 0 0 .5rem .5rem; }
+#chat-options button:last-child { color: var(--error); }
+#chat-options button + button { border-top: 1px solid var(--line); border-radius: 0 0 .5rem .5rem; }
 #chat-options button:hover, #chat-options button:focus-visible { background: var(--hover); }

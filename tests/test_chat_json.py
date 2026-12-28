@@ -141,6 +141,7 @@ class ChatJSONTests(unittest.TestCase):
 class ChatMountTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.enterContext(patch.object(controller, "SANDBOX_CHAT_JSON", True))
+        self.enterContext(patch.object(controller, "TOOL_HISTORY_MODE", "none"))
         self.files = TemporaryFiles({}, lambda: True)
         self.received = []
         self.requests = []

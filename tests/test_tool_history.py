@@ -42,12 +42,12 @@ class ToolHistoryTests(ChatFixture):
         self.assertNotIn("[Tools used:", stream.text)
         return self.requests[-1]["messages"]
 
-    def test_server_setting_defaults_to_none_and_rejects_unknown_modes(self):
+    def test_server_setting_defaults_to_auto_and_rejects_unknown_modes(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
         (directory / "settings.json").write_bytes((config.CONFIG_DIR / "settings.json").read_bytes())
         with patch.object(config, "CONFIG_DIR", directory):
-            self.assertEqual(config._process_settings()[-1], "none")
-            for mode in ("none", "minimal", "placeholder", "full"):
+            self.assertEqual(config._process_settings()[-1], "auto")
+            for mode in ("auto", "none", "minimal", "placeholder", "full"):
                 (directory / "local.json").write_text(json.dumps({"tool_history_mode": mode}))
                 self.assertEqual(config._process_settings()[-1], mode)
             for mode in (None, True, "minmal"):

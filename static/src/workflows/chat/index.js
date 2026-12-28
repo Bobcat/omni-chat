@@ -1,3 +1,4 @@
+import { bindSplitPane } from "../../../foundation/spa-foundation/index.js";
 import {
   createConversation, deleteLastTurn, getConversation as readConversation, listModels, loadModel,
   openVoiceSocket, replyStatus, selectConversationModel, streamMessage, syncVoiceCookie, temporaryStatus,
@@ -60,7 +61,7 @@ function appendMessageCopy(message, value) {
   message.append(button);
 }
 
-function appendMessage(list, role, value) {
+function appendMessage(list, role, value, names = []) {
   const message = document.createElement("article");
   message.className = `message ${role}`;
   const label = document.createElement("p");
@@ -70,14 +71,26 @@ function appendMessage(list, role, value) {
   content.className = "message-text";
   const text = document.createTextNode(value);
   content.append(text);
-  message.append(label, content);
+  message.append(label);
+  if (names.length) {
+    const files = document.createElement("ul");
+    files.className = "sent-files";
+    files.setAttribute("aria-label", "Uploaded files");
+    const template = document.querySelector("#sent-file").content.firstElementChild;
+    for (const name of names) {
+      const row = template.cloneNode(true);
+      row.querySelector("bdi").textContent = name;
+      files.append(row);
+    }
+    message.append(files);
+  }
+  message.append(content);
   if (role === "user") appendMessageCopy(message, value);
   list.append(message);
   return { message, text, content };
 }
 
-export function mountChat(root, onHistoryChange, chatSettings) {
-  const dev = new URLSearchParams(location.search).has("dev");
+export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
   const log = root.querySelector(".chat-log");
   const messages = root.querySelector("#messages");
   const removeTurn = root.querySelector("#delete-last-turn");
@@ -97,7 +110,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
     }
   });
   const picker = modelPicker(form, changeModel);
-  const uploads = uploadPicker(form, updateAction);
+  const uploads = uploadPicker(form, { mobile, changed: updateAction, notice: setStatus });
   const contextMeter = root.querySelector("#context-meter");
   const modelStatus = root.querySelector("#model-status");
   document.addEventListener("click", (event) => {
@@ -116,19 +129,33 @@ export function mountChat(root, onHistoryChange, chatSettings) {
   let lockedModel = null;
   let modelControls = {};
   let modelDisplay = {};
+  function showPane(panel) {
+    if (root.hasAttribute("data-wide")) panel.show();
+    else panel.showModal();
+  }
   const inspector = dev ? mountInspector(root, {
-    display: () => modelDisplay, copyButton, onInspect: () => chatFiles.close(),
+    display: () => modelDisplay, copyButton, showPane, onInspect: () => chatFiles.close(),
   }) : null;
-  const chatFiles = mountFiles(root, () => conversationId, inspector);
+  const chatFiles = mountFiles(root, () => conversationId, inspector, showPane);
+  bindSplitPane(root.querySelector(".split-handle"), {
+    minLeft: 400, minRight: 352, storageKey: "omni-chat.panel-width",
+  });
+  let composerHeight = 0;
+  new ResizeObserver(([entry]) => {
+    const height = entry.borderBoxSize[0].blockSize;
+    const growth = height - composerHeight;
+    composerHeight = height;
+    messages.style.setProperty("--composer-height", `${height}px`);
+    if (log.scrollHeight - log.clientHeight - log.scrollTop <= growth + 1) log.scrollTop = log.scrollHeight;
+  }).observe(root.querySelector(".composer"));
   new ResizeObserver(([entry]) => {
     if (root.hidden) return;
     const wide = !mobile.matches && entry.contentRect.width >= 760;
+    if (root.hasAttribute("data-wide") === wide) return;
     root.toggleAttribute("data-wide", wide);
-    root.toggleAttribute("data-inspect", dev && wide);
-    if (!wide) inspector?.close();
-    if (chatFiles.panel.open && chatFiles.panel.matches(":modal") === wide) {
-      chatFiles.close();
-      chatFiles.open();
+    for (const panel of root.querySelectorAll("#inspector[open], #chat-files[open]")) {
+      panel.close();
+      showPane(panel);
     }
   }).observe(root);
   document.addEventListener("keydown", event => {
@@ -159,6 +186,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
       setStatus("Temporary Chat ended.");
       newChat.hidden = false;
     } else if (reason === "started") {
+      uploads.clear();
       chatFiles.reset();
       if (!temporaryOptions?.models.includes(selectedModel)) selectedModel = temporaryOptions?.default_model ?? null;
       setStatus("");
@@ -232,7 +260,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
   }
 
   function updateAction() {
-    chatFiles.button.hidden = document.body.dataset.files !== "1" || Boolean(temporary.session) || ended;
+    chatFiles.button.hidden = conversationId === null || document.body.dataset.files !== "1" || Boolean(temporary.session) || ended;
     removeTurn.hidden = Boolean(sending || voice || deleting || modelChangeVersion === chatVersion);
     uploads.update(ended || (temporary.session && !temporary.session.files), Boolean(sending || temporary.pending || voice));
     temporary.render(Boolean(!uploads.selected && temporaryOptions?.models.length && modelChangeVersion === null),
@@ -274,7 +302,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
   function refreshModels() {
     if (readingModels) return readingModels;
     readingModels = listModels().then((models) => {
-      chatSettings.configure(models);
+      chatSettings?.configure(models);
       defaultModel = models.default_model;
       availableModels = models.models;
       modelControls = models.model_controls;
@@ -334,7 +362,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
 
   function getConversation() {
     if (conversation) return conversation;
-    const pending = createConversation(selectedModel, chatSettings.preference()).then(async ({ id, model }) => {
+    const pending = createConversation(selectedModel, chatSettings?.preference()).then(async ({ id, model }) => {
       if (conversation === pending) {
         conversationId = id;
         selectedModel = model;
@@ -758,6 +786,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
     updateAction();
 
     let user, reply;
+    let names = [];
     let answer = "";
     let id = null;
     let requestId = null;
@@ -777,17 +806,19 @@ export function mountChat(root, onHistoryChange, chatSettings) {
       if (!session) id = await getConversation();
       else if (!currentModel()) throw new Error("Select a loaded model.");
       request.signal.throwIfAborted();
-      const names = uploads.selected
-        ? await uploads.send({ id, session }, request.signal).finally(() => void chatFiles.refresh()) : [];
+      if (uploads.selected) {
+        names = await uploads.send({ id, session }, request.signal).finally(() => void chatFiles.refresh());
+      }
       request.signal.throwIfAborted();
       input.value = "";
-      user = appendMessage(messages, "user", text);
+      uploads.clear();
+      user = appendMessage(messages, "user", text, names);
       reply = appendMessage(messages, "assistant", "");
       reply.content.classList.add("message-markdown");
       log.scrollTop = log.scrollHeight;
       updateReply(() => startReplyActivity(reply, updateReply));
       requestId = crypto.randomUUID();
-      const capture = !session && root.hasAttribute("data-inspect");
+      const capture = !session && dev;
       for await (const event of streamMessage(id, text, requestId, request.signal, replyControls(), capture,
         session, currentModel(), names)) {
         request.signal.throwIfAborted();
@@ -809,7 +840,6 @@ export function mountChat(root, onHistoryChange, chatSettings) {
         }
       }
       request.signal.throwIfAborted();
-      uploads.clear();
       if (renderFrame !== null) {
         cancelAnimationFrame(renderFrame);
         renderReply();
@@ -844,13 +874,11 @@ export function mountChat(root, onHistoryChange, chatSettings) {
         saved = await recoverReply(id, session, requestId, request);
         if (sending !== request) return;
         if (saved?.state === "deleted") {
-          uploads.clear();
           await refreshTurns("This turn was deleted in another tab. File changes remain.");
           return;
         }
         if (!session) onHistoryChange(id);
         if (saved?.state === "unsaved") {
-          uploads.clear();
           updateReply(renderAnswer);
           showOutcome(reply, { unsaved: true, files: saved.files });
           appendReplyActions(reply, answer);
@@ -858,7 +886,6 @@ export function mountChat(root, onHistoryChange, chatSettings) {
         }
         if (!["saved", "stopped", "unstarted"].includes(saved?.state)) {
           chatFiles.refresh();
-          uploads.clear();
           updateReply(renderAnswer);
           interruptToolCalls(reply);
           finishReplyActivity(reply, "Unconfirmed");
@@ -868,7 +895,6 @@ export function mountChat(root, onHistoryChange, chatSettings) {
         }
         const turn = saved.turns.find((entry) => entry.request_id === requestId);
         if (turn) {
-          uploads.clear();
           answer = turn.assistant;
           updateReply(() => {
             restoreToolCalls(reply, turn.tool_activity);
@@ -892,6 +918,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
           reply.message.remove();
         }
         input.value = draft;
+        uploads.restore(names);
         if (request.signal.aborted) setStatus(voice?.ready ? "Listening…" : "");
         else setStatus(error.message, true);
         return;
@@ -910,8 +937,10 @@ export function mountChat(root, onHistoryChange, chatSettings) {
         user.message.remove();
         reply.message.remove();
       }
-      if (error.turn_status === "interrupted") uploads.clear();
-      else input.value = draft;
+      if (error.turn_status !== "interrupted") {
+        input.value = draft;
+        uploads.restore(names);
+      }
       if (error.turn_id == null && !error.unsaved && !hasReplyActivity(reply)) setStatus(error.message, true);
       void refreshModels();
     } finally {
@@ -1004,7 +1033,7 @@ export function mountChat(root, onHistoryChange, chatSettings) {
     removeTurn.remove();
     messages.replaceChildren();
     for (const turn of turns) {
-      const user = appendMessage(messages, "user", turn.user);
+      const user = appendMessage(messages, "user", turn.user, turn.uploads);
       if (turn.status !== "failed" && !turn.assistant && !turn.tool_activity.length) {
         offerDelete(user.message, turn.id, turn.files);
         continue;

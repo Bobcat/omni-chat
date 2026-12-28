@@ -229,6 +229,7 @@ class PublicFileTests(ChatFixture):
                 self.client.cookies.clear()
                 del self.client.headers["cookie"]
             url = self.chat()
+            self.set_settings(url, "none")
             upload = f"upload-{i}".encode()
             self.assertEqual(self.client.put(url + "/input/chat.json", content=upload).status_code, 200)
             self.offer_calls(PYTHON)
@@ -427,6 +428,8 @@ class UploadTests(ChatFixture):
         app.state.conversations.clear()
         self.offer_calls(PYTHON)
         self.client.post(url, json={"text": "Again."})
+        turns = self.client.get(self.url).json()["turns"]
+        self.assertEqual([turn["uploads"] for turn in turns], [list(data), []])
         for request in self.requests[2:]:
             self.assertNotIn("Files uploaded with", json.dumps(request))
             self.assertNotIn("januari.csv", json.dumps(request))
@@ -586,8 +589,8 @@ class DownloadTests(ChatFixture):
         self.assertEqual(error.status_code, 503)
         self.assertEqual(error.headers["cache-control"], "no-store")
 
-    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
     def test_download_after_reopening_without_tool_history(self):
+        self.set_settings(self.chat_url, "none")
         name = "rapporten/café + Q&A (1).csv"
         data = b"product,total\r\nA,42\r\n"
         self.runner.run.return_value = ProgramResult("", output=(

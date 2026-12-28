@@ -5,10 +5,48 @@ export function mountChatHistory(root, { selectChat, openChat, newChat, editSett
   const status = root.querySelector("p");
   const dialog = document.querySelector("#delete-dialog");
   const options = document.querySelector("#chat-options");
+  const settings = options.firstElementChild;
+  if (!editSettings) settings.remove();
+  options.firstElementChild.autofocus = true;
   let chats = [];
   let activeId = null;
   let refreshVersion = 0;
   let opening = null;
+  let press = null;
+
+  function cancelPress() {
+    clearTimeout(press?.timer);
+    press = null;
+  }
+
+  function showOptions(button) {
+    button.focus({ preventScroll: true });
+    button.click();
+  }
+
+  list.addEventListener("touchstart", ({ target, touches }) => {
+    cancelPress();
+    const more = target.closest("li")?.querySelector(".chat-history-options");
+    if (touches.length !== 1 || !more?.offsetWidth) return;
+    press = {};
+    press.timer = setTimeout(() => {
+      if (!more.offsetWidth) return;
+      press.opened = more;
+      showOptions(more);
+    }, 500);
+  }, { passive: true });
+  list.addEventListener("pointercancel", cancelPress);
+  list.addEventListener("touchend", (event) => {
+    if (press?.opened) {
+      event.preventDefault();
+      // WebKit can dismiss the menu on pointerup before touchend.
+      if (!options.matches(":popover-open")) showOptions(press.opened);
+    }
+    cancelPress();
+  });
+  list.addEventListener("contextmenu", (event) => {
+    if (press || event.pointerType === "touch") event.preventDefault();
+  });
 
   function cancelOpen() {
     opening?.abort();
@@ -49,6 +87,7 @@ export function mountChatHistory(root, { selectChat, openChat, newChat, editSett
   }
 
   function render() {
+    cancelPress();
     options.hidePopover();
     list.replaceChildren();
     for (const chat of chats) {
@@ -59,17 +98,14 @@ export function mountChatHistory(root, { selectChat, openChat, newChat, editSett
       const select = document.createElement("button");
       select.type = "button";
       select.className = "chat-history-open";
-      select.innerHTML = '<svg class="chat-history-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.5-3.5a7.5 7.5 0 1 1 13.5-4Z"/></svg><span class="link-text"></span>';
-      select.lastElementChild.textContent = title;
+      select.textContent = title;
       select.title = title;
-      select.setAttribute("aria-label", title);
       if (activeId === chat.id) select.setAttribute("aria-current", "true");
       select.addEventListener("click", () => open(chat.id));
 
       const more = document.createElement("button");
       more.type = "button";
       more.className = "chat-history-options";
-      more.textContent = "⋯";
       more.setAttribute("aria-label", "Options for " + title);
       more.popoverTargetElement = options;
       more.addEventListener("click", () => {
@@ -77,7 +113,7 @@ export function mountChatHistory(root, { selectChat, openChat, newChat, editSett
           if (event.target.tagName !== "BUTTON") return;
           options.hidePopover();
           more.focus();
-          if (event.target === options.firstElementChild) editSettings(chat.id, title);
+          if (event.target === settings) editSettings(chat.id, title);
           else remove(chat);
         };
       });

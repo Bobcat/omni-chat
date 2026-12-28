@@ -98,6 +98,8 @@ def exercise(browser, url, *, touch=False, dev=True, screenshots=None):
         expect(question.locator("#delete-last-turn")).to_have_count(1)
         if touch:
             expect(remove).to_have_css("opacity", "1")
+            expect(remove).to_have_css("place-items", "center")
+            expect(remove).to_have_css("-webkit-tap-highlight-color", "rgba(0, 0, 0, 0)")
             remove.tap()
         else:
             question.hover()
@@ -112,7 +114,9 @@ def exercise(browser, url, *, touch=False, dev=True, screenshots=None):
         expect(dialog).to_be_hidden()
 
     def attach(name):
-        page.locator("#upload-picker").set_input_files({"name": name, "mimeType": "application/pdf", "buffer": b"pdf"})
+        with page.expect_file_chooser() as picker:
+            page.locator("#add-files").click()
+        picker.value.set_files({"name": name, "mimeType": "application/pdf", "buffer": b"pdf"})
 
     send("First")
     assert not errors, (errors, page.locator("#chat-status").text_content())
@@ -121,6 +125,8 @@ def exercise(browser, url, *, touch=False, dev=True, screenshots=None):
         expect(remove).to_have_count(0)
         page.close()
         return
+    if touch:
+        page.evaluate("window.showOpenFilePicker = undefined")
     attach("report.pdf")
     send("Again")
     expect(users).to_have_text(["First", "Again"])
@@ -190,6 +196,7 @@ def exercise(browser, url, *, touch=False, dev=True, screenshots=None):
     offer("This turn changed files.")
     confirm()
     expect(users).to_have_count(0)
+    expect(page.locator("#files-toggle")).to_be_visible()
     expect(draft).to_have_value("")
     expect(page.locator("#uploads bdi")).to_have_text("pending.pdf")
     expect(remove).to_have_count(0)
