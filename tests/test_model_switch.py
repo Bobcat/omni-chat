@@ -18,7 +18,7 @@ def entry(name, state="loaded", vram=100, **fields):
     return {
         "name": name, "is_loaded": state == "loaded", "runtime_state": state,
         "resolved_backend": "vllm_serve", "inflight_requests": 0, "queue_depth": 0,
-        "runtime_inflight": 0, "loaded_replicas": 1, "load_override": {},
+        "runtime_inflight": 0, "load_override": {},
         "vram_estimate_source": "observed_load_delta", "vram_estimate_mib": vram,
         "capabilities": {"modalities": ["text"], "multi_turn": True, "tool_calling": True,
                          "thinking_modes": ["default"], "reasoning_efforts": []},
@@ -30,7 +30,7 @@ class ModelSwitchTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.models = {model["name"]: model for model in (
             entry("locked", vram=1000), entry("small", vram=20),
-            entry("large", vram=90, loaded_replicas=2, load_override={"target_inflight": 3}),
+            entry("large", vram=90, load_override={"target_inflight": 3}),
             entry("cold", "unloaded", vram=9000, vram_estimate_source="model_artifact_size"),
             entry("remote", "unloaded", resolved_backend="openai_remote"),
         )}
@@ -100,7 +100,7 @@ class ModelSwitchTests(unittest.IsolatedAsyncioTestCase):
             await self.switch.load("cold")
         self.assertEqual(self.actions, [
             ("large", "unload", None), ("cold", "load", None),
-            ("large", "load", {"replicas": 2, "target_inflight": 3}),
+            ("large", "load", {"target_inflight": 3}),
         ])
 
     async def test_restores_previous_model_after_refusal_leaves_target_unloaded(self):

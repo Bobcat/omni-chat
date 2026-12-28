@@ -91,9 +91,8 @@ class ModelSwitch:
             return
         pool_transitioning = any(model.get("runtime_state") in TRANSITIONING_STATES for model in models.values())
         if models.get(name, {}).get("runtime_state") in LOADABLE_STATES and not pool_transitioning:
-            overrides = {**victim["load_override"], "replicas": victim["loaded_replicas"]}
             try:
-                if await self.pool.set_model_loaded(name, loaded=True, overrides=overrides) == "loaded":
+                if await self.pool.set_model_loaded(name, loaded=True, overrides=victim["load_override"]) == "loaded":
                     return
             except PoolError:
                 logger.warning("Could not restore model %s after a failed switch", name)
