@@ -1379,7 +1379,10 @@ def check_download_links(browser, url):
             expect(links).to_have_count(3)
             expect(links.nth(0)).to_have_attribute("href", target)
             expect(links.nth(1)).to_have_attribute("href", target)
+            expect(page.locator(".message-markdown a[download]:not([target])")).to_have_count(2)
             expect(links.nth(2)).to_have_attribute("href", "https://example.invalid/")
+            expect(links.nth(2)).to_have_attribute("target", "_blank")
+            assert links.nth(2).get_attribute("download") is None
 
         verify("composer-test")
         page.evaluate("window.completeSearch()")

@@ -6,7 +6,7 @@ const CHAT_MARKDOWN_TAGS = [
   "h6", "hr", "li", "ol", "p", "pre", "s", "span", "strong", "table", "tbody", "td",
   "th", "thead", "tr", "ul",
 ];
-const CHAT_MARKDOWN_ATTRIBUTES = ["href", "rel", "start", "target", "title"];
+const CHAT_MARKDOWN_ATTRIBUTES = ["download", "href", "rel", "start", "target", "title"];
 
 const markdown = window.markdownit({ breaks: true, html: false, linkify: true });
 addMathRules(markdown);
@@ -54,8 +54,10 @@ markdown.renderer.rules.link_open = (tokens, index, options, environment, render
     tokens[index].attrSet("data-download", String(environment.downloads.push(parts) - 1));
     return renderer.renderToken(tokens, index, options);
   }
-  if (parts && environment.conversationId) tokens[index].attrSet("href", fileUrl(environment.conversationId, "output", parts));
-  tokens[index].attrSet("target", "_blank");
+  if (parts && environment.conversationId) {
+    tokens[index].attrSet("href", fileUrl(environment.conversationId, "output", parts));
+    tokens[index].attrSet("download", "");
+  } else tokens[index].attrSet("target", "_blank");
   tokens[index].attrSet("rel", "noopener noreferrer");
   return renderer.renderToken(tokens, index, options);
 };
