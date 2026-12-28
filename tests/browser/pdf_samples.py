@@ -285,6 +285,13 @@ def check_pdf(page, listing, mobile, screenshots, drag):
     panel.get_by_title("Previous page").press("Enter")
     painted(1)
     expect(number).to_be_focused()
+    if not mobile:
+        page.mouse.move(0, 0)
+        next_page = panel.get_by_title("Next page")
+        idle = next_page.evaluate("el => getComputedStyle(el).backgroundColor")
+        number.press("Tab")
+        expect(next_page).to_be_focused()
+        expect(next_page).not_to_have_css("background-color", idle)
     number.fill("3")
     number.press("Enter")
     painted(3)

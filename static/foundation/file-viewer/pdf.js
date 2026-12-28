@@ -330,7 +330,7 @@ export function openPdf(host, blob, message) {
   function setZoom(nextMode, value) {
     mode = nextMode;
     if (mode === "manual") scale = Math.max(.25, Math.min(4, value));
-    else anchor = null;
+    if (mode === "page") anchor = null;
     fit.title = mode === "width" ? "Fit page" : "Fit page width";
     fit.setAttribute("aria-label", fit.title);
     fit.firstElementChild.style.transform = mode === "width" ? "" : "rotate(90deg)";
