@@ -53,16 +53,23 @@ export function openPdf(host, blob, message) {
   const reader = new FileReader();
   const bar = document.createElement("div");
   bar.className = "pdf-toolbar";
+  const button = (label, path) => `<button type="button" aria-label="${label}" title="${label}">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg></button>`;
   bar.innerHTML = `
-    <button type="button" aria-label="Previous page" title="Previous page">‹</button>
-    <input aria-label="Page number" inputmode="numeric" autocomplete="off">
-    <span></span>
-    <button type="button" aria-label="Next page" title="Next page">›</button>
-    <button type="button" aria-label="Zoom out" title="Zoom out">−</button>
-    <output></output>
-    <button type="button" aria-label="Zoom in" title="Zoom in">+</button>
-    <button type="button" aria-label="Fit width" title="Fit width">↔</button>`;
-  const [previous, number, total, next, minus, zoom, plus, fit] = bar.children;
+    <div>
+      ${button("Previous page", "m15 18-6-6 6-6")}
+      <input aria-label="Page number" inputmode="numeric" autocomplete="off">
+      <span></span>
+      ${button("Next page", "m9 18 6-6-6-6")}
+    </div>
+    <div>
+      ${button("Zoom out", "M5 12h14")}
+      <input aria-label="Zoom percentage" inputmode="decimal" autocomplete="off">
+      ${button("Zoom in", "M5 12h14M12 5v14")}
+      ${button("Fit page", "M12 2v20m-4-4 4 4 4-4M8 6l4-4 4 4")}
+    </div>`;
+  const [previous, number, total, next] = bar.firstElementChild.children;
+  const [minus, zoom, plus, fit] = bar.lastElementChild.children;
   const scroll = document.createElement("div");
   scroll.className = "pdf-scroll";
   scroll.tabIndex = 0;
@@ -82,7 +89,8 @@ export function openPdf(host, blob, message) {
   let closed = false;
   let current = 0;
   let scale = 1;
-  let fitWidth = true;
+  let mode = "width";
+  let gap = 8;
   const observer = new ResizeObserver(() => layout(true));
 
   function watchResolution() {
@@ -140,7 +148,7 @@ export function openPdf(host, blob, message) {
     const { box } = item.view;
     const { cssWidth, cssHeight, step } = item.size;
     // Keep the canvas on the device pixel grid at fractional zoom.
-    const left = Math.max(8, (scroll.clientWidth - cssWidth) / 2);
+    const left = Math.max(gap, (scroll.clientWidth - cssWidth) / 2);
     box.style.left = Math.round(left / step) * step + "px";
     box.style.top = item.top + "px";
     box.style.width = cssWidth + "px";
@@ -249,15 +257,14 @@ export function openPdf(host, blob, message) {
       next.disabled = target === pages.length;
     }
     scale = pages[current - 1].scale;
-    zoom.value = Math.round(scale * 100) + "%";
-    fit.setAttribute("aria-pressed", String(fitWidth));
+    if (document.activeElement !== zoom) zoom.value = percentage();
     minus.disabled = scale <= 0.25;
     plus.disabled = scale >= 4;
   }
 
   function position() {
     const item = pages[current - 1];
-    scroll.scrollTop = anchor === null ? item.top - 8
+    scroll.scrollTop = anchor === null ? item.top - gap
       : item.top + anchor * item.size.cssHeight - scroll.clientHeight / 2;
     placed = scroll.scrollTop;
     refresh();
@@ -265,14 +272,18 @@ export function openPdf(host, blob, message) {
 
   function layout(resizing = false) {
     if (closed || !pages.length || scroll.clientWidth <= 16) return;
-    const width = scroll.clientWidth - 16;
-    let top = 8;
+    const [, step] = approximateFraction(devicePixelRatio);
+    gap = scroll.clientWidth >= 600 ? Math.round(18 / step) * step : 8;
+    const width = scroll.clientWidth - 2 * gap;
+    const height = Math.max(1, scroll.clientHeight - 2 * gap);
+    let top = gap;
     for (const item of pages) {
       const unit = item.unit;
-      item.scale = fitWidth ? width / unit.width : scale;
+      item.scale = mode === "manual" ? scale : width / unit.width;
+      if (mode === "page") item.scale = Math.min(item.scale, height / unit.height);
       item.size = canvasSize({ width: unit.width * item.scale, height: unit.height * item.scale });
       item.top = top;
-      top += item.size.cssHeight + 8;
+      top += item.size.cssHeight + gap;
     }
     if (!Number.isFinite(top)) return fail();
     stack.style.height = top + "px";
@@ -292,7 +303,7 @@ export function openPdf(host, blob, message) {
     placed = top;
     const center = top + scroll.clientHeight / 2;
     const item = top <= 0 ? pages[0] : top + scroll.clientHeight >= scroll.scrollHeight - 1
-      ? pages.at(-1) : pages.find(p => p.top + p.size.cssHeight + 4 >= center);
+      ? pages.at(-1) : pages.find(p => p.top + p.size.cssHeight + gap / 2 >= center);
     anchor = top <= 0 ? null : (center - item.top) / item.size.cssHeight;
     toolbar(item.number);
     refresh();
@@ -313,14 +324,38 @@ export function openPdf(host, blob, message) {
   number.onkeydown = event => {
     if (event.key === "Enter") goTo(number.value);
   };
-  function setZoom(factor) {
-    fitWidth = !factor;
-    if (factor) scale = Math.max(.25, Math.min(4, scale * factor));
+  function percentage() {
+    return (mode === "manual" ? Math.round(scale * 1000) / 10 : Math.round(scale * 100)) + "%";
+  }
+  function setZoom(nextMode, value) {
+    mode = nextMode;
+    if (mode === "manual") scale = Math.max(.25, Math.min(4, value));
+    if (mode === "page") anchor = null;
+    fit.title = mode === "width" ? "Fit page" : "Fit page width";
+    fit.setAttribute("aria-label", fit.title);
+    fit.firstElementChild.style.transform = mode === "width" ? "" : "rotate(90deg)";
     layout();
   }
-  minus.onclick = () => setZoom(1 / 1.1);
-  plus.onclick = () => setZoom(1.1);
-  fit.onclick = () => setZoom();
+  minus.onclick = () => setZoom("manual", scale / 1.1);
+  plus.onclick = () => setZoom("manual", scale * 1.1);
+  fit.onclick = () => setZoom(mode === "width" ? "page" : "width");
+  zoom.onfocus = () => {
+    zoom.defaultValue = zoom.value;
+    zoom.select();
+  };
+  zoom.onblur = () => {
+    const value = zoom.value.trim().replace(",", ".");
+    const percent = Number(value.match(/^(\d+(?:\.\d+)?)\s*%?$/)?.[1]);
+    if (zoom.value !== zoom.defaultValue && percent > 0) setZoom("manual", percent / 100);
+    zoom.value = percentage();
+  };
+  zoom.onkeydown = event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      zoom.value = zoom.defaultValue;
+    }
+    if (event.key === "Enter" || event.key === "Escape") zoom.blur();
+  };
 
   reader.onerror = fail;
   reader.onload = async () => {

@@ -285,6 +285,13 @@ def check_pdf(page, listing, mobile, screenshots, drag):
     panel.get_by_title("Previous page").press("Enter")
     painted(1)
     expect(number).to_be_focused()
+    if not mobile:
+        page.mouse.move(0, 0)
+        next_page = panel.get_by_title("Next page")
+        idle = next_page.evaluate("el => getComputedStyle(el).backgroundColor")
+        number.press("Tab")
+        expect(next_page).to_be_focused()
+        expect(next_page).not_to_have_css("background-color", idle)
     number.fill("3")
     number.press("Enter")
     painted(3)
@@ -300,7 +307,8 @@ def check_pdf(page, listing, mobile, screenshots, drag):
     for name in ("openjpeg_nowasm_fallback.js", "jbig2_nowasm_fallback.js", "UniJIS-UTF16-H.bcmap"):
         assert any(url.endswith(name) for url in requests), (name, requests)
     assert not any(url.endswith(".wasm") for url in requests)
-    fit = panel.get_by_title("Fit width")
+    zoom = panel.get_by_role("textbox", name="Zoom percentage")
+    fit_width = panel.get_by_title("Fit page width", exact=True)
     viewport = page.viewport_size
     if not mobile:
         page.set_viewport_size({**viewport, "height": 420})
@@ -319,16 +327,36 @@ def check_pdf(page, listing, mobile, screenshots, drag):
         drag(110)
         page.wait_for_function("""w => document.querySelector('[data-page="3"] canvas').width === w""", arg=before)
         painted(3)
-    active_color = fit.evaluate("el => getComputedStyle(el).backgroundColor")
+    panel.get_by_title("Fit page", exact=True).click()
+    painted(3)
+    assert canvas.evaluate("""c => {
+        const page = c.getBoundingClientRect(), view = c.closest('.pdf-scroll').getBoundingClientRect();
+        return page.top >= view.top && page.bottom <= view.bottom && page.width <= view.width;
+    }""")
+    fit_width.click()
+    painted(3)
+    zoom.fill("87,5")
+    zoom.press("Enter")
+    expect(zoom).to_have_value("87.5%")
+    painted(3)
+    # At DPR 1.25 the viewer rounds down to the nearest four CSS pixels.
+    assert 712 <= canvas.evaluate("c => c.offsetWidth") <= 714
+    zoom.fill("125%")
+    zoom.press("Escape")
+    expect(zoom).to_have_value("87.5%")
+    zoom.fill("125%")
+    zoom.press("Tab")
+    expect(zoom).to_have_value("125%")
     panel.get_by_title("Zoom in").click()
-    expect(fit).to_have_attribute("aria-pressed", "false")
-    assert fit.evaluate("el => getComputedStyle(el).backgroundColor") != active_color
+    expect(zoom).to_have_value("137.5%")
     width = canvas.evaluate("e => e.offsetWidth")
     page.set_viewport_size({"width": 320 if mobile else 720, "height": 600})
-    expect(panel.locator(".pdf-toolbar")).to_be_in_viewport()
+    toolbar = panel.locator(".pdf-toolbar")
+    expect(toolbar).to_be_in_viewport()
+    assert toolbar.evaluate("bar => bar.scrollWidth <= bar.clientWidth")
     assert canvas.evaluate("e => e.offsetWidth") == width
-    fit.click()
-    expect(fit).to_have_attribute("aria-pressed", "true")
+    fit_width.click()
+    expect(panel.get_by_title("Fit page", exact=True)).to_be_visible()
     page.set_viewport_size(viewport)
     page.wait_for_function("""() => {
       const c = document.querySelector('[data-page="3"] canvas');

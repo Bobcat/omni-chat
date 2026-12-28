@@ -82,7 +82,23 @@
   overflow: hidden;
   padding: 0;
 }
-.file-viewer .pdf-toolbar { display: flex; justify-content: center; padding: 3px 1px; }
+.file-viewer:has(> .pdf-toolbar) { container-type: inline-size; }
+.file-viewer .pdf-toolbar {
+  display: flex;
+  justify-content: space-around;
+  padding: 3px 0;
+  min-height: 44px;
+  box-sizing: border-box;
+}
+.file-viewer .pdf-toolbar > div { display: flex; align-items: center; }
+@container (min-width: 600px) {
+  .file-viewer .pdf-toolbar {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    padding-inline: 8px;
+  }
+  .file-viewer .pdf-toolbar > div { gap: 4px; }
+}
 .file-viewer :is(.pdf-toolbar, .file-modes:has(+ .image-frame)) {
   align-items: center;
   flex-wrap: wrap;
@@ -92,23 +108,49 @@
   user-select: none;
 }
 .file-viewer .pdf-toolbar button {
-  min-width: min(36px, 13%);
+  display: grid;
+  place-items: center;
+  width: 32px;
   padding: 0;
-  font-size: 1.15rem;
+}
+.file-viewer .pdf-toolbar svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .file-viewer .pdf-toolbar button:disabled { opacity: .4; cursor: default; }
+.file-viewer .pdf-toolbar span {
+  min-width: 3.5ch;
+  color: var(--muted, inherit);
+  text-align: center;
+  white-space: nowrap;
+}
 .file-viewer .pdf-toolbar input {
-  box-sizing: content-box;
-  padding: .35rem .15rem;
+  box-sizing: border-box;
+  min-width: 42px;
+  height: 30px;
+  padding: 0;
   border: 1px solid var(--line, var(--border, #ccc));
-  background: transparent;
+  background: var(--hover, #8881);
   color: inherit;
   font: inherit;
-  font-size: 1rem;
   text-align: center;
   border-radius: .35rem;
 }
-.file-viewer .pdf-toolbar output { min-width: 5ch; text-align: center; }
+.file-viewer .pdf-toolbar input[inputmode=decimal] { width: 6.5ch; }
+.file-viewer .pdf-toolbar input[inputmode=decimal]:not(:focus, :hover) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted, inherit);
+}
+@media (pointer: coarse) {
+  .file-viewer .pdf-toolbar button { width: 44px; min-height: 44px; }
+  .file-viewer .pdf-toolbar input { font-size: 1rem; height: 36px; }
+}
 .file-viewer .pdf-scroll {
   overflow: auto;
   overscroll-behavior: contain;
