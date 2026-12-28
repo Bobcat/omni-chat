@@ -67,11 +67,16 @@ $$\href{https://example.invalid}{unsafe}$$
     preview.get_by_role("button", name="Preview").click()
     expect(article).to_be_visible()
     back.click()
-    data = b"$x$ " * 513
+    data = b"$x$ " * 900
     view.click()
-    expect(preview.locator("pre")).to_be_visible()
-    expect(preview.locator(".katex")).to_have_count(0)
+    expect(article.locator(".katex")).to_have_count(900)
     back.click()
+    for data in (b"$x$ " * 1200, (b"$" + b"x_1+" * 1000 + b"x$ ") * 9):
+        view.click()
+        expect(preview).to_contain_text("Showing the source")
+        expect(preview.locator(".katex")).to_have_count(0)
+        assert preview.locator("pre").text_content() == data.decode()
+        back.click()
     data = b"# Too long\n\n" + b"x" * (256 * 1024)
     view.click()
     expect(preview).to_contain_text("256 KiB")
@@ -244,12 +249,12 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     save = panel.get_by_role("button", name="Download", exact=True)
     close = panel.get_by_role("button", name="Close Files")
     before = len(requests)
-    content = ("name,price\ncafé,3.50\n" + "op reis,20.00\n" * 100).encode()
+    content = ("naam;bedrag\ncafé;3,50\n" + "op reis;20,00\n" * 100).encode()
     if mobile:
         view.tap()
     else:
         view.press("Enter")
-    expect(preview.locator("tr").nth(1).locator("td")).to_have_text(["café", "3.50"])
+    expect(preview.locator("tr").nth(1).locator("td")).to_have_text(["café", "3,50"])
     preview.get_by_role("button", name="Source").click()
     expect(preview.locator("pre")).to_be_visible()
     assert preview.locator("pre").text_content() == content.decode()

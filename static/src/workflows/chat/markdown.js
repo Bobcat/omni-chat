@@ -89,8 +89,11 @@ export function renderDocumentMarkdown(text) {
 
 function renderMarkdown(parser, text, environment) {
   const html = parser.render(text, environment);
-  // Even a short file can contain thousands of separate KaTeX renders.
-  if (parser === documentMarkdown && environment.formulas.length > 512) throw new RangeError();
+  // Account for both the size of each formula and the cost of starting a KaTeX render.
+  if (parser === documentMarkdown) {
+    const cost = environment.formulas.reduce((sum, { content }) => sum + 32 + content.length, 0);
+    if (cost > 32 * 1024) throw new RangeError();
+  }
   const fragment = window.DOMPurify.sanitize(html, {
     ALLOWED_TAGS: CHAT_MARKDOWN_TAGS,
     ALLOWED_ATTR: [...CHAT_MARKDOWN_ATTRIBUTES, "data-chat-math", "data-download", "data-citation"],

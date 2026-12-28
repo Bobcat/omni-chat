@@ -28,17 +28,16 @@
   gap: .25rem;
   margin-bottom: .85rem;
 }
-.file-viewer .file-modes button {
-  padding: .4rem .65rem;
+.file-viewer :is(.file-modes, .pdf-toolbar) button {
   min-height: 36px;
   border: 0;
   border-radius: .4rem;
   background: transparent;
   color: inherit;
   cursor: pointer;
-  font: inherit;
 }
-.file-viewer .file-modes button:is(:hover, [aria-pressed=true]) {
+.file-viewer .file-modes button { padding: .4rem .65rem; font: inherit; }
+.file-viewer :is(.file-modes, .pdf-toolbar) button:is(:enabled:hover, [aria-pressed=true]) {
   background: var(--hover, var(--active-bg, #8882));
   color: var(--accent, var(--primary, inherit));
 }
@@ -52,7 +51,9 @@
   padding: .45rem .7rem;
   vertical-align: top;
   border: 1px solid var(--line, var(--border, #ccc));
-  white-space: pre;
+  max-width: 20rem;
+  overflow-wrap: break-word;
+  white-space: pre-wrap;
 }
 .file-viewer > table tr:first-child {
   font-weight: 600;
@@ -79,20 +80,10 @@
 }
 .file-viewer .pdf-toolbar button {
   min-width: min(36px, 13%);
-  min-height: 36px;
-  border-radius: .4rem;
-  background: none;
-  border: none;
   padding: 0;
-  color: inherit;
   font-size: 1.15rem;
-  cursor: pointer;
 }
 .file-viewer .pdf-toolbar button:disabled { opacity: .4; cursor: default; }
-.file-viewer .pdf-toolbar button:is(:enabled:hover, [aria-pressed=true]) {
-  background: var(--hover, var(--active-bg, #8882));
-  color: var(--accent, var(--primary, inherit));
-}
 .file-viewer .pdf-toolbar input {
   box-sizing: content-box;
   padding: .35rem .15rem;

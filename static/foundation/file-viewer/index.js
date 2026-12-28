@@ -28,19 +28,31 @@ function formattedJson(text) {
   return source(formatted);
 }
 
+function csvDelimiter(text) {
+  // Only an unambiguous semicolon in the first record overrides the comma.
+  let quoted = false;
+  let delimiter = ",";
+  for (const char of text) {
+    if (char === '"') quoted = !quoted;
+    if (quoted) continue;
+    if (char === ",") return ",";
+    if (char === ";") delimiter = ";";
+    if (char === "\r" || char === "\n") break;
+  }
+  return delimiter;
+}
+
 function tablePreview(text, delimiter, truncated, notice) {
   // Match at the previous separator. Only quoted fields can contain line breaks.
-  const field = new RegExp(String.raw`(?:"((?:[^"]|"")*)"|([^"\r\n${delimiter}]*))(${delimiter}|\r\n?|\n|$)`, "y");
+  const endQuote = truncated ? '(?:"|$)' : '"';
+  const field = new RegExp(String.raw`(?:"((?:[^"]|"")*)${endQuote}|([^"\r\n${delimiter}]*))(${delimiter}|\r\n?|\n|$)`, "y");
   const table = document.createElement("table");
   const body = table.createTBody();
   let row = document.createElement("tr");
   let wide = false;
   while (true) {
     const match = field.exec(text);
-    if (!match) {
-      if (truncated) break;
-      return null;
-    }
+    if (!match) throw new SyntaxError();
     const [, quoted, plain, separator] = match;
     if (!separator && truncated) break;
     if (row.cells.length < columnLimit) row.insertCell().textContent = plain ?? quoted.replaceAll('""', '"');
@@ -54,7 +66,7 @@ function tablePreview(text, delimiter, truncated, notice) {
     }
     row = document.createElement("tr");
   }
-  if (!body.rows.length) return null;
+  if (!body.rows.length) throw new SyntaxError();
   if (wide) notice("Showing the first " + columnLimit + " columns.");
   return table;
 }
@@ -79,7 +91,6 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
   }
 
   function show(label, preview, text) {
-    if (!preview) return host.append(source(text));
     const modes = document.createElement("div");
     modes.className = "file-modes";
     const raw = source(text);
@@ -129,7 +140,7 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
       if (truncated) notice(`Preview limited to the first ${textLimit / 1024} KiB.`);
       try {
         if (/\.(csv|tsv)$/i.test(name)) {
-          const delimiter = /\.tsv$/i.test(name) ? "\t" : ",";
+          const delimiter = /\.tsv$/i.test(name) ? "\t" : csvDelimiter(text);
           return show("Table", tablePreview(text, delimiter, truncated, notice), text);
         }
         if (!truncated && /\.json$/i.test(name)) return show("Formatted", formattedJson(text), text);
