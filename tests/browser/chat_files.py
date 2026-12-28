@@ -23,6 +23,70 @@ def drag_divider(page, handle, dx):
     page.mouse.up()
 
 
+def check_documents(page, panel, listing, screenshots, mobile):
+    preview = panel.locator(".file-preview")
+    back = panel.get_by_role("button", name="Back to Files")
+    raw = preview.get_by_role("button", name="Source")
+    data = r"""# Observations
+
+The area is $A = \pi r^2$.
+
+$$
+\frac{1}{2} \int_0^1 x\,dx
+$$
+
+[site](https://example.invalid/never) ![harbour](https://example.invalid/picture)
+[file](attachment:/output/chat.json) [1] <img src="/never-load" onerror="alert(1)">
+
+$$\href{https://example.invalid}{unsafe}$$
+""".encode()
+    attempted = []
+
+    def reject(route):
+        attempted.append(route.request.url)
+        route.abort()
+
+    page.route("https://example.invalid/**", reject)
+    page.route("**/never-load", reject)
+    page.route("**/output/notes.md", lambda route: route.fulfill(content_type="application/octet-stream", body=data))
+    listing["output"].append({"path": "notes.md", "size": len(data)})
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    view = panel.get_by_role("button", name="Open /output/notes.md")
+    view.click()
+    article = preview.locator("article")
+    expect(article.get_by_role("heading")).to_have_text("Observations")
+    expect(article.locator("p .katex")).to_have_count(1)
+    expect(article.locator(".katex-display .katex").first).to_be_visible()
+    expect(article).to_contain_text('site harbour file [1] <img src="/never-load"')
+    expect(article.locator("a, img, image, [href], [src], [data-download], [data-citation], script")).to_have_count(0)
+    if screenshots:
+        page.screenshot(path=screenshots / ("md-phone.png" if mobile else "md-desktop.png"))
+    raw.click()
+    expect(article).to_be_hidden()
+    assert preview.locator("pre").text_content() == data.decode()
+    preview.get_by_role("button", name="Preview").click()
+    expect(article).to_be_visible()
+    back.click()
+    data = b"$x$ " * 900
+    view.click()
+    expect(article.locator(".katex")).to_have_count(900)
+    back.click()
+    for data in (b"$x$ " * 1200, (b"$" + b"x_1+" * 1000 + b"x$ ") * 9):
+        view.click()
+        expect(preview).to_contain_text("Showing the source")
+        expect(preview.locator(".katex")).to_have_count(0)
+        assert preview.locator("pre").text_content() == data.decode()
+        back.click()
+    data = b"# Too long\n\n" + b"x" * (256 * 1024)
+    view.click()
+    expect(preview).to_contain_text("256 KiB")
+    expect(preview.locator("article, button")).to_have_count(0)
+    listing["output"].pop()
+    back.click()
+    expect(panel.locator(".file-groups bdi")).to_have_count(2)
+    assert not attempted
+
+
 def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots=None):
     page = browser.new_page(viewport={"width": 375 if mobile else 1320, "height": 800},
                             is_mobile=mobile, has_touch=mobile, device_scale_factor=(2 if mobile else 1.25) if not dev else 1)
@@ -185,12 +249,17 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     save = panel.get_by_role("button", name="Download", exact=True)
     close = panel.get_by_role("button", name="Close Files")
     before = len(requests)
-    content = ("name,price\ncafé,3.50\n" + "op reis,20.00\n" * 100).encode()
+    content = ("naam;bedrag\ncafé;3,50\n" + "op reis;20,00\n" * 100).encode()
     if mobile:
         view.tap()
     else:
         view.press("Enter")
-    expect(preview.locator("pre")).to_contain_text("café,3.50")
+    expect(preview.locator("tr").nth(1).locator("td")).to_have_text(["café", "3,50"])
+    preview.get_by_role("button", name="Source").click()
+    expect(preview.locator("pre")).to_be_visible()
+    assert preview.locator("pre").text_content() == content.decode()
+    preview.get_by_role("button", name="Table").click()
+    expect(preview.locator("table")).to_be_visible()
     expect(panel.locator("h2")).to_contain_text("/output/reports/")
     assert close.is_visible() != mobile
     if screenshots:
@@ -222,11 +291,11 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     if mobile:
         for _ in range(5):
             view.tap()
-            expect(preview.locator("pre")).to_have_text("csv")
+            expect(preview.locator("td")).to_have_text("csv")
             page.keyboard.press("Escape")
             expect(view).to_be_focused()
     view.click()
-    expect(preview.locator("pre")).to_have_text("csv")
+    expect(preview.locator("td")).to_have_text("csv")
     if mobile:
         go_back.tap()
     else:
@@ -240,7 +309,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     downloads.pop().fulfill(status=503, json={"detail": "Unavailable."})
     delay_download = False
     panel.get_by_role("button", name="Retry").click()
-    expect(preview.locator("pre")).to_have_text("csv")
+    expect(preview.locator("td")).to_have_text("csv")
     go_back.click()
     expect(view).to_be_focused()
     source = panel.get_by_role("button", name="Open /input/chat.json")
@@ -280,7 +349,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     expect(retry).to_be_visible()
     delay_download = False
     retry.click()
-    expect(preview.locator("pre")).to_have_text("csv")
+    expect(preview.locator("td")).to_have_text("csv")
     expect(failure).to_be_visible()
     go_back.click()
     expect(view).to_be_focused()
@@ -339,7 +408,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         files.click()
         expect(rows).to_have_count(2)
         view.click()
-        expect(preview.locator("pre")).to_have_text("csv")
+        expect(preview.locator("td")).to_have_text("csv")
         expect(panel.locator(".switch-pane")).to_be_hidden()
         page.keyboard.press("Escape")
         expect(view).to_be_focused()
@@ -365,6 +434,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         hold = False
         toggle.click()
     if not dev:
+        check_documents(page, panel, listing, screenshots, mobile)
         check_pdf(page, listing, mobile, screenshots, lambda dx: drag_divider(page, handle, dx))
     if dev and not mobile:
         page.set_viewport_size({"width": 1080, "height": 800})
@@ -393,7 +463,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
             top = groups.evaluate("e => e.scrollTop")
             assert top > 300
             view.click()
-            expect(preview.locator("pre")).to_have_text("csv")
+            expect(preview.locator("td")).to_have_text("csv")
             hold = True
             with page.expect_request("**/files"):
                 go_back.click()

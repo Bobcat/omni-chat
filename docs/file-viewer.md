@@ -194,7 +194,7 @@ Omni Translate and Workbench keep their existing viewers for now.
 - [x] **2b. PDF scrolling and selection.** Check the benefit and LOC
   after 2a. Test selection alignment, mixed page sizes, rapid dragging
   and memory use while scrolling a long document.
-- [ ] **3. Structured text.** Add JSON, CSV, TSV and Markdown. Test
+- [x] **3. Structured text.** Add JSON, CSV, TSV and Markdown. Test
   quoted newlines, incomplete input, math, hostile markup and a large
   file. Check that opening a preview triggers no external requests.
 - [ ] **4. Images.** Test orientation, invalid dimensions, disguised
@@ -241,11 +241,14 @@ OmniChat has 4,751 Python, 3,499 JS, 1,946 CSS and 397 HTML lines.
 Foundation core has 514 JS and 540 CSS lines. The total below includes
 OmniChat, core and the optional viewer.
 
+Between phases 2b and 3, [OmniChat #90](https://github.com/Bobcat/omni-chat/pull/90)
+removed one Python line from model recovery. Phase 3 starts at 12,279 LOC.
+
 | Phase | OmniChat LOC | Core LOC | Viewer JS LOC | Viewer CSS LOC | Total LOC | Commit hashes |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Baseline | 10,593 | 1,054 | 0 | 0 | 11,647 | [OmniChat `54f5bf7`](https://github.com/Bobcat/omni-chat/commit/54f5bf755be88f9288769ee93d6d54459cff0013) · [Foundation `01e9713`](https://github.com/Bobcat/spa-foundation/commit/01e971320beb84fcb7f5e5c998a4ad417f1137ee) |
 | 1. Files and text | 10,701 (+108) | 1,054 (0) | 43 (+43) | 20 (+20) | 11,818 (+171) | OmniChat [`7b90745`](https://github.com/Bobcat/omni-chat/commit/7b90745f9900efe91b801eba132f07e066416581) · [`e2eb1ab`](https://github.com/Bobcat/omni-chat/commit/e2eb1ab199c8063172388c694dda65b559da7914) · [`fe0b89b`](https://github.com/Bobcat/omni-chat/commit/fe0b89b55b1b8bd2d4cdc8e12f00e4bece42b75b) · Foundation [`c260f03`](https://github.com/Bobcat/spa-foundation/commit/c260f03bba5a566a89e2b73d8c52302343de8bb1) · [`6c3abc7`](https://github.com/Bobcat/spa-foundation/commit/6c3abc79f1c2091218bdad97a433973026216cdb) |
 | 2a. PDF reading | 10,710 (+9) | 1,054 (0) | 265 (+222) | 79 (+59) | 12,108 (+290) | OmniChat [`f1566dd`](https://github.com/Bobcat/omni-chat/commit/f1566dd6a82050ec86e869168f3703b6940f8d02) · [`d776638`](https://github.com/Bobcat/omni-chat/commit/d776638874f4dd4b924dac9e2664c2aee4e7b629) · [`55e3cd7`](https://github.com/Bobcat/omni-chat/commit/55e3cd718482c07796a183c0b6c60da3dbc994a1) · Foundation [`9e4e505`](https://github.com/Bobcat/spa-foundation/commit/9e4e5055c7ee7783f9226f7eee77efebe5eae5ec) · [`37fc3d9`](https://github.com/Bobcat/spa-foundation/commit/37fc3d95140455c4dfd3ad093f41316f0227706f) · [`aec607f`](https://github.com/Bobcat/spa-foundation/commit/aec607f5b2ecabb0731a5e6c5eee6321b72b89da) |
 | 2b. PDF scrolling and selection | 10,710 (0) | 1,054 (0) | 390 (+125) | 126 (+47) | 12,280 (+172) | OmniChat [`00ea38b`](https://github.com/Bobcat/omni-chat/commit/00ea38b1852037bbb2732fea83a6e2df75d9ecb9) · [`6a2d8d6`](https://github.com/Bobcat/omni-chat/commit/6a2d8d6ae3439a612181667fc0a77e4eb5a64c50) · [`bf86b13`](https://github.com/Bobcat/omni-chat/commit/bf86b131c2b72c24750d9e531838d3107224066c) · Foundation [`54ed389`](https://github.com/Bobcat/spa-foundation/commit/54ed389a87ea79db2a3bbf0e89efc562f4a4b062) · [`491ece3`](https://github.com/Bobcat/spa-foundation/commit/491ece3bb57d6811cc272e31d4fe9c7e97aca476) · [`c05c0fb`](https://github.com/Bobcat/spa-foundation/commit/c05c0fbec298c1bb156049f2b85af1b243934e3b) |
-| 3. Structured text | | | | | | |
+| 3. Structured text | 10,731 (+22) | 1,054 (0) | 487 (+97) | 154 (+28) | 12,426 (+147) | OmniChat [`20711c9`](https://github.com/Bobcat/omni-chat/commit/20711c953265dfd86705c1626cf9476be1dfe5d9) · [`970118d`](https://github.com/Bobcat/omni-chat/commit/970118ddf8f6906d5c32d9936f55f2e16f025e4c) · Foundation [`89a61a9`](https://github.com/Bobcat/spa-foundation/commit/89a61a9774832ad15521f1938a98d95eef9bc806) · [`dc0541d`](https://github.com/Bobcat/spa-foundation/commit/dc0541dad7167ba8520ad5537d65ef56763975c3) |
 | 4. Images | | | | | | |
