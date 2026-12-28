@@ -178,7 +178,7 @@ Omni Translate and Workbench keep their existing viewers for now.
 
 ## Implementation phases
 
-- [ ] **1. Files and text.** Build the optional module and demo. Wire
+- [x] **1. Files and text.** Build the optional module and demo. Wire
   both file trees into OmniChat. The maintainer will update the
   **Privacy & data** wording separately.
   Test renewal on open and no renewal on listing or a 404. Test keyboard
@@ -244,7 +244,7 @@ OmniChat, core and the optional viewer.
 | Phase | OmniChat LOC | Core LOC | Viewer JS LOC | Viewer CSS LOC | Total LOC | Commit hashes |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Baseline | 10,593 | 1,054 | 0 | 0 | 11,647 | [OmniChat `54f5bf7`](https://github.com/Bobcat/omni-chat/commit/54f5bf755be88f9288769ee93d6d54459cff0013) · [Foundation `01e9713`](https://github.com/Bobcat/spa-foundation/commit/01e971320beb84fcb7f5e5c998a4ad417f1137ee) |
-| 1. Files and text | | | | | | |
+| 1. Files and text | 10,701 (+108) | 1,054 (0) | 43 (+43) | 20 (+20) | 11,818 (+171) | OmniChat [`7b90745`](https://github.com/Bobcat/omni-chat/commit/7b90745f9900efe91b801eba132f07e066416581) · [`e2eb1ab`](https://github.com/Bobcat/omni-chat/commit/e2eb1ab199c8063172388c694dda65b559da7914) · [`fe0b89b`](https://github.com/Bobcat/omni-chat/commit/fe0b89b55b1b8bd2d4cdc8e12f00e4bece42b75b) · Foundation [`c260f03`](https://github.com/Bobcat/spa-foundation/commit/c260f03bba5a566a89e2b73d8c52302343de8bb1) · [`6c3abc7`](https://github.com/Bobcat/spa-foundation/commit/6c3abc79f1c2091218bdad97a433973026216cdb) |
 | 2a. PDF reading | | | | | | |
 | 2b. PDF scrolling and selection | | | | | | |
 | 3. Structured text | | | | | | |
