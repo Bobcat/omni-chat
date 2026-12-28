@@ -97,14 +97,21 @@ def mixed_pdf(count=200):
     return document(objects)
 
 
-def paragraph_pdf(count=3):
-    lines = b" T* ".join(b"(Line %d of the paragraph) Tj" % n for n in range(1, 13))
+def paragraph_pdf(count=3, *, columns=False):
+    if columns:
+        # Leave a blank line after R08 opposite an occupied line in the left column.
+        left = b" T* ".join(b"(L%02d) Tj" % n for n in range(1, 23))
+        right = b" T* ".join(b"(R%02d) Tj" % n if n != 9 else b"" for n in range(1, 15))
+        text = b"BT /F 12 Tf 18 TL 30 485 Td " + left + b" ET BT 200 485 Td " + right + b" ET"
+    else:
+        lines = b" T* ".join(b"(Line %d of the paragraph) Tj" % n for n in range(1, 13))
+        text = b"BT /F 15 Tf 32 TL 30 485 Td " + lines + b" ET"
     return document([
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Count %d /Kids [%s] >>" % (count, b"3 0 R " * count),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 540] /Contents 4 0 R "
         b"/Resources << /Font << /F 5 0 R >> >> >>",
-        stream(b"BT /F 15 Tf 32 TL 30 485 Td " + lines + b" ET"),
+        stream(text),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ])
 
@@ -148,6 +155,21 @@ def check_selection(page, scroll):
     page.evaluate("getSelection().removeAllRanges()")
     scroll.evaluate("el => el.scrollTop += 30")
     expect(scroll.locator('[data-page="1"]')).to_have_count(0)
+
+
+def check_columns(page, scroll):
+    for first, last in ((5, 8), (10, 14)):
+        start = scroll.get_by_text(f"R{first:02}", exact=True).bounding_box()
+        end = scroll.get_by_text(f"R{last:02}", exact=True).bounding_box()
+        x = end["x"] + end["width"] - 1
+        y = end["y"] + end["height"] / 2
+        page.mouse.move(start["x"] + 1, start["y"] + start["height"] / 2)
+        page.mouse.down()
+        page.mouse.move(x, y, steps=20)
+        page.mouse.move(x, y + 1.5 * end["height"], steps=10)
+        page.mouse.up()
+        selected = page.evaluate("getSelection().toString()").split()
+        assert selected == [f"R{n:02}" for n in range(first, last + 1)], selected
 
 
 def check_scroll(page, panel):
@@ -340,6 +362,10 @@ def check_pdf(page, listing, mobile, screenshots, drag):
         data = paragraph_pdf()
         view.click()
         check_selection(page, scroll)
+        back.click()
+        data = paragraph_pdf(1, columns=True)
+        view.click()
+        check_columns(page, scroll)
         back.click()
     data = paragraph_pdf(20_001)
     view.click()
