@@ -194,7 +194,7 @@ function showTurn(turn, display) {
   return body;
 }
 
-export function mountInspector(root, { display, copyButton, showPane, onInspect }) {
+export function mountInspector(root, { display, copyButton, showPane, onInspect, back }) {
   const panel = root.querySelector("#inspector");
   const close = panel.querySelector(".pane-close");
   const rounds = panel.querySelector(".turn-rounds");
@@ -206,7 +206,7 @@ export function mountInspector(root, { display, copyButton, showPane, onInspect 
   const raw = actions.querySelector("button");
   const download = actions.querySelector("a");
   const traces = poolTraces();
-  let selected, chatId, pending, exchanges, expanded, side, index;
+  let selected, pending, exchanges, expanded, side, index;
 
   function clearView() {
     pending?.abort();
@@ -221,9 +221,9 @@ export function mountInspector(root, { display, copyButton, showPane, onInspect 
 
   function clear(restoreFocus = false) {
     clearView();
-    selected?.setAttribute("aria-expanded", "false");
+    selected?.button.setAttribute("aria-expanded", "false");
     panel.close();
-    if (restoreFocus) selected?.focus();
+    if (restoreFocus) selected?.button.focus();
     selected = exchanges = null;
   }
 
@@ -235,6 +235,8 @@ export function mountInspector(root, { display, copyButton, showPane, onInspect 
   async function show(view) {
     clearView();
     side = view;
+    selected.side = side;
+    selected.index = index;
     const saved = side === "turn";
     const exchange = exchanges?.[index];
     for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.value === side));
@@ -249,8 +251,8 @@ export function mountInspector(root, { display, copyButton, showPane, onInspect 
       pending = new AbortController();
       const { signal } = pending;
       try {
-        const { turnId } = selected.parentElement.dataset;
-        json = await getTurn(chatId, turnId, signal);
+        const { turnId } = selected.button.parentElement.dataset;
+        json = await getTurn(selected.chatId, turnId, signal);
         if (signal.aborted) return;
         body = showTurn(JSON.parse(json), display());
       } catch (error) {
@@ -263,7 +265,7 @@ export function mountInspector(root, { display, copyButton, showPane, onInspect 
       else if (exchange.prompt_text) download.before(copyButton("Copy prompt", exchange.prompt_text));
     }
     if (!exchanges) body.prepend(element("small", "Trace unavailable"));
-    else if (!selected.parentElement.dataset.turnId) body.prepend(element("small", "Not saved"));
+    else if (!selected.button.parentElement.dataset.turnId) body.prepend(element("small", "Not saved"));
     scroll.replaceChildren(body);
     scroll.scrollTo(0, 0);
     if (saved && index) body.querySelector(`[data-round="${index + 1}"]`)?.scrollIntoView({ block: "start" });
@@ -287,11 +289,11 @@ export function mountInspector(root, { display, copyButton, showPane, onInspect 
     actions.hidden = false;
   }
 
-  function inspect(button, id) {
-    onInspect();
+  function inspect(turn) {
+    if (turn === selected) return;
     clear();
-    selected = button;
-    chatId = id;
+    selected = turn;
+    const { button } = turn;
     button.setAttribute("aria-expanded", "true");
     const number = [...root.querySelectorAll(".inspect-turn")].indexOf(button) + 1;
     panel.querySelector("#turn-number").textContent = `Turn ${number}`;
@@ -301,10 +303,10 @@ export function mountInspector(root, { display, copyButton, showPane, onInspect 
     showPane(panel);
     close.focus({ preventScroll: true });
     button.scrollIntoView({ block: "nearest" });
-    index = 0;
+    index = turn.index ?? 0;
     expanded = {};
     if (saved && !exchanges?.some(exchange => exchange.request)) show("turn");
-    else if (exchanges) show("request");
+    else if (exchanges) show(turn.side ?? "request");
     else {
       rounds.hidden = true;
       for (const tab of tabs) tab.setAttribute("aria-pressed", "false");
@@ -315,20 +317,24 @@ export function mountInspector(root, { display, copyButton, showPane, onInspect 
   for (const tab of tabs) tab.onclick = () => show(tab.value);
   prev.onclick = () => { index--; show(side); };
   next.onclick = () => { index++; show(side); };
-  panel.oncancel = close.onclick = () => clear(true);
+  panel.oncancel = close.onclick = event => {
+    event.preventDefault();
+    back(!panel.matches(":modal"));
+  };
 
   function add(message, chatId) {
     const button = element("button", "Inspect", "inspect-turn");
     button.type = "button";
     button.setAttribute("aria-controls", panel.id);
     button.setAttribute("aria-expanded", "false");
-    button.onclick = () => inspect(button, chatId);
+    button.onclick = () => onInspect({ button, chatId });
     message.append(button);
   }
   return {
     add,
+    open: inspect,
     record(message, event) {
-      if (!traces.record(message, event, selected?.parentElement) || side === "turn") return;
+      if (!traces.record(message, event, selected?.button.parentElement) || side === "turn") return;
       if (side === "prompt" && !exchanges[index].prompt_text) show(side);
       else refreshExport();
     },

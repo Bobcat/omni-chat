@@ -285,6 +285,21 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     if not dev:
         assert not any("/turns/" in r for r in requests)
         expect(page.locator(".inspect-turn")).to_have_count(0)
+    draft.fill("Keep my draft")
+    toggle.click()
+    expect(rows).to_have_count(3)
+    page.go_back()
+    expect(page).to_have_url(target)
+    expect(panel).to_be_hidden()
+    expect(toggle).to_be_focused()
+    expect(draft).to_have_value("Keep my draft")
+    expect(page.locator(".assistant")).to_contain_text("Done.")
+    page.go_forward()
+    expect(panel).to_be_visible()
+    expect(panel.get_by_role("status")).to_be_empty()
+    page.keyboard.press("Escape")
+    expect(toggle).to_be_focused()
+    draft.fill("")
     toggle.click()
     if mobile:
         expect(handle).to_be_hidden()
@@ -300,7 +315,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         assert page.evaluate("localStorage.getItem('omni-chat.panel-width')") == str(resized)
         expect(handle).to_have_attribute("aria-valuenow", str(round(page.locator(".chat-log").bounding_box()["width"])))
     expect(rows).to_have_text(["chat.json", "chat.json", nested])
-    assert sum(r.endswith("/files") for r in requests) == 1
+    assert sum(r.endswith("/files") for r in requests) == 3
     expect(panel.locator("h3")).to_have_text(["Uploads", "Generated files"])
     if screenshots:
         page.mouse.move(1, 1)
@@ -442,6 +457,13 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         if mobile:
             assert back.bounding_box()["x"] < 20
             back.tap()
+        else:
+            page.locator(".inspect-turn").click()
+            expect(page.locator("#inspector")).to_be_visible()
+            page.go_back()
+            expect(panel).to_be_visible()
+            expect(page.locator("#inspector")).to_be_hidden()
+            back.click()
         page.locator(".inspect-turn").click()
         inspector = page.locator("#inspector")
         files = inspector.get_by_role("button", name="Files") if mobile else toggle
@@ -469,6 +491,29 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         inspector.get_by_role("button", name="Response").click()
         files.click()
         expect(rows).to_have_count(2)
+        page.go_back()
+        expect(panel).to_be_hidden()
+        expect(files).to_be_focused()
+        expect(inspector).to_contain_text("Round 2/2")
+        expect(inspector.locator("[value=response]")).to_have_attribute("aria-pressed", "true")
+        page.go_back()
+        expect(inspector).to_be_hidden()
+        expect(page.locator(".inspect-turn")).to_be_focused()
+        expect(page).to_have_url(target)
+        page.go_forward()
+        expect(inspector).to_be_visible()
+        expect(inspector).to_contain_text("Round 2/2")
+        expect(inspector.locator("[value=response]")).to_have_attribute("aria-pressed", "true")
+        page.go_forward()
+        expect(panel).to_be_visible()
+        view.click()
+        expect(preview.locator("td")).to_have_text("csv")
+        page.go_back()
+        expect(inspector).to_be_visible()
+        expect(panel).to_be_hidden()
+        page.go_forward()
+        expect(panel).to_be_visible()
+        expect(preview).to_be_hidden()
         view.click()
         expect(preview.locator("td")).to_have_text("csv")
         expect(panel.locator(".switch-pane")).to_be_hidden()
@@ -585,6 +630,9 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         hold = True
         page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(panel).to_contain_text("Loading files…")
+        if dev:
+            page.locator("#open-settings").click()
+            expect(page.locator("#settings-page")).to_be_visible()
         page.locator("#new-chat").click()
         expect(panel).to_be_hidden()
         expect(handle).to_be_hidden()
@@ -594,6 +642,12 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
             downloads.pop().fulfill(content_type="application/octet-stream", body=b"upload")
         assert downloaded.value.path().read_bytes() == b"upload"
         expect(rows).to_have_count(0)
+        if dev:
+            expect(page).to_have_url(target)
+            assert page.evaluate("!history.state?.paneDepth")
+            page.go_forward()
+            expect(panel).to_be_hidden()
+            page.go_back()
         hold = False
         for number in (2, 3):
             chat = f"/api/conversations/chat{number}"

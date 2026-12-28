@@ -10,7 +10,7 @@ export function saveBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 0);
 }
 
-export function mountFiles(root, chatId, inspector, showPane) {
+export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack }) {
   const button = root.querySelector("#files-toggle");
   const panel = root.querySelector("#chat-files");
   const status = panel.querySelector("[role=status]");
@@ -162,10 +162,11 @@ export function mountFiles(root, chatId, inspector, showPane) {
     }
   }
 
-  function close() {
+  function close(restoreFocus = false) {
     clearPreview();
     downloadError.textContent = "";
     panel.close();
+    if (restoreFocus) (root.querySelector("#inspector:modal") ? switchToFiles : button).focus({ preventScroll: true });
   }
 
   function reset() {
@@ -179,13 +180,8 @@ export function mountFiles(root, chatId, inspector, showPane) {
     refresh();
   }
 
-  button.onclick = switchToFiles.onclick = open;
-  function backToInspector() {
-    close();
-    (root.hasAttribute("data-wide") ? button : switchToFiles).focus();
-  }
-
-  panel.querySelector(".switch-pane").onclick = backToInspector;
+  button.onclick = switchToFiles.onclick = onOpen;
+  panel.querySelector(".switch-pane").onclick = () => navigateBack();
   panel.oncancel = dismiss.onclick = event => {
     if (event.type === "cancel" && !preview.hidden) {
       if (event.cancelable) event.preventDefault();
@@ -196,12 +192,9 @@ export function mountFiles(root, chatId, inspector, showPane) {
       }
       return back.click();
     }
-    const inspecting = root.querySelector("#inspector").open;
-    if (inspecting && panel.matches(":modal")) return backToInspector();
-    close();
-    if (inspecting) inspector.close(true);
-    else button.focus();
+    event.preventDefault();
+    navigateBack(!panel.matches(":modal"));
   };
   window.addEventListener("focus", () => refresh());
-  return { button, panel, close, reset, refresh };
+  return { button, panel, open, close, reset, refresh };
 }
