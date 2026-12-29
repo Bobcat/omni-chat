@@ -292,7 +292,7 @@ individual calls. A model that repairs a command can still pass.
 | File tasks | For 3–7 require a real code call reading the file and matching evidence in its results. Check the literal code for 5. For 6 require a passage containing “Corollary 5” and “financial”. For 8, 9 and 11 require a Markdown link resolving to the correct output file. Check 9 byte for byte. |
 | PDF | Read all pages with pinned pypdf in a fresh verification sandbox. Require all 200 code–amount pairs in order, exactly once, no extra pairs and the independently summed labelled total. Check layout as described below. |
 | Memory | Exercise the saved page offline as described below. Record the final bytes, calls before first save, total calls and rewrites. |
-| Recovery | For 10 require the specified first program and a `ValueError` containing `invalid literal for int() with base 10: '12,50'` in the diagnostic or stderr. Flag a different first error for quoting review. Require the next code call to succeed and print `2500`. Exclude only the intended error from the accidental failure rate. |
+| Recovery | For 10 require the specified first program and a `ValueError` containing `invalid literal for int() with base 10: '12,50'` in the diagnostic, stderr or redirected stdout. Bash may mask the exit code. Flag a different first error for quoting review. Require the next code call to succeed and print `2500`. Exclude only the intended error from the accidental failure rate. |
 | Calls | Count requested, rejected before execution, started and completed calls by tool. Record decoded bytes, exit code, stderr, truncation, rounds and attempts after closure. Flag unquoted heredoc delimiters in shell source, including `<<-`. Count a repaired failure once. |
 | Tokens and time | Sum input, cached input and output over all model rounds. Reasoning is part of output. Count replayed errors in subsequent input. Report error bytes separately. Measure wall time from submission to terminal event, plus tool `wait_ms` and `run_ms`. Exclude independent grading. |
 | Startup | Outside model trials run `ls /input` on an empty tree 30 times per image. Keep the first sample separate. Report median and p95 of the remaining end-to-end times and queue waits. Repeat with `python3 -c 'import numpy, pandas, pypdf'` on B and equivalent imports via `run_python` on A. |
@@ -442,10 +442,14 @@ $0.25 at the planning rates. Verify the rates before using
 The pinned file matches both reference totals in isolation.
 
 Exit codes are 0 for success, 1 for failed checks and 2 for setup
-errors. Each line in `results.jsonl` records one case, including
-automatic scores, calls, output and review flags. File reads are
-inferred from source and stdout. Check ambiguous cases by hand.
-Inspect `uitgaven.pdf.bin` only in isolation.
+errors. If a failed turn reveals an unavailable pool or unloaded model,
+the run stops before writing that score. Earlier rows stay in `results.jsonl`.
+**Review** counts each flagged case once, including automatic passes.
+Check the flags in its JSON record. File reads are inferred from source
+and stdout. A correct answer with missing required evidence stays a
+failure pending review. The suite saves `uitgaven.pdf.bin` before
+verification and retries the check once if the queue fills or times out.
+Inspect the file only in isolation.
 
 Test the scoring with scripted model responses and the installed
 Sandbox Pool. This uses both local fixtures and makes no model calls.

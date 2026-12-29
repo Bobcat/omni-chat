@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from tests.evals import code_tasks as tasks, run
 from app.upstreams.sandbox.client import ProgramResult, SandboxError, SandboxPool
+from app.upstreams.sandbox.files import Entry
 
 
 class Model:
@@ -24,6 +25,8 @@ class Model:
         round_details["metrics"] = {"engine_prompt_tokens": 200, "engine_cached_prompt_tokens": 50,
                                     "engine_output_tokens": 100}
         step = next(self.steps)
+        if isinstance(step, Exception):
+            raise step
         if isinstance(step, str):
             yield step
         else:
@@ -79,11 +82,38 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
                      stderr="ValueError: " + tasks.DIAGNOSTIC)
         second = dict(name="run_python", program="print(1250*2)", stdout="2500\n", exit_code=0,
                       outcome="succeeded", call_id="second")
+        escaped = dict(first, program=r'python3 -c "print(int(\"12,50\") * 2)"')
+        redirected = dict(escaped, program=escaped["program"] + " 2>&1", stdout=first["stderr"], stderr="")
+        masked = dict(escaped, program=escaped["program"] + " || true", exit_code=0)
         for calls, ok in [([first, second], True), ([first, first, second], False),
+                          ([escaped, second], True), ([redirected, second], True),
+                          ([masked, dict(second, stdout="2500.0")], True),
+                          ([masked, dict(second, stdout="2500.01")], False),
                           ([dict(first, stderr="ValueError: int() base must be >= 2 and <= 36"), second], False),
                           ([first], False)]:
             result = await tasks.grade(10, case, "2500", calls, None, None, "")
             self.assertEqual(not result["errors"], ok)
+
+    async def test_escaped_dollar_and_number_labels(self):
+        case = tasks.tasks([5])[5]
+        code = (r"import csv; print(sum(int(r['cent']) for r in csv.DictReader(open('/input/codes.csv')) "
+                r"if r['code']=='AB\$125' and r['status']=='open'))")
+        for program in (f'python3 -c "{code}"', f"python3 <<PY\n{code}\nPY"):
+            call = dict(program=program, name="bash", stdout="AB$125: 1809", call_id="a", exit_code=0,
+                        outcome="succeeded")
+            for text in ("Totaal voor AB$125: 1809", r"AB\$125: 1809"):
+                result = await tasks.grade(5, case, text, [call], None, None, "")
+                self.assertEqual(result["evidence"], "a")
+                self.assertFalse(result["errors"])
+            result = await tasks.grade(5, case, "1809", [dict(call, stdout="7000")], None, None, "")
+            self.assertTrue(result["errors"] and result["review_evidence"])
+            self.assertTrue((await tasks.grade(5, case, "1809 of 7000", [call], None, None, ""))["errors"])
+        case = tasks.Case("", {"uitgaven_1000.csv": b""}, "229 9176357")
+        for value, ok in [("9176357.0", True), ("9.176.357.0", True), ("91763.57", False)]:
+            call = dict(call, program="read_csv('/input/uitgaven_1000.csv')", stdout="229 " + value)
+            result = await tasks.grade(3, case, "1. 229\n2. 9176357", [call], None, None, "")
+            self.assertEqual(not result["errors"], ok)
+            self.assertEqual(bool(result.get("review_evidence")), not ok)
 
     def test_links_and_shell_flags(self):
         path = "output/Kopie 1.txt"
@@ -97,7 +127,11 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
         run.classify(call)
         self.assertEqual((call["heredocs"], call["unquoted"]), (2, 1))
         self.assertTrue(call["review_masked_error"])
-        call["program"] = 'python3 -c "print(\'AB$125\')"'
+        call["program"] = "python3 <<'PY'\nprint(1 << 3, '$')\nPY"
+        run.classify(call)
+        self.assertEqual((call["heredocs"], call["unquoted"]), (1, 0))
+        self.assertNotIn("review_quoting", call)
+        call["program"] += '\npython3 -c "print(\'AB$125\')"'
         run.classify(call)
         self.assertTrue(call["review_quoting"])
 
@@ -132,6 +166,53 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(rows), 26)
         self.assertEqual([r["case"] for r in rows[-6:]], list(tasks.QUICK))
         self.assertIn("Pass", output.getvalue())
+
+    async def test_pool_outage_preserves_only_valid_rows(self):
+        for catalog in ({}, run.PoolError("disconnected"), {"test": {"remote": False}}):
+            with (
+                TemporaryDirectory() as directory,
+                patch.object(run, "mkdtemp", return_value=directory),
+                patch.object(run, "reply_controls", return_value={}),
+                patch.object(run.LLMPool, "stream_reply", Model("7251041", run.PoolError("failed")).stream_reply),
+                patch.object(run.LLMPool, "loaded_chat_models", side_effect=[catalog]),
+                patch.object(SandboxPool, "configured", return_value=SimpleNamespace(available=True)),
+                redirect_stdout(StringIO()),
+            ):
+                args = SimpleNamespace(model="test", tasks=[1, 5], allow_remote=False)
+                if isinstance(catalog, dict) and "test" in catalog:
+                    self.assertEqual(await run.run(args), 1)
+                    count = 2
+                else:
+                    with self.assertRaises(run.HTTPException):
+                        await run.run(args)
+                    count = 1
+                self.assertEqual(len((Path(directory) / "results.jsonl").read_text().splitlines()), count)
+
+    async def test_pdf_saved_before_queue_retry(self):
+        path = self.directory / "uitgaven.pdf.bin"
+
+        async def execute(deadline, *, on_admitted, **options):
+            on_admitted()
+            return ProgramResult("", output=(Entry("output/uitgaven.pdf", b"fixture", 1),))
+
+        runner = SimpleNamespace(available=True, run=execute)
+        for reason, attempts in [("queue_timeout", 2), ("queue_full", 2), ("identity", 1)]:
+            with patch.object(tasks, "verify_program", side_effect=[SandboxError("busy", reason=reason),
+                                                                   ProgramResult("1")]) as check:
+                result = run.evaluate(Model(python("pass"), "[PDF](attachment:/output/uitgaven.pdf)"),
+                                      {}, runner, "PDF creation", 8, tasks.tasks([8])[8], self.directory)
+                if attempts == 1:
+                    with self.assertRaises(SandboxError):
+                        await result
+                else:
+                    row = await result
+                    self.assertTrue(row["passed"] and row["review"])
+                    with redirect_stdout(StringIO()) as table:
+                        run.summary([row])
+                    self.assertRegex(table.getvalue(), r"PDF creation\s+1/1\s+1\s")
+                self.assertEqual(check.await_count, attempts)
+                self.assertEqual(path.read_bytes(), b"fixture")
+                path.unlink()
 
     async def test_remote_requires_opt_in_and_estimate(self):
         args = SimpleNamespace(model="deepseek-flash", tasks=[1], allow_remote=False)
@@ -214,6 +295,8 @@ class IsolatedChecks(unittest.IsolatedAsyncioTestCase):
                         "csv.DictReader(open('/input/uitgaven_1000.csv')) if r['status']=='open']\n"
                         "print(len(rows),sum(rows))"), "229 en 9176357"]),
             (5, [bash("awk -F, '$1==\"AB$125\" && $3==\"open\"{s+=$2} END{print s}' /input/codes.csv"), "1809"]),
+            (5, [bash(r'awk -F, "\$1==\"AB\$125\" && \$3==\"open\"{s+=\$2} END{print s}" /input/codes.csv'),
+                 "AB$125: 1809"]),
             (7, [python("from pypdf import PdfReader\ntext=' '.join(p.extract_text() for p in "
                         "PdfReader('/input/10_test.pdf').pages)\ni=text.index('30,000 genes');print(text[i:i+100])"),
                  "30.000 en 30"]),

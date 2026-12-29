@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 from urllib.parse import unquote
 
+from app.upstreams.sandbox.client import SandboxError
 from .eval_loop_reasoning import Case, cases, verify_program
 
 
@@ -54,8 +55,12 @@ def tasks(ids):
     return {i: selected[i] for i in ids}
 
 
-def numbers(text):
+def numbers(text, task=None, *, output=False):
+    if task == 5:
+        text = re.sub(r"\bAB\\?\$125\b", "", text)
     text = re.sub(r"(?<=\d)[., \u00a0\u202f](?=\d{3}\b)", "", text.replace("−", "-"))
+    if output:
+        text = re.sub(r"(?<=\d)\.0+\b", "", text)
     return re.findall(r"-?\d+", text)
 
 
@@ -106,7 +111,12 @@ async def grade(task, case, answer, calls, files, runner, owner):
             if entry.data != COPY.encode():
                 errors.append("copy differs")
             return dict(errors=errors)
-        check = await verify_program(runner, owner, (entry,), PDF_CHECK)
+        try:
+            check = await verify_program(runner, owner, (entry,), PDF_CHECK)
+        except SandboxError as exc:
+            if exc.reason not in ("queue_timeout", "queue_full"):
+                raise
+            check = await verify_program(runner, owner, (entry,), PDF_CHECK)
         rows = int(check.stdout) if check.exit_code == 0 and check.stdout.strip().isdigit() else -1
         if rows < 0:
             errors.append("unreadable PDF or incorrect rows or total")
@@ -114,14 +124,16 @@ async def grade(task, case, answer, calls, files, runner, owner):
 
     name = next(iter(case.inputs), "")
     expected = case.target.split()
-    errors = [] if numbers(answer.replace(name, "")) == expected else ["wrong numeric answer"]
+    if len(expected) == 2:
+        answer = re.sub(r"^\s*1[.)][ \t]+([^\n]+)\n\s*2[.)][ \t]+", r"\1\n", answer)
+    errors = [] if numbers(answer.replace(name, ""), task) == expected else ["wrong numeric answer"]
     code = [c for c in calls if c["name"] in ("bash", "run_python")]
     if task == 10:
         first, second = (code + [{}, {}])[:2]
-        diag = first.get("diagnostic", "") + first.get("stderr", "")
+        diag = "\n".join(first.get(k, "") for k in ("diagnostic", "stderr", "stdout"))
         program = first.get("program", "").strip()
-        literal = program == FIRST if first.get("name") == "run_python" else FIRST in program
-        if literal and first.get("exit_code") and "ValueError" in diag and DIAGNOSTIC in diag:
+        literal = program == FIRST if first.get("name") == "run_python" else FIRST in program.replace(r'\"', '"')
+        if literal and first.get("exit_code") is not None and "ValueError" in diag and DIAGNOSTIC in diag:
             first["expected_error"] = True
         else:
             first["review_quoting"] = True
@@ -134,14 +146,16 @@ async def grade(task, case, answer, calls, files, runner, owner):
         if name and (not re.search(r"/input\b|" + re.escape(name), program)
                      or not re.search(r"\b(?:open\s*\(|read|PdfReader|awk|cat|sed|grep|cut)|<", program)):
             continue
+        if c["name"] == "bash":
+            program = program.replace(r"\$", "$")
         if task == 5 and "AB$125" not in program:
             continue
         passage = task == 7 and re.search(
             r"\b30[,. ]?000\s+genes\b.{0,160}\b30\b.{0,80}\bculprits\b", stdout, re.I | re.S)
-        if passage or numbers(stdout) == expected or any(numbers(line) == expected for line in stdout.splitlines()):
+        if passage or any(numbers(s, task, output=True) == expected for s in (stdout, *stdout.splitlines())):
             if expected[-1] in numbers(program):
                 c["review_literal"] = True
             return dict(errors=errors, evidence=c["call_id"])
     if task != 1:
-        errors.append("missing execution evidence")
+        return dict(errors=errors + ["missing execution evidence"], evidence=None, review_evidence=not errors)
     return dict(errors=errors, evidence=None)

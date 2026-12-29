@@ -18,7 +18,7 @@ import httpx
 from app.config import ChatSettings, LIMITS, load_settings
 from app.conversation.controller import Conversation
 from app.conversation.tool_selection import select_reply_tools
-from app.main import reply_controls
+from app.main import reply_controls, require_loaded_model
 from app.tools.web_search import WebSearch
 from app.upstreams.llm.client import LLMPool, PoolError
 from app.upstreams.sandbox.client import SandboxError, SandboxPool
@@ -62,12 +62,13 @@ def classify(c):
     error = c.get("error", "")
     detail = c.get("stderr", "") + c.get("diagnostic", "")
     if c["name"] == "bash":
-        source = c["program"]
+        # Ignore shifts and dollar signs inside the heredoc body.
+        source = re.sub(r"""(?ms)(?<!<)(<<-?[ \t]*['"\\]?(\w+)['"]?[^\n]*\n).*?^\t*\2$""", r"\1", c["program"])
         delimiters = re.findall(r"(?<!<)<<-?(?!<)[ \t]*([^\s;<>|&]+)", source)
         c["heredocs"] = len(delimiters)
         c["unquoted"] = sum(not re.search(r"['\"\\]", d) for d in delimiters)
         c["python_invocations"] = len(re.findall(r"\bpython(?:3(?:\.12)?)?\b", source))
-        if not delimiters and re.search(r"[$\x60\\]", source):
+        if re.search(r"[$\x60\\]", source):
             c["review_quoting"] = True
         if c.get("exit_code") == 0 and "Traceback (most recent call last)" in detail:
             c["review_masked_error"] = True
@@ -151,29 +152,33 @@ async def evaluate(pool, controls, runner, group, key, case, directory):
     calls = list(calls_for(turn, observed))
     extra = {}
     if observed:
-        extra = await grade(key, case, answer, calls, files, runner, owner)
-        errors.extend(extra.pop("errors"))
         if key == 8 and (pdf := files.entries.get("output/uitgaven.pdf")) and pdf.data:
             (directory / "uitgaven.pdf.bin").write_bytes(pdf.data)
+        extra = await grade(key, case, answer, calls, files, runner, owner)
+        errors.extend(extra.pop("errors"))
     else:
         extra["mocked"] = True
+    review = any(value for record in (extra, *calls) for k, value in record.items()
+                 if k.startswith("review_") or k == "unquoted")
     steps = [{k: s[k] for k in ("status", "finish_reason", "metrics") if k in s} for s in turn.rounds]
     return dict(model=pool.model, controls=controls, group=group, case=key, status=turn.status, answer=answer,
-                errors=errors, passed=not errors, calls=calls, steps=steps, seconds=elapsed, **usage(steps), **extra)
+                errors=errors, passed=not errors, review=review, calls=calls, steps=steps, seconds=elapsed,
+                **usage(steps), **extra)
 
 
 def summary(rows):
     groups = defaultdict(list)
     for row in rows:
         groups[row["group"]].append(row)
-    print("Group          Pass  Calls   Output  Seconds   Flash USD")
+    print("Group           Pass Review  Calls   Output  Seconds   Flash USD")
     for group, items in groups.items():
         score = f"{sum(r['passed'] for r in items)}/{len(items)}"
+        review = sum(r["review"] for r in items)
         calls = sum(len(r["calls"]) for r in items)
         seconds = sum(r["seconds"] for r in items)
         output = sum(r["output"] for r in items) if all(r["output"] is not None for r in items) else "-"
         cost = f"{sum(r['cost'] for r in items):.6f}" if all(r["cost"] is not None for r in items) else "-"
-        print(f"{group:14} {score:>5} {calls:6} {str(output):>8} {seconds:8.1f} {cost:>11}")
+        print(f"{group:14} {score:>5} {review:6} {calls:6} {str(output):>8} {seconds:8.1f} {cost:>11}")
 
 
 async def run(args):
@@ -208,6 +213,8 @@ async def run(args):
             search_date.today.return_value = grounding.CLOCK.date()
             for group, key, case in suite:
                 row = await evaluate(pool, controls, runner, group, key, case, directory)
+                if row["status"] == "failed":
+                    await require_loaded_model(pool, args.model, include_remote=args.allow_remote)
                 print(json.dumps(row), file=out, flush=True)
                 rows.append(row)
         summary(rows)
