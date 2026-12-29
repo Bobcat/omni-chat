@@ -1,7 +1,7 @@
 import asyncio
 from dataclasses import dataclass, replace
 import json
-from time import monotonic
+from time import monotonic, time
 
 from app import prompts
 from app.config import LIMITS
@@ -108,7 +108,7 @@ class RunPython(ReplyTool):
                             await self.files.save(snapshot, result.output)
                             prepared.publication = "changed" if changes or before.keys() != after.keys() else "unchanged"
                             if changes:
-                                prepared.file_changes = {"at": monotonic(), "paths": changes}
+                                prepared.file_changes = {"at": time(), "paths": changes}
                         except UploadLimit:
                             prepared.publication = "discarded"
                             return replace(result, output=None, files_error="quota")

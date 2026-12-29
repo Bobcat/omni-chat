@@ -235,6 +235,7 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
 
   function open(name, blob, { keepPosition = false } = {}) {
     const position = keepPosition ? pdf?.position() : undefined;
+    const top = keepPosition ? host.scrollTop : 0;
     clear();
     const { size } = blob;
     const truncated = size > textLimit;
@@ -251,6 +252,7 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
     const reader = new FileReader();
     cancel = () => reader.abort();
     reader.onerror = () => notice("Could not read the file.");
+    if (top) reader.onloadend = () => host.scrollTo(0, top);
     reader.onload = () => {
       const image = /\.(png|jpe?g|webp)$/i.exec(name);
       if (image) return showImage(name, image[1].toLowerCase(), blob, reader.result);
