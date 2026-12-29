@@ -2,6 +2,12 @@
 
 **Design · 29 December 2026**
 
+**Experiment update.** We paused rewriting after Gemma treated a proposal
+as an agreement. A [revised pilot](history-summary-reader-results.md)
+compared the notice alone with selected original exchanges. We stopped
+after 80 reader turns. The original summary comparison below remains
+on hold. Production Auto still uses its index.
+
 After compaction, “Let's continue” should be enough to resume work.
 The assistant needs the current state, the scope of earlier decisions
 and the next open question. For details it can consult `/chat.json`
@@ -13,7 +19,7 @@ and a short notice. Test whether original turn positions help the reader
 recover details. Keep the index in production during the trials.
 Decide separately what to show when a summary is missing.
 
-The first reader trial stops after **48 turns**. The design covers
+The original plan stops the first reader trial after **48 turns**. The design covers
 both ordinary chat and coding work. It adds no cross-chat memory.
 
 ## What changes for the reader
@@ -592,6 +598,7 @@ findings, measurements and LOC before moving on.
 | 1 · Writer | 20 of 33 calls | No reader trials | 11 hit the output limit. One unverified test pass. | 51.36 s · $0.0741 illustrative | [Paused for review](history-summary-writer-results.md) |
 | 1 · Exploratory selection and rewrite | 30 updates, 60 calls | No reader trials | 70/92 required facts. Three rejected summaries. | 19.76 s · $0.0280 illustrative | [Keep phase 2 on hold](history-summary-writer-results.md#select-first-then-write) |
 | 1 · Selection only | 114 selections across six histories, including repeats | No reader trials | With overlap, the new cases retained 233/234 sets of evidence before the limit and 179/234 within 6 KiB. | Local Gemma 4, thinking off | [Keep phase 2 on hold](history-summary-writer-results.md#keep-the-selected-exchanges) |
+| Revised reader pilot · B vs A | 78 of 80 completed | 23 / 16 / 1 | Two context failures in A. Two unsupported test passes in B. | 461.5 s · $0.21965 illustrative reader cost | [Review the paired answers](history-summary-reader-results.md) |
 | 2a · Access off | | | | | |
 | 2b · Access on | | | | | |
 | 3 · Confirmation | | | | | |

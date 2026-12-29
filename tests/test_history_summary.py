@@ -1,4 +1,4 @@
-"""Offline checks for the summary writer trial."""
+"""Offline checks for the history writer and reader trials."""
 
 import io
 import json
@@ -9,7 +9,7 @@ from hashlib import sha256
 import httpx
 
 from app.conversation.model import ChatTurn
-from tests.evals import eval_history_summary as writer
+from tests.evals import eval_history_reader as reader, eval_history_summary as writer
 
 
 def response(turns, text="A historical statement."):
@@ -18,6 +18,29 @@ def response(turns, text="A historical statement."):
 
 
 class SummaryTrial(unittest.TestCase):
+    def test_reader_keeps_whole_pairs_and_omits_early_walk_decision(self):
+        cases = json.loads((writer.ROOT / "reader.json").read_text())
+        chats = dict(reader.fixtures())
+        self.assertEqual(cases.keys(), chats.keys())
+        for name, turns in chats.items():
+            case = cases[name]
+            self.assertEqual(writer.digest([t.record() for t in turns]), case["hash"])
+            kept = case["kept"]
+            self.assertEqual(kept, case["selected"][5 if name == "walk" else 0:])
+            self.assertLess(max(kept), len(turns) - 2)
+            for access in (False, True):
+                notice, = reader.prefix(turns, [], access)
+                self.assertEqual(writer.prompts.INDEX_UNAVAILABLE in notice["content"], not access)
+                messages = reader.prefix(turns, kept, access)
+                self.assertTrue(messages[0]["content"].startswith(notice["content"]))
+                self.assertEqual([m["role"] for m in messages[1:-1]], ["user", "assistant"] * len(kept))
+                if name == "walk":
+                    self.assertNotIn("kluis 73", writer.compact(messages))
+                    self.assertIn("Oranjerie", writer.compact(messages))
+                if name == "import-long":
+                    self.assertIn("bash (exit 2)", writer.compact(messages))
+                    self.assertNotIn("tool_calls", writer.compact(messages))
+
     def test_selection_only_keeps_the_same_question_and_shares_the_first_batch(self):
         fixture = writer.ROOT / "selection.json"
         self.assertEqual(sha256(fixture.read_bytes()).hexdigest(),
