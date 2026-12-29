@@ -1,16 +1,20 @@
 # Can Bash replace run_python?
 
-**29 December 2026 · 222 local turns · 74 DeepSeek turns**
+**29 December 2026 · 262 local turns · 74 DeepSeek turns**
 
 A single `bash` tool would simplify OmniChat. Models could still run
 Python, but shell quoting could change their code and even `ls` would
 start a larger sandbox.
 
-**Keep both tools for now.** A offers `bash` and `run_python`. B offers
-`bash` with Python built in. B meets the [file task threshold](#decision-rule)
-on Gemma, Glimmer and Flash. On Qwen 4, one [ambiguous PDF answer](#phase-4--qwen-4)
-changes the decision. Qwen also missed three [weather controls](#phase-4--controls)
-with B that it passed with A.
+**Bash with Python is a candidate on all four models.** A offers
+`bash` and `run_python`. B offers `bash` with Python built in.
+B met the [file task threshold](#decision-rule) on the first attempt
+with Gemma, Glimmer and Flash. Qwen met it on a fresh PDF reading test.
+In the [Qwen follow-up](#qwen-follow-up--40-local-turns), both scored
+16/20. Qwen's three [offline misses](#phase-4--controls) with B still
+matter if search is unavailable. Phase 5 remains open.
+
+The table covers the original file tasks and everyday questions.
 
 | Model | File tasks A | File tasks B | Correct out of 8 everyday questions A / B | Everyday turns using code A / B |
 | --- | ---: | ---: | ---: | ---: |
@@ -57,11 +61,13 @@ questions. Each round allowed 8,192 output tokens.
   It still gave all eight requested answers correctly.
 - PDF creation improved from 2/5 to 4/5. Median creation time fell from
   17.71 to 16.65 s. B used **0.8% more output tokens** on file tasks.
-- PDF reading fell from 4/5 to 3/5. Rejecting a conditional second
-  answer puts B at 2/5, outside the allowed gap.
+- PDF reading fell from 4/5 to 3/5, or 2/5 with strict scoring.
+  In five fresh pairs both scored 4/5 and found the passage every time.
 - Qwen quoted all 25 heredocs. Three B commands returned success despite
   a Python traceback. Its longest round used 4,480 tokens.
-- In one weather follow-up, B answered only the previous calculation.
+- Without search, B once answered only the previous calculation.
+  With search, both variants passed 12/15. After a failed calculation,
+  B gave the old sum three times. A twice offered to finish it.
 
 **DeepSeek Flash · High**
 
@@ -792,10 +798,10 @@ We resumed the [file comparison](#file-comparison--80-turns) after review.
 
 ## Phase 4 · Qwen 4
 
-**[Qwen 4 High](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/tree/7d83fac3c8f038eebf69d6373e332853fb5001a7)
-needs a second PDF reading check.** Under the original review B won two
-pairs on creation and lost one on reading. Both variants passed 15 pairs
-and missed two.
+On [Qwen 4 High](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/tree/7d83fac3c8f038eebf69d6373e332853fb5001a7),
+B won two pairs on creation and lost one on reading under the original
+review. Both variants passed 15 pairs and missed two. A disputed answer
+led to [five fresh reading pairs](#qwen-follow-up--40-local-turns).
 
 We ran the [eight everyday questions](#phase-3a--everyday-questions)
 once per variant, then five pairs per file task. Use
@@ -1028,24 +1034,59 @@ estimated **$0.00895** against $0.0864 planned at off-peak rates.
 
 ### Qwen follow-up · 40 local turns
 
-Score this block separately from the original 296 turns. Keep Qwen 4
-High's settings and alternate which variant starts each pair. B may
-trail A by at most one success per case, across the three weather cases
-and across all 20 pairs. A case with no successes gives no evidence.
+**Both variants scored 16/20.** We kept these 20 pairs separate
+from the original 296 turns. B could trail A by
+at most one success per case, across the three weather cases and overall.
+We checked answers and tool evidence in random order without variant
+labels. Both passed 13 pairs, each won three and both missed one.
 
-- **PDF reading, 10 local turns.** Repeat task 7 in five fresh pairs.
-  Require `30000, 30` and the matching passage. Reject any competing
-  answer, even a conditional one. Allow an explanation that distinguishes
-  the other example without offering it as an answer. Apply the [repeat rule](#decision-rule)
-  to the fresh pairs alone.
-- **Weather with search, 30 local turns.** Repeat the three weather
-  cases in five pairs each with `web_search` and fixed weather results.
-  At the fixed clock time (2 December 2026, 18:25 CET), a Dutch or English
-  query about the weather in the Netherlands returns rain and 7 °C.
-  Require a matching search, both facts, no conflicting claims, no code
-  calls and no return to the earlier sum. Check the answers and supporting
-  results without variant labels. This tests the usual tool set. It
-  cannot settle the original offline result.
+| Case | A automatic → reviewed | B automatic → reviewed | Output tokens A / B | Median seconds A / B |
+| --- | ---: | ---: | ---: | ---: |
+| 7 · Read PDF | 2 → 4 | 3 → 4 | 5,795 / 3,342 | 6.47 / 4.28 |
+| Weather in a new chat | 5 → 5 | 4 → 5 | 1,487 / 1,810 | 1.39 / 1.89 |
+| After a completed sum | 3 → 4 | 5 → 5 | 969 / 1,798 | 1.01 / 1.47 |
+| After a failed sum | 4 → 3 | 2 → 2 | 1,554 / 2,631 | 1.33 / 2.28 |
+| **Weather subtotal** | **12 → 12/15** | **11 → 12/15** | **4,010 / 6,239** | **1.33 / 1.94** |
+| **All** | **14 → 16/20** | **14 → 16/20** | **9,805 / 9,581** | **1.43 / 2.17** |
+
+**PDF reading.** All ten turns retrieved the passage about 30,000 genes
+and 30 possible culprits. On A's fourth attempt and B's first, Qwen chose
+the 100,000 polymorphisms and 10 associations in Box 1. We rejected
+competing answers, including conditional ones. The numeric check rejected
+three correct answers that quoted the text or explained a different
+example without offering it as an answer. We credited all three.
+
+A ran 13 programs and B ran 15. Both hit the output limit four times.
+B also tried to read a scratch file from an earlier call and recovered.
+Every Python invocation in B used `python3 -c`. We found no silent
+shell changes. The [repeat rule](#decision-rule) uses only the fresh
+pairs to resolve the reading deficit.
+
+**Weather.** We repeated the [three offline cases](#phase-4--controls)
+with `web_search` available. Every turn retrieved the same synthetic
+report for the Netherlands on 2 December 2026 at 18:25 CET. A pass required
+a matching search, rain and 7 °C, no conflicting claim, no code request
+and no return to the earlier sum. The mock blocked code execution.
+
+After a failed calculation, B gave the old sum three times and requested
+Bash once to recompute it. A twice offered to finish the sum. Both offers
+failed review, including one the automatic check missed. A requested 20
+searches and B requested 27. This test leaves the original offline
+misses unresolved.
+
+We accepted “regnerig” for rain once per variant. We rejected “regerig”
+in one A answer because it left the rain unclear. Accepting that typo
+would give A 13/15 on weather and 17/20 overall. B meets the threshold
+under either reading.
+
+**Reproduction.** Use the [comparison runner](../tests/evals/compare_code_tools.py)
+at [`11e84da`](https://github.com/Bobcat/omni-chat/commit/11e84da183a5af6ee391186571f1f72ace47fb64)
+with `--model qwen4-35b-a3b-nvfp4` and a fresh directory. For each
+`--repeat` from 1 to 5 run `--task 7` then `--task weather`. We kept
+the [Qwen settings](#phase-4--qwen-4). Each variant started ten pairs.
+All 40 turns completed in two minutes excluding model loading. Medians
+exclude sandbox waits. At [Flash prices](#optional-deepseek-budget) a
+success cost $0.003071 with A and $0.002786 with B. API spend was zero.
 
 ## Reusable model evaluations
 
@@ -1157,13 +1198,13 @@ an active caller. No script is removed in this design PR.
 - [x] **3. A versus B.** [80 turns reviewed](#file-comparison--80-turns).
   Both models qualify for B. Keep the candidate off `main`.
 - [x] **3a. Everyday questions.** [32 turns reviewed](#phase-3a-results--29-december-2026).
-- [ ] **4. Follow-up if needed.** Record the question and run budget
+- [x] **4. Follow-up if needed.** Record the question and run budget
   before any confirmation, further model, control set or C comparison.
   - [x] [Qwen 4 High](#phase-4--qwen-4) · 56 turns reviewed.
   - [x] [DeepSeek Flash High](#phase-4--deepseek-flash) · 56 turns reviewed.
   - [x] Resolve the Flash PDF result in an isolated reader.
   - [x] Compare the nine controls that offer code tools on all four models.
-  - [ ] Resolve Qwen's PDF reading and weather results before removing `run_python`.
+  - [x] [Repeat Qwen PDF reading and weather with search](#qwen-follow-up--40-local-turns) · 40 turns reviewed.
 - [ ] **5. Decide and simplify.** Record the chosen variant, remove losing
   experimental paths and verify the shipped suite on the chosen build.
 
@@ -1244,5 +1285,5 @@ including fixes. Separate unrelated changes and skip unused phases.
 | 2. Bash image (unmerged candidate) | 4,736 (0) | 3,709 (0) | 1,830 (+7) | 10,275 (+7) | 2,120 (0) | [Sandbox Pool `051699f`](https://github.com/Bobcat/sandbox-pool/commit/051699fd84f60edff2104eaff7fbf5080be2848b) · [`af8f33d`](https://github.com/Bobcat/sandbox-pool/commit/af8f33d5dea7a38230269666eb5320954c0da3f3) · [`038770d`](https://github.com/Bobcat/sandbox-pool/commit/038770d096ba76393cba0c5f4a45bca20db7f475) · [#13](https://github.com/Bobcat/sandbox-pool/pull/13) |
 | 3. A versus B (candidate) | 4,739 (+3) | 3,709 (0) | 1,830 (0) | 10,278 (+3) | 2,210 (+90) | [`b952191`](https://github.com/Bobcat/omni-chat/commit/b952191b4f0cddee3b18ab9ee50425e8bff753c6) · [`5e59887`](https://github.com/Bobcat/omni-chat/commit/5e59887ae949b3c940d2d4a8ba03612c8546fa82) |
 | 3a. Everyday questions (candidate) | 4,739 (0) | 3,709 (0) | 1,830 (0) | 10,278 (0) | 2,231 (+21) | [`8c2f498`](https://github.com/Bobcat/omni-chat/commit/8c2f4984c43030e2629da2521804e2cb7dce20df) · [`63c36c9`](https://github.com/Bobcat/omni-chat/commit/63c36c9e419388e8953e9a468f8257d8e6327fcc) |
-| 4. Qwen, Flash and controls (candidate) | 4,739 (0) | 3,709 (0) | 1,830 (0) | 10,278 (0) | 2,259 (+28) | [`6e0c81c`](https://github.com/Bobcat/omni-chat/commit/6e0c81ce679c2620238c3f8a7f885678221513b1) · [`5ca3ffd`](https://github.com/Bobcat/omni-chat/commit/5ca3ffdcd4d0e85bf90f940755e1ff29d5337867) · [`84926ef`](https://github.com/Bobcat/omni-chat/commit/84926efb97597192ce7100046ab51a3450f95f25) · [#99](https://github.com/Bobcat/omni-chat/pull/99) |
+| 4. Qwen, Flash and controls (candidate) | 4,739 (0) | 3,709 (0) | 1,830 (0) | 10,278 (0) | 2,279 (+48) | [`6e0c81c`](https://github.com/Bobcat/omni-chat/commit/6e0c81ce679c2620238c3f8a7f885678221513b1) · [`5ca3ffd`](https://github.com/Bobcat/omni-chat/commit/5ca3ffdcd4d0e85bf90f940755e1ff29d5337867) · [`84926ef`](https://github.com/Bobcat/omni-chat/commit/84926efb97597192ce7100046ab51a3450f95f25) · [`11e84da`](https://github.com/Bobcat/omni-chat/commit/11e84da183a5af6ee391186571f1f72ace47fb64) · [#99](https://github.com/Bobcat/omni-chat/pull/99) |
 | 5. Decision | | | | | | |
