@@ -134,9 +134,9 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(events[4]["text"], "Zie de Python-documentatie.")
         for reply in replies:
             self.assertEqual(reply["instructions"], instructions)
-            self.assertIn("In written answers, cite web_search results by their assigned numbers", instructions)
-            self.assertIn("Only use citation numbers returned by web_search after the latest user message", instructions)
-            self.assertIn("independent lookups", reply["tools"][0]["function"]["description"])
+            self.assertIn("In written answers, cite web_search results by number", instructions)
+            self.assertIn("Use only numbers returned after the latest user message", instructions)
+            self.assertIn("Use separate calls for separate questions", reply["tools"][0]["function"]["description"])
         self.assertTrue(all(reply["parallel_tool_calls"] for reply in replies))
         self.assertEqual(replies[1]["tools"], replies[0]["tools"])
         self.assertEqual(replies[1]["messages"][-2]["tool_calls"], [tool_call])
