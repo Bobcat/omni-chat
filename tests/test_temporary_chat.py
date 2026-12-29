@@ -866,7 +866,7 @@ class LimitTests(unittest.TestCase):
                         {"total_file_bytes": 0}, {"public_guest_file_bytes": -1},
                         {"local_file_reserve_bytes": -1}, {"local_file_reserve_bytes": LIMITS.total_file_bytes},
                         {"download_timeout_s": 0},
-                        {"message_chars": True}, {"temporary_idle_s": 0}, {"code_bytes": 8193},
+                        {"message_chars": True}, {"temporary_idle_s": 0}, {"code_bytes": 20_481},
                         {"voice_frame_bytes": 1000}, {"voice_frame_bytes": 2561}, {"message_timeout_s": 0},
                         {"unknown": 2}, {"code_timeout_s": 0}):
             with self.subTest(updates=updates), self.assertRaises(ValidationError):

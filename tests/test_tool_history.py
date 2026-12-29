@@ -246,10 +246,10 @@ class ToolHistoryTests(ChatFixture):
     def test_oversize_programs_return_errors_and_allow_a_retry_within_the_shared_budget(self):
         app.state.bash_enabled = True
         chat = self.chat()
-        retry = "# " + "é" * 4095
+        retry = "# " + "é" * 10_239
         self.replies.extend([
-            response(tool_calls=[call("p", "run_python", code="é" * 4097)]),
-            response(tool_calls=[call("b", "bash", command="x" * 8193)]),
+            response(tool_calls=[call("p", "run_python", code=retry + "x")]),
+            response(tool_calls=[call("b", "bash", command="x" * 20_481)]),
             response(tool_calls=[call("retry", "run_python", code=retry)]),
         ])
         with patch("app.conversation.tool_selection.ExecutionBudget", return_value=ExecutionBudget(3)):
@@ -260,8 +260,8 @@ class ToolHistoryTests(ChatFixture):
         self.assertEqual([m["tool_call_id"] for m in results], ["p", "b", "retry"])
         bodies = [json.loads(m["content"]) for m in results]
         self.assertEqual([r["code_calls_remaining"] for r in bodies], [2, 1, 0])
-        self.assertEqual(bodies[0]["error"], "Python code is 8194 UTF-8 bytes. Limit it to 4096 bytes per call.")
-        self.assertEqual(bodies[1]["error"], "Bash code is 8193 UTF-8 bytes. Limit it to 4096 bytes per call.")
+        self.assertEqual(bodies[0]["error"], "Python code is 20481 UTF-8 bytes. Limit it to 16384 bytes per call.")
+        self.assertEqual(bodies[1]["error"], "Bash code is 20481 UTF-8 bytes. Limit it to 16384 bytes per call.")
         self.assertEqual(bodies[2]["stdout"], "2\n")
         self.assertNotIn("tool_choice", self.requests[-2])
         self.assertEqual(self.requests[-1]["tool_choice"], "none")

@@ -290,9 +290,9 @@ class ChatToolTests(ChatFixture):
             self.assertEqual([tool["function"]["name"] for tool in self.requests[0]["tools"]], expected_tools)
             for tool in self.requests[0]["tools"]:
                 fn = tool["function"]
-                self.assertIn("MUST NOT exceed 4096 UTF-8 bytes per call.", fn["description"])
+                self.assertIn("MUST NOT exceed 16384 UTF-8 bytes per call.", fn["description"])
                 field, = fn["parameters"]["properties"].values()
-                self.assertEqual(field["maxLength"], 4096)
+                self.assertEqual(field["maxLength"], 16_384)
                 self.assertIn("rejected without execution.", fn["description"])
             for request in self.requests:
                 self.assertNotIn("search", request["instructions"].lower())
@@ -337,7 +337,7 @@ class ChatToolTests(ChatFixture):
 
     def test_bash_sends_the_full_command_at_the_program_limit(self):
         chat = self.chat()
-        command = "printf hello\n#".ljust(8192, "x")
+        command = "printf hello\n#".ljust(20_480, "x")
         call = {"id": "bash", "type": "function", "function": {"name": "bash",
                 "arguments": json.dumps({"command": command})}}
         self.replies.extend([
