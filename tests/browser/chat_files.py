@@ -215,11 +215,14 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
 
     page.route(target, shell)
     page.route("**/api/**", serve)
+    if dev:
+        page.goto("data:text/html,<title>Previous site</title>")
     page.goto(target)
     if mobile:
         page.locator("#privacy-continue").click()
     toggle = page.locator("#files-toggle")
     panel = page.locator("#chat-files")
+    close = panel.get_by_role("button", name="Close Files")
     draft = page.locator("#message")
     rows = panel.locator("bdi")
     handle = page.get_by_role("separator", name="Chat width")
@@ -297,8 +300,12 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     page.go_forward()
     expect(panel).to_be_visible()
     expect(panel.get_by_role("status")).to_be_empty()
-    page.keyboard.press("Escape")
+    if dev:
+        close.evaluate("button => { button.click(); button.click(); }")
+    else:
+        page.keyboard.press("Escape")
     expect(toggle).to_be_focused()
+    expect(draft).to_have_value("Keep my draft")
     draft.fill("")
     toggle.click()
     if mobile:
@@ -324,7 +331,6 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     preview = panel.locator(".file-preview")
     go_back = panel.get_by_role("button", name="Back to Files")
     save = panel.get_by_role("button", name="Download", exact=True)
-    close = panel.get_by_role("button", name="Close Files")
     before = len(requests)
     content = ("naam;bedrag\ncafé;3,50\n" + "op reis;20,00\n" * 100).encode()
     if mobile:
@@ -647,7 +653,6 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
             assert page.evaluate("!history.state?.paneDepth")
             page.go_forward()
             expect(panel).to_be_hidden()
-            page.go_back()
         hold = False
         for number in (2, 3):
             chat = f"/api/conversations/chat{number}"
@@ -655,6 +660,10 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
             page.locator("#composer-action").click()
             expect(draft).to_be_editable()
             toggle.click()
+            if dev and number == 2:
+                close.click()
+                expect(toggle).to_be_focused()
+                toggle.click()
             with page.expect_request("**/output/reports/**"):
                 view.click()
             if number == 2:
@@ -667,6 +676,20 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         expect(preview.locator("pre")).to_have_text("new chat")
     else:
         page.keyboard.press("Escape")
+        expect(toggle).to_be_focused()
+    if dev:
+        if mobile:
+            toggle.click()
+        expect(panel).to_be_visible()
+        assert not page.evaluate("window.cspViolations")
+        page.reload()
+        if mobile:
+            page.locator("#privacy-continue").click()
+        draft.fill("Create")
+        page.locator("#composer-action").click()
+        expect(draft).to_be_editable()
+        toggle.click()
+        close.click()
         expect(toggle).to_be_focused()
     assert not errors, errors
     assert not page.evaluate("window.cspViolations")

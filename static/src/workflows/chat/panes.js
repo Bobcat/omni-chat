@@ -5,6 +5,7 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane })
   // Only the depth goes into browser history. The current chat owns the selections.
   const steps = [{}];
   let depth = 0;
+  let navigating = false;
   const files = mountFiles(root, chatId, { showPane, onOpen: () => visit({ files: true }), back });
   const inspector = dev ? mountInspector(root, {
     display, copyButton, showPane, onInspect: turn => visit({ turn }), back,
@@ -31,32 +32,38 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane })
     render(depth + 1);
   }
 
-  function back(all = false) {
-    if (depth) window.history.go(all ? -depth : -1);
+  function go(delta) {
+    if (!delta || navigating) return;
+    navigating = true;
+    window.history.go(delta);
   }
 
-  window.addEventListener("popstate", ({ state }) => {
+  function back(all = false) {
+    if (depth) go(all ? -depth : -1);
+  }
+
+  function sync() {
+    const { state } = window.history;
     if (state?.settingsDepth) return;
     const next = state?.paneDepth ?? 0;
-    if (next !== depth && steps[next]) render(next);
+    // A reload or chat switch leaves browser entries without a matching panel.
+    if (!steps[next]) go(depth - next);
+    else if (next !== depth) render(next);
+  }
+
+  window.addEventListener("popstate", () => {
+    navigating = false;
+    sync();
   });
+  sync();
 
   function reset({ keepFiles = false } = {}) {
-    const remaining = keepFiles && files.panel.open ? 1 : 0;
-    if (depth > remaining) {
-      const rewind = () => {
-        const current = window.history.state?.paneDepth;
-        if (current > remaining) window.history.go(remaining - current);
-      };
-      // New can be selected while Settings is still navigating back to the chat.
-      if (window.history.state?.settingsDepth) window.addEventListener("popstate", rewind, { once: true });
-      else rewind();
-    }
-    depth = remaining;
+    depth = keepFiles && files.panel.open ? 1 : 0;
     steps.length = 1;
-    if (remaining) steps.push({ files: true });
+    if (depth) steps.push({ files: true });
     else files.reset();
     inspector?.close();
+    sync();
   }
 
   return { files, inspector, back, reset };
