@@ -2,19 +2,17 @@
 
 **29 December 2026 · 262 local turns · 74 DeepSeek turns**
 
-A single `bash` tool would simplify OmniChat. Models could still run
-Python, but shell quoting could change their code and even `ls` would
-start a larger sandbox.
+**Decision · Use B for all four models.** A offered `bash` and
+`run_python`. B offers one `bash` tool with Python 3.12, NumPy, pandas
+and pypdf. The [rollout](#phase-5--one-code-tool) is pending.
 
-**Bash with Python is a candidate on all four models.** A offers
-`bash` and `run_python`. B offers `bash` with Python built in.
 B met the [file task threshold](#decision-rule) on the first attempt
 with Gemma, Glimmer and Flash. Qwen met it on a fresh PDF reading test.
 In the [Qwen follow-up](#qwen-follow-up--40-local-turns), both scored
 16/20 under the agreed rule. Counting an offer to finish an old sum as
 acceptable puts A ahead 18–16, outside the allowed gap. Without search,
 Qwen missed [one weather case with A and three with B](#phase-4--controls).
-Phase 5 remains open.
+We accepted that risk and kept the weather controls in the quick suite.
 
 The table covers the original file tasks and everyday questions.
 
@@ -148,7 +146,7 @@ evaluation build with the existing `python` and `bash` profiles for A
 and a fixed `bash_python` profile for B and C. Only the eval runner
 selects the profile. The model still calls `bash`. Keep the authenticated
 socket and explicit profile allowlists on both sides. Check capabilities
-before scoring. Remove the extra profile name after the comparison.
+before scoring. After selection, keep only the chosen profile.
 
 - A already contains `/usr/bin/python3.12` to start the guest and check
   its identity. The minimal image lacks the full standard library and
@@ -177,7 +175,7 @@ before scoring. Remove the extra profile name after the comparison.
 
 ### Exact Bash description for B and C
 
-Keep A's [current text](../app/prompts.py) with the prepared size.
+A used the [original description](https://github.com/Bobcat/omni-chat/blob/bca77992c6673651ffc43cf877e0a0f94cb251bf/app/prompts.py) with the prepared size.
 Render the following text for B and C, using the same size constant.
 
 ```text
@@ -695,7 +693,7 @@ or timeouts.
 
 ### Sandbox startup
 
-The [evaluation build](https://github.com/Bobcat/sandbox-pool/pull/13)
+The [evaluation build](https://github.com/Bobcat/sandbox-pool/tree/af8f33d5dea7a38230269666eb5320954c0da3f3)
 passed the gVisor checks. The combined image used 120.58 MiB of 256 MiB.
 Observed job peaks were 251 MiB and 48 of 56 PIDs with one compute thread.
 Each row covers 30 calls. Median and p95 exclude the first call. All three
@@ -1093,7 +1091,7 @@ We accepted “regnerig” for rain once per variant. We rejected “regerig”
 in one A answer because it left the rain unclear. Accepting that typo
 adds one weather success to A in either row. It changes neither verdict.
 
-**Reproduction.** Use the [comparison runner](../tests/evals/compare_code_tools.py)
+**Reproduction.** Use the [comparison runner](https://github.com/Bobcat/omni-chat/blob/11e84da183a5af6ee391186571f1f72ace47fb64/tests/evals/compare_code_tools.py)
 at [`11e84da`](https://github.com/Bobcat/omni-chat/commit/11e84da183a5af6ee391186571f1f72ace47fb64)
 with `--model qwen4-35b-a3b-nvfp4` and a fresh directory. For each
 `--repeat` from 1 to 5 run `--task 7` then `--task weather`. We kept
@@ -1126,8 +1124,8 @@ The command prints the results directory and one table. Flash USD
 uses the [same prices](#optional-deepseek-budget) for every model.
 A dash means incomplete usage. A full Flash quick run costs about
 $0.25 at the planning rates. Verify the rates before using
-`--allow-remote`. The quick runner keeps task 3 local. Only the
-comparison runner sends results from the approved invoice fixture.
+`--allow-remote`. The quick runner keeps task 3 local. The historical
+comparison runner had separate approval to send the invoice results.
 
 Exit codes are 0 for success, 1 for failed checks and 2 for setup
 errors. If a failed turn reveals an unavailable pool or unloaded model,
@@ -1146,7 +1144,16 @@ Sandbox Pool. This uses both local fixtures and makes no model calls.
 OMNICHAT_EVAL_SANDBOX=1 .venv/bin/python -m unittest tests.test_code_evals
 ```
 
-**Local comparison.** Load both models and use the evaluation launcher.
+### Reproduce the historical comparison
+
+Use the [OmniChat comparison runner](https://github.com/Bobcat/omni-chat/blob/bca77992c6673651ffc43cf877e0a0f94cb251bf/tests/evals/compare_code_tools.py)
+and [Sandbox Pool evaluation build](https://github.com/Bobcat/sandbox-pool/tree/038770d096ba76393cba0c5f4a45bca20db7f475).
+Both contain the two alternatives we measured. The final branches omit
+the comparison runner and the old profiles. To repeat the startup checks,
+use `python3 -B -m tests.eval_bash` on that build, following its
+[local instructions](https://github.com/Bobcat/sandbox-pool/blob/038770d096ba76393cba0c5f4a45bca20db7f475/docs/local-pool.md#local-bash-evaluation).
+
+Load both local models and use the evaluation launcher.
 Run the four tasks in order with a fresh private directory for each
 experiment. The runner skips existing results for the same model, task,
 repetition and variant. Reuse a directory only with unchanged inputs
@@ -1173,16 +1180,15 @@ model ID from the table above. Only Flash requires `--allow-remote`.
 
 Keep the existing seven [tool choice cases](../tests/evals/eval_python_tool_choice.py)
 and thirteen [search grounding cases](../tests/evals/search_grounding_cases.json).
-Tool choice offers both code tools and scores the decision to use one or neither.
+Tool choice scores whether the model calls `bash` when needed.
 Its canned stdout cannot establish execution. Preserve the synthetic
 search transport, clock, query, citation and answer checks in
-[search grounding](../tests/evals/eval_search_grounding.py). Match the
-variant's code tools where a case enables them.
+[search grounding](../tests/evals/eval_search_grounding.py). Cases with local tools now offer `bash`.
 
 | Files under `tests/evals/` | Existing record and proposed action |
 | --- | --- |
 | `eval_python_tool_choice.py`, `eval_search_grounding.py`, `search_grounding_cases.json` | Keep the cases and checks. Retire duplicated entry points only after the combined command reproduces them. |
-| `check_chat_mount.py` | Keep this [sandbox integration check](chat-transcript.md). It verifies mount contents independently of model quality. Adapt it if B wins. |
+| `check_chat_mount.py` | Keep this [sandbox integration check](chat-transcript.md). It verifies mount contents independently of model quality. It compares `python3` and `cat` in separate Bash calls. |
 | `bench_chat_json.py`, `eval_chat_json.py` | [Serialization and lookup results](chat-json-experiments.md). The benchmark can retire. Extract shared fixtures before removing the runner. Both the mount and history checks import it. |
 | `eval_history_modes.py` | [History results](history-mode-experiments.md). Candidate for removal after preserving the inputs needed by the compaction experiments. |
 | `bench_compaction.py`, `eval_compaction.py`, `score_compaction.py` | [Estimates](compaction-token-estimates.md) and [model results](compaction-model-experiments.md). Keep together while Auto tuning continues. The runner imports the benchmark. |
@@ -1191,7 +1197,7 @@ variant's code tools where a case enables them.
 Before deleting any script, match the documented results to the exact
 historical revision, preserve the reproduction command and change live
 links to pinned GitHub links. Keep anything with missing evidence or
-an active caller. No script is removed in this design PR.
+an active caller. Phase 5 removes only the two comparison scripts linked above.
 
 ## Implementation phases
 
@@ -1219,8 +1225,9 @@ an active caller. No script is removed in this design PR.
   - [x] Resolve the Flash PDF result in an isolated reader.
   - [x] Compare the nine controls that offer code tools on all four models.
   - [x] [Repeat Qwen PDF reading and weather with search](#qwen-follow-up--40-local-turns) · 40 turns reviewed.
-- [ ] **5. Decide and simplify.** Record the chosen variant, remove losing
-  experimental paths and verify the shipped suite on the chosen build.
+- [ ] **5. Decide and simplify.**
+  - [x] Select B, remove A and retire the comparison scripts.
+  - [ ] Review both branches and verify the installed pair after rollout.
 
 Use a branch from `main` and a PR per affected repository. Review each
 phase with one [prompt](../AGENTS.md#review-files) listing exact commits.
@@ -1228,23 +1235,48 @@ Stack the comparison on the reviewed candidate revisions. Merge only the
 chosen implementation. Record actual LOC after approval, then verify the
 merged totals. Label unmerged candidate counts separately.
 
-### If B wins
+### Phase 5 · One code tool
 
-- OmniChat's `Bash` inherits from `RunPython`. Retain the shared program
-  validation, locking, timing, file handling and result processing. Fold
-  them into the remaining tool. Remove the Python-only schema, handler,
-  diagnostic decoder, two-tool budget wiring and obsolete instructions.
-- Replace the `OMNICHAT_RUN_PYTHON` startup dependency and separate tool
-  switches with explicit access to the chosen environment. Check local,
-  public and Temporary Chat permissions. Never silently enable a broader
-  environment for a profile that previously allowed only one language.
-- Retire the separate Python guest, diagnostic wrapper and redundant
-  profile-specific image branches after checking other Sandbox Pool
-  clients. Keep the pinned Python build, libraries and isolation checks.
-- At cutover, delete only chats with recorded `run_python` calls and their
-  files. Match structured calls, never mentions in text. Use a one-time
-  operation without a migration or compatibility code. Verify other chats,
-  Inspector, activity labels and follow-ups across a model switch.
+The [file tasks](#what-stood-out-by-model) and [Qwen confirmation](#qwen-follow-up--40-local-turns)
+support one tool across models. All four models solved all eight everyday
+questions with B. Gemma still failed PDF creation with both variants.
+We accepted the extra startup time for simple commands, Gemma's higher
+output use and Qwen's risk of returning to a previous question. Keep
+the tested description and eight-call budget. We did not test C.
+
+OmniChat offers `bash` to text and voice turns. Python exceptions reach
+the model through stderr and the shell exit code. A later successful
+command can mask a failed Python exit. The chat lock, file publication,
+time limits and access checks still apply to the whole command.
+Sandbox Pool accepts only `bash_python` on the authenticated socket.
+Rejecting both old names prevents an older client from gaining Python
+or Bash access through a narrower permission.
+
+**Local check before rollout.** One extra quick run on Glimmer 1.5
+Extra high used the new client and the installed evaluation launcher's
+`bash_python` profile. It passed all six real sandbox tasks, 4/7 tool
+choices and 10/13 search checks. It called Bash on all three weather
+questions without search and searched on three questions that needed
+no external evidence. All 26 turns completed. These checks are separate
+from the paired results above. The new launcher still needs live verification.
+
+**Rollout after approval**
+
+1. Stop OmniChat when idle. Install and verify the new launcher before
+   resuming traffic. Check the [live and lifecycle suites](https://github.com/Bobcat/sandbox-pool/blob/dc8267510ef4b1801c7f2e39c8048c93295acdf0/docs/local-pool.md#live-verification).
+2. Replace `OMNICHAT_RUN_PYTHON` and `OMNICHAT_RUN_BASH` with
+   `OMNICHAT_BASH_PYTHON=1` only where both languages are allowed.
+   Replace `temporary_chat.python` and `temporary_chat.bash` in local
+   overrides with `temporary_chat.bash_python`. Remove any override for
+   `limits.code_diagnostic_bytes`. Public access still requires
+   `OMNICHAT_PUBLIC_FILES=1` and a local model.
+3. Before starting the new client, delete only chats with an actual
+   `run_python` call in the stored assistant messages and remove their
+   files. Preserve chats that only mention the name. This is a one-time
+   operation outside the application.
+4. Verify local, public and Temporary Chat permissions, the Inspector,
+   tool activity and follow-ups across a model switch. Run the
+   [quick suite](#reusable-model-evaluations) against the installed pair.
 
 ## Lines of code by phase
 
@@ -1300,4 +1332,4 @@ including fixes. Separate unrelated changes and skip unused phases.
 | 3. A versus B (candidate) | 4,739 (+3) | 3,709 (0) | 1,830 (0) | 10,278 (+3) | 2,210 (+90) | [`b952191`](https://github.com/Bobcat/omni-chat/commit/b952191b4f0cddee3b18ab9ee50425e8bff753c6) · [`5e59887`](https://github.com/Bobcat/omni-chat/commit/5e59887ae949b3c940d2d4a8ba03612c8546fa82) |
 | 3a. Everyday questions (candidate) | 4,739 (0) | 3,709 (0) | 1,830 (0) | 10,278 (0) | 2,231 (+21) | [`8c2f498`](https://github.com/Bobcat/omni-chat/commit/8c2f4984c43030e2629da2521804e2cb7dce20df) · [`63c36c9`](https://github.com/Bobcat/omni-chat/commit/63c36c9e419388e8953e9a468f8257d8e6327fcc) |
 | 4. Qwen, Flash and controls (candidate) | 4,739 (0) | 3,709 (0) | 1,830 (0) | 10,278 (0) | 2,279 (+48) | [`6e0c81c`](https://github.com/Bobcat/omni-chat/commit/6e0c81ce679c2620238c3f8a7f885678221513b1) · [`5ca3ffd`](https://github.com/Bobcat/omni-chat/commit/5ca3ffdcd4d0e85bf90f940755e1ff29d5337867) · [`84926ef`](https://github.com/Bobcat/omni-chat/commit/84926efb97597192ce7100046ab51a3450f95f25) · [`11e84da`](https://github.com/Bobcat/omni-chat/commit/11e84da183a5af6ee391186571f1f72ace47fb64) · [#99](https://github.com/Bobcat/omni-chat/pull/99) |
-| 5. Decision | | | | | | |
+| 5. Bash with Python (candidate) | 4,670 (−69) | 3,707 (−2) | 1,760 (−70) | 10,137 (−141) | 2,120 (−159) | [OmniChat `1910828`](https://github.com/Bobcat/omni-chat/commit/19108283a797d4e19d7e064ea6d0f7e202eb8d65) · [Sandbox Pool `dc82675`](https://github.com/Bobcat/sandbox-pool/commit/dc8267510ef4b1801c7f2e39c8048c93295acdf0) |
