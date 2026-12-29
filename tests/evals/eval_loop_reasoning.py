@@ -30,7 +30,7 @@ from app.upstreams.sandbox.files import Entry
 @dataclass
 class Case:
     ask: str
-    inputs: dict[str, str]
+    inputs: dict[str, str | bytes]
     target: str = ""
     budget: int = LIMITS.code_calls_per_reply
     search: bool = True
@@ -115,6 +115,17 @@ class Probe:
         return {"answer": answer, "finish": detail.get("finish_reason"), "metrics": detail.get("metrics")}
 
 
+def fresh_files(case):
+    entries = {"input/" + name: Entry("input/" + name, data.encode() if isinstance(data, str) else data,
+                                     1798243200000000000) for name, data in case.inputs.items()}
+    return TemporaryFiles(entries, lambda: True)
+
+
+async def verify_program(runner, owner, entries, code):
+    deadline = asyncio.get_running_loop().time() + LIMITS.code_timeout_s
+    return await runner.run(deadline, fairness_key=owner, code=code, files=entries)
+
+
 async def check_file(key, case, files, runner, owner):
     if key == "save":
         entry = files.entries.get("output/totaal.txt")
@@ -126,16 +137,13 @@ async def check_file(key, case, files, runner, owner):
         check = """from pypdf import PdfReader
 text = '\\n'.join(p.extract_text() or '' for p in PdfReader('/output/uitgaven.pdf').pages)
 print(all(f'POST{n:03d}' in text for n in range(1, 201)))"""
-        result = await runner.run(asyncio.get_running_loop().time() + 15, fairness_key=owner,
-                                  code=check, files=await files.load())
+        result = await verify_program(runner, owner, await files.load(), check)
         return result.exit_code == 0 and result.stdout.strip() == "True"
 
 
 async def trial(pool, controls, runner, search, key, case, i, arm):
     owner = secrets.token_hex(16)
-    entries = {"input/" + name: Entry("input/" + name, data.encode(), 1798243200000000000)
-               for name, data in case.inputs.items()}
-    files = TemporaryFiles(entries, lambda: True)
+    files = fresh_files(case)
     with patch("app.conversation.tool_selection.ExecutionBudget", return_value=ExecutionBudget(case.budget)):
         tools = select_reply_tools(search if case.search else None, owner=owner, runner=runner,
                                    allow_bash=True, files=files)

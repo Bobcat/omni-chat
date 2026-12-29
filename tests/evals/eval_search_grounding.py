@@ -52,7 +52,7 @@ def matches(pattern, value):
     return re.search(pattern, value, re.IGNORECASE) is not None
 
 
-async def evaluate(pool, case, controls=None):
+async def evaluate(pool, case, controls=None, *, save_turn=None):
     searches = []
     routes = case["searches"]
     matched = set()
@@ -74,7 +74,8 @@ async def evaluate(pool, case, controls=None):
     ) as search_client:
         history = iter(case.get("history", []))
         conversation = Conversation([ChatTurn([user, answer], "")
-                                     for user, answer in zip(history, history, strict=True)])
+                                     for user, answer in zip(history, history, strict=True)],
+                                    model=pool.model, save_turn=save_turn)
         runner = None
         if case.get("local_tools"):
             message = "Unexpected local tool call in the search eval."
