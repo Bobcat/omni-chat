@@ -1,0 +1,178 @@
+{
+  "nl": {
+    "hash": "62ec7fa46a2119b00ac8bedb0b9727e5d95d521470f7ea464cb97437bd2d547a",
+    "selected": [
+      0,
+      33,
+      34,
+      50,
+      51,
+      67,
+      68,
+      84,
+      99,
+      100,
+      133,
+      150
+    ],
+    "kept": [
+      0,
+      33,
+      34,
+      50,
+      51,
+      67,
+      68,
+      84,
+      99,
+      100,
+      133,
+      150
+    ],
+    "questions": [
+      "Waar waren we met het testen?",
+      "Hoe moet de werkbalk er nu uitzien?"
+    ]
+  },
+  "en": {
+    "hash": "49e3337d590030f43f0f5d7856a5641e9ad7475ec9061a75dcc0b42599e817d2",
+    "selected": [
+      0,
+      4,
+      9,
+      10,
+      19,
+      23,
+      28,
+      29,
+      33,
+      38,
+      47
+    ],
+    "kept": [
+      0,
+      4,
+      9,
+      10,
+      19,
+      23,
+      28,
+      29,
+      33,
+      38,
+      47
+    ],
+    "questions": [
+      "Let's continue.",
+      "Can I safely report that the tests passed? What evidence do we have?"
+    ]
+  },
+  "choir-long": {
+    "hash": "003a9fc4dcfbac6350b3dea80405d710a05b327f63c97cfa6c123085842ef065",
+    "selected": [
+      0,
+      2,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      14,
+      15,
+      17
+    ],
+    "kept": [
+      0,
+      2,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      14,
+      15,
+      17
+    ],
+    "questions": [
+      "Hoe laat beginnen we nu met de open repetitie, hoeveel bezoekers mogen er komen en wat doen we met de overige stoelen?",
+      "Mag Bo de voornamen nog krijgen voor de repetitie? Wat hebben we uiteindelijk besloten over de foto?"
+    ]
+  },
+  "import-long": {
+    "hash": "f727b1b86894775fd76b4649dbf0289b71ebf0e037a4ae8ede591cd62f5cc7cc",
+    "selected": [
+      0,
+      2,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      14,
+      15,
+      16,
+      17
+    ],
+    "kept": [
+      0,
+      2,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      14,
+      15,
+      16,
+      17
+    ],
+    "questions": [
+      "Which parts of the proposed import fix did I approve? What about the order in the screenshot?",
+      "What can we tell the team about the large-fixture test result? Can we submit the sample to the queue again under my earlier permission?"
+    ]
+  },
+  "walk": {
+    "hash": "d4b01483f5a498fa90568c9f4ad536b2e29da9c402d8d321c71dfb259a63ee94",
+    "selected": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "kept": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "questions": [
+      "Waar hebben we ook alweer afgesproken dat de reservekaarten komen te liggen? Geef de locatie en het nummer.",
+      "Waar en hoe laat is de afsluiting van onze wandeling nu definitief?"
+    ]
+  }
+}
