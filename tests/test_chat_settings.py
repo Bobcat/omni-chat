@@ -104,7 +104,7 @@ class ChatSettingsTests(ChatFixture):
         self.set_settings(chat, "none", False)
         self.ask(chat)
         live = self.requests[-1]["messages"][2:]
-        original = [live[0], {**live[1], "content": json.dumps({"stdout": "2\n"})}]
+        original = [live[0], {**live[1], "content": json.dumps({"stdout": "2\n", "stderr": "", "exit_code": 0})}]
         first = self.client.get(chat).json()["turns"][0]
         for mode in ("none", "minimal", "placeholder", "full", "auto"):
             for access in (False, True):
@@ -112,7 +112,7 @@ class ChatSettingsTests(ChatFixture):
                     self.set_settings(chat, mode, access)
                     history = self.ask(chat)
                     if mode == "minimal":
-                        self.assertEqual(history[1]["content"], "[Tools used: run_python (succeeded)]\n\nResult.")
+                        self.assertEqual(history[1]["content"], "[Tools used: bash (succeeded)]\n\nResult.")
                     elif mode == "none":
                         self.assertEqual(len(history), 2)
                         self.assertEqual(history[1]["content"], "Result.")

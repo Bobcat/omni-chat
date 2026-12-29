@@ -53,7 +53,7 @@ CASES = (
 async def turn(pool: LLMPool, conversation: Conversation, prompt: str, stdout: str | None, controls=None):
     runner = Mock(spec=SandboxPool, available=True)
     runner.run.return_value = ProgramResult((stdout or "333833500") + "\n")
-    handlers = select_reply_tools(None, owner="eval", runner=runner, allow_bash=True)
+    handlers = select_reply_tools(None, owner="eval", runner=runner)
     return [event async for event in conversation.reply(pool, prompt, handlers=handlers, controls=controls)]
 
 

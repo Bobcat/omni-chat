@@ -29,7 +29,7 @@ from .score_loop_reasoning import usage
 
 
 class ObservedRunner:
-    """Capture exit and stderr before the Python tool reduces them to a diagnostic."""
+    """Match each tool request to the program the sandbox actually received."""
 
     def __init__(self, runner):
         self.runner = runner
@@ -60,7 +60,7 @@ class ObservedRunner:
 
 def classify(c):
     error = c.get("error", "")
-    detail = c.get("stderr", "") + c.get("diagnostic", "")
+    detail = c.get("stderr", "")
     if c["name"] == "bash":
         # Ignore shifts and dollar signs inside the heredoc body.
         source = re.sub(r"""(?ms)(?<!<)(<<-?[ \t]*['"\\]?(\w+)['"]?[^\n]*\n).*?^\t*\2$""", r"\1", c["program"])
@@ -76,13 +76,13 @@ def classify(c):
         return c.get("cause")
     if "UTF-8 bytes. Limit it" in error:
         return "byte_limit"
-    if "exhausted" in error or "No tools are available" in error:
+    if "No more Bash calls" in error or "No tools are available" in error:
         return "closed"
     if "command not found" in detail or c.get("exit_code") == 127:
         return "missing_command"
     if "IndentationError" in detail or "TabError" in detail:
         return "indentation"
-    if "Traceback (" in detail or "SyntaxError" in detail or c.get("diagnostic"):
+    if "Traceback (" in detail or "SyntaxError" in detail:
         return "python"
     if re.search(r"syntax error|bad substitution|unexpected EOF|here-document", detail):
         return "shell"
@@ -90,7 +90,7 @@ def classify(c):
 
 
 def calls_for(turn, observed):
-    # The controller schedules calls in request order. Both tools share the same file lock.
+    # The controller schedules calls in request order.
     jobs = iter(observed.jobs if observed else ())
     results = {m["tool_call_id"]: json.loads(m["content"]) for m in turn.messages if m["role"] == "tool"}
     for step in turn.rounds:
@@ -101,13 +101,13 @@ def calls_for(turn, observed):
             c = dict(tool, round=step["number"])
             payload = results.get(req["id"], {})
             c.update(payload)
-            c["error_bytes"] = sum(len(payload.get(k, "").encode()) for k in ("error", "diagnostic", "stderr"))
+            c["error_bytes"] = sum(len(payload.get(k, "").encode()) for k in ("error", "stderr"))
             if not observed:
                 c.pop("exit_code", None)
-            if tool["name"] in ("bash", "run_python"):
+            if tool["name"] == "bash":
                 try:
                     args = json.loads(req["function"]["arguments"])
-                    program = args.get("command" if tool["name"] == "bash" else "code")
+                    program = args.get("command")
                 except (ValueError, AttributeError, RecursionError):
                     program = None
                 c["program"] = program if isinstance(program, str) else ""
@@ -125,7 +125,7 @@ def calls_for(turn, observed):
 
 async def evaluate(pool, controls, runner, group, key, case, directory):
     saved = []
-    observed = ObservedRunner(runner) if isinstance(key, int) else None
+    observed = ObservedRunner(runner) if group not in ("Choice", "Grounding") else None
     start = monotonic()
     if group == "Choice":
         _, _, errors = await choice.evaluate(pool, case, controls=controls, save_turn=saved.append)
@@ -137,7 +137,7 @@ async def evaluate(pool, controls, runner, group, key, case, directory):
         owner, files = secrets.token_hex(16), fresh_files(case)
         mock = httpx.MockTransport(lambda req: httpx.Response(200, json={"results": []}))
         async with httpx.AsyncClient(base_url="https://search.example", transport=mock) as offline:
-            tools = select_reply_tools(WebSearch(offline), owner=owner, runner=observed, files=files, allow_bash=True)
+            tools = select_reply_tools(WebSearch(offline), owner=owner, runner=observed, files=files)
             chat = Conversation(model=pool.model, save_turn=saved.append)
             async for event in chat.reply(pool, case.ask, controls=controls, handlers=tools, uploads=list(case.inputs),
                                           settings=ChatSettings(tool_history_mode="auto", transcript_access=True)):
@@ -162,7 +162,8 @@ async def evaluate(pool, controls, runner, group, key, case, directory):
                  if k.startswith("review_") or k == "unquoted")
     steps = [{k: s[k] for k in ("status", "finish_reason", "metrics") if k in s} for s in turn.rounds]
     return dict(model=pool.model, controls=controls, group=group, case=key, status=turn.status, answer=answer,
-                errors=errors, passed=not errors, review=review, calls=calls, steps=steps, seconds=elapsed,
+                errors=errors, passed=not errors,
+                review=review, calls=calls, steps=steps, seconds=elapsed,
                 **usage(steps), **extra)
 
 
@@ -181,15 +182,17 @@ def summary(rows):
         print(f"{group:14} {score:>5} {review:6} {calls:6} {str(output):>8} {seconds:8.1f} {cost:>11}")
 
 
+def control_cases():
+    yield from (("Choice", c[0], c) for c in choice.CASES)
+    searches = json.loads(Path(__file__).with_name("search_grounding_cases.json").read_text())
+    yield from (("Grounding", c["name"], c) for c in searches)
+
+
 async def run(args):
     runner = SandboxPool.configured()
     if not runner or not runner.available:
         raise RuntimeError("Sandbox Pool unavailable")
-    suite = []
-    if not args.tasks:
-        suite.extend(("Choice", c[0], c) for c in choice.CASES)
-        searches = json.loads(Path(__file__).with_name("search_grounding_cases.json").read_text())
-        suite.extend(("Grounding", c["name"], c) for c in searches)
+    suite = [] if args.tasks else list(control_cases())
     suite.extend((NAMES[i], i, c) for i, c in tasks(args.tasks or QUICK).items())
     settings = load_settings()["llm_pool"]
     url = os.environ.get("OMNICHAT_LLM_POOL_URL", "http://127.0.0.1:8011")

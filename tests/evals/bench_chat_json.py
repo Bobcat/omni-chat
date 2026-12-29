@@ -30,10 +30,10 @@ def tool_turn(size):
     rounds = []
     for i in range(8):
         call = {"id": str(i), "type": "function", "function": {
-            "name": "run_python", "arguments": json.dumps({"code": f"print('x' * {size})"})}}
+            "name": "bash", "arguments": json.dumps({"command": f"python3 -c \"print('x' * {size})\""})}}
         rounds.append({"number": i + 1, "assistant_message": len(messages), "status": "completed",
                        "finish_reason": "tool_calls", "tools": [{
-                           "call_id": str(i), "name": "run_python", "outcome": "succeeded",
+                           "call_id": str(i), "name": "bash", "outcome": "succeeded",
                            "files": "unchanged", "truncated": False, "wait_ms": 4, "run_ms": 11}]})
         messages.extend([
             {"role": "assistant", "content": "", "tool_calls": [call]},

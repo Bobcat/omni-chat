@@ -296,7 +296,7 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
                     })}}
                     for query in queries
                 ] + [{"id": "p", "type": "function", "function": {
-                    "name": "run_python", "arguments": '{"code":"print(2)"}',
+                    "name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}',
                 }}]
 
         speaking = asyncio.Event()

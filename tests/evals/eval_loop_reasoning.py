@@ -14,13 +14,13 @@ from unittest.mock import patch
 
 import httpx
 
+from app import prompts
 from app.config import ChatSettings, LIMITS, load_settings
 from app.conversation import controller
 from app.conversation.model import ChatTurn
 from app.conversation.tool_selection import select_reply_tools
 from app.files import TemporaryFiles
 from app.main import reply_controls
-from app.tools.run_python import ExecutionBudget
 from app.tools.web_search import WebSearch
 from app.upstreams.llm.client import LLMPool, PoolError
 from app.upstreams.sandbox.client import SandboxPool
@@ -46,7 +46,7 @@ def cases(i):
              ("oost", "test"), ("noord", "koop")], amounts, strict=True))
     orders = {"orders.csv": rows}
     first = {"links.txt": str(a), "rechts.txt": str(b)}
-    split = "Lees eerst links.txt met Bash en daarna rechts.txt met run_python in een aparte stap. "
+    split = "Lees eerst links.txt met Bash en daarna rechts.txt met Python via Bash in een aparte stap. "
     pdf = "code,euro\n" + "".join(f"POST{n:03d},{n * 7 + i}\n" for n in range(1, 201))
     return {
         "filter": Case("Bereken met Python de som van bedrag voor west, alleen soort koop. Geef alleen het getal.",
@@ -63,7 +63,7 @@ def cases(i):
                      "Geef me het getal en een downloadlink.", orders, total),
         "pdf": Case("Kan je deze CSV omzetten naar een PDF met alle 200 codes als tekst en mij daarna een "
                     "downloadlink voor uitgaven.pdf geven?", {"uitgaven.csv": pdf}),
-        "once": Case(f"Gebruik run_python voor print({a} * {b}) en geef alleen het resultaat.",
+        "once": Case(f"Gebruik Python via Bash voor print({a} * {b}) en geef alleen het resultaat.",
                      {}, str(a * b), 1, False),
         "twice": Case(split + "Geef uitsluitend de som van de twee getallen.", first, str(a + b), 2, False),
         "half": Case("Lees met Bash alleen links.txt. Lees daarna met een aparte Python-aanroep rechts.txt. "
@@ -123,7 +123,7 @@ def fresh_files(case):
 
 async def verify_program(runner, owner, entries, code):
     deadline = asyncio.get_running_loop().time() + LIMITS.code_timeout_s
-    return await runner.run(deadline, fairness_key=owner, code=code, files=entries)
+    return await runner.run(deadline, fairness_key=owner, code=f"python3 <<'PY'\n{code}\nPY", files=entries)
 
 
 async def check_file(key, case, files, runner, owner):
@@ -144,9 +144,8 @@ print(all(f'POST{n:03d}' in text for n in range(1, 201)))"""
 async def trial(pool, controls, runner, search, key, case, i, arm):
     owner = secrets.token_hex(16)
     files = fresh_files(case)
-    with patch("app.conversation.tool_selection.ExecutionBudget", return_value=ExecutionBudget(case.budget)):
-        tools = select_reply_tools(search if case.search else None, owner=owner, runner=runner,
-                                   allow_bash=True, files=files)
+    with patch("app.tools.bash.LIMITS", LIMITS.model_copy(update={"code_calls_per_reply": case.budget})):
+        tools = select_reply_tools(search if case.search else None, owner=owner, runner=runner, files=files)
     chat = controller.Conversation(model=pool.model)
     turn = ChatTurn([{"role": "user", "content": case.ask}], pool.model, mode="full",
                     created_at=f"2026-12-27T09:{i:02d}:00+01:00", uploads=list(case.inputs),
@@ -172,7 +171,7 @@ async def trial(pool, controls, runner, search, key, case, i, arm):
                 calls=[(t["name"], t.get("outcome")) for t in turn.tool_outcomes],
                 evidence=[m.get("stdout", "")[:160] for m in tools_out] if key in ("half", "repair", "twice") else [],
                 refused=any(m.get("error") in ("No tools are available for the rest of this reply.",
-                                               "The shared Python and Bash budget is exhausted for this reply.")
+                                               prompts.CODE_EXHAUSTED)
                             for m in tools_out))
 
 

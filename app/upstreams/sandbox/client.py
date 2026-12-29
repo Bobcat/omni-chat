@@ -29,19 +29,19 @@ _FAIRNESS_KEY = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 _REFUSALS = {
     "queue_full": "The sandbox queue is full. Try again after another job finishes.",
     "queue_timeout": "The sandbox was busy for too long. Try again.",
-    "expired": "{name} did not start before its deadline.",
+    "expired": "Bash did not start before its deadline.",
     "restart": "Sandbox Pool restarted. Try again.",
     "input_capacity": "There is not enough space for this sandbox call.",
-    "duplicate": "{name} could not start because its job ID was already in use.",
-    "invalid": "{name} could not start because Sandbox Pool rejected the request.",
+    "duplicate": "Bash could not start because its job ID was already in use.",
+    "invalid": "Bash could not start because Sandbox Pool rejected the request.",
 }
 _FAILURES = {
     "restart": _REFUSALS["restart"],
-    "runtime_failed": "The isolated {name} runtime could not complete its setup.",
-    "killed": "The isolated {name} runtime stopped unexpectedly.",
-    "memory_limit": "{name} exceeded its sandbox memory limit.",
-    "deadline": "{name} timed out.",
-    "output_limit": "{name} exceeded its output limit.",
+    "runtime_failed": "The isolated Bash runtime could not complete its setup.",
+    "killed": "The isolated Bash runtime stopped unexpectedly.",
+    "memory_limit": "Bash exceeded its sandbox memory limit.",
+    "deadline": "Bash timed out.",
+    "output_limit": "Bash exceeded its output limit.",
 }
 
 
@@ -107,7 +107,7 @@ async def _program_result(peer, record: dict, files: tuple[Entry, ...]) -> Progr
     raise ValueError("Invalid program exit status")
 
 
-def _raise_failure(result: dict, name: str) -> None:
+def _raise_failure(result: dict) -> None:
     if result.keys() != {"status", "reason"}:
         return
     status, reason = result["status"], result["reason"]
@@ -115,7 +115,7 @@ def _raise_failure(result: dict, name: str) -> None:
         raise ValueError("Invalid sandbox failure")
     messages = {"not_admitted": _REFUSALS, "failed": _FAILURES}.get(status, {})
     if reason in messages:
-        raise SandboxError(messages[reason].format(name=name), reason=reason)
+        raise SandboxError(messages[reason], reason=reason)
 
 
 class SandboxPool:
@@ -138,16 +138,13 @@ class SandboxPool:
         return ipc.socket_exists(self.path, self.service_uid)
 
     async def run(
-        self, deadline: float, *, fairness_key: str, code: str, profile: str = "python",
+        self, deadline: float, *, fairness_key: str, code: str,
         files: tuple[Entry, ...] = (), public: bool = False, chat_json: bytes | None = None,
         on_admitted: Callable[[], None] | None = None,
     ) -> ProgramResult:
-        if profile not in ("python", "bash"):
-            raise ValueError("Expected a code profile")
-        name = "Python" if profile == "python" else "Bash"
         source_bytes = encode_program(code)
         if source_bytes is None or len(source_bytes) > MAX_CODE_BYTES:
-            raise SandboxError(f"Invalid {name} code for this profile.")
+            raise SandboxError("Invalid Bash command.")
         if chat_json is not None and (not isinstance(chat_json, bytes) or not 0 < len(chat_json) <= MAX_CHAT_BYTES):
             raise ValueError("Invalid chat snapshot")
         if not self.available:
@@ -158,7 +155,7 @@ class SandboxPool:
         run_id = secrets.token_hex(16)
         admitted = False
         parts = request_parts(files)
-        header = {"run_id": run_id, "profile": profile, "access": "public" if public else "local",
+        header = {"run_id": run_id, "profile": "bash_python", "access": "public" if public else "local",
                   "fairness_key": fairness_key, "chat_size": len(chat_json) if chat_json else 0,
                   "storage": _STORAGE, "program_size": len(source_bytes), "files_size": sum(map(len, parts))}
         try:
@@ -166,7 +163,7 @@ class SandboxPool:
                 header["timeout_ms"] = min(_MAX_TIMEOUT_MS, max(0, int((deadline - loop.time()) * 1000)))
                 await ipc.send(peer, header)
                 result = await self._receive(peer, run_id)
-                _raise_failure(result, name)
+                _raise_failure(result)
                 if result != {"status": "admitted", "storage": _STORAGE}:
                     raise ValueError("Expected sandbox admission")
                 admitted = True
@@ -178,18 +175,18 @@ class SandboxPool:
                 if chat_json:
                     await loop.sock_sendall(peer, chat_json)
                 result = await self._receive(peer, run_id)
-                _raise_failure(result, name)
+                _raise_failure(result)
                 return await _program_result(peer, result, files)
         except TimeoutError:
             message = _FAILURES["deadline"] if admitted else _REFUSALS["expired"]
-            raise SandboxError(message.format(name=name), reason="deadline" if admitted else "expired") from None
+            raise SandboxError(message, reason="deadline" if admitted else "expired") from None
         except ipc.SandboxIdentityError:
             raise SandboxError("Sandbox Pool identity could not be verified.", reason="identity") from None
         except (ConnectionError, FileNotFoundError, ipc.IncompleteReply):
             message = "Sandbox Pool disconnected." if admitted else "Sandbox Pool is unavailable."
             raise SandboxError(f"{message} Try again.", reason="disconnect") from None
         except (OSError, ValueError, RecursionError):
-            raise SandboxError(f"Sandbox Pool did not return a valid {name} result.") from None
+            raise SandboxError("Sandbox Pool did not return a valid Bash result.") from None
 
     @staticmethod
     async def _receive(peer, run_id: str) -> dict:

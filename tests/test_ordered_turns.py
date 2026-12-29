@@ -127,7 +127,7 @@ class OrderedTurnTests(ChatFixture):
 
     def test_unstarted_tools_have_identical_live_and_saved_activity(self):
         missing = {**PYTHON, "function": {"name": "unavailable", "arguments": "private"}}
-        malformed = {**PYTHON, "id": "bad", "function": {"name": "run_python", "arguments": "private"}}
+        malformed = {**PYTHON, "id": "bad", "function": {"name": "bash", "arguments": "private"}}
         for calls in ([missing], [PYTHON, PYTHON], [PYTHON, malformed]):
             self.body["request_id"] = str(uuid4())
             self.replies.append(response(tool_calls=calls))
@@ -431,7 +431,7 @@ class OrderedTurnTests(ChatFixture):
         self.assertEqual(record["mode"], "none")
         self.assertEqual(record["messages"], [
             {"role": "user", "content": "Question"}, self.requests[-1]["messages"][2],
-            {"role": "tool", "tool_call_id": "p", "content": json.dumps({"stdout": "2\n"})},
+            {"role": "tool", "tool_call_id": "p", "content": json.dumps({"stdout": "2\n", "stderr": "", "exit_code": 0})},
             {"role": "assistant", "content": "Done."},
         ])
         self.assertEqual([step["assistant_message"] for step in record["rounds"]], [1, 3])

@@ -35,7 +35,7 @@ def records():
         {"number": 1, "assistant_message": 1, "status": "completed", "finish_reason": "tool_calls",
          "metrics": {"engine_prompt_tokens": 23}, "tools": [
              {"call_id": "s", "name": "web_search", "query": "private lang:en", "outcome": "succeeded", "run_ms": 8},
-             {"call_id": "p", "name": "run_python", "outcome": "succeeded", "truncated": True, "wait_ms": 0},
+             {"call_id": "p", "name": "bash", "outcome": "succeeded", "truncated": True, "wait_ms": 0},
          ]},
         {"number": 2, "assistant_message": 4, "status": "completed", "finish_reason": "length"},
     ])
@@ -47,7 +47,7 @@ def records():
     third = ChatTurn([question, {"role": "assistant", "content": "Half", "tool_calls": [PYTHON]}],
                      "second", mode="full", status="interrupted", rounds=[
                          {"number": 1, "status": "interrupted", "assistant_message": 1,
-                          "tools": [{"call_id": "p", "name": "run_python"}]},
+                          "tools": [{"call_id": "p", "name": "bash"}]},
                      ])
     return [first, second, third]
 
@@ -162,8 +162,7 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
 
     async def ask(self, history, *, spoken=False, access=True, text="next", temporary=False, controls=None):
         runner = Mock(available=True, run=self.capture)
-        handlers = select_reply_tools(None, owner="guest", runner=runner, files=self.files if access else None,
-                                      allow_bash=True)
+        handlers = select_reply_tools(None, owner="guest", runner=runner, files=self.files if access else None)
         chat = Conversation(history, model="local", temporary=temporary)
         async for event in chat.reply(self, text, handlers=handlers, spoken=spoken, controls=controls):
             pass
@@ -255,7 +254,7 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
                 current = await self.ask(records(), access=access)
             expected = "no_eligible_tools" if enabled else "server"
             self.assertTrue(all(step["transcript"] == {"state": expected} for step in current.rounds))
-            self.assertTrue(all("/chat.json" not in p and len(t) == 2 for p, t, _ in self.requests))
+            self.assertTrue(all("/chat.json" not in p and len(t) == 1 for p, t, _ in self.requests))
         self.assertTrue(all(data is None for data, _ in self.received))
 
     async def test_failed_calls_release_chat_and_file_bytes_before_the_next_round(self):
@@ -270,7 +269,7 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
 
         async def fail(*args, on_admitted, **kwargs):
             on_admitted()
-            if kwargs["profile"] == "python":
+            if kwargs["code"].startswith("python3"):
                 raise SandboxError("Disconnected", reason="disconnect")
             raise TimeoutError
 
@@ -319,7 +318,7 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
                     yield "OK"
 
         search.search = offline_search
-        handlers = select_reply_tools(search, owner="guest", runner=runner, files=self.files, allow_bash=True)
+        handlers = select_reply_tools(search, owner="guest", runner=runner, files=self.files)
         with patch.object(self, "stream_reply", stream), patch(MODE, "placeholder"):
             async for event in Conversation(records()).reply(self, "test", handlers=handlers):
                 pass
@@ -335,7 +334,7 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
                 inner.available = False
                 return await self.capture(*args, **kwargs)
 
-        handlers = select_reply_tools(None, owner="guest", runner=LastCall(), files=self.files, allow_bash=True)
+        handlers = select_reply_tools(None, owner="guest", runner=LastCall(), files=self.files)
         with patch.object(ChatJSON, "render", autospec=True, return_value=b"{}") as render:
             conversation = Conversation(records())
             async for event in conversation.reply(self, "test", handlers=handlers):

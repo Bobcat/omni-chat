@@ -150,8 +150,8 @@ def recorded(root):
 
 
 # Synthetic conversations. Render only local templates. No model or program runs.
-TOOLS = [{"type": "function", "function": {"name": "run_python", "description": "Run Python",
-          "parameters": {"type": "object", "properties": {"code": {"type": "string"}}}}}]
+TOOLS = [{"type": "function", "function": {"name": "bash", "description": "Run Bash",
+          "parameters": {"type": "object", "properties": {"command": {"type": "string"}}}}}]
 NOTICE = " Earlier results omitted from this request are available in /chat.json."
 TEXT = {
     "prose": "Het museum leent drie schilderijen uit. Het grootste werk gaat volgende week naar Parijs. ",
@@ -210,11 +210,11 @@ def probe(render, tokens, style, size, parallel, change):
     batch = [compact({"stdout": repeat(TEXT[style], 5100)})]
     if parallel:
         batch.append(compact({"stdout": "12.5" if change else repeat(TEXT["digits"], 3200)}))
-    calls = [dict(id=str(n), type="function", function=dict(name="run_python", arguments={"code": f"print({n})"}))
+    calls = [dict(id=str(n), type="function", function=dict(name="bash", arguments={"command": f"echo {n}"}))
              for n in range(len(batch))]
     ask = message("assistant", "", tool_calls=calls)
     live = history + [dict(ask, reasoning_content=reason)]
-    results = [message("tool", body, name="run_python", tool_call_id=str(n)) for n, body in enumerate(batch)]
+    results = [message("tool", body, name="bash", tool_call_id=str(n)) for n, body in enumerate(batch)]
     answer = message("assistant", "Ik heb alle metingen gecontroleerd. De uitkomst klopt.")
     p0 = render(history)
     o0 = render(live, False) - p0

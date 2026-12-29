@@ -8,8 +8,8 @@ three times each.
 OMNICHAT_EVAL_TRIALS sets the trial count. OMNICHAT_LLM_POOL_URL and
 OMNICHAT_MODEL select the running model. Use OMNICHAT_EVAL_THINKING or
 OMNICHAT_EVAL_REASONING_EFFORT to set an advertised thinking control.
-Search hits are synthetic. Cases with `local_tools` also offer Python and
-Bash. The eval scores using those tools as an error and runs no generated code.
+Search hits are synthetic. Cases with `local_tools` also offer Bash with Python.
+The eval rejects Bash calls and runs no generated code.
 """
 
 from datetime import date, datetime
@@ -81,7 +81,7 @@ async def evaluate(pool, case, controls=None, *, save_turn=None):
             message = "Unexpected local tool call in the search eval."
             runner = Mock(spec=SandboxPool, available=True)
             runner.run.side_effect = SandboxError(message)
-        handlers = select_reply_tools(WebSearch(search_client), owner="eval", runner=runner, allow_bash=True)
+        handlers = select_reply_tools(WebSearch(search_client), owner="eval", runner=runner)
         with (
             patch("app.conversation.model.datetime") as clock,
             patch("app.tools.web_search.date", wraps=date) as search_date,

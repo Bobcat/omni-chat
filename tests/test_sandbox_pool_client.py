@@ -20,20 +20,19 @@ from app.files import TemporaryFiles
 from app.main import GUEST_COOKIE, app, is_direct_local_request
 from app.tools.bash import Bash
 from app.tools.contract import MalformedToolArguments, ToolError
-from app.tools.run_python import RunPython
 from app.upstreams.sandbox.client import ProgramResult, SandboxError, SandboxPool
 from app.upstreams.sandbox import files
 from app.upstreams.sandbox.files import Entry
 from test_chat_json import records
 
 
-def python_call(code, call_id="python"):
+def bash_call(code, call_id="bash"):
     return {"type": "function", "id": call_id,
-            "function": {"name": "run_python", "arguments": json.dumps({"code": code})}}
+            "function": {"name": "bash", "arguments": json.dumps({"command": code})}}
 
 
-CALL = [python_call("print(333833500)")]
-CODE = "print(385)"
+CALL = [bash_call("echo 333833500")]
+CODE = "echo 385"
 LENGTH = struct.Struct("!I")
 
 
@@ -59,7 +58,6 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         wire = self.lab / "wire"
         wire.mkdir(parents=True)
         self.path = wire / "probe.sock"
-
 
     def runner(self, uid=None):
         return SandboxPool(self.path, os.geteuid() if uid is None else uid)
@@ -91,7 +89,6 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*sessions, return_exceptions=True)
             self.path.unlink(missing_ok=True)
 
-
     def test_absent_socket_regular_file_and_symlink_are_unavailable(self):
         runner = self.runner()
         self.assertFalse(runner.available)
@@ -103,7 +100,6 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             listener.bind(str(resolved))
             self.path.symlink_to(resolved)
             self.assertFalse(runner.available)
-
 
     def test_socket_directory_cannot_be_a_symlink(self):
         runner = self.runner()
@@ -121,7 +117,6 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                         directory.unlink()
                         moved.rename(directory)
 
-
     def test_socket_directory_must_belong_to_its_service(self):
         runner = self.runner()
         lstat = Path.lstat
@@ -136,40 +131,36 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(Path, "lstat", check_owner):
                 self.assertFalse(runner.available)
 
-
-    async def test_pilot_schema_refuses_malformed_arguments(self):
+    async def test_bash_schema_refuses_malformed_arguments(self):
         runner = SimpleNamespace(available=True, run=AsyncMock())
-        self.assertEqual(RunPython.definition["function"]["parameters"]["required"], ["code"])
-        for arguments in ('{"code":"1","code":"2"}', '{"code":"1","path":"input.txt"}', "[]", "null", "",
-                          json.dumps({"code": " " * 4097}), json.dumps({"code": "a" * 4096 + "\0"}),
-                          json.dumps({"code": 42}), json.dumps({"code": "\ud800"})):
+        self.assertEqual(Bash.definition["function"]["parameters"]["required"], ["command"])
+        for arguments in ('{"command":"1","command":"2"}', '{"command":"1","path":"input.txt"}', "[]", "null", "",
+                          json.dumps({"command": " " * 4097}), json.dumps({"command": "a" * 4096 + "\0"}),
+                          json.dumps({"command": 42}), json.dumps({"command": "\ud800"})):
             with self.subTest(arguments=arguments), self.assertRaises(MalformedToolArguments):
-                RunPython(runner, owner="guest").prepare(arguments)
-        tool = RunPython(runner, owner="guest")
+                Bash(runner, owner="guest").prepare(arguments)
+        tool = Bash(runner, owner="guest")
         for number in range(8):
-            tool.prepare(json.dumps({"code": f"print({number})"}))
-        self.assertIn("exhausted", tool.unavailable_reason)
+            tool.prepare(json.dumps({"command": f"echo {number}"}))
+        self.assertIn("No more Bash calls", tool.unavailable_reason)
         with self.assertRaises(ToolError):
-            tool.prepare('{"code":"print(3)"}')
+            tool.prepare('{"command":"echo 3"}')
         runner.run.assert_not_called()
 
-    async def test_both_tools_measure_utf8_after_decoding_json(self):
+    async def test_bash_measures_utf8_after_decoding_json(self):
         runner = SimpleNamespace(available=True, run=AsyncMock(return_value=ProgramResult("ok")))
-        for tool, field in ((RunPython, "code"), (Bash, "command")):
-            handler = tool(runner, owner="guest")
-            for size in (16_384, 16_385, 20_480):
-                with self.subTest(tool=tool.__name__, size=size):
-                    code = "#é".encode().ljust(size, b"x").decode()
-                    await handler.prepare(json.dumps({field: code})).run()
-                    self.assertEqual(runner.run.await_args.kwargs["code"], code)
+        handler = Bash(runner, owner="guest")
+        for size in (16_384, 16_385, 20_480):
+            with self.subTest(size=size):
+                code = "#é".encode().ljust(size, b"x").decode()
+                await handler.prepare(json.dumps({"command": code})).run()
+                self.assertEqual(runner.run.await_args.kwargs["code"], code)
 
     async def test_sandbox_client_rejects_oversize_programs_before_connecting(self):
-        for profile in ("python", "bash"):
-            with self.assertRaisesRegex(SandboxError, "Invalid .* code"):
-                await self.runner().run(0, code="#" + "é" * 10_240, profile=profile, fairness_key="guest")
+        with self.assertRaisesRegex(SandboxError, "Invalid Bash command"):
+            await self.runner().run(0, code="#" + "é" * 10_240, fairness_key="guest")
 
-
-    def test_pilot_denies_proxy_nonlocal_and_wrong_listener_requests(self):
+    def test_bash_denies_proxy_nonlocal_and_wrong_listener_requests(self):
         scope = {"type": "http", "path": "/", "scheme": "http", "server": ("127.0.0.1", 8016),
                  "client": ("127.0.0.1", 52900), "headers": [(b"host", b"127.0.0.1:8016")]}
         self.assertTrue(is_direct_local_request(Request(scope)))
@@ -185,17 +176,16 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(override=override):
                 self.assertFalse(is_direct_local_request(Request({**scope, **override})))
 
-
     @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
-    async def test_pilot_results_reach_model_in_call_order_without_exposing_code_in_activity(self):
+    async def test_bash_results_reach_model_in_call_order_without_exposing_code_in_activity(self):
         requested = []
-        calls = [python_call("print(111)"), python_call("print(222)", "next")]
+        calls = [bash_call("echo 111"), bash_call("echo 222", "next")]
         expected = ["111\n", "222\n"]
-        reasoning = "Use Python for both calculations."
+        reasoning = "Check both results."
 
         async def respond(reader, writer):
             request = await receive(reader)
-            self.assertEqual(request["profile"], "python")
+            self.assertEqual(request["profile"], "bash_python")
             self.assertNotIn("program", request)
             self.assertEqual(request["storage"], "volatile-v2")
             with self.assertRaises(TimeoutError):
@@ -208,16 +198,16 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
 
         async def stream_reply(messages, **kwargs):
             if not requested:
-                self.assertEqual(kwargs["tools"], [RunPython.definition])
+                self.assertEqual(kwargs["tools"], [Bash.definition])
                 yield "I'll calculate both."
                 yield {"type": "model_reasoning", "text": reasoning}
                 yield calls
             else:
-                self.assertEqual(kwargs["tools"], [RunPython.definition])
+                self.assertEqual(kwargs["tools"], [Bash.definition])
                 self.assertEqual(messages[-3]["tool_calls"], calls)
                 self.assertEqual(messages[-3]["reasoning_content"], reasoning)
                 self.assertEqual([json.loads(message["content"]) for message in messages if message["role"] == "tool"],
-                                 [{"stdout": stdout, "code_calls_remaining": 6} for stdout in expected])
+                                 [{"stdout": stdout, "stderr": "", "exit_code": 0, "code_calls_remaining": 6} for stdout in expected])
                 yield "The results are 111 and 222."
                 yield {"type": "model_reasoning", "text": "Combine the tool results."}
 
@@ -232,21 +222,21 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(messages[:-2], history)
             self.assertEqual(messages[-2]["role"], "system")
             self.assertEqual(messages[-1], {"role": "user", "content": "An unrelated question."})
-            self.assertEqual(kwargs["tools"], [RunPython.definition])
+            self.assertEqual(kwargs["tools"], [Bash.definition])
             yield "A new answer."
             yield {"type": "model_reasoning", "text": "Answer the new question."}
 
         async with self.listen(respond) as runner:
             events = [event async for event in conversation.reply(
-                SimpleNamespace(stream_reply=stream_reply), "Calculate both.", handlers=[RunPython(runner, owner="guest")],
+                SimpleNamespace(stream_reply=stream_reply), "Calculate both.", handlers=[Bash(runner, owner="guest")],
             )]
             self.assertEqual(conversation._model_history("none"), history)
             follow_up_events = [event async for event in conversation.reply(
-                SimpleNamespace(stream_reply=follow_up), "An unrelated question.", handlers=[RunPython(runner, owner="guest")],
+                SimpleNamespace(stream_reply=follow_up), "An unrelated question.", handlers=[Bash(runner, owner="guest")],
             )]
         self.assertEqual(saved[0].rounds[0]["reasoning"]["head"], reasoning)
         self.assertNotIn(reasoning, repr(saved[0].for_browser()))
-        self.assertEqual(requested, ["print(111)", "print(222)"])
+        self.assertEqual(requested, ["echo 111", "echo 222"])
         activity = [event for event in events if event["type"] == "tool_call"]
         self.assertEqual([event["status"] for event in activity], ["waiting", "waiting", "started", "completed", "started", "completed"])
         self.assertTrue(all("arguments" not in event and "stdout" not in event for event in activity))
@@ -255,10 +245,9 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         restored = Conversation(saved[:1])
         self.assertEqual(restored._model_history("none"), history)
 
-
     @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
-    async def test_python_error_reaches_only_the_active_turn(self):
-        runner = SimpleNamespace(available=True, run=AsyncMock(side_effect=SandboxError("Python timed out.")))
+    async def test_bash_error_reaches_only_the_active_turn(self):
+        runner = SimpleNamespace(available=True, run=AsyncMock(side_effect=SandboxError("Bash timed out.")))
         requests = []
 
         async def stream_reply(messages, **kwargs):
@@ -271,11 +260,11 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         conversation = Conversation()
         pool = SimpleNamespace(stream_reply=stream_reply)
         for text in ("Try the calculation.", "Change the subject."):
-            events = [event async for event in conversation.reply(pool, text, handlers=[RunPython(runner, owner="guest")])]
+            events = [event async for event in conversation.reply(pool, text, handlers=[Bash(runner, owner="guest")])]
             self.assertEqual(events[-1], {"type": "done"})
         self.assertEqual(requests[1][-2:], [
             {"role": "assistant", "content": "", "tool_calls": CALL},
-            {"role": "tool", "tool_call_id": CALL[0]["id"], "content": '{"error": "Python timed out.", "code_calls_remaining": 7}'},
+            {"role": "tool", "tool_call_id": CALL[0]["id"], "content": '{"error": "Bash timed out.", "code_calls_remaining": 7}'},
         ])
         self.assertEqual(requests[2][:-2], [
             {"role": "user", "content": "Try the calculation."},
@@ -283,32 +272,30 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         ])
         runner.run.assert_awaited_once()
 
-
     async def test_tool_error_during_prepare_keeps_plain_history(self):
         runner = SimpleNamespace(available=True, run=AsyncMock())
         conversation = Conversation()
 
         async def stream_reply(messages, **kwargs):
             if messages[-1]["role"] == "user":
-                self.assertIn(RunPython.definition, kwargs["tools"])
+                self.assertIn(Bash.definition, kwargs["tools"])
                 runner.available = False
                 yield CALL
             else:
                 self.assertEqual(messages[-1]["tool_call_id"], CALL[0]["id"])
                 result = json.loads(messages[-1]["content"])
-                self.assertEqual(result["error"], "Python is temporarily unavailable.")
+                self.assertEqual(result["error"], "Bash is temporarily unavailable.")
                 self.assertIn("Tools are closed", result["tool_status"])
                 yield "Python was unavailable."
 
         pool = SimpleNamespace(stream_reply=stream_reply)
-        events = [event async for event in conversation.reply(pool, "Run a calculation.", handlers=[RunPython(runner, owner="guest")])]
+        events = [event async for event in conversation.reply(pool, "Run a calculation.", handlers=[Bash(runner, owner="guest")])]
         self.assertEqual(events[-1], {"type": "done"})
         self.assertEqual(conversation._model_history("none"), [
             {"role": "user", "content": "Run a calculation."},
             {"role": "assistant", "content": "Python was unavailable."},
         ])
         runner.run.assert_not_awaited()
-
 
     async def test_each_program_has_its_own_timeout_and_can_recover(self):
         async def run(deadline, *, on_admitted, **kwargs):
@@ -319,11 +306,11 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
 
         async def stream_reply(messages, **kwargs):
             if messages[-1]["role"] == "user":
-                yield [python_call(CODE)]
-            elif messages[-1]["tool_call_id"] == "python":
+                yield [bash_call(CODE)]
+            elif messages[-1]["tool_call_id"] == "bash":
                 self.assertIn("timed out", messages[-1]["content"])
                 self.assertFalse(kwargs["tools_closed"])
-                yield [python_call("print(42)", "retry")]
+                yield [bash_call("echo 42", "retry")]
             else:
                 self.assertEqual(json.loads(messages[-1]["content"])["stdout"], "42")
                 yield "42"
@@ -331,12 +318,12 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         runner = SimpleNamespace(available=True, run=run)
         pool = SimpleNamespace(stream_reply=stream_reply)
         limits = LIMITS.model_copy(update={"code_timeout_s": 0.05})
-        with patch("app.tools.run_python.LIMITS", limits):
+        with patch("app.tools.bash.LIMITS", limits):
             for spoken in (False, True):
                 chat = Conversation()
                 async with asyncio.timeout(2):
                     events = [event async for event in chat.reply(
-                        pool, "Calculate.", spoken=spoken, handlers=[RunPython(runner, owner="guest")])]
+                        pool, "Calculate.", spoken=spoken, handlers=[Bash(runner, owner="guest")])]
                 self.assertEqual(events[-1], {"type": "done"})
                 self.assertEqual([t["outcome"] for t in chat.turns[0].tool_outcomes], ["failed", "succeeded"])
 
@@ -358,13 +345,13 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             closed.set()
 
         async def stream_reply(messages, **kwargs):
-            self.assertEqual(kwargs["tools"], [RunPython.definition])
+            self.assertEqual(kwargs["tools"], [Bash.definition])
             yield CALL
 
         conversation = Conversation()
         pool = SimpleNamespace(stream_reply=stream_reply)
         async with self.listen(respond) as runner:
-            async with aclosing(conversation.reply(pool, "Run a calculation.", handlers=[RunPython(runner, owner="guest")])) as events:
+            async with aclosing(conversation.reply(pool, "Run a calculation.", handlers=[Bash(runner, owner="guest")])) as events:
                 self.assertEqual(await anext(events), {"type": "model_round", "round": 1})
                 self.assertEqual((await anext(events))["status"], "waiting")
                 if admitted:
@@ -381,12 +368,10 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(runner.available)
             self.assertEqual(conversation.turns, [])
 
-
     async def test_http_disconnect_closes_the_probe_socket(self):
         for version in ("2.3", "2.4"):
             with self.subTest(version=version):
                 await self.check_http_disconnect(version)
-
 
     async def check_http_disconnect(self, version):
         received, closed, disconnect = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -400,7 +385,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             closed.set()
 
         async def stream_reply(messages, **kwargs):
-            self.assertEqual(kwargs["tools"], [RunPython.definition])
+            self.assertEqual(kwargs["tools"], [Bash.definition])
             yield CALL
 
         async def asgi_receive():
@@ -437,7 +422,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             )
             with patch.dict(app.state._state, {
                 "chat_store": store, "conversations": {}, "web_search": None,
-                "sandbox_pool": runner, "bash_enabled": False, "llm_pool": pool,
+                "sandbox_pool": runner, "llm_pool": pool,
             }):
                 reply = asyncio.create_task(app(scope, asgi_receive, asgi_send))
                 try:
@@ -451,7 +436,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.gather(reply, return_exceptions=True)
         self.assertEqual(events, [
             {"type": "model_round", "round": 1},
-            {"type": "tool_call", "id": "python", "name": "run_python", "round": 1, "status": "waiting"},
+            {"type": "tool_call", "id": "bash", "name": "bash", "round": 1, "status": "waiting"},
         ])
         self.assertFalse(runner.available)
         self.assertEqual(store.turns(owner, chat), [])
@@ -468,10 +453,10 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.upstreams.sandbox.client.pwd.getpwnam", side_effect=KeyError):
             self.assertIsNone(SandboxPool.configured())
 
-    async def transfer(self, previous, fields, data=b"", profile="python", chat=None):
+    async def transfer(self, previous, fields, data=b"", chat=None):
         async def respond(reader, writer):
             request = await receive(reader)
-            self.assertEqual(request["profile"], profile)
+            self.assertEqual(request["profile"], "bash_python")
             self.assertEqual(request["fairness_key"], "owner")
             snapshot = b"".join(files.request_parts(previous))
             self.assertEqual(request["files_size"], len(snapshot))
@@ -492,30 +477,28 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             await writer.drain()
 
         async with self.listen(respond) as sandbox:
-            return await sandbox.run(asyncio.get_running_loop().time() + 2, profile=profile, code=CODE,
+            return await sandbox.run(asyncio.get_running_loop().time() + 2, code=CODE,
                                      fairness_key="owner", files=previous, chat_json=chat)
 
     async def test_chat_snapshot_has_its_own_budget_and_follows_the_file_records(self):
         chat = b"{}" + b" " * ((8 << 20) - 2)
-        for profile in ("python", "bash"):
-            result = await self.transfer((Entry("input/chat.json", b"upload", 0),),
-                                         {"files_size": 0}, profile=profile, chat=chat)
-            self.assertEqual(result.output, ())
+        result = await self.transfer((Entry("input/chat.json", b"upload", 0),),
+                                     {"files_size": 0}, chat=chat)
+        self.assertEqual(result.output, ())
         for invalid in (b"", chat + b" ", "invalid"):
             with self.assertRaisesRegex(ValueError, "chat snapshot"):
                 await SandboxPool(Path("unused"), 1).run(0, code=CODE, fairness_key="owner", chat_json=invalid)
 
-    async def test_both_profiles_receive_files_after_admission_and_return_the_new_tree(self):
+    async def test_bash_receives_files_after_admission_and_return_the_new_tree(self):
         previous = (Entry("input/Q&A.pdf", b"\0\xff", 123), Entry("output/previous", b"old", 0))
         tree = (Entry("output/é + 1", None, -10), Entry("output/é + 1/file", b"\0\xfe" * 40000, 789),
                 Entry("output/empty", b"", 0))
         data = b"".join(files.request_parts(tree))
-        for profile in ("bash", "python"):
-            result = await self.transfer(previous, {"files_size": len(data)}, data, profile)
-            self.assertEqual(result.output, tree)
-            self.assertIsNone(result.files_error)
-            self.assertEqual((result.exit_code, result.stdout, result.stderr), (1, "kept", "warning"))
-            self.assertNotIn("output/", repr(result))
+        result = await self.transfer(previous, {"files_size": len(data)}, data)
+        self.assertEqual(result.output, tree)
+        self.assertIsNone(result.files_error)
+        self.assertEqual((result.exit_code, result.stdout, result.stderr), (1, "kept", "warning"))
+        self.assertNotIn("output/", repr(result))
 
     async def test_empty_output_is_distinct_from_discarded_or_stopped(self):
         previous = (Entry("output/old", b"old", 0),)
@@ -574,15 +557,13 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
 
     def test_files_are_never_included_in_model_results(self):
         result = ProgramResult("ok", output=(Entry("output/private", b"secret", 0),))
-        for tool in (RunPython, Bash):
-            completed = tool(self.runner(), owner="owner").finish(result)
-            self.assertEqual(completed.payload, {"stdout": "ok"} if tool is RunPython else
-                             {"stdout": "ok", "stderr": "", "exit_code": 0})
+        completed = Bash(self.runner(), owner="owner").finish(result)
+        self.assertEqual(completed.payload, {"stdout": "ok", "stderr": "", "exit_code": 0})
 
     async def test_bash_sends_only_code_after_admission(self):
         async def respond(reader, writer):
             request = await receive(reader)
-            self.assertEqual(request["profile"], "bash")
+            self.assertEqual(request["profile"], "bash_python")
             self.assertEqual(request["fairness_key"], "owner")
             self.assertEqual(request["access"], "public" if public else "local")
             self.assertLessEqual(request["timeout_ms"], 2000)
@@ -601,7 +582,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         for public in (False, True):
             async with self.listen(respond) as sandbox:
                 deadline = asyncio.get_running_loop().time() + 2
-                result = await sandbox.run(deadline, code="echo café", profile="bash", fairness_key="owner", public=public)
+                result = await sandbox.run(deadline, code="echo café", fairness_key="owner", public=public)
                 self.assertEqual(result, ProgramResult("part", "error", 41, output=()))
 
     async def test_admission_refusal_is_distinct_and_never_sends_code(self):
@@ -642,42 +623,40 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                 yield CALL
             else:
                 error = json.loads(messages[-1]["content"])["error"]
-                self.assertEqual(error, "Sandbox Pool did not return a valid Python result.")
+                self.assertEqual(error, "Sandbox Pool did not return a valid Bash result.")
                 yield "OK"
 
         async with self.listen(respond) as runner:
-            handler = RunPython(runner, owner="guest", files=access)
+            handler = Bash(runner, owner="guest", files=access)
             async for event in Conversation(records()).reply(SimpleNamespace(stream_reply=stream), "Run", handlers=[handler]):
                 pass
         self.assertEqual(event["type"], "done")
         self.assertFalse(access.lock.locked())
 
-
     async def test_missing_or_incompatible_storage_never_receives_content(self):
-        for profile in ("python", "bash"):
-            for extra in ({}, {"storage": "disk"}, {"storage": "volatile-v1"},
-                          {"storage": "volatile-v2", "run_id": "wrong"},
-                          {"storage": "volatile-v2", "unverified": True}):
-                admitted = Mock()
+        for extra in ({}, {"storage": "disk"}, {"storage": "volatile-v1"},
+                      {"storage": "volatile-v2", "run_id": "wrong"},
+                      {"storage": "volatile-v2", "unverified": True}):
+            admitted = Mock()
 
-                async def respond(reader, writer):
-                    request = await receive(reader)
-                    self.assertEqual(request.keys(), {"run_id", "profile", "access", "fairness_key",
-                                                     "storage", "program_size", "files_size", "chat_size", "timeout_ms"})
-                    self.assertEqual(request["storage"], "volatile-v2")
-                    self.assertNotIn("secret", json.dumps(request))
-                    writer.write(frame({"run_id": request["run_id"], "status": "admitted", **extra}))
-                    await writer.drain()
-                    self.assertEqual(await reader.read(), b"")
+            async def respond(reader, writer):
+                request = await receive(reader)
+                self.assertEqual(request.keys(), {"run_id", "profile", "access", "fairness_key",
+                                                 "storage", "program_size", "files_size", "chat_size", "timeout_ms"})
+                self.assertEqual(request["storage"], "volatile-v2")
+                self.assertNotIn("secret", json.dumps(request))
+                writer.write(frame({"run_id": request["run_id"], "status": "admitted", **extra}))
+                await writer.drain()
+                self.assertEqual(await reader.read(), b"")
 
-                with self.subTest(profile=profile, extra=extra):
-                    async with self.listen(respond) as sandbox:
-                        deadline = asyncio.get_running_loop().time() + 2
-                        with self.assertRaises(SandboxError):
-                            await sandbox.run(deadline, profile=profile, code="secret", fairness_key="guest",
-                                              files=(Entry("input/secret", b"secret bytes", 0),), chat_json=b"secret turn",
-                                              on_admitted=admitted)
-                    admitted.assert_not_called()
+            with self.subTest(extra=extra):
+                async with self.listen(respond) as sandbox:
+                    deadline = asyncio.get_running_loop().time() + 2
+                    with self.assertRaises(SandboxError):
+                        await sandbox.run(deadline, code="secret", fairness_key="guest",
+                                          files=(Entry("input/secret", b"secret bytes", 0),), chat_json=b"secret turn",
+                                          on_admitted=admitted)
+                admitted.assert_not_called()
 
     async def test_duplicate_storage_in_admission_is_rejected(self):
         async def respond(reader, writer):
@@ -721,5 +700,5 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
 
             with self.subTest(status=reply["status"]):
                 async with self.listen(respond) as sandbox:
-                    with self.assertRaisesRegex(SandboxError, "did not return a valid result|did not return a valid Python"):
+                    with self.assertRaisesRegex(SandboxError, "did not return a valid result|did not return a valid Bash"):
                         await sandbox.run(asyncio.get_running_loop().time() + 1, code=CODE, fairness_key="guest")

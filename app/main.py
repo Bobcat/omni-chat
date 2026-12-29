@@ -171,7 +171,6 @@ async def lifespan(app: FastAPI):
     app.state.new_chat_models = settings["llm_pool"]["new_chat_models"]
     locked_model = settings["llm_pool"]["locked_model"]
     temporary = TemporaryChatOptions.model_validate(settings["temporary_chat"])
-    python_pilot = os.environ.get("OMNICHAT_RUN_PYTHON", "")
     asr_settings = settings["asr_pool"]
     tts_settings = settings["tts_pool"]
     headers = {"Authorization": f"Bearer {asr_settings['token']}"} if asr_settings["token"] else {}
@@ -199,10 +198,9 @@ async def lifespan(app: FastAPI):
             channel = await stack.enter_async_context(grpc.aio.insecure_channel(tts_settings["target"]))
             app.state.tts_pool = TTSPool(channel, tts_settings)
         app.state.web_search = None
-        app.state.sandbox_pool = SandboxPool.configured() if python_pilot == "1" else None
+        app.state.sandbox_pool = SandboxPool.configured() if os.environ.get("OMNICHAT_BASH_PYTHON") == "1" else None
         app.state.public_files = (os.environ.get("OMNICHAT_PUBLIC_FILES") == "1"
                                   and client.base_url.host in {"127.0.0.1", "::1"})
-        app.state.bash_enabled = os.environ.get("OMNICHAT_RUN_BASH") == "1"
         if search_key := load_deepseek_key(settings["web_search"]["env_file"]):
             search_client = await stack.enter_async_context(httpx.AsyncClient(
                 base_url="https://api.deepseek.com", trust_env=False,
@@ -373,15 +371,14 @@ def reply_tools(
     temporary: TemporaryChatOptions | None = None, files: ChatFiles | TemporaryFiles | None = None,
 ) -> list[ReplyTool]:
     state = connection.app.state
-    runner = state.sandbox_pool if files_enabled(connection) else None
+    enabled = files_enabled(connection) and (temporary is None or temporary.bash_python)
+    runner = state.sandbox_pool if enabled else None
     public = public_request(connection)
     if runner and chat_id and temporary is None:
         files = state.chat_store.files_for(owner, chat_id, public=public)
     return select_reply_tools(
         state.web_search, owner=owner, first_source=conversation.next_source,
         runner=runner, files=files, public=public,
-        allow_python=temporary is None or temporary.python,
-        allow_bash=state.bash_enabled and (temporary is None or temporary.bash),
     )
 
 
@@ -1015,9 +1012,7 @@ def temporary_session(request: Request) -> Session:
 
 
 def temporary_files_enabled(request: Request) -> bool:
-    state = request.app.state
-    options = state.temporary.options
-    return files_enabled(request) and (options.python or (options.bash and state.bash_enabled))
+    return files_enabled(request) and request.app.state.temporary.options.bash_python
 
 
 def temporary_files(request: Request, session: Session) -> TemporaryFiles:

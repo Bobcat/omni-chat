@@ -222,7 +222,7 @@ class RoundRecordTests(ChatFixture):
         self.runner.run.side_effect = run
         self.offer_calls(PYTHON)
         with (patch("app.tools.contract.monotonic", lambda: now),
-              patch("app.tools.run_python.monotonic", lambda: now),
+              patch("app.tools.bash.monotonic", lambda: now),
               patch("app.files.ChatFiles.load", side_effect=load),
               patch("app.files.ChatFiles.save", side_effect=save)):
             self.client.post(self.path + "/messages", json={"text": "Question"})
@@ -241,10 +241,9 @@ class RoundRecordTests(ChatFixture):
         self.assertEqual(turn.tool_activity[0]["error"], "Queue full.")
 
     def test_shortened_result_and_error_round_trip_by_call_id(self):
-        app.state.bash_enabled = True
         self.runner.run.side_effect = [
             ProgramResult("partial", exit_code=None, stdout_truncated=True, stop_reason="output_limit"),
-            ProgramResult("", "SANDBOX_PYTHON_ERROR detail\n", 1),
+            ProgramResult("", "ValueError: detail\n", 1),
         ]
         self.offer_calls(BASH, PYTHON)
         self.client.post(self.path + "/messages", json={"text": "Check"})
@@ -255,11 +254,11 @@ class RoundRecordTests(ChatFixture):
             self.assertEqual(saved["tool_call_id"], sent["tool_call_id"])
             self.assertEqual({**json.loads(saved["content"]), "code_calls_remaining": 6}, json.loads(sent["content"]))
         self.assertEqual([(t["call_id"], t["outcome"], t["truncated"]) for t in turn.tool_outcomes],
-                         [("b", "failed", True), ("p", "failed", False)])
+                         [("b", "failed", True), ("p", "exit 1", False)])
         self.assertTrue(json.loads(turn.messages[2]["content"])["stopped"])
         stopped, error = turn.tool_activity
         self.assertEqual((stopped["status"], stopped["truncated"], stopped["stopped"]), ("failed", True, True))
-        self.assertEqual(error["status"], "failed")
+        self.assertEqual(error["status"], "completed")
         self.assertNotIn("detail", repr(turn.for_browser()))
-        self.assertIn("error", json.loads(turn.messages[3]["content"]))
+        self.assertIn("ValueError: detail", json.loads(turn.messages[3]["content"])["stderr"])
         self.assertEqual(turn.history("full"), turn.messages)

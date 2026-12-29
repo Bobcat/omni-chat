@@ -127,10 +127,10 @@ async def grade(task, case, answer, calls, files, runner, owner):
     if len(expected) == 2:
         answer = re.sub(r"^\s*1[.)][ \t]+([^\n]+)\n\s*2[.)][ \t]+", r"\1\n", answer)
     errors = [] if numbers(answer.replace(name, ""), task) == expected else ["wrong numeric answer"]
-    code = [c for c in calls if c["name"] in ("bash", "run_python")]
+    code = [c for c in calls if c["name"] == "bash"]
     if task == 10:
         first, second = (code + [{}, {}])[:2]
-        diag = "\n".join(first.get(k, "") for k in ("diagnostic", "stderr", "stdout"))
+        diag = "\n".join(first.get(k, "") for k in ("stderr", "stdout"))
         literal = FIRST in first.get("program", "").replace(r'\"', '"')
         if literal and first.get("exit_code") is not None and "ValueError" in diag and DIAGNOSTIC in diag:
             first["expected_error"] = True

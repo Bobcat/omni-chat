@@ -376,8 +376,6 @@ class Conversation:
                             clear_frames(error.__traceback__)
                             error = error.__context__
                         payload = {"error": str(exc)}
-                        if exc.diagnostic is not None:
-                            payload["diagnostic"] = exc.diagnostic
                         if exc.files is not None:
                             payload["files"] = exc.files
                         return record(tool, payload, exc.outcome)

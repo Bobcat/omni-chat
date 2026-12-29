@@ -29,7 +29,7 @@ from app.upstreams.sandbox.files import Entry
 from test_chat_tools import ChatFixture, LOCAL, PUBLIC
 
 
-PYTHON = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
+PYTHON = {"id": "p", "type": "function", "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}}
 BASH = {"id": "b", "type": "function", "function": {"name": "bash", "arguments": '{"command":"echo 2"}'}}
 OLD = (Entry("output/é + 1", None, 123), Entry("output/é + 1/binary", b"\x00\xffprivate", 123456789))
 NEW = (Entry("output/renamed", b"new", 456), Entry("output/empty", None, 789))
@@ -51,7 +51,7 @@ def crash_at_exchange(database, owner, chat, after):
 class PublicFileTests(ChatFixture):
     def setUp(self):
         super().setUp()
-        app.state.public_files = app.state.bash_enabled = True
+        app.state.public_files = True
         self.client.headers.update({"Host": "chat.example.test", "Origin": PUBLIC, "X-Forwarded-Proto": "https"})
         self.url = self.chat()
         self.owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
@@ -259,7 +259,6 @@ class PublicFileTests(ChatFixture):
 class StoredChatTests(ChatFixture):
     def setUp(self):
         super().setUp()
-        app.state.bash_enabled = True
         self.url = self.chat()
         self.path = self.store.path.parent / "files" / self.url.rsplit("/", 1)[1]
 
@@ -287,7 +286,7 @@ class StoredChatTests(ChatFixture):
         self.assertLess(opened, bash["file_changes"]["at"])
         self.assertLessEqual(bash["file_changes"]["at"], time())
         self.assertEqual((python["name"], python["file_changes"]["paths"]),
-                         ("run_python", {report: "removed", "output/empty": "removed"}))
+                         ("bash", {report: "removed", "output/empty": "removed"}))
         self.assertNotIn(report, json.dumps(self.requests))
         self.assertNotIn(report, self.client.get(self.url).text)
         turn = self.client.get(self.url + "/turns/" + str(events[-1]["turn_id"]))
@@ -306,14 +305,14 @@ class StoredChatTests(ChatFixture):
         self.assertFalse(self.path.exists())
         self.runner.run.side_effect = [
             ProgramResult("different", exit_code=1, output=OLD),
-            ProgramResult("", "SANDBOX_PYTHON_ERROR ValueError on line 3: stopped", 1, output=NEW),
+            ProgramResult("", "ValueError: stopped", 1, output=NEW),
             ProgramResult("empty", output=()),
             ProgramResult("again", output=()),
         ]
         bash, python = self.ask(BASH, PYTHON)
         self.assertEqual(bash, {"stdout": "different", "stderr": "", "exit_code": 1, "code_calls_remaining": 6})
-        self.assertEqual(python, {"error": "Python did not complete successfully.",
-                                  "diagnostic": "ValueError on line 3: stopped", "code_calls_remaining": 6})
+        self.assertEqual(python, {"stdout": "", "stderr": "ValueError: stopped", "exit_code": 1,
+                                  "code_calls_remaining": 6})
         self.assertEqual(self.runner.run.await_args_list[1].kwargs["files"], OLD)
         self.assertFalse((self.path / "output/é + 1").exists())
         self.assertEqual((self.path / "output/renamed").read_bytes(), b"new")
@@ -358,9 +357,9 @@ class StoredChatTests(ChatFixture):
                 self.assertEqual((self.path / "output/é + 1/binary").read_bytes(), OLD[1].data)
         self.assertFalse((self.path / "escape").exists())
         self.assertFalse((self.path / "input/wrong").exists())
-        self.runner.run.return_value = ProgramResult("", "SANDBOX_PYTHON_ERROR ValueError", 1, files_error="invalid_tree")
+        self.runner.run.return_value = ProgramResult("", "ValueError", 1, files_error="invalid_tree")
         [failure] = self.ask(PYTHON)
-        self.assertEqual(failure["diagnostic"], "ValueError")
+        self.assertEqual(failure["stderr"], "ValueError")
         self.assertEqual(failure["files"], "discarded: invalid_tree")
         self.runner.run.return_value = ProgramResult("changed", "warning", 1, output=NEW)
         with patch("app.files._write_tree", side_effect=OSError("private error")):
@@ -734,8 +733,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
 
     def call(self, *, bash=False):
         access = self.store.files_for(self.owner, self.chat)
-        handlers = select_reply_tools(None, owner=self.owner, runner=self.runner, files=access, allow_bash=True)
-        tool = handlers[1 if bash else 0]
+        tool, = select_reply_tools(None, owner=self.owner, runner=self.runner, files=access)
         call = tool.prepare((BASH if bash else PYTHON)["function"]["arguments"])
         return call.run()
 
@@ -1125,7 +1123,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_program_gets_its_full_deadline_after_the_chat_lock(self):
         limits = LIMITS.model_copy(update={"code_timeout_s": 0.2})
-        with patch("app.tools.run_python.LIMITS", limits):
+        with patch("app.tools.bash.LIMITS", limits):
             async with self.access.lock:
                 program = asyncio.create_task(self.call(bash=True))
                 await asyncio.sleep(0.25)
