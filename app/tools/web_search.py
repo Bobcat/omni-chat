@@ -177,12 +177,9 @@ class SearchTurn:
         self.budget -= 1
         request = self.search.prepare(arguments)
 
-        async def run(deadline: float) -> list[SearchResult]:
-            now = asyncio.get_running_loop().time()
-            if now >= deadline:
-                raise WebSearchError("The search timed out.")
+        async def run() -> list[SearchResult]:
             try:
-                async with asyncio.timeout_at(min(deadline, now + LIMITS.search_timeout_s)):
+                async with asyncio.timeout(LIMITS.search_timeout_s):
                     return await self.search.search(request)
             except TimeoutError as exc:
                 raise WebSearchError("The search timed out.") from exc

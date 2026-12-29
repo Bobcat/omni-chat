@@ -853,6 +853,6 @@ class LimitTests(unittest.TestCase):
                         {"download_timeout_s": 0},
                         {"message_chars": True}, {"temporary_idle_s": 0}, {"code_bytes": 8193},
                         {"voice_frame_bytes": 1000}, {"voice_frame_bytes": 2561}, {"message_timeout_s": 0},
-                        {"unknown": 2}, {"final_reply_reserve_s": 60}):
+                        {"unknown": 2}, {"code_timeout_s": 0}):
             with self.subTest(updates=updates), self.assertRaises(ValidationError):
                 Limits.model_validate({**LIMITS.model_dump(), **updates})

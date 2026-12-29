@@ -26,18 +26,18 @@ class Completed:
 
 @dataclass
 class PreparedCall:
-    run: Callable[[float], Awaitable[Any]]
+    run: Callable[[], Awaitable[Any]]
     activity: dict[str, Any] = field(default_factory=dict)
     ready: Future[float] | None = None
     publication: str | None = None
     file_changes: dict | None = None
     chat_json: bytes | None = field(default=None, repr=False)
 
-    async def timed_run(self, deadline: float, tool: dict, chat_json: bytes | None = None) -> Any:
+    async def timed_run(self, tool: dict, chat_json: bytes | None = None) -> Any:
         self.chat_json = chat_json
         start = monotonic()
         try:
-            return await self.run(deadline)
+            return await self.run()
         finally:
             self.chat_json = None
             end = monotonic()

@@ -102,7 +102,7 @@ class Probe:
         answer, detail = "", {}
         assert options["tools_closed"]
         try:
-            async with asyncio.timeout(controller.REPLY_TIMEOUT_S), aclosing(
+            async with aclosing(
                 self.pool.stream_reply(messages, **{**options, "round_details": detail})
             ) as events:
                 async for item in events:

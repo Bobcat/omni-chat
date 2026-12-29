@@ -18,6 +18,7 @@ from uuid import UUID, uuid4
 import httpx
 
 from app import files, prompts
+from app.config import LIMITS
 from app.conversation.controller import Conversation
 from app.conversation.store import GUEST_AGE_S, ChatStore
 from app.conversation.tool_selection import select_reply_tools
@@ -736,7 +737,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         handlers = select_reply_tools(None, owner=self.owner, runner=self.runner, files=access, allow_bash=True)
         tool = handlers[1 if bash else 0]
         call = tool.prepare((BASH if bash else PYTHON)["function"]["arguments"])
-        return call.run(asyncio.get_running_loop().time() + 10)
+        return call.run()
 
     async def test_concurrent_public_upload_and_tool_cannot_both_claim_the_last_space(self):
         other = str(uuid4())
@@ -1122,6 +1123,15 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.runner.run.await_args.kwargs["files"], OLD)
         self.assertFalse(self.access.lock.locked())
 
+    async def test_program_gets_its_full_deadline_after_the_chat_lock(self):
+        async with self.access.lock:
+            program = asyncio.create_task(self.call(bash=True))
+            await asyncio.sleep(0)
+            self.runner.run.assert_not_awaited()
+            released = asyncio.get_running_loop().time()
+        await program
+        self.assertGreaterEqual(self.runner.run.await_args.args[0], released + LIMITS.code_timeout_s)
+
     async def test_one_busy_chat_does_not_block_another_chat_of_the_same_guest(self):
         other = str(uuid4())
         self.store.create_chat(self.owner, other, "example")
@@ -1129,7 +1139,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         async with self.access.lock:
             handlers = select_reply_tools(None, owner=self.owner, runner=self.runner, files=access)
             call = handlers[0].prepare(PYTHON["function"]["arguments"])
-            await call.run(asyncio.get_running_loop().time() + 2)
+            await call.run()
             self.assertEqual(await access.load(), OLD)
             self.assertFalse(self.directory.exists())
 

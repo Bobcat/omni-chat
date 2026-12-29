@@ -78,8 +78,7 @@ class Limits(BaseModel):
     output_tokens: list[OutputTokens] = Field(min_length=1)
     model_load_timeout_s: PositiveInt
     voice_frame_bytes: PositiveInt = Field(ge=2560, le=32000, multiple_of=2)
-    reply_timeout_s: PositiveInt
-    final_reply_reserve_s: PositiveInt
+    code_timeout_s: PositiveInt
     message_timeout_s: PositiveInt
     code_bytes: PositiveInt = Field(le=8192)
     code_calls_per_reply: PositiveInt
@@ -106,8 +105,6 @@ class Limits(BaseModel):
             raise ValueError("The local file reserve must be smaller than the total storage limit.")
         if self.temporary_public_sessions_total >= self.temporary_sessions_total:
             raise ValueError("Reserve at least one Temporary Chat slot for local use.")
-        if self.final_reply_reserve_s >= self.reply_timeout_s:
-            raise ValueError("The reply timeout must leave time for tools.")
         return self
 
 

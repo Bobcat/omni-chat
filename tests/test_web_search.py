@@ -483,14 +483,13 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conversation.turns[-1].status, "failed")
         self.assertEqual(conversation._model_history("full"), [])
 
-    async def test_direct_answer_does_not_use_tool_deadline(self):
+    async def test_direct_answer_with_and_without_search(self):
         for search in (None, WebSearch(None)):
             with self.subTest(search_enabled=search is not None):
                 requests = []
 
                 async def llm_pool(request):
                     requests.append(json.loads(request.content))
-                    await asyncio.sleep(0.03)
                     return stream(
                         ("response.output_text.delta", {"delta": "Hallo."}),
                         ("response.completed", {}),
@@ -498,8 +497,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
 
                 async with httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client:
                     conversation = Conversation()
-                    with patch.multiple("app.conversation.controller", REPLY_TIMEOUT_S=0.02, FINAL_REPLY_RESERVE_S=0.01):
-                        events = await search_reply(conversation, LLMPool(llm_client, "gemma"), "Hoi.", search)
+                    events = await search_reply(conversation, LLMPool(llm_client, "gemma"), "Hoi.", search)
 
                 self.assertEqual(len(requests), 1)
                 self.assertEqual("tools" in requests[0], search is not None)
@@ -507,22 +505,21 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                     {"type": "model_round", "round": 1}, {"type": "delta", "text": "Hallo."}, {"type": "done"},
                 ])
 
-    async def test_search_cutoff_starts_after_first_batch_and_closes_silent_later_round(self):
+    async def test_slow_model_can_search_again_after_a_minute(self):
         requests = []
-        cancelled = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        clock, elapsed = loop.time, 0
 
         async def llm_pool(request):
+            nonlocal elapsed
             requests.append(json.loads(request.content))
             if len(requests) == 1:
-                await asyncio.sleep(0.12)
                 return stream(("response.completed", {"tool_calls": [search_call("weather", "weer")]}))
             if len(requests) == 2:
-                try:
-                    await asyncio.Event().wait()
-                finally:
-                    cancelled.set()
+                elapsed += 61
+                return stream(("response.completed", {"tool_calls": [search_call("rain", "regen")]}))
             return stream(
-                ("response.output_text.delta", {"delta": "Regen [1]."}),
+                ("response.output_text.delta", {"delta": "Regen [2]."}),
                 ("response.completed", {}),
             )
 
@@ -537,14 +534,11 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         ):
             conversation = Conversation()
             pool = LLMPool(llm_client, "gemma")
-            with patch.multiple("app.conversation.controller", REPLY_TIMEOUT_S=1.0, FINAL_REPLY_RESERVE_S=0.9):
-                async with asyncio.timeout(2):
-                    events = await search_reply(conversation, pool, "Zoek dit op.", WebSearch(search_client))
+            with patch.object(loop, "time", lambda: clock() + elapsed):
+                events = await search_reply(conversation, pool, "Zoek dit op.", WebSearch(search_client))
 
-        self.assertTrue(cancelled.is_set())
         self.assertEqual(events[-1], {"type": "done"})
         self.assertTrue(all(r["tools"] == requests[0]["tools"] for r in requests))
-        self.assertEqual([r.get("tool_choice") for r in requests], [None, None, "none"])
-        self.assertIn(prompts.DEFAULT_TOOLS_CLOSED, requests[-1]["messages"][-1]["content"])
-        self.assertEqual(requests[-1]["messages"][-1]["tool_call_id"], "weather")
-        self.assertEqual(json.loads(requests[-1]["messages"][-1]["content"])["results"][0]["number"], 1)
+        self.assertEqual([r.get("tool_choice") for r in requests], [None, None, None])
+        self.assertEqual(requests[-1]["messages"][-1]["tool_call_id"], "rain")
+        self.assertEqual(json.loads(requests[-1]["messages"][-1]["content"])["results"][0]["number"], 2)
