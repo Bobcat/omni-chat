@@ -48,6 +48,10 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(TemporaryDirectory()))
 
+    async def test_flash_comparison_requires_explicit_opt_in_before_loading_files(self):
+        with self.assertRaisesRegex(ValueError, "--allow-remote"):
+            await comparison.compare(SimpleNamespace(model=comparison.FLASH, allow_remote=False, task=3))
+
     def test_candidate_description_and_budget(self):
         trial = comparison.BashOnly(SimpleNamespace(available=True), owner="test")
         design = Path(__file__).resolve().parents[1] / "docs/bash-python-experiment.md"

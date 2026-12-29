@@ -1,15 +1,26 @@
 # Can Bash replace run_python?
 
-**29 December 2026 · 168 local turns · [Gemma and Glimmer](#file-comparison--80-turns) · [Everyday questions](#phase-3a-results--29-december-2026) · [Qwen](#phase-4--qwen-4)**
+**29 December 2026 · 168 local turns · 56 DeepSeek turns**
 
 A single `bash` tool would simplify OmniChat. Models could still run
 Python, but shell quoting could change their code and even `ls` would
 start a larger sandbox.
 
-**Bash alone qualifies for all three local models** under the
-[decision rule](#decision-rule). Keep `run_python` available in production
-until we have compared DeepSeek Flash and checked tool choice and search
-grounding. Five pairs per task cannot establish equivalence.
+**Bash alone qualifies for all three local models.** DeepSeek is on the
+[decision boundary](#decision-rule). One PDF with broken font references
+could change the decision. Keep `run_python` in production pending that
+check and the tool choice and search grounding controls.
+
+| Model | File tasks A | File tasks B | Correct out of 8 everyday questions A / B | Everyday turns using code A / B |
+| --- | ---: | ---: | ---: | ---: |
+| [Gemma 4](#file-comparison--80-turns) | 9/20 | 12/20 | 8 / 8 | 1 / 2 |
+| [Glimmer 1.5](#file-comparison--80-turns) | 20/20 | 20/20 | 8 / 8 | 4 / 6 |
+| [Qwen 4](#phase-4--qwen-4) | 16/20 | 17/20 | 8 / 8 | 5 / 2 |
+| [DeepSeek Flash](#phase-4--deepseek-flash) | 19/20 confirmed | 18/20 | 8 / 8 | 3 / 3 |
+
+We scored the requested [everyday answers](#phase-3a-results--29-december-2026)
+separately from mistakes in extra explanations. Five file pairs per task
+can expose failures but cannot establish statistical equivalence.
 
 ## Design
 
@@ -26,9 +37,9 @@ a direct Python tool helps while keeping the larger Bash image.
 
 ### Preparation shared by A, B and C
 
-Prepare program sizes before collecting A. Defer the Flash change until
-we decide to include that model. Apply the same limits to both sides of
-each pair. Record service revisions and effective limits.
+Prepare program sizes before collecting A. Apply the same limits to
+both sides of each pair. The [Flash comparison](#phase-4--deepseek-flash)
+uses the original output limit. The increase below remains a separate proposal.
 
 | Limit | Current | Proposed for all variants |
 | --- | ---: | ---: |
@@ -50,7 +61,7 @@ including multibyte text. The first three must run. The last must spend
 one attempt, return the measured size and advertised limit, and never
 reach the guest. Keep the separate malformed-argument guard.
 
-**Replies.** [DeepSeek's API](https://api-docs.deepseek.com/api/create-chat-completion/)
+**Optional longer replies.** [DeepSeek's API](https://api-docs.deepseek.com/api/create-chat-completion/)
 documents support for 32,768. First send a short synthetic streaming
 request with that maximum and thinking enabled to the configured Flash
 endpoint. Check acceptance and completion. Then raise LLM Pool's
@@ -60,7 +71,7 @@ Prepend `{"off": 4096, "thinking": 32768}` to OmniChat's `output_tokens`.
 The first matching pair determines both the request and Auto's reserve.
 Keep smaller pairs and verify the actual values in Inspector, including
 Off. Leave room for chat history in the local 32,768-token windows.
-If the provider refuses the request, resolve the limit before testing Flash.
+If the provider refuses the request, keep the current limit.
 
 **Time.** [PR #95](https://github.com/Bobcat/omni-chat/pull/95) removed
 the 60-second reply clock. Each program gets 90 seconds after acquiring
@@ -286,8 +297,8 @@ sentence about using Python for calculations before considering C.
 
 ### Optional DeepSeek budget
 
-The file comparison and phase 3a use local models only. Price the Flash API probe
-and any further work before sending the first paid request.
+The first comparison and phase 3a use local models only. Price each
+Flash experiment before sending the first paid request.
 
 [Flash peak rates](https://api-docs.deepseek.com/quick_start/pricing/)
 on 29 December 2026 in USD per million tokens give this estimate.
@@ -817,6 +828,102 @@ the extra discount needed. A also invented a breakdown for the bread
 that did not add up. B wrote `240 × 60` to explain why 240 minutes
 is four hours. Counting these errors would put both variants at 6/8.
 
+## Phase 4 · DeepSeek Flash
+
+**A has 19 confirmed successes and one unresolved PDF. B has 18 successes.**
+Both passed 18 pairs. A alone followed the literal-code instruction in
+one pair. In the last PDF pair B drew through the first row and A used
+invalid font references. With neither file credited, B trails by the
+allowed one answer. If A renders correctly, the deficit grows to two and
+requires follow-up. Check that file in an isolated reader before deciding.
+
+### File tasks
+
+| Task | A · automatic → confirmed | B · automatic → confirmed | Calls A / B | Median seconds A / B | Output A / B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 5 · Literal dollar | 5 → 5 | 4 → 4 | 11 / 10 | 3.26 / 2.91 | 1,637 / 1,181 |
+| 7 · PDF numbers | 3 → 5 | 5 → 5 | 10 / 12 | 4.89 / 6.28 | 2,827 / 3,847 |
+| 3 · Invoices | 3 → 5 | 2 → 5 | 17 / 18 | 5.23 / 5.23 | 2,312 / 2,096 |
+| 8 · Create PDF | 5 → 4 | 5 → 4 | 33 / 31 | 19.85 / 14.97 | 22,944 / 19,541 |
+| **All** | **16 → 19/20** | **16 → 18/20** | **71 / 71** | **5.18 / 6.10** | **29,720 / 26,665** |
+
+- **Literal dollar.** All ten answers were 1,809 cents. On repetition
+  three B printed the file with `head` and answered directly. The user
+  explicitly required `AB$125` in the program, so the turn failed.
+- **PDF reading.** Both variants chose the right passage five times.
+  We credited two A turns after review. One printed a literal `\n`
+  before `30`. The other showed the passage before hitting the output limit.
+- **Invoices.** We credited five more answers after checking both sides.
+  Their programs printed the count and cents with other values or on
+  separate lines. In repetition three an A pipeline reported that
+  `sort` could not allocate memory despite a final exit code of zero.
+  B's awk program added half a cent per invoice and gave the wrong sum.
+  Both variants checked with Python and answered correctly.
+- **PDF creation.** All ten links and text checks passed. We inspected
+  text positions and rules in random order in gVisor. In the fifth B
+  file the header line crossed the first row on all four pages. In A
+  both font references pointed to the catalog and page tree. An assumed
+  Helvetica layout fit, but this cannot establish what a reader displays.
+  A second isolated renderer was unavailable.
+
+### Calls and cost
+
+| Variant | Input / cached / output | Reasoning | Wait / run (ms) | Error bytes | Peak USD per confirmed success |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A | 302,792 / 239,488 / 29,720 | 8,771 | 734 / 28,687 | 33,398 | 0.002952 |
+| B | 295,758 / 231,552 / 26,665 | 8,404 | 721 / 32,334 | 21,573 | 0.002925 |
+
+B used 10.3% fewer output tokens. Its median turn took 0.92 s longer
+overall, while its median PDF creation took 4.88 s less.
+All 142 file calls ran. A used 26 Bash and 45 direct Python calls.
+B used 71 Bash calls. The runner recorded 3 / 5 missing commands,
+5 / 4 Python errors and 1 / 4 output limits in A / B. B had four
+other nonzero exits. Two were empty grep matches, one was a missing
+package and one was an unnecessary backslash before `$2` inside a
+single-quoted awk program. Replaying that call in isolation without
+the backslash returned `200 140700`. All 22 file heredocs were quoted.
+We found no silent expansion, indentation error or byte refusal.
+The longest program was 3,979 bytes.
+
+We ran the same 56 turns and order as Qwen with
+`--model deepseek-flash --allow-remote`. The owner confirmed that the
+pinned invoice fixture is synthetic and approved this use. The other
+inputs are generated or public. Both variants used High, reasoning
+replay, a 262,144-token window and the production limit of 8,192
+output tokens per round. The longest round generated 2,262 tokens.
+No round hit the model output limit.
+
+On 29 December the [provider](https://api-docs.deepseek.com/quick_start/pricing/)
+listed `deepseek-flash` as DeepSeek-V4.1-Flash-1214. The off-peak
+[estimate](#optional-deepseek-budget) fell from $0.27 to $0.076 after
+the first four file pairs. The run took 7 min 20 s including checks and
+pauses. All 205 model rounds reported usage. Of 626,195 input tokens, 492,800
+were cached. With 59,433 output tokens the estimated charge was
+**$0.0571** at off-peak rates. We did not reconcile it with a bill.
+
+### Everyday questions
+
+Flash gave all eight requested answers correctly with each tool set.
+It ran Python on three questions per variant. Only the date calculation
+used Python in both. On the electricity question A ran an expression
+without printing it and then repeated the call with `print`.
+
+| Question | Tool A | Tool B | Output A / B | Reasoning A / B | Seconds A / B |
+| --- | --- | --- | ---: | ---: | ---: |
+| a · Multiplication | — | Bash + Python | 97 / 153 | 61 / 71 | 1.45 / 1.81 |
+| b · Order | Direct Python | — | 285 / 287 | 136 / 142 | 2.50 / 1.71 |
+| c · Budget | — | Bash + Python | 315 / 273 | 126 / 87 | 1.86 / 2.14 |
+| d · Batches | — | — | 229 / 305 | 158 / 162 | 1.30 / 1.57 |
+| e · Electricity | Direct Python twice | — | 294 / 155 | 123 / 41 | 3.27 / 1.57 |
+| f · Dates | Direct Python | Bash + Python | 183 / 231 | 31 / 68 | 2.16 / 2.54 |
+| g · Bread | — | — | 83 / 56 | 43 / 40 | 0.90 / 0.81 |
+| h · Minutes | — | — | 59 / 43 | 41 / 21 | 0.69 / 1.09 |
+
+Two B explanations contained mistakes. Flash gave the right price for
+1,847 items but miscalculated an unsolicited alternative with a fractional
+quantity. It also said the 14,535-day interval excluded both endpoints.
+That would give 14,534 days. Counting these errors would put B at 6/8.
+
 ## Reusable model evaluations
 
 Run from the OmniChat checkout with Sandbox Pool available and the
@@ -841,8 +948,8 @@ The command prints the results directory and one table. Flash USD
 uses the [same prices](#optional-deepseek-budget) for every model.
 A dash means incomplete usage. A full Flash quick run costs about
 $0.25 at the planning rates. Verify the rates before using
-`--allow-remote`. Keep task 3 local until its source is confirmed.
-The pinned file matches both reference totals in isolation.
+`--allow-remote`. The quick runner keeps task 3 local. Only the
+comparison runner sends results from the approved invoice fixture.
 
 Exit codes are 0 for success, 1 for failed checks and 2 for setup
 errors. If a failed turn reveals an unavailable pool or unloaded model,
@@ -907,7 +1014,7 @@ an active caller. No script is removed in this design PR.
   decision rule before changing code.
 - [x] **0a. Program size.** Update Sandbox Pool first, then OmniChat.
   Check boundary sizes, recovery, both languages and the shared budget.
-- [ ] **0b. Output tokens.** Defer until before a Flash comparison.
+- [ ] **0b. Output tokens.** Deferred. The Flash comparison uses 8,192.
   Verify the API, update LLM Pool and OmniChat, then check local and
   remote limits through the full route.
 - [x] **1. Evaluation.** Check browser isolation first. Pin the four tasks.
@@ -923,6 +1030,8 @@ an active caller. No script is removed in this design PR.
 - [ ] **4. Follow-up if needed.** Record the question and run budget
   before any confirmation, further model, control set or C comparison.
   - [x] [Qwen 4 High](#phase-4--qwen-4) · 56 turns reviewed.
+  - [x] [DeepSeek Flash High](#phase-4--deepseek-flash) · 56 turns reviewed.
+  - [ ] Resolve the Flash PDF result before running the controls.
 - [ ] **5. Decide and simplify.** Record the chosen variant, remove losing
   experimental paths and verify the shipped suite on the chosen build.
 

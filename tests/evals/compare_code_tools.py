@@ -1,4 +1,4 @@
-"""Run one pair per loaded local model for a task in the Bash comparison."""
+"""Run one A/B pair per selected model. Flash requires explicit opt-in."""
 
 import argparse
 import asyncio
@@ -22,10 +22,12 @@ from .run import NAMES, evaluate, grounding, tasks
 GEMMA = "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
 GLIMMER = "muse-glimmer-1.5-30b-nvfp4-vllm-serve"
 QWEN = "qwen4-35b-a3b-nvfp4"
+FLASH = "deepseek-flash"
 MODELS = {
     GEMMA: ("enabled", None, "never"),
     GLIMMER: (None, "xhigh", "always"),
     QWEN: (None, "high", "always"),
+    FLASH: (None, "high", "always"),
 }
 EVERYDAY = {
     "a": "Hoeveel is 1847 × 3926 − 281?",
@@ -70,6 +72,9 @@ Print only the needed result, up to 16 KiB per call."""
 
 
 async def compare(args):
+    remote = args.model == FLASH
+    if remote and not args.allow_remote:
+        raise ValueError("DeepSeek Flash requires --allow-remote")
     if args.task in EVERYDAY:
         group, case = "Everyday", Case(EVERYDAY[args.task], {})
     else:
@@ -93,9 +98,9 @@ async def compare(args):
             thinking, effort, replay = MODELS[model]
             pool = LLMPool(client, model, remote_chat_models=settings["remote_chat_models"],
                            reasoning_defaults=settings["reasoning_defaults"], use_recommended_decoding=True)
-            controls = await reply_controls(pool, model, thinking, effort, include_remote=False)
-            if (controls.get("context_limit_tokens"), controls["max_output_tokens"],
-                    controls["tool_loop_reasoning"]) != (32768, 8192, replay):
+            controls = await reply_controls(pool, model, thinking, effort, include_remote=remote)
+            if (controls.get("context_limit_tokens"), controls["max_output_tokens"], controls["tool_loop_reasoning"],
+                    controls.get("allow_remote", False)) != (262144 if remote else 32768, 8192, replay, remote):
                 raise RuntimeError(f"Changed model settings for {model}")
             first = (ORDER.index(args.task) + (model == GLIMMER) + args.repeat) % 2
             jobs.append((pool, controls, "AB" if first else "BA"))
@@ -110,7 +115,7 @@ async def compare(args):
                 row = await evaluate(pool, controls, runners[arm], group, args.task, case, path,
                                      bash_only=BashOnly if arm == "B" else None)
                 if row["status"] != "completed":
-                    await require_loaded_model(pool, pool.model, include_remote=False)
+                    await require_loaded_model(pool, pool.model, include_remote=remote)
                 row.update(arm=arm, repeat=args.repeat, order=order)
                 output.with_suffix(".tmp").write_text(json.dumps(row))
                 output.with_suffix(".tmp").replace(output)
@@ -127,6 +132,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--model", choices=MODELS, help="Run one model instead of the Gemma/Glimmer pair")
+    parser.add_argument("--allow-remote", action="store_true", help="Allow paid Flash calls with test data")
     parser.add_argument("--task", type=lambda s: s if s in EVERYDAY else int(s), required=True, choices=ORDER)
     parser.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
     asyncio.run(compare(parser.parse_args()))
