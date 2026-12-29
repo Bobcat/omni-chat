@@ -14,7 +14,7 @@ from saved_turn import CODE, HOSTILE, SAVED
 
 CALL = SAVED["messages"][1]["tool_calls"][0]
 TOOLS = [{"type": "function", "function": {"name": name, "description": HOSTILE}}
-         for name in ("web_search", "run_python", "bash")]
+         for name in ("web_search", "bash")]
 AVAILABLE = {"state": "available", "bytes": 184320}
 CLOSED = {"state": "no_eligible_tools"}
 QUESTION = "Calculate."
@@ -217,7 +217,7 @@ def exercise(browser, url, public, screenshots):
     available = "chat.json access · On · Available · " + page.evaluate("(184320).toLocaleString()") + " bytes"
     closed = "chat.json access · On · Unavailable · no eligible tools"
     expect(panel).to_contain_text(available)
-    for title in ("System prompt", "Tools (3)"):
+    for title in ("System prompt", "Tools (2)"):
         panel.get_by_text(title, exact=True).click()
     expect(panel.locator("pre").filter(has_text="invalid.example")).to_be_visible()
     btn("Next round").click()
@@ -234,7 +234,9 @@ def exercise(browser, url, public, screenshots):
     expect(results).to_have_count(2)
     for result in results.all():
         result.click()
-    assert [pre.text_content() for pre in panel.locator("section > .turn-tool:first-child pre").all()] == ["1000\n", "hello\nworld"]
+    assert [pre.text_content() for pre in panel.locator("section > .turn-tool:first-child pre").all()] == [
+        '1000\n\n\n{\n  "exit_code": 0\n}', "hello\nworld",
+    ]
     btn("Raw JSON").click()
     raw = panel.locator(".turn-scroll > pre").text_content()
     assert json.loads(raw)["messages"] == BASE + MORE

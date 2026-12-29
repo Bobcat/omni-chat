@@ -50,22 +50,21 @@ CASES = (
 )
 
 
-async def turn(pool: LLMPool, conversation: Conversation, prompt: str, stdout: str | None, controls=None, bash_only=None):
+async def turn(pool: LLMPool, conversation: Conversation, prompt: str, stdout: str | None, controls=None):
     runner = Mock(spec=SandboxPool, available=True)
     runner.run.return_value = ProgramResult((stdout or "333833500") + "\n")
-    handlers = ([bash_only(runner, owner="eval")] if bash_only else
-                select_reply_tools(None, owner="eval", runner=runner, allow_bash=True))
+    handlers = select_reply_tools(None, owner="eval", runner=runner)
     return [event async for event in conversation.reply(pool, prompt, handlers=handlers, controls=controls)]
 
 
-async def evaluate(pool: LLMPool, case, *, exercise_first_turn: bool = False, controls=None, save_turn=None, bash_only=None):
+async def evaluate(pool: LLMPool, case, *, exercise_first_turn: bool = False, controls=None, save_turn=None):
     _, history, prompt, stdout, answer_pattern, reject_pattern = case
     conversation = Conversation(model=pool.model, turns=[] if exercise_first_turn else list(history), save_turn=save_turn)
     if exercise_first_turn:
-        first = await turn(pool, conversation, SUM, "333833500", controls, bash_only)
+        first = await turn(pool, conversation, SUM, "333833500", controls)
         if not any(event.get("status") == "completed" for event in first):
             return 0, "", ["setup calculation did not complete its Python call"]
-    events = await turn(pool, conversation, prompt, stdout, controls, bash_only)
+    events = await turn(pool, conversation, prompt, stdout, controls)
     answer = "".join(event["text"] for event in events if event["type"] == "delta")
     calls = {event["id"] for event in events if event["type"] == "tool_call"}
     completed = sum(event.get("status") == "completed" for event in events)

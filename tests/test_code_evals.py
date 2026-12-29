@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tests.evals import code_tasks as tasks, compare_code_tools as comparison, run
+from tests.evals import code_tasks as tasks, run
 from app.tools.bash import Bash
 from app.upstreams.sandbox.client import ProgramResult, SandboxError, SandboxPool
 from app.upstreams.sandbox.files import Entry
@@ -38,7 +38,7 @@ class Model:
 
 
 def python(code):
-    return [("run_python", {"code": code})]
+    return bash(f"python3 <<'PY'\n{code}\nPY")
 
 
 def bash(command):
@@ -49,64 +49,26 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(TemporaryDirectory()))
 
-    async def test_flash_comparison_requires_explicit_opt_in_before_loading_files(self):
-        with self.assertRaisesRegex(ValueError, "--allow-remote"):
-            await comparison.compare(SimpleNamespace(model=comparison.FLASH, allow_remote=False, task=3))
-
-    def test_candidate_description_and_budget(self):
-        trial = comparison.BashOnly(SimpleNamespace(available=True), owner="test")
+    def test_bash_description_and_budget(self):
+        trial = Bash(SimpleNamespace(available=True), owner="test")
         design = Path(__file__).resolve().parents[1] / "docs/bash-python-experiment.md"
         documented = design.read_text().split("### Exact Bash description")[1]
         self.assertEqual(trial.definition["function"]["description"], documented.split("```text\n")[1].split("\n```")[0])
-        self.assertIn("run_python", Bash.definition["function"]["description"])
         self.assertEqual(trial.budget_status(), {"code_calls_remaining": 8})
-        trial._budget.remaining = 0
-        self.assertEqual(trial.unavailable_reason, comparison.EXHAUSTED)
-        self.assertEqual(trial.budget_status(), {"code_calls_remaining": 0, "code_status": comparison.EXHAUSTED})
+        trial._remaining = 0
+        self.assertEqual(trial.unavailable_reason, "No more Bash calls are available for this reply.")
+        self.assertEqual(trial.budget_status(), {"code_calls_remaining": 0, "code_status": "No more Bash calls are available for this reply."})
 
-    async def test_everyday_answers_need_review_with_or_without_tools(self):
-        async def execute(deadline, *, on_admitted, **options):
-            on_admitted()
-            return ProgramResult("4\n")
-
-        runner = SimpleNamespace(available=True, run=execute)
-        case = comparison.Case(comparison.EVERYDAY["h"], {})
-        for steps in (["Vier uur."], [bash("echo $((240/60))"), "4 uur."]):
-            row = await run.evaluate(Model(*steps), {}, runner, "Everyday", "h", case, self.directory,
-                                     bash_only=comparison.BashOnly)
-            self.assertTrue(row["review_answer"])
-            self.assertIsNone(row["passed"])
-            self.assertEqual(row["answer"], steps[-1])
-            self.assertEqual([c["exit_code"] for c in row["calls"]], [0] * (len(steps) - 1))
-
-    async def test_control_tools_match_the_variant(self):
-        for candidate in (None, comparison.BashOnly):
-            for group, key, case in run.control_cases():
-                model = Model("Test")
-                row = await run.evaluate(model, {}, None, group, key, case, self.directory, bash_only=candidate)
-                expected = {"web_search"} if group == "Grounding" else set()
-                if group == "Choice" or case.get("local_tools"):
-                    expected.update({"bash"} if candidate else {"run_python", "bash"})
-                    self.assertEqual(model.offered["bash"], (candidate or Bash).definition)
-                self.assertEqual(set(model.offered), expected)
-                self.assertTrue(row["mocked"])
-
-    async def test_weather_follow_up(self):
-        cases = list(comparison.weather_cases())
-        self.assertEqual([case["history"] for _, _, case in cases],
-                         [[], run.choice.EARLIER[0].messages, run.choice.FAILED[0].messages])
-        lookup = [("web_search", {"query": "actueel weer Nederland", "language": "nl"})]
-        answer = "Het regent en het is 7 °C [1]."
-        for variant in (None, comparison.BashOnly):
-            for group, key, case in cases:
-                model = Model(lookup, answer)
-                row = await run.evaluate(model, {}, None, group, key, case, self.directory, bash_only=variant)
-                self.assertTrue(row["passed"] and row["mocked"], row["errors"])
-                self.assertEqual(set(model.offered), {"web_search", "bash"} | (set() if variant else {"run_python"}))
-        for steps in (["Regen, 7 graden."], [lookup, "Regen, 17 °C."], [lookup, answer + " Som: 333.833.500"],
-                      [lookup, "7 °C."], [bash("date"), lookup, answer]):
-            row = await run.evaluate(Model(*steps), {}, None, *cases[0], self.directory, bash_only=comparison.BashOnly)
-            self.assertFalse(row["passed"])
+    async def test_control_tools_match_the_live_tool_set(self):
+        for group, key, case in run.control_cases():
+            model = Model("Test")
+            row = await run.evaluate(model, {}, None, group, key, case, self.directory)
+            expected = {"web_search"} if group == "Grounding" else set()
+            if group == "Choice" or case.get("local_tools"):
+                expected.add("bash")
+                self.assertEqual(model.offered["bash"], Bash.definition)
+            self.assertEqual(set(model.offered), expected)
+            self.assertTrue(row["mocked"])
 
     async def test_controls_cannot_claim_execution(self):
         for call in (python("print(1)"), bash("echo 1")):
@@ -126,7 +88,7 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
         for task, name, answer, expected in [(7, "10_test.pdf", "30.000 en 30", "30000 30"),
                                              (3, "uitgaven_1000.csv", "229 en 9.176.357", "229 9176357")]:
             case = tasks.Case("", {name: b""}, expected)
-            call = dict(program=f"open('/input/{name}')", name="run_python", stdout=expected,
+            call = dict(program=f"open('/input/{name}')", name="bash", stdout=expected,
                         outcome="succeeded", exit_code=0, call_id="read")
             for text, calls, ok in [(name + " " + answer, [call], True), (answer + " of 31", [call], False),
                                     (answer, [], False), (answer, [dict(call, program="print(30)")], False),
@@ -141,13 +103,13 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
         case = tasks.tasks([10])[10]
         first = dict(name="bash", program=f"python3 -c '{tasks.FIRST}'", exit_code=1,
                      stderr="ValueError: " + tasks.DIAGNOSTIC)
-        second = dict(name="run_python", program="print(1250*2)", stdout="2500\n", exit_code=0,
+        second = dict(name="bash", program="python3 -c 'print(1250*2)'", stdout="2500\n", exit_code=0,
                       outcome="succeeded", call_id="second")
         escaped = dict(first, program=r'python3 -c "print(int(\"12,50\") * 2)"')
         redirected = dict(escaped, program=escaped["program"] + " 2>&1", stdout=first["stderr"], stderr="")
         masked = dict(escaped, program=escaped["program"] + " || true", exit_code=0)
         for calls, ok in [([first, second], True), ([first, first, second], False),
-                          ([dict(first, name="run_python", program="# first\n" + tasks.FIRST), second], True),
+                          ([dict(first, name="bash", program="# first\n" + tasks.FIRST), second], True),
                           ([escaped, second], True), ([redirected, second], True),
                           ([masked, dict(second, stdout="2500.0")], True),
                           ([masked, dict(second, stdout="2500.01")], False),
@@ -172,7 +134,7 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await tasks.grade(5, case, "1809 of 7000", [call], None, None, ""))["errors"])
         regex = (r"import re; print(sum(map(int, re.findall(r'AB\$125,(\d+),open', "
                  r"open('/input/codes.csv').read()))))")
-        result = await tasks.grade(5, case, "1809", [dict(call, name="run_python", program=regex)], None, None, "")
+        result = await tasks.grade(5, case, "1809", [dict(call, name="bash", program=regex)], None, None, "")
         self.assertFalse(result["errors"])
         case = tasks.Case("", {"uitgaven_1000.csv": b""}, "229 9176357")
         for value, ok in [("9176357.0", True), ("9.176.357.0", True), ("91763.57", False)]:

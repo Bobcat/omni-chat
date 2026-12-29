@@ -13,7 +13,7 @@ from composer_actions import RECORD_CSP_VIOLATIONS
 
 PROMPT = "Hoeveel rijen heeft het bestand?"
 ANSWER = "Het bestand bevat 1.000 rijen."
-CODE = "import csv\nwith open('/input/café.csv') as f:\n    print(sum(1 for row in csv.reader(f)) - 1)"
+CODE = "python3 <<'PY'\nimport csv\nwith open('/input/café.csv') as f:\n    print(sum(1 for row in csv.reader(f)) - 1)\nPY"
 HOSTILE = '<img src="https://invalid.example/x" onerror="alert(1)">'
 SAVED = {
     "model": "qwen", "thinking": "low", "mode": "none", "created_at": "2026-12-25T14:32:18+01:00",
@@ -21,9 +21,9 @@ SAVED = {
     "messages": [
         {"role": "user", "content": PROMPT},
         {"role": "assistant", "content": "", "tool_calls": [
-            {"type": "function", "id": "c1", "function": {"name": "run_python", "arguments": json.dumps({"code": CODE})}},
+            {"type": "function", "id": "c1", "function": {"name": "bash", "arguments": json.dumps({"command": CODE})}},
         ]},
-        {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"stdout": "1000\n"})},
+        {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"stdout": "1000\n", "stderr": "", "exit_code": 0})},
         {"role": "assistant", "content": ANSWER},
     ],
     "rounds": [
@@ -31,7 +31,7 @@ SAVED = {
          "metrics": {"engine_prompt_tokens": 721, "engine_cached_prompt_tokens": 0, "engine_output_tokens": 47,
                      "pool_total_wall_ms": 612.5, "gpu_time_to_first_token_ms": 35},
          "reasoning": {"original_bytes": 17, "head": "één", "tail": "ok"},
-         "tools": [{"call_id": "c1", "name": "run_python", "outcome": "succeeded", "truncated": False,
+         "tools": [{"call_id": "c1", "name": "bash", "outcome": "succeeded", "truncated": False,
                     "files": "unchanged", "wait_ms": 0, "run_ms": 84}]},
         {"number": 2, "assistant_message": 3, "status": "completed", "finish_reason": "stop",
          "metrics": {"engine_prompt_tokens": 934, "engine_cached_prompt_tokens": 710, "engine_output_tokens": 15},
@@ -224,7 +224,7 @@ def exercise(browser, url, *, public=False, dev=True, screenshots=None):
     expect(panel.locator(".turn-tool pre").first).to_have_text(CODE)
     panel.locator(".turn-tool > summary").click()
     panel.get_by_text("Tool result", exact=True).click()
-    expect(panel.locator(".turn-tool details pre")).to_have_text("1000")
+    expect(panel.locator(".turn-tool details pre")).to_have_text('1000 { "exit_code": 0 }')
     expect(panel).to_contain_text("Wait 0 ms")
     expect(panel).to_contain_text(ANSWER)
     if screenshots:

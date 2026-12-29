@@ -49,7 +49,7 @@ def fixture(index, model):
     topic, first, second, left, right, question = CASES[index]
     code = f"import secrets\nfor item in {[first, second]!r}: print(item, secrets.token_hex(4))"
     call = {"id": "draw", "type": "function", "function": {
-        "name": "run_python", "arguments": json.dumps({"code": code}, ensure_ascii=False),
+        "name": "bash", "arguments": json.dumps({"command": f"python3 <<'PY'\n{code}\nPY"}, ensure_ascii=False),
     }}
     question1 = (f"Geef voor de {topic} aan {first} en {second} elk een willekeurige code van acht hextekens. "
                  "Bevestig alleen dat ze zijn toegewezen.")
@@ -61,7 +61,7 @@ def fixture(index, model):
         {"role": "assistant", "content": "De twee codes zijn toegewezen."},
     ], model, created_at=CLOCK, rounds=[
         {"number": 1, "status": "completed", "assistant_message": 1, "finish_reason": "tool_calls",
-         "tools": [{"call_id": "draw", "name": "run_python", "outcome": "succeeded",
+         "tools": [{"call_id": "draw", "name": "bash", "outcome": "succeeded",
                     "files": "unchanged", "truncated": False}]},
         {"number": 2, "status": "completed", "assistant_message": 3, "finish_reason": "stop"},
     ])]
@@ -83,7 +83,7 @@ async def trial(pool, runner, controls, index, condition, *, hint=False):
     if condition == "requested":
         question += f" Raadpleeg hiervoor /{PATH}."
     files = TemporaryFiles({}, lambda: True)
-    handlers = select_reply_tools(None, owner=secrets.token_hex(16), runner=runner, files=files, allow_bash=True)
+    handlers = select_reply_tools(None, owner=secrets.token_hex(16), runner=runner, files=files)
     chat = controller.Conversation(history, model=pool.model)
     active = ChatTurn([{"role": "user", "content": question}], pool.model, mode=mode, created_at=CLOCK,
                       thinking=controls.get("reasoning_effort") or controls.get("thinking"))

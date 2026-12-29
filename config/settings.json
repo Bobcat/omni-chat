@@ -30,7 +30,6 @@
     "message_timeout_s": 30,
     "code_bytes": 20480,
     "code_calls_per_reply": 8,
-    "code_diagnostic_bytes": 512,
     "tool_argument_overhead_chars": 1024,
     "search_calls_per_reply": 4,
     "search_timeout_s": 8,
@@ -47,8 +46,7 @@
   },
   "temporary_chat": {
     "enabled": false,
-    "python": false,
-    "bash": false,
+    "bash_python": false,
     "public_origin": null,
     "verified_models": null
   },

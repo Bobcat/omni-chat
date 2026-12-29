@@ -18,8 +18,7 @@ function section(title, text, kind) {
 function readableArguments({ name, arguments: value }) {
   try {
     const data = JSON.parse(value);
-    const field = name === "run_python" ? "code" : name === "bash" ? "command" : null;
-    if (field && typeof data?.[field] === "string" && Object.keys(data).length === 1) return data[field];
+    if (name === "bash" && typeof data?.command === "string" && Object.keys(data).length === 1) return data.command;
     return JSON.stringify(data, null, 2);
   } catch {
     return value;

@@ -82,7 +82,6 @@ class Limits(BaseModel):
     message_timeout_s: PositiveInt
     code_bytes: PositiveInt = Field(le=20 * 1024)
     code_calls_per_reply: PositiveInt
-    code_diagnostic_bytes: PositiveInt = Field(le=512)
     tool_argument_overhead_chars: PositiveInt
     search_calls_per_reply: PositiveInt
     search_timeout_s: PositiveInt
@@ -112,8 +111,7 @@ class TemporaryChatOptions(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
     enabled: bool
-    python: bool
-    bash: bool
+    bash_python: bool
     public_origin: str | None = None
     verified_models: list[str] | None = None
 

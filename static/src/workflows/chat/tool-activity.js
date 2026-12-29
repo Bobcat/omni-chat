@@ -9,7 +9,6 @@ const statusLabels = {
 
 const runningLabels = {
   web_search: "Searching the web…",
-  run_python: "Running Python…",
   bash: "Running Bash…",
 };
 

@@ -53,11 +53,11 @@ async def large_samples(path, runner, filler):
     """Record two large results once. Search uses synthetic hits on a mock transport."""
     if not path.exists():
         records = {}
-        for name in ("run_python", "web_search"):
-            if name == "run_python":
+        for name in ("bash", "web_search"):
+            if name == "bash":
                 ask = ("Geef de deelnemers 1 t/m 120 elk een willekeurige code van acht hextekens. "
                        "Bevestig alleen het aantal.")
-                args = {"code": "import secrets\nfor i in range(1,121): print(i, secrets.token_hex(4))"}
+                args = {"command": "python3 <<'PY'\nimport secrets\nfor i in range(1,121): print(i, secrets.token_hex(4))\nPY"}
                 answer = "Alle 120 deelnemers hebben een code."
             else:
                 ask = "Zoek de aanmeldinformatie voor de vier locaties van de Havendag. Bevestig alleen het aantal."
@@ -91,7 +91,7 @@ async def large_samples(path, runner, filler):
     records = json.loads(path.read_text())
     for key in EXTRA:
         web = key == "search"
-        record = deepcopy(records["web_search" if web else "run_python"])
+        record = deepcopy(records["web_search" if web else "bash"])
         ask = "Wat was de aanmeldcode voor de Havendag in Leiden?" if web else "Wat was de code voor deelnemer 120?"
         body = record["messages"][2]["content"]
         codes = re.findall(r"\b[0-9a-f]{8}\b", body)
@@ -130,7 +130,7 @@ async def trial(pool, runner, controls, sample, condition, trigger):
     mode, permission = condition.split("-")
     settings = ChatSettings(tool_history_mode=mode, transcript_access=permission == "on")
     entries = {"input/orders.csv": Entry("input/orders.csv", csv.encode(), 1798243200000000000)} if csv else {}
-    tools = select_reply_tools(None, owner=secrets.token_hex(16), runner=runner, allow_bash=True,
+    tools = select_reply_tools(None, owner=secrets.token_hex(16), runner=runner,
                                files=TemporaryFiles(entries, lambda: True))
     history = [ChatTurn(**deepcopy(v)) for v in records]
     chat = controller.Conversation(history, model=pool.model)
@@ -226,7 +226,7 @@ async def run(archive, output, profile):
                     first = result["steps"][0]
                     assert first["visible"] == (condition == "full-off" or key in ("recent", "visible"))
                     if condition != "full-off":
-                        assert first["omitted"] and (("web_search" if key == "search" else "run_python")
+                        assert first["omitted"] and (("web_search" if key == "search" else "bash")
                                                      in first["omitted"]) == (key != "recent")
                 log.write(compact(dict(id=name, order=j, case=key, rows=rows, condition=condition, trigger=trigger,
                                        fixture=digest(sample), **result)) + "\n")

@@ -13,10 +13,13 @@ from app.conversation.temporary import Session
 from app.conversation.tool_selection import select_reply_tools
 from app.main import app
 from app.tools.contract import ToolError
-from app.tools.run_python import ExecutionBudget
 from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
 from test_chat_tools import ChatFixture
+
+
+def budget(count):
+    return config.LIMITS.model_copy(update={"code_calls_per_reply": count})
 
 
 def call(key, name, **arguments):
@@ -28,7 +31,7 @@ def response(text="", **completed):
     return delta + f"event: response.completed\ndata: {json.dumps(completed)}\n"
 
 
-PYTHON = call("p", "run_python", code="print(100 * 10)")
+PYTHON = call("p", "bash", command="python3 -c 'print(100 * 10)'")
 BASH = call("b", "bash", command="echo private")
 SEARCH = call("s", "web_search", query="private", language="en")
 MODE = "app.conversation.controller.TOOL_HISTORY_MODE"
@@ -76,10 +79,10 @@ class ToolHistoryTests(ChatFixture):
                 active = self.ask(chat, "100 × 10?", "1000")
                 pair = [
                     {"role": "assistant", "content": "", "tool_calls": [PYTHON]},
-                    {"role": "tool", "tool_call_id": "p", "content": '{"stdout": "1000\\n"}'},
+                    {"role": "tool", "tool_call_id": "p", "content": '{"stdout": "1000\\n", "stderr": "", "exit_code": 0}'},
                 ]
                 self.assertEqual(active[-2], pair[0])
-                self.assertEqual(json.loads(active[-1]["content"]), {"stdout": "1000\n", "code_calls_remaining": 7})
+                self.assertEqual(json.loads(active[-1]["content"]), {"stdout": "1000\n", "stderr": "", "exit_code": 0, "code_calls_remaining": 7})
                 with self.store._connect() as db:
                     raw = db.execute("SELECT record FROM turns ORDER BY id DESC LIMIT 1").fetchone()[0]
                 self.assertEqual(json.loads(raw)["messages"][1:3], pair)
@@ -91,7 +94,7 @@ class ToolHistoryTests(ChatFixture):
                     pair[1]["content"] = "[Tool succeeded. Result omitted.]"
                 if mode in ("placeholder", "full"):
                     expected.extend(pair)
-                prefix = "[Tools used: run_python (succeeded)]\n\n" if mode == "minimal" else ""
+                prefix = "[Tools used: bash (succeeded)]\n\n" if mode == "minimal" else ""
                 expected.append({"role": "assistant", "content": prefix + "1000"})
                 for model in ("local", "remote", "local"):
                     self.assertEqual(self.client.put(f"{chat}/model", json={"model": model}).status_code, 204)
@@ -139,8 +142,7 @@ class ToolHistoryTests(ChatFixture):
     def test_model_policy_controls_only_prior_reasoning_in_open_and_closed_requests(self):
         second = {**PYTHON, "id": "p2"}
         for policy in ("always", "except_when_closed", "never"):
-            with self.subTest(policy=policy), patch("app.conversation.tool_selection.ExecutionBudget",
-                                                   return_value=ExecutionBudget(2)):
+            with self.subTest(policy=policy), patch("app.tools.bash.LIMITS", budget(2)):
                 self.tool_loop_reasoning = policy
                 chat = self.chat()
                 self.set_settings(chat, "auto", False)
@@ -174,13 +176,12 @@ class ToolHistoryTests(ChatFixture):
     def test_closed_tools_allow_one_plain_text_retry_without_execution(self):
         closed_responses = {
             "structured": response(tool_calls=[{**PYTHON, "id": "extra"}]),
-            "filtered": response("\n<tool_call><function=run_python>extra</function></tool_call>\n"),
+            "filtered": response("\n<tool_call><function=bash>extra</function></tool_call>\n"),
             "empty": response(finish_reason="stop"),
             "reasoning": response(reasoning_text="Still thinking.", finish_reason="stop"),
         }
         for kind, closing in closed_responses.items():
-            with self.subTest(kind=kind), patch("app.conversation.tool_selection.ExecutionBudget",
-                                              return_value=ExecutionBudget(1)):
+            with self.subTest(kind=kind), patch("app.tools.bash.LIMITS", budget(1)):
                 chat = self.chat()
                 if kind == "structured":
                     self.assertEqual(self.client.put(chat + "/model", json={"model": "remote"}).status_code, 204)
@@ -209,8 +210,7 @@ class ToolHistoryTests(ChatFixture):
 
     def test_closed_retry_is_bounded_even_after_a_visible_preamble(self):
         for last in (response(finish_reason="stop"), response(tool_calls=[{**PYTHON, "id": "again"}])):
-            with self.subTest(last=last), patch("app.conversation.tool_selection.ExecutionBudget",
-                                               return_value=ExecutionBudget(1)):
+            with self.subTest(last=last), patch("app.tools.bash.LIMITS", budget(1)):
                 self.requests.clear()
                 self.runner.run.reset_mock()
                 self.replies[:] = [response("Checking.", tool_calls=[PYTHON]),
@@ -222,8 +222,7 @@ class ToolHistoryTests(ChatFixture):
 
     def test_unsuccessful_finish_on_closure_does_not_retry(self):
         for reason in ("length", "cancelled", "content_filter"):
-            with self.subTest(reason=reason), patch("app.conversation.tool_selection.ExecutionBudget",
-                                                   return_value=ExecutionBudget(1)):
+            with self.subTest(reason=reason), patch("app.tools.bash.LIMITS", budget(1)):
                 self.requests.clear()
                 self.replies.extend([response(tool_calls=[PYTHON]), response(reasoning_text="Wait.", finish_reason=reason)])
                 stream = self.client.post(self.chat() + "/messages", json={"text": "Calculate."})
@@ -237,22 +236,21 @@ class ToolHistoryTests(ChatFixture):
         search = app.state.web_search = WebSearch(None)
         search.search = AsyncMock()
         self.replies.extend(response(tool_calls=[{**PYTHON, "id": str(i)}]) for i in range(3))
-        with patch("app.conversation.tool_selection.ExecutionBudget", return_value=ExecutionBudget(1)):
+        with patch("app.tools.bash.LIMITS", budget(1)):
             self.ask(chat, "Calculate.", "Done.")
         self.assertEqual([r.get("tool_choice") for r in self.requests], [None, None, None, "none"])
         self.runner.run.assert_awaited_once()
         search.search.assert_not_awaited()
 
     def test_oversize_programs_return_errors_and_allow_a_retry_within_the_shared_budget(self):
-        app.state.bash_enabled = True
         chat = self.chat()
         retry = "# " + "é" * 10_239
         self.replies.extend([
-            response(tool_calls=[call("p", "run_python", code=retry + "x")]),
+            response(tool_calls=[call("p", "bash", command=retry + "x")]),
             response(tool_calls=[call("b", "bash", command="x" * 20_481)]),
-            response(tool_calls=[call("retry", "run_python", code=retry)]),
+            response(tool_calls=[call("retry", "bash", command=retry)]),
         ])
-        with patch("app.conversation.tool_selection.ExecutionBudget", return_value=ExecutionBudget(3)):
+        with patch("app.tools.bash.LIMITS", budget(3)):
             messages = self.ask(chat, "Calculate.", "Done.")
         self.runner.run.assert_awaited_once()
         self.assertEqual(self.runner.run.await_args.kwargs["code"], retry)
@@ -260,7 +258,7 @@ class ToolHistoryTests(ChatFixture):
         self.assertEqual([m["tool_call_id"] for m in results], ["p", "b", "retry"])
         bodies = [json.loads(m["content"]) for m in results]
         self.assertEqual([r["code_calls_remaining"] for r in bodies], [2, 1, 0])
-        self.assertEqual(bodies[0]["error"], "Python code is 20481 UTF-8 bytes. Limit it to 16384 bytes per call.")
+        self.assertEqual(bodies[0]["error"], "Bash code is 20481 UTF-8 bytes. Limit it to 16384 bytes per call.")
         self.assertEqual(bodies[1]["error"], "Bash code is 20481 UTF-8 bytes. Limit it to 16384 bytes per call.")
         self.assertEqual(bodies[2]["stdout"], "2\n")
         self.assertNotIn("tool_choice", self.requests[-2])
@@ -271,10 +269,9 @@ class ToolHistoryTests(ChatFixture):
     @patch("app.conversation.controller.SANDBOX_CHAT_JSON", False)
     def test_multiple_rounds_replay_exact_pairs_without_reasoning_and_respect_mode_changes(self):
         chat = self.chat()
-        app.state.bash_enabled = True
         self.runner.run.side_effect = [
             ProgramResult("private", exit_code=7),
-            ProgramResult("", "SANDBOX_PYTHON_ERROR private detail\n", 1),
+            ProgramResult("", "ValueError: private detail\n", 1),
             ProgramResult("", exit_code=None, stop_reason="cancelled"),
         ]
         self.assertEqual(self.client.put(f"{chat}/model", json={"model": "remote"}).status_code, 204)
@@ -304,14 +301,14 @@ class ToolHistoryTests(ChatFixture):
             self.set_settings(chat, mode)
             history = self.ask(chat, "Next.", "OK")
             if mode in ("none", "minimal"):
-                prefix = ("[Tools used: bash (exit 7), run_python (failed), run_python (cancelled)]\n\n"
+                prefix = ("[Tools used: bash (exit 7), bash (exit 1), bash (cancelled)]\n\n"
                           if mode == "minimal" else "")
                 self.assertEqual(history[1], {"role": "assistant",
                                               "content": prefix + "Checking.\n\nOne.\n\nRetrying.\n\nDone."})
             else:
                 expected = [dict(msg) for msg in exchanges]
                 if mode == "placeholder":
-                    for index, status in ((1, "exit 7"), (2, "failed"), (4, "cancelled")):
+                    for index, status in ((1, "exit 7"), (2, "exit 1"), (4, "cancelled")):
                         expected[index]["content"] = f"[Tool {status}. Result omitted.]"
                 self.assertEqual(history[1:6], expected)
                 self.assertEqual(history[6], {"role": "assistant", "content": "Done."})
@@ -321,7 +318,7 @@ class ToolHistoryTests(ChatFixture):
         self.set_settings(chat, "none")
         self.replies.append(response("Working.", tool_calls=[PYTHON]))
         pair = self.ask(chat, "First.", "Done.")[2:]
-        pair[1] = {**pair[1], "content": json.dumps({"stdout": "2\n"})}
+        pair[1] = {**pair[1], "content": json.dumps({"stdout": "2\n", "stderr": "", "exit_code": 0})}
         app.state.conversations.clear()
         app.state.chat_store = ChatStore(self.store.path)
         self.set_settings(chat, "full")
@@ -403,7 +400,7 @@ class ToolHistoryTests(ChatFixture):
         self.assertEqual(self.ask(chat, "Explain.", "Multiplication.")[1]["content"], "1000")
         expected = [
             {"role": "user", "content": "100 × 10?"},
-            {"role": "assistant", "content": "[Tools used: run_python (succeeded)]\n\n1000"},
+            {"role": "assistant", "content": "[Tools used: bash (succeeded)]\n\n1000"},
             {"role": "user", "content": "Explain."},
             {"role": "assistant", "content": "Multiplication."},
         ]
@@ -423,7 +420,6 @@ class ToolHistoryTests(ChatFixture):
     @patch(MODE, "minimal")
     def test_mixed_batches_keep_full_loop_and_only_ordered_outcomes_on_follow_up(self):
         chat = self.chat()
-        app.state.bash_enabled = True
         search = app.state.web_search = WebSearch(None)
         search.search = AsyncMock(side_effect=ToolError("Service stopped.", cancelled=True))
         self.runner.run.side_effect = [
@@ -442,7 +438,7 @@ class ToolHistoryTests(ChatFixture):
             {"error": "A previous job was cancelled.", "code_calls_remaining": 6},
             {"error": "Service stopped.", "search_calls_remaining": 3},
             {"stdout": "private", "stderr": "", "exit_code": 7, "code_calls_remaining": 6},
-            {"stdout": "secret", "code_calls_remaining": 4},
+            {"stdout": "secret", "stderr": "", "exit_code": 0, "code_calls_remaining": 4},
             {"error": "Bash was cancelled.", "files": "discarded: cancelled", "code_calls_remaining": 4},
         ])
         self.assertNotIn("[Tools used:", json.dumps(active))
@@ -452,8 +448,8 @@ class ToolHistoryTests(ChatFixture):
         self.assertEqual([o["call_id"] for o in outcomes], ["p", "s", "b", "p2", "b2"])
         self.assertEqual([len(step.get("tools", ())) for step in rounds], [3, 2, 0])
         self.assertEqual([(o["name"], o["outcome"]) for o in outcomes], [
-                ("run_python", "failed"), ("web_search", "cancelled"), ("bash", "exit 7"),
-                ("run_python", "succeeded"), ("bash", "cancelled"),
+                ("bash", "failed"), ("web_search", "cancelled"), ("bash", "exit 7"),
+                ("bash", "succeeded"), ("bash", "cancelled"),
         ])
         for restore in (False, True):
             if restore:
@@ -461,8 +457,8 @@ class ToolHistoryTests(ChatFixture):
             self.assertEqual(self.ask(chat, "Explain.", "OK")[:2], [
                 {"role": "user", "content": "Check."},
                 {"role": "assistant", "content": (
-                    "[Tools used: run_python (failed), web_search (cancelled), bash (exit 7), "
-                    "run_python (succeeded), bash (cancelled)]\n\nChecking.\n\nRetrying.\n\nDone."
+                    "[Tools used: bash (failed), web_search (cancelled), bash (exit 7), "
+                    "bash (succeeded), bash (cancelled)]\n\nChecking.\n\nRetrying.\n\nDone."
                 )},
             ])
 
@@ -479,7 +475,7 @@ class ToolHistoryTests(ChatFixture):
         self.assertEqual([(r["status"], r["truncated"], r["stopped"]) for r in rows],
                          [("failed", True, True), ("completed", True, False)])
         self.assertEqual(self.ask(chat, "Explain.", "OK")[1]["content"],
-                         "[Tools used: run_python (failed), run_python (succeeded)]\n\nOK")
+                         "[Tools used: bash (failed), bash (succeeded)]\n\nOK")
 
     @patch(MODE, "minimal")
     def test_preparation_failure_and_rejected_names_preserve_order_without_inserting_model_text(self):
@@ -490,7 +486,7 @@ class ToolHistoryTests(ChatFixture):
                              response(tool_calls=[call("bad", "x]\n\nprivate")])])
         self.ask(chat, "Try.", "OK")
         self.assertEqual(self.ask(chat, "Explain.", "OK")[1]["content"],
-                         "[Tools used: run_python (succeeded), web_search (failed), unknown_tool (failed)]\n\nOK")
+                         "[Tools used: bash (succeeded), web_search (failed), unknown_tool (failed)]\n\nOK")
 
 
 class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
@@ -563,11 +559,11 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(history[1], {"role": "assistant", "content": "", "tool_calls": [PYTHON, BASH]})
                 self.assertEqual([msg["tool_call_id"] for msg in history[2:4]], ["p", "b"])
                 self.assertEqual([msg["content"] for msg in history[2:4]], (
-                    ['{"stdout": "private"}', '{"error": "Bash was cancelled."}'] if mode == "full" else
+                    ['{"stdout": "private", "stderr": "", "exit_code": 0}', '{"error": "Bash was cancelled."}'] if mode == "full" else
                     ["[Tool succeeded. Result omitted.]", "[Tool cancelled. Result omitted.]"]
                 ))
                 self.assertEqual(history[4:], [{"role": "assistant", "content": "[Reply interrupted]"}])
-        await self.check_history("[Tools used: run_python (succeeded), bash (cancelled)]\n\n[Reply interrupted]")
+        await self.check_history("[Tools used: bash (succeeded), bash (cancelled)]\n\n[Reply interrupted]")
 
     async def stop_mixed_batch(self):
         async def stream_reply(*args, **kwargs):
@@ -581,7 +577,7 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         search.search = wait_for_search
-        handlers = select_reply_tools(search, owner=self.owner, runner=self.runner, allow_bash=True)
+        handlers = select_reply_tools(search, owner=self.owner, runner=self.runner)
         events = self.chat.reply(SimpleNamespace(stream_reply=stream_reply), "Start.", handlers=handlers)
         for _ in range(4):
             await anext(events)
@@ -612,7 +608,7 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         search = WebSearch(None)
         search.search = slow_search
         # Leave space for the late result at most, without enough room for the full record.
-        result_bytes = len(json.dumps({"stdout": "1000"}))
+        result_bytes = len(json.dumps({"stdout": "1000", "stderr": "", "exit_code": 0}))
         for remaining in (0, result_bytes - 1, result_bytes):
             for close in (False, True):
                 with self.subTest(remaining=remaining, close=close):
@@ -655,11 +651,11 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_voice_stop_before_playback_keeps_completed_calls(self):
         await self.stop_voice(0)
-        await self.check_history("[Tools used: run_python (succeeded)]\n\n[Reply interrupted]")
+        await self.check_history("[Tools used: bash (succeeded)]\n\n[Reply interrupted]")
 
     async def test_voice_stop_commits_only_played_text_and_completed_calls(self):
         await self.stop_voice(1)
-        await self.check_history("[Tools used: run_python (succeeded)]\n\nSpoken.\n\n[Reply interrupted]")
+        await self.check_history("[Tools used: bash (succeeded)]\n\nSpoken.\n\n[Reply interrupted]")
 
     @patch(MODE, "full")
     async def test_voice_rounds_use_confirmed_speech_instead_of_generated_text(self):
@@ -682,7 +678,7 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         for chat in (self.chat, Conversation(stored)):
             self.assertEqual(chat._model_history("full")[1:], [
                 {"role": "assistant", "content": "Checking.", "tool_calls": [PYTHON]},
-                {"role": "tool", "tool_call_id": "p", "content": '{"stdout": "private"}'},
+                {"role": "tool", "tool_call_id": "p", "content": '{"stdout": "private", "stderr": "", "exit_code": 0}'},
                 {"role": "assistant", "content": "[Reply interrupted]"},
             ])
 

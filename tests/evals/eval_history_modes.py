@@ -67,7 +67,7 @@ def handlers(runner, csv):
     if csv:
         name = "input/orders.csv"
         entries[name] = Entry(name, csv.encode(), 1798243200000000000)
-    return select_reply_tools(None, owner=secrets.token_hex(16), runner=runner, allow_bash=True,
+    return select_reply_tools(None, owner=secrets.token_hex(16), runner=runner,
                               files=TemporaryFiles(entries, lambda: True))
 
 
@@ -99,7 +99,7 @@ async def recorded(runner, ask, code, answer, key, csv=""):
             if round_details["number"] == 1 and code:
                 round_details["finish_reason"] = "tool_calls"
                 yield [{"id": key, "type": "function", "function": {
-                    "name": "run_python", "arguments": encode({"code": code})}}]
+                    "name": "bash", "arguments": encode({"command": f"python3 <<'PY'\n{code}\nPY"})}}]
             else:
                 round_details["finish_reason"] = "stop"
                 yield answer
@@ -320,7 +320,7 @@ async def check(data, runner):
             else:
                 code = "import os; print(os.path.isfile('/chat.json'))"
                 yield [{"id": "probe", "type": "function", "function": {
-                    "name": "run_python", "arguments": encode({"code": code})}}]
+                    "name": "bash", "arguments": encode({"command": f"python3 <<'PY'\n{code}\nPY"})}}]
 
     for access in (False, True):
         for mode in ("none", "minimal", "placeholder", "full"):

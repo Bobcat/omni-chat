@@ -27,7 +27,7 @@ from test_chat_tools import ChatFixture, LOCAL, PUBLIC
 class TemporaryChatTests(ChatFixture):
     def setUp(self):
         super().setUp()
-        options = TemporaryChatOptions(enabled=True, python=False, bash=False)
+        options = TemporaryChatOptions(enabled=True, bash_python=False)
         self.registry = TemporaryChats(options)
         self.addCleanup(self.registry.close)
         app.state.temporary = self.registry
@@ -69,8 +69,7 @@ class TemporaryChatTests(ChatFixture):
         return self.post("output", key=key, headers={"X-File-Path": quote(name), **headers})
 
     def test_files_cross_tools_and_turns_only_in_the_current_session(self):
-        self.registry.options = self.registry.options.model_copy(update={"python": True, "bash": True})
-        app.state.bash_enabled = True
+        self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
         other = self.start()
         session = self.registry.sessions[self.key]
         data = b"\x00\xffopaque"
@@ -87,7 +86,7 @@ class TemporaryChatTests(ChatFixture):
             ProgramResult("", output=output, exit_code=1), ProgramResult("", files_error="quota"),
             ProgramResult("", output=()),
         ]
-        python = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
+        python = {"id": "p", "type": "function", "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}}
         bash = {"id": "b", "type": "function", "function": {"name": "bash", "arguments": '{"command":"ls"}'}}
         self.offer_calls(bash, python)
         self.assertIn('"type": "done"', self.send(uploads=[name, name]).text)
@@ -121,7 +120,7 @@ class TemporaryChatTests(ChatFixture):
     def test_file_endpoints_require_local_tools_and_current_credentials(self):
         for transfer in (self.upload, self.download):
             self.assertEqual(transfer("x").status_code, 403)
-        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
         headers = self.enable_public()
         public = self.client.post("/api/temporary/start", headers=headers).json()
         self.assertNotIn("files", public)
@@ -145,7 +144,7 @@ class TemporaryChatTests(ChatFixture):
         self.assert_empty_store()
 
     def test_temporary_limits_include_existing_outputs_and_allow_full_replacement(self):
-        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
         session = self.registry.sessions[self.key]
         session.files["output/file"] = Entry("output/file", b"xx", 123)
         replace = {"X-Replace-File": "true"}
@@ -163,7 +162,7 @@ class TemporaryChatTests(ChatFixture):
         self.assert_empty_store()
 
     def test_only_one_upload_can_stage_and_end_revokes_it(self):
-        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
         session = self.registry.sessions[self.key]
         self.assertEqual(self.upload("keep", b"old").status_code, 200)
 
@@ -228,7 +227,7 @@ class TemporaryChatTests(ChatFixture):
         self.assert_empty_store()
 
     def test_guest_expiry_during_a_call_cannot_publish_outputs(self):
-        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
         session = self.registry.sessions[self.key]
         self.assertEqual(self.upload("x", b"input").status_code, 200)
 
@@ -239,7 +238,7 @@ class TemporaryChatTests(ChatFixture):
             return ProgramResult("", output=(Entry("output/late", b"late", 1),))
 
         self.runner.run.side_effect = expire
-        self.offer_calls({"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}})
+        self.offer_calls({"id": "p", "type": "function", "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}})
         self.send()
         self.runner.run.assert_awaited_once()
         self.assertEqual(set(session.files), {"input/x"})
@@ -425,7 +424,7 @@ class TemporaryChatTests(ChatFixture):
     def test_public_temporary_files_stay_in_memory_and_never_renew_saved_chats(self):
         headers = self.enable_public()
         app.state.public_files = True
-        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
         with self.store._connect() as db:
             db.execute("UPDATE guests SET expires_at = 2100000000")
         start = self.client.post("/api/temporary/start", headers=headers)
@@ -435,7 +434,7 @@ class TemporaryChatTests(ChatFixture):
         self.assertEqual(upload.status_code, 200)
         self.assertEqual(self.upload("local", key=key).status_code, 404)
         self.offer_calls({"id": "p", "type": "function",
-                          "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}})
+                          "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}})
         self.runner.run.return_value = ProgramResult("", output=(Entry("output/x", b"result", 0),))
         message = self.post("messages", key=key, headers=headers, json={
             "request_id": str(uuid4()), "model": "local", "text": "test", "uploads": ["same"],
@@ -454,9 +453,8 @@ class TemporaryChatTests(ChatFixture):
     def test_public_temporary_without_file_opt_in_is_text_only_and_bound_to_its_route(self):
         self.registry.options = self.registry.options.model_copy(update={
             "public_origin": PUBLIC, "verified_models": ["local"],
-            "python": True, "bash": True,
+            "bash_python": True,
         })
-        app.state.bash_enabled = True
         app.state.web_search = WebSearch(None)
         headers = {"Host": "chat.example.test", "Origin": PUBLIC, "X-Forwarded-Proto": "https",
                    "X-Temporary-Disclosure": "accepted"}
@@ -483,7 +481,7 @@ class TemporaryChatTests(ChatFixture):
         self.assertEqual([tool["function"]["name"] for tool in payload["tools"]], ["web_search"])
         self.assertEqual(payload["instructions"],
                          prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.WEB_SEARCH_INSTRUCTIONS)
-        call = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
+        call = {"id": "p", "type": "function", "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}}
         self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': [call]})}\n")
         denied = self.post("messages", key=key, headers=headers, json={
             "request_id": str(uuid4()), "model": "local", "text": "test",
@@ -599,14 +597,12 @@ class TemporaryChatTests(ChatFixture):
         self.assertEqual(self.post("status", key=second).status_code, 200)
         self.assertEqual(len(self.registry.sessions), 2)
 
-    def test_local_temporary_tool_permissions_are_independent(self):
-        for python, bash, enabled, expected in (
-            (False, False, True, []), (True, False, True, ["run_python"]),
-            (False, True, True, ["bash"]), (True, True, False, ["run_python"]),
-        ):
-            with self.subTest(python=python, bash=bash, enabled=enabled):
-                self.registry.options = self.registry.options.model_copy(update={"python": python, "bash": bash})
-                app.state.bash_enabled = enabled
+    def test_temporary_bash_requires_both_server_and_session_access(self):
+        for enabled, available in ((False, True), (True, False), (True, True)):
+            with self.subTest(enabled=enabled, available=available):
+                self.registry.options = self.registry.options.model_copy(update={"bash_python": enabled})
+                app.state.sandbox_pool = self.runner if available else None
+                expected = ["bash"] if enabled and available else []
                 self.replies.append('event: response.output_text.delta\ndata: {"delta": "answer"}\n'
                                     'event: response.completed\ndata: {}\n')
                 self.assertIn('"type": "done"', self.send().text)
@@ -617,15 +613,14 @@ class TemporaryChatTests(ChatFixture):
         self.assert_empty_store()
 
     def test_local_execution_tools_use_the_temporary_guest_and_leave_no_history(self):
-        self.registry.options = self.registry.options.model_copy(update={"python": True, "bash": True})
-        app.state.bash_enabled = True
+        self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
         self.offer_calls(
-            {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}},
+            {"id": "p", "type": "function", "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}},
             {"id": "b", "type": "function", "function": {"name": "bash", "arguments": '{"command":"echo 2"}'}},
         )
         request_id = str(uuid4())
         self.assertIn('"type": "done"', self.send(request_id=request_id).text)
-        self.assertEqual([tool["function"]["name"] for tool in self.requests[0]["tools"]], ["run_python", "bash"])
+        self.assertEqual([tool["function"]["name"] for tool in self.requests[0]["tools"]], ["bash"])
         owner = self.registry.sessions[self.key].owner
         self.assertEqual([call.kwargs["fairness_key"] for call in self.runner.run.await_args_list], [owner, owner])
         self.assertEqual(self.registry.sessions[self.key].chat._model_history("none"), [
@@ -640,7 +635,7 @@ class TemporaryChatTests(ChatFixture):
             self.assertIn('"type": "done"', self.send(text="Explain.").text)
             self.assertFalse(self.requests[-1]["allow_remote"])
             self.assertEqual(self.requests[-1]["messages"][1], {
-                "role": "assistant", "content": "[Tools used: run_python (succeeded), bash (succeeded)]\n\nResult.",
+                "role": "assistant", "content": "[Tools used: bash (succeeded), bash (succeeded)]\n\nResult.",
             })
             session = self.registry.sessions[self.key]
             self.assertEqual(self.post("end").status_code, 204)
@@ -649,9 +644,9 @@ class TemporaryChatTests(ChatFixture):
 
     @patch("app.conversation.controller.SANDBOX_CHAT_JSON", False)
     def test_structured_history_stays_in_temporary_session_and_is_removed_on_close(self):
-        self.registry.options = self.registry.options.model_copy(update={"python": True})
-        call = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
-        for mode, result in (("placeholder", "[Tool succeeded. Result omitted.]"), ("full", '{"stdout": "2\\n"}')):
+        self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
+        call = {"id": "p", "type": "function", "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}}
+        for mode, result in (("placeholder", "[Tool succeeded. Result omitted.]"), ("full", '{"stdout": "2\\n", "stderr": "", "exit_code": 0}')):
             with self.subTest(mode=mode), patch("app.conversation.controller.TOOL_HISTORY_MODE", mode):
                 session = self.registry.sessions[self.key]
                 request_id = str(uuid4())
@@ -674,8 +669,8 @@ class TemporaryChatTests(ChatFixture):
 
     def test_none_charges_the_full_record_and_reasoning_once_and_can_replay_full(self):
         session = self.registry.sessions[self.key]
-        self.registry.options = self.registry.options.model_copy(update={"python": True})
-        call = {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}}
+        self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
+        call = {"id": "p", "type": "function", "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}}
         key = str(uuid4())
         self.replies.extend([
             'event: response.reasoning_text.delta\ndata: {"delta":"é"}\n'
@@ -692,7 +687,7 @@ class TemporaryChatTests(ChatFixture):
         self.assertNotIn("回答", repr(session.outcome(key)))
         self.assertEqual(turn.history("full")[1:3], [
             {"role": "assistant", "content": "", "tool_calls": [call]},
-            {"role": "tool", "tool_call_id": "p", "content": '{"stdout": "2\\n"}'},
+            {"role": "tool", "tool_call_id": "p", "content": '{"stdout": "2\\n", "stderr": "", "exit_code": 0}'},
         ])
         self.assert_empty_store()
 
@@ -714,11 +709,11 @@ class TemporaryChatTests(ChatFixture):
         self.assert_empty_store()
 
     def test_limit_on_tool_result_reports_files_published_before_the_limit(self):
-        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
         request_id = str(uuid4())
         self.runner.run.return_value = ProgramResult("x" * 2048, output=(Entry("output/x", b"report", 1),))
         self.offer_calls({"id": "p", "type": "function",
-                          "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}})
+                          "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}})
         limits = LIMITS.model_copy(update={"temporary_content_bytes": 1024})
         with patch("app.conversation.temporary.LIMITS", limits):
             event = json.loads(self.send(request_id=request_id).text.splitlines()[-1])
@@ -729,7 +724,7 @@ class TemporaryChatTests(ChatFixture):
         self.assertEqual(self.registry.sessions[self.key].files["output/x"].data, b"report")
 
     def test_search_over_limit_reports_a_later_call_that_already_saved_its_output(self):
-        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
         session = self.registry.sessions[self.key]
         request_id = str(uuid4())
         self.runner.run.return_value = ProgramResult("", output=(Entry("output/x", b"report", 1),))
@@ -746,7 +741,7 @@ class TemporaryChatTests(ChatFixture):
             {"id": "s", "type": "function", "function": {
                 "name": "web_search", "arguments": '{"query":"weather","language":"en"}',
             }},
-            {"id": "p", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}},
+            {"id": "p", "type": "function", "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}},
         )
         limits = LIMITS.model_copy(update={"temporary_content_bytes": 1024})
         with patch("app.conversation.temporary.LIMITS", limits):
@@ -758,12 +753,12 @@ class TemporaryChatTests(ChatFixture):
         self.assertFalse(session.chat.turns)
 
     def test_terminal_limit_preserves_published_files_and_prevents_replay(self):
-        self.registry.options = self.registry.options.model_copy(update={"python": True})
+        self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
         session = self.registry.sessions[self.key]
         request_id = str(uuid4())
         self.runner.run.return_value = ProgramResult("", output=(Entry("output/x", b"report", 1),))
         self.offer_calls({"id": "p", "type": "function",
-                          "function": {"name": "run_python", "arguments": '{"code":"print(2)"}'}})
+                          "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}})
 
         def fill_before_save(turn):
             session.used = LIMITS.temporary_content_bytes
@@ -832,7 +827,7 @@ class LimitTests(unittest.TestCase):
                     db.execute("UPDATE guests SET expires_at = 0")
                 with (patch.dict(app.state._state), patch.dict(os.environ, {
                         "OMNICHAT_CHAT_DB": str(database), "OMNICHAT_LLM_POOL_URL": f"http://{pool}:9999",
-                        "OMNICHAT_PUBLIC_ORIGIN": PUBLIC, "OMNICHAT_PUBLIC_FILES": enabled, "OMNICHAT_RUN_PYTHON": "1",
+                        "OMNICHAT_PUBLIC_ORIGIN": PUBLIC, "OMNICHAT_PUBLIC_FILES": enabled, "OMNICHAT_BASH_PYTHON": "1",
                       }), patch("app.main.load_deepseek_key", return_value=""),
                       patch("app.main.load_settings", return_value=settings), patch("app.main.SandboxPool.configured"),
                       TestClient(app, base_url=LOCAL, client=("127.0.0.1", 52000)) as client):

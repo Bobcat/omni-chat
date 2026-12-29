@@ -29,7 +29,7 @@ from .score_loop_reasoning import usage
 
 
 class ObservedRunner:
-    """Capture exit and stderr before the Python tool reduces them to a diagnostic."""
+    """Match each tool request to the program the sandbox actually received."""
 
     def __init__(self, runner):
         self.runner = runner
@@ -60,7 +60,7 @@ class ObservedRunner:
 
 def classify(c):
     error = c.get("error", "")
-    detail = c.get("stderr", "") + c.get("diagnostic", "")
+    detail = c.get("stderr", "")
     if c["name"] == "bash":
         # Ignore shifts and dollar signs inside the heredoc body.
         source = re.sub(r"""(?ms)(?<!<)(<<-?[ \t]*['"\\]?(\w+)['"]?[^\n]*\n).*?^\t*\2$""", r"\1", c["program"])
@@ -76,13 +76,13 @@ def classify(c):
         return c.get("cause")
     if "UTF-8 bytes. Limit it" in error:
         return "byte_limit"
-    if "exhausted" in error or "No tools are available" in error:
+    if "No more Bash calls" in error or "No tools are available" in error:
         return "closed"
     if "command not found" in detail or c.get("exit_code") == 127:
         return "missing_command"
     if "IndentationError" in detail or "TabError" in detail:
         return "indentation"
-    if "Traceback (" in detail or "SyntaxError" in detail or c.get("diagnostic"):
+    if "Traceback (" in detail or "SyntaxError" in detail:
         return "python"
     if re.search(r"syntax error|bad substitution|unexpected EOF|here-document", detail):
         return "shell"
@@ -90,7 +90,7 @@ def classify(c):
 
 
 def calls_for(turn, observed):
-    # The controller schedules calls in request order. Both tools share the same file lock.
+    # The controller schedules calls in request order.
     jobs = iter(observed.jobs if observed else ())
     results = {m["tool_call_id"]: json.loads(m["content"]) for m in turn.messages if m["role"] == "tool"}
     for step in turn.rounds:
@@ -101,13 +101,13 @@ def calls_for(turn, observed):
             c = dict(tool, round=step["number"])
             payload = results.get(req["id"], {})
             c.update(payload)
-            c["error_bytes"] = sum(len(payload.get(k, "").encode()) for k in ("error", "diagnostic", "stderr"))
+            c["error_bytes"] = sum(len(payload.get(k, "").encode()) for k in ("error", "stderr"))
             if not observed:
                 c.pop("exit_code", None)
-            if tool["name"] in ("bash", "run_python"):
+            if tool["name"] == "bash":
                 try:
                     args = json.loads(req["function"]["arguments"])
-                    program = args.get("command" if tool["name"] == "bash" else "code")
+                    program = args.get("command")
                 except (ValueError, AttributeError, RecursionError):
                     program = None
                 c["program"] = program if isinstance(program, str) else ""
@@ -123,25 +123,21 @@ def calls_for(turn, observed):
         raise ValueError("Unmatched sandbox job")
 
 
-async def evaluate(pool, controls, runner, group, key, case, directory, *, bash_only=None):
+async def evaluate(pool, controls, runner, group, key, case, directory):
     saved = []
     observed = ObservedRunner(runner) if group not in ("Choice", "Grounding") else None
     start = monotonic()
     if group == "Choice":
-        _, _, errors = await choice.evaluate(pool, case, controls=controls, save_turn=saved.append, bash_only=bash_only)
+        _, _, errors = await choice.evaluate(pool, case, controls=controls, save_turn=saved.append)
     elif group == "Grounding":
-        _, _, tool_errors, answer_errors = await grounding.evaluate(pool, case, controls, save_turn=saved.append,
-                                                                    bash_only=bash_only)
+        _, _, tool_errors, answer_errors = await grounding.evaluate(pool, case, controls, save_turn=saved.append)
         errors = tool_errors + answer_errors
     else:
         errors = []
         owner, files = secrets.token_hex(16), fresh_files(case)
         mock = httpx.MockTransport(lambda req: httpx.Response(200, json={"results": []}))
         async with httpx.AsyncClient(base_url="https://search.example", transport=mock) as offline:
-            tools = select_reply_tools(WebSearch(offline), owner=owner, runner=None if bash_only else observed,
-                                       files=files, allow_bash=True)
-            if bash_only:
-                tools.append(bash_only(observed, owner=owner, files=files))
+            tools = select_reply_tools(WebSearch(offline), owner=owner, runner=observed, files=files)
             chat = Conversation(model=pool.model, save_turn=saved.append)
             async for event in chat.reply(pool, case.ask, controls=controls, handlers=tools, uploads=list(case.inputs),
                                           settings=ChatSettings(tool_history_mode="auto", transcript_access=True)):
@@ -155,9 +151,7 @@ async def evaluate(pool, controls, runner, group, key, case, directory, *, bash_
         errors.append(turn.error_code or "no final answer")
     calls = list(calls_for(turn, observed))
     extra = {}
-    if group == "Everyday":
-        extra["review_answer"] = True
-    elif observed:
+    if observed:
         if key == 8 and (pdf := files.entries.get("output/uitgaven.pdf")) and pdf.data:
             (directory / "uitgaven.pdf.bin").write_bytes(pdf.data)
         extra = await grade(key, case, answer, calls, files, runner, owner)
@@ -168,7 +162,7 @@ async def evaluate(pool, controls, runner, group, key, case, directory, *, bash_
                  if k.startswith("review_") or k == "unquoted")
     steps = [{k: s[k] for k in ("status", "finish_reason", "metrics") if k in s} for s in turn.rounds]
     return dict(model=pool.model, controls=controls, group=group, case=key, status=turn.status, answer=answer,
-                errors=errors, passed=None if extra.get("review_answer") and not errors else not errors,
+                errors=errors, passed=not errors,
                 review=review, calls=calls, steps=steps, seconds=elapsed,
                 **usage(steps), **extra)
 

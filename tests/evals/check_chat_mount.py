@@ -29,13 +29,13 @@ class TwoBatches:
             assert "a6fd38c2" not in str(messages)
         yield {"type": "reasoning_delta", "text": "synthetic note"}
         yield [
-            {"id": f"{number}-{name}", "type": "function",
-             "function": {"name": name, "arguments": json.dumps(args)}}
-            for name, args in (
-                ("run_python", {"code": "print(open('/chat.json', encoding='utf-8').read(), end='')" if self.mounted
-                                else "import os; assert not os.path.exists('/chat.json')"}),
-                ("bash", {"command": "cat /chat.json" if self.mounted else "test ! -e /chat.json"}),
-            )
+            {"id": f"{number}-{i}", "type": "function",
+             "function": {"name": "bash", "arguments": json.dumps({"command": command})}}
+            for i, command in enumerate((
+                """python3 -c "print(open('/chat.json', encoding='utf-8').read(), end='')" """ if self.mounted
+                else """python3 -c "import os; assert not os.path.exists('/chat.json')" """,
+                "cat /chat.json" if self.mounted else "test ! -e /chat.json",
+            ))
         ]
 
 
@@ -55,7 +55,7 @@ async def check(pool, mode, *, pressure=False):
         snapshots.append(data)
         return result
 
-    tools = select_reply_tools(None, owner=secrets.token_hex(16), runner=pool, allow_bash=True,
+    tools = select_reply_tools(None, owner=secrets.token_hex(16), runner=pool,
                                files=TemporaryFiles({}, lambda: True))
     chat = controller.Conversation(history, model="test")
     with (patch.object(controller, "TOOL_HISTORY_MODE", mode),
@@ -65,7 +65,7 @@ async def check(pool, mode, *, pressure=False):
             pass
     assert event["type"] == "done" and len(snapshots) == 4
     if not mounted:
-        print(f"PASS {mode}, no file in either sandbox")
+        print(f"PASS {mode}, no file in either call")
         return
     first, other, second, last = snapshots
     assert first == other and second == last and b"a6fd38c2" in first

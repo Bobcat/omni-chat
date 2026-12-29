@@ -67,19 +67,19 @@ class ArchitectureTests(unittest.TestCase):
             ("app.conversation.controller", "from ..tools import web_search", True),
             ("app.conversation.controller", "from . import tool_selection", True),
             ("app.conversation.controller", "from ..tools.contract import ReplyTool", False),
-            ("app.tools.run_python", "from app.conversation import tool_selection", True),
+            ("app.tools.bash", "from app.conversation import tool_selection", True),
             ("app.files", "from app.conversation.store import ChatStore", True),
             ("app.files", "from app.upstreams.sandbox.files import Entry", False),
             ("app.config", "from app.conversation import controller", True),
             ("app.prompts", "from app.tools import web_search", True),
-            ("app.newpkg.x", "from app.tools import run_python", True),
-            ("app.tools.run_python", "from app.newpkg import x", True),
+            ("app.newpkg.x", "from app.tools import bash", True),
+            ("app.tools.bash", "from app.newpkg import x", True),
             ("app.upstreams.sandbox.client", "from sandbox_pool import ipc", True),
         ]
         modules = {
             "app.prompts", "app.main", "app.conversation.controller", "app.conversation.live_voice",
             "app.conversation.realtime_turn_engine", "app.conversation.store", "app.conversation.tool_selection",
-            "app.tools.run_python", "app.tools.web_search", "app.newpkg.x",
+            "app.tools.bash", "app.tools.web_search", "app.newpkg.x",
         }
         for source, code, rejected in cases:
             with self.subTest(source=source, code=code):

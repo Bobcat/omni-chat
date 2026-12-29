@@ -8,7 +8,7 @@ from app import prompts
 from app.conversation.controller import Conversation
 from app.conversation.store import ChatLimit
 from app.main import app
-from app.tools.run_python import RunPython
+from app.tools.bash import Bash
 from app.upstreams.llm.trace import MAX_EXCHANGE_BYTES, PoolTrace
 from test_chat_tools import ChatFixture, PUBLIC
 from test_round_records import event
@@ -50,7 +50,7 @@ class TraceTests(ChatFixture):
                 self.assertNotIn("transcript", self.requests[-1])
                 if public_files and runner:
                     self.assertIn(prompts.CHAT_FILE_INSTRUCTIONS, self.requests[-1]["instructions"])
-                    self.assertEqual(self.requests[-1]["tools"][0]["function"]["name"], "run_python")
+                    self.assertEqual(self.requests[-1]["tools"][0]["function"]["name"], "bash")
 
     @patch("app.conversation.controller.SANDBOX_CHAT_JSON", True)
     def test_snapshot_metadata_follows_actual_round_even_when_tools_close(self):
@@ -96,7 +96,6 @@ class TraceTests(ChatFixture):
 
     @patch(MODE, "full")
     def test_expanded_requests_match_pool_across_turns_and_parallel_calls(self):
-        app.state.bash_enabled = True
         path = self.chat()
         extra = {**PYTHON, "private": "SECRET", "function": {**PYTHON["function"], "private": "SECRET"}}
         for history, calls in ((0, [extra]), (4, [extra, BASH])):
@@ -214,7 +213,7 @@ class TraceTests(ChatFixture):
             self.replies.append(response("Working", tool_calls=[PYTHON]))
             conversation = Conversation()
             stream = conversation.reply(app.state.llm_pool, "Question", trace_pool=capture,
-                                        handlers=[RunPython(self.runner, owner="test")])
+                                        handlers=[Bash(self.runner, owner="test")])
             async for item in stream:
                 if item["type"] == ("pool_trace" if capture else "delta") and (capture or item["text"] == "\n\n"):
                     await stream.aclose()
@@ -279,7 +278,7 @@ class TraceTests(ChatFixture):
         self.assertEqual(self.client.get(path).json()["turns"], [])
 
     def test_invalid_call_does_not_expose_a_nested_object(self):
-        call = {**PYTHON, "function": {"name": "run_python", "arguments": {"secret": "SECRET"}}}
+        call = {**PYTHON, "function": {"name": "bash", "arguments": {"secret": "SECRET"}}}
         [record], terminal = self.send(self.chat(), response(tool_calls=[call]))
         self.assertEqual(record, {"type": "pool_trace", "round": 1})
         self.assertEqual(terminal["type"], "error")

@@ -52,8 +52,8 @@ class HistoryIndexTests(unittest.TestCase):
             self.assertEqual("turns[" in index, linked)
             line = rows[0].removeprefix("turns[2] " if linked else "Turn 3 ")
             self.assertEqual([json.loads(s) for s in line.split(" · ")],
-                             [old.user[:199] + "…", "web_search", "run_python", *old.uploads])
-            self.assertNotIn("run_python", rows[-1])
+                             [old.user[:199] + "…", "web_search", "bash", *old.uploads])
+            self.assertNotIn("bash", rows[-1])
             self.assertNotIn("private", index)
         self.assertEqual(ChatJSON(turns).render(), before)
         self.assertFalse(HistoryIndex(turns, 2, True).text())

@@ -6,10 +6,9 @@ from typing import Any, Protocol
 
 
 class ToolError(RuntimeError):
-    def __init__(self, message: str, *, diagnostic: str | None = None, cancelled: bool = False,
+    def __init__(self, message: str, *, cancelled: bool = False,
                  files: str | None = None):
         super().__init__(message)
-        self.diagnostic = diagnostic
         self.files = files
         self.outcome = "cancelled" if cancelled else "failed"
 

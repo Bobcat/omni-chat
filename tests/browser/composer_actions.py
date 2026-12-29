@@ -210,7 +210,7 @@ window.fetch = (input, options) => {
         return;
       }
       if (user === 'Test repeated ID') {
-        const call = {type: 'tool_call', id: 'a', name: 'run_python'};
+        const call = {type: 'tool_call', id: 'a', name: 'bash'};
         window.repeatedActivity = [
           {...call, round: 1, status: 'started'},
           {...call, round: 1, status: 'completed'},
@@ -224,7 +224,7 @@ window.fetch = (input, options) => {
       }
       if (['Test a failed tool', 'Test context limit'].includes(window.lastMessage.text)) {
         push({type: 'delta', text: 'The first calculation worked.'});
-        push({type: 'tool_call', id: 'python-test', name: 'run_python', status: 'failed'});
+        push({type: 'tool_call', id: 'python-test', name: 'bash', status: 'failed'});
         push(window.lastMessage.text === 'Test context limit'
           ? {
             type: 'error', turn_id: 83, turn_status: 'failed', code: 'context_limit_exceeded',
@@ -603,7 +603,7 @@ def check_composer(browser, url, mobile):
         "href", "/api/conversations/composer-test/output/voice.txt")
 
     socket.send(json.dumps({"type": "spoken_turn", "response_id": "mixed", "text": "Run tools", "audio": True}))
-    program = {"type": "tool_call", "round": 1, "id": "p", "name": "run_python"}
+    program = {"type": "tool_call", "round": 1, "id": "p", "name": "bash"}
     socket.send(json.dumps({**lookup, "status": "started"}))
     socket.send(json.dumps({**program, "status": "waiting"}))
     rows = assistant.last.locator("tbody tr td:last-child")
@@ -917,18 +917,18 @@ def check_reply_activity(browser, url, mobile):
         expect(activity.locator(".reply-reasoning")).to_have_text("Read it. <b>First step</b>")
         expect(activity.locator(".reply-reasoning b")).to_have_count(0)
         page.evaluate("""window.pushActivity({
-            type: 'tool_call', round: 1, id: 'check', name: 'run_python', status: 'waiting',
+            type: 'tool_call', round: 1, id: 'check', name: 'bash', status: 'waiting',
         })""")
         expect(summary).to_contain_text("Waiting for sandbox…")
         expect(activity.locator("tbody tr")).to_have_count(1)
         page.evaluate("""window.pushActivity({
-            type: 'tool_call', round: 1, id: 'check', name: 'run_python', status: 'started',
+            type: 'tool_call', round: 1, id: 'check', name: 'bash', status: 'started',
         })""")
-        expect(summary).to_contain_text("Running Python…")
+        expect(summary).to_contain_text("Running Bash…")
         expect(activity.locator("tbody tr")).to_have_count(1)
         expect(dots).to_have_css("animation-name", "none" if mobile else "activity-turn")
         page.evaluate("""[
-            {type: 'tool_call', round: 1, id: 'check', name: 'run_python', status: 'failed', error: 'Short diagnostic'},
+            {type: 'tool_call', round: 1, id: 'check', name: 'bash', status: 'failed', error: 'Short diagnostic'},
             {type: 'model_round', round: 2},
         ].forEach(window.pushActivity)""")
         expect(summary).to_contain_text("Working…")
@@ -999,7 +999,7 @@ def check_reply_activity(browser, url, mobile):
         expect(summary).to_contain_text("Working…")
         page.evaluate("""() => {
             window.saveReply('Calculating.', true, [
-                {type: 'tool_call', id: 'calculate', name: 'run_python', status: 'interrupted'},
+                {type: 'tool_call', id: 'calculate', name: 'bash', status: 'interrupted'},
             ]);
             window.dropReply();
         }""")
@@ -1026,14 +1026,14 @@ def check_reply_activity(browser, url, mobile):
                                 arguments: {query: 'News', language: 'nl'}, query: 'News lang:nl'};
                 const results = {type: 'tool_call', round: 1, id: 'one', name: 'web_search', status: 'completed',
                                  sources: [{number: 7, url: 'https://www.nos.nl/article', title: 'News'}]};
-                const failed = {type: 'tool_call', round: 1, id: 'bad', name: 'run_python', status: 'failed',
-                                error: 'Python failed.'};
+                const failed = {type: 'tool_call', round: 1, id: 'bad', name: 'bash', status: 'failed',
+                                error: 'Bash failed.'};
                 const second = {type: 'tool_call', round: 1, id: 'two', name: 'web_search', status: 'completed',
                                 sources: [
                     {number: 8, url: 'https://news.example.org/item', title: 'More news'},
                     {number: 9, url: 'javascript:alert(1)', title: 'Invalid'},
                 ]};
-                const python = {type: 'tool_call', round: 1, id: 'bad', name: 'run_python'};
+                const python = {type: 'tool_call', round: 1, id: 'bad', name: 'bash'};
                 const events = [
                     {...search, status: 'started'}, {...python, status: 'waiting'},
                     {type: 'tool_call', round: 1, id: 'two', name: 'web_search', status: 'started'},
@@ -1053,7 +1053,7 @@ def check_reply_activity(browser, url, mobile):
             expect(recovered.locator('a[href^="javascript:"]')).to_have_count(0)
             expect(recovered.locator("tbody tr")).to_have_count(3)
             expect(recovered.locator("tbody summary")).to_have_text(["News lang:nl"])
-            expect(recovered.locator("tbody p")).to_have_text(["Python failed."])
+            expect(recovered.locator("tbody p")).to_have_text(["Bash failed."])
             expect(recovered.locator("tbody a")).to_have_text(["News", "More news"])
             expect(summary).to_contain_text("3 tool calls · 1 failed")
 
@@ -1063,8 +1063,8 @@ def check_reply_activity(browser, url, mobile):
         page.evaluate("""() => {
             const rows = [
                 {id: 'a', name: 'bash', status: 'completed', exit_code: 7},
-                {id: 'b', name: 'run_python', status: 'completed', truncated: true, stopped: false},
-                {id: 'c', name: 'run_python', status: 'failed', truncated: true, stopped: true},
+                {id: 'b', name: 'bash', status: 'completed', truncated: true, stopped: false},
+                {id: 'c', name: 'bash', status: 'failed', truncated: true, stopped: true},
                 {id: 'd', name: 'bash', status: 'cancelled'},
             ];
             for (const row of rows) window.pushActivity({type: 'tool_call', ...row});

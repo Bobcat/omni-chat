@@ -82,7 +82,6 @@ class ConversationRoutesTests(unittest.TestCase):
             "chat_store": ChatStore(self.db),
             "web_search": TestSearch(None),
             "sandbox_pool": None,
-            "bash_enabled": False,
             "llm_pool": self.pool,
             "new_chat_models": [self.pool.model],
             "asr_pool": None,
@@ -128,7 +127,7 @@ class ConversationRoutesTests(unittest.TestCase):
             calls.append(payload)
             if payload["messages"][-1]["content"] == "First turn.":
                 completion = {"reasoning_text": "Calculate.", "tool_calls": [{
-                    "id": "py_1", "type": "function", "function": {"name": "run_python", "arguments": '{"code":"print(7)"}'},
+                    "id": "py_1", "type": "function", "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(7)\'"}'},
                 }]}
                 return httpx.Response(200, text=f"event: response.completed\ndata: {json.dumps(completion)}\n\n")
             return httpx.Response(200, text=(
@@ -148,7 +147,7 @@ class ConversationRoutesTests(unittest.TestCase):
         async def run_voice(session):
             self.assertTrue(session.controls["allow_remote"])
             self.assertEqual([tool.definition["function"]["name"] for tool in session.tools_for_reply()],
-                             ["web_search", "run_python"])
+                             ["web_search", "bash"])
             await session.socket.send_json({"type": "voice_ready"})
 
         runner = SimpleNamespace(available=True, run=AsyncMock(return_value=ProgramResult("7\n")))
@@ -197,14 +196,14 @@ class ConversationRoutesTests(unittest.TestCase):
         for call in (first, follow_up):
             self.assertTrue(call["allow_remote"])
             self.assertEqual([tool["function"]["name"] for tool in call["tools"]],
-                             ["web_search", "run_python"])
+                             ["web_search", "bash"])
             self.assertEqual(call["messages"][-2]["role"], "system")
         local_history = [
             {"role": "user", "content": "Local turn."}, {"role": "assistant", "content": "Test answer."},
         ]
         self.assertEqual(first["messages"][:-2], local_history)
         self.assertEqual(after_python["messages"][-2]["reasoning_content"], "Calculate.")
-        self.assertEqual(json.loads(after_python["messages"][-1]["content"]), {"stdout": "7\n", "code_calls_remaining": 7})
+        self.assertEqual(json.loads(after_python["messages"][-1]["content"]), {"stdout": "7\n", "stderr": "", "exit_code": 0, "code_calls_remaining": 7})
         runner.run.assert_awaited_once()
         self.assertEqual(follow_up["messages"][:-2], local_history + [
             {"role": "user", "content": "First turn."}, {"role": "assistant", "content": "Test answer."},
@@ -232,7 +231,7 @@ class ConversationRoutesTests(unittest.TestCase):
             self.assertEqual(public_client.post("/api/conversations", headers=proxy_headers).status_code, 403)
 
         async def reply(messages, *, tools, **kwargs):
-            self.assertNotIn("run_python", [tool["function"]["name"] for tool in tools])
+            self.assertNotIn("bash", [tool["function"]["name"] for tool in tools])
             self.assertIsInstance(kwargs["trace"], PoolTrace)
             yield "Antwoord."
 
@@ -361,12 +360,19 @@ class ConversationRoutesTests(unittest.TestCase):
                 self.fail("Startup accepted a shared lock.")
             self.assertFalse(path.exists())
 
+    def test_old_sandbox_flags_do_not_enable_combined_access(self):
+        with patch.dict(os.environ, {
+            "OMNICHAT_CHAT_DB": str(self.db), "OMNICHAT_BASH_PYTHON": "",
+            "OMNICHAT_RUN_PYTHON": "1", "OMNICHAT_RUN_BASH": "1",
+        }), patch("app.main.load_deepseek_key", return_value=""), self.browser():
+            self.assertIsNone(app.state.sandbox_pool)
+
     def test_search_stays_available_on_pilot_or_public_instance(self):
         for pilot, origin in (("1", ""), ("", "https://chat.example.com")):
             with (
                 self.subTest(pilot=pilot, origin=origin),
                 patch.dict(os.environ, {
-                    "OMNICHAT_RUN_PYTHON": pilot,
+                    "OMNICHAT_BASH_PYTHON": pilot,
                     "OMNICHAT_PUBLIC_ORIGIN": origin,
                     "OMNICHAT_CHAT_DB": str(self.db),
                 }),
@@ -469,7 +475,7 @@ class ConversationRoutesTests(unittest.TestCase):
                 self.assertNotIn("Check the source first.", saved)
             self.assertTrue(all("Check the source first." not in request for request in requests))
 
-    def test_python_tool_is_off_by_default_and_only_offered_on_the_pilot_listener(self):
+    def test_bash_tool_is_off_by_default_and_only_offered_on_the_pilot_listener(self):
         calls = []
 
         async def reply(messages, *, tools, **kwargs):
@@ -477,14 +483,14 @@ class ConversationRoutesTests(unittest.TestCase):
             if messages[-1]["role"] == "tool":
                 result = json.loads(messages[-1]["content"])
                 if "error" in result:
-                    self.assertEqual(result["error"], "Python is temporarily unavailable.")
+                    self.assertEqual(result["error"], "Bash is temporarily unavailable.")
                     yield "Python is tijdelijk onbeschikbaar."
                 else:
-                    self.assertEqual(result, {"stdout": "333833500", "code_calls_remaining": 7})
+                    self.assertEqual(result, {"stdout": "333833500", "stderr": "", "exit_code": 0, "code_calls_remaining": 7})
                     yield f"Resultaat {result['stdout']}."
-            elif "run_python" in calls[-1]:
+            elif "bash" in calls[-1]:
                 yield [{"type": "function", "id": "python-test",
-                        "function": {"name": "run_python", "arguments": '{"code":"print(333833500)"}'}}]
+                        "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(333833500)\'"}'}}]
             else:
                 yield "Geen Python-proef beschikbaar."
 
@@ -502,14 +508,14 @@ class ConversationRoutesTests(unittest.TestCase):
 
         with patch.object(self.pool, "stream_reply", reply):
             self.assertFalse(any(event["type"] == "tool_call" for event in send(pilot, pilot_messages)))
-            self.assertNotIn("run_python", calls[-1])
+            self.assertNotIn("bash", calls[-1])
             runner = SimpleNamespace(available=False, run=AsyncMock(return_value=ProgramResult("333833500")))
             with patch.dict(app.state._state, {"sandbox_pool": runner}):
                 self.assertFalse(any(event["type"] == "tool_call" for event in send(self.client, public_messages)))
                 unavailable = send(pilot, pilot_messages)
                 self.assertEqual([event["status"] for event in unavailable if event["type"] == "tool_call"],
                                  ["failed"])
-                self.assertIn("run_python", calls[-2])
+                self.assertIn("bash", calls[-2])
                 self.assertEqual(calls[-1], calls[-2])
                 runner.run.assert_not_awaited()
                 runner.available = True
@@ -517,10 +523,9 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertEqual([event["status"] for event in events if event["type"] == "tool_call"],
                          ["waiting", "completed"])
         self.assertIn({"type": "delta", "text": "Resultaat 333833500."}, events)
-        self.assertIn("run_python", calls[-1])
+        self.assertIn("bash", calls[-1])
         runner.run.assert_awaited_once()
-        self.assertEqual(runner.run.await_args.kwargs["code"], "print(333833500)")
-        self.assertEqual(runner.run.await_args.kwargs["profile"], "python")
+        self.assertEqual(runner.run.await_args.kwargs["code"], "python3 -c 'print(333833500)'")
         self.assertEqual(runner.run.await_args.kwargs["fairness_key"],
                          app.state.chat_store.owner(pilot.cookies[GUEST_COOKIE]))
 
@@ -1123,7 +1128,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_answer_only_tool_frame_stays_in_pool_trace(self):
         parts = [
-            "<｜｜DS", "ML｜｜ calls>\n<｜｜DSML｜｜ inv", 'oke name="run_python">',
+            "<｜｜DS", "ML｜｜ calls>\n<｜｜DSML｜｜ inv", 'oke name="bash">',
             '<｜｜DSML｜｜ parameter name="code" string="true">print(42)</｜｜DSML｜｜ parameter>',
             "</｜｜DSML｜｜ invoke>\n</｜｜DSML", "｜｜ calls>",
         ]
@@ -1134,7 +1139,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         messages = [
             {"role": "user", "content": "Count the rows."},
             {"role": "assistant", "content": "", "tool_calls": [
-                {"id": "py-1", "type": "function", "function": {"name": "run_python", "arguments": "{}"}},
+                {"id": "py-1", "type": "function", "function": {"name": "bash", "arguments": "{}"}},
             ]},
             {"role": "tool", "tool_call_id": "py-1", "content": '{"stdout": "42"}'},
         ]
