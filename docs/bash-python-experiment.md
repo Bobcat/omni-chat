@@ -4,7 +4,7 @@
 
 **Decision · Use B for all four models.** A offered `bash` and
 `run_python`. B offers one `bash` tool with Python 3.12, NumPy, pandas
-and pypdf. The [rollout](#phase-5--one-code-tool) is pending.
+and pypdf. We [verified B in production](#phase-5--one-code-tool) on 29 December 2026.
 
 B met the [file task threshold](#decision-rule) on the first attempt
 with Gemma, Glimmer and Flash. Qwen met it on a fresh PDF reading test.
@@ -1225,10 +1225,10 @@ an active caller. Phase 5 removes only the two comparison scripts linked above.
   - [x] Resolve the Flash PDF result in an isolated reader.
   - [x] Compare the nine controls that offer code tools on all four models.
   - [x] [Repeat Qwen PDF reading and weather with search](#qwen-follow-up--40-local-turns) · 40 turns reviewed.
-- [ ] **5. Decide and simplify.**
+- [x] **5. Decide and simplify.**
   - [x] Select B, remove A and retire the comparison scripts.
   - [x] Review and merge both branches.
-  - [ ] Verify the installed pair after rollout.
+  - [x] Verify the installed pair after rollout.
 
 Use a branch from `main` and a PR per affected repository. Review each
 phase with one [prompt](../AGENTS.md#review-files) listing exact commits.
@@ -1259,7 +1259,7 @@ Extra high used the new client and the installed evaluation launcher's
 choices and 10/13 search checks. It called Bash on all three weather
 questions without search and searched on three questions that needed
 no external evidence. All 26 turns completed. These checks are separate
-from the paired results above. The new launcher still needs live verification.
+from the paired results above.
 
 **Rollout after approval**
 
@@ -1279,6 +1279,24 @@ from the paired results above. The new launcher still needs live verification.
    Temporary Chat permissions, the Inspector, tool activity and follow-ups
    across a model switch. Run the
    [quick suite](#reusable-model-evaluations) against the installed pair.
+
+**Installed pair · 29 December 2026.** We verified OmniChat `a62e3d2`
+and Sandbox Pool `0f74355`. Glimmer ran Python through Bash in both
+local and public Temporary Chats. In a saved local chat, Glimmer wrote
+a file and Gemma read it back after a model switch. The Inspector showed
+the earlier Bash call and result. Both requests offered only `bash` and
+`web_search`.
+
+| Glimmer 1.5 Extra high · one run each | Before rollout | After rollout |
+| --- | ---: | ---: |
+| Real sandbox tasks | 6/6 | 6/6 |
+| Tool choice with simulated results | 4/7 | 4/7 |
+| Search grounding with simulated results | 10/13 | 8/13 |
+
+All 26 turns completed again. Glimmer still called Bash on all three
+weather questions and searched unnecessarily on three grounding cases.
+It also exhausted the search budget in two cases. One run per case
+cannot establish whether the rollout affected search behaviour.
 
 ## Lines of code by phase
 
