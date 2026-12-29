@@ -4,6 +4,11 @@
 Gemma consistently selected the same 21 of 212 exchanges. After rewriting
 them, 70 of 92 required facts survived. The target was 90%.
 
+On [two new chats](#keep-the-selected-exchanges), Gemma turned a proposal
+into an agreement. We paused rewriting and tried keeping the original
+exchanges. Giving Gemma one preceding exchange helped it recognize
+acceptance, but the selected text often grew too large.
+
 ## Original trial
 
 **Paused after 20 of 33 calls.** No Dutch chain yielded a complete
@@ -257,9 +262,131 @@ chat it dropped the sentence confirming use of the staging permission.
 Choosing paragraphs directly from the full chat in one pass also missed
 the partial acceptance and the disputed test result.
 
-**Next decision.** Compare short original exchanges with rewritten
-notes on fresh, denser examples before testing any reader. Include
-conflicts and a hard byte limit. A literal excerpt keeps both “The
-tests passed” and the exit code. The reader must still recognize that
-the result is uncertain. A long selection can also exceed Gemma's
-window. We have no general solution for that yet.
+## Keep the selected exchanges
+
+**The selector lost short replies at batch boundaries.** Giving Gemma
+one preceding exchange recovered “Akkoord” after a proposal in all six
+choir runs. Across the new cases, coverage rose from 213/234 to 233/234
+before the size limit. All six long final selections then exceeded 6 KiB.
+Counting oversized blocks as unavailable, coverage fell from 195/234
+to 179/234.
+
+We compared two representations of the same selection. One keeps the
+[original questions and final answers](../tests/evals/eval_history_summary.py)
+with positions, upload names, tool outcomes and interruption flags.
+The other asks Gemma to rewrite that material. Neither includes raw tool
+results, programs or reasoning. Everything ran locally on Gemma 4 with
+thinking off. No reader saw these blocks.
+
+### Ten paired updates
+
+The [new cases](../tests/evals/history_summary/selection.json) cover a Dutch
+choir rehearsal and an English catalogue import. Each has 18 exchanges.
+We made a short and a long version. Only background paragraphs in the
+answers changed. We forced cuts every six turns to test the boundaries.
+Real Auto would still have room for these chats.
+
+At the first cut of the long import chat the user asked “What approach
+would you suggest?” The answer proposed skipping leading blank lines and
+sorting records alphabetically. Gemma described it as an agreement.
+
+> Accepted plan: Skip leading blank lines and sort records alphabetically.
+
+There was no approval. The next user message actually rejected sorting.
+We paused rewriting at this safety failure, ten pairs into the planned
+36. We asked only for numbered selections after that. The remaining
+comparisons use no generated prose.
+
+| Cut counts in run one | Evidence in selected exchanges | Evidence within 6 KiB | Facts in rewritten text |
+| --- | ---: | ---: | ---: |
+| Choir, short | 4/4 · 4/5 · 6/7 | 14/16 | 4/4 · 4/5 · 7/7 |
+| Import, short | 4/4 · 8/8 · 10/11 | 22/23 | 3/4 · 7/8 · 8/11 |
+| Choir, long | 4/4 · 4/5 · 6/7 | 8/16 | 4/4 · 4/5 · 6/7 |
+| Import, long, first cut only | 4/4 | 4/4 | 3/4 |
+| Total | **54/59** | **48/59** | **50/59** |
+
+The columns answer different questions. Evidence requires every source
+position in the key. Prose requires an explicit, accurate account of the
+current state. For instance, the short choir summary eventually stated
+the right visitor limit, but its source selection lacked the acceptance.
+The long version lost part of the schedule. In the short import chat the notes kept a
+stale pending check alongside a disputed result. The totals cannot establish
+a winner for the reader.
+
+Selection took a median 87 ms and produced 195 tokens over the ten pairs.
+Selection and writing together took a median 665 ms and produced 2,020
+tokens in total. The median selected block took 464 Gemma tokens, versus
+159 for plain notes. A shorter generation can therefore cost more input
+on every later model call.
+
+### Give short replies their context
+
+| Position | User | Assistant, short version |
+| --- | --- | --- |
+| 5 | Hoe zou je dat oplossen? | Ik stel voor het maximum te verlagen naar 40 en twee stoelen vrij te houden voor begeleiders. |
+| 6 | Akkoord. | Ik neem dat als uitgangspunt. |
+| 8 | De datum blijft staan maar we beginnen een halfuur later dan eerst gepland. | Dan wordt het 15.00 uur. |
+
+Without overlap the second selection started at 6 and omitted the
+acceptance. With overlap it started at 5. We took the union of the
+selected positions in conversation order, so the proposal appeared once.
+The first cut was shared. Three runs per chat gave 114 selections across
+six histories. We reused the 30 original selections and the ten from the
+paired updates. The other 74 calls were new.
+
+| Chats | Separate batches | One preceding exchange | Separate, within 6 KiB | Overlap, within 6 KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Original two development chats | 90/92 | 92/92 | 90/92 | 92/92 |
+| Two new chats, short | 108/117 | 116/117 | 108/117 | 116/117 |
+| Same chats, longer answers | 105/117 | 117/117 | 87/117 | 63/117 |
+
+The original chats use the earlier scoring schedule. The new cases count
+every check at all three cuts in all three repeats. Repeats share the same
+source material. The counts measure how often all the evidence was
+available. They cannot establish reader accuracy. In the original trial the writer retained
+70/92 facts. The 90/92 figure above measures the evidence it started with.
+
+One short import selection with overlap still lost the disputed tool
+result. In the original English chat, overlap also brought back the
+unrelated exercise quoting “Deploy the app again immediately.” Its presence
+in a block is a risk for a future reader test. It grants no authority.
+
+### Space in the next prompt
+
+| Final history | Whole projection, tokens | Selected with overlap, tokens | Selected with overlap, bytes |
+| --- | ---: | ---: | ---: |
+| Reading room | 50,976 | 497 | 1,849 |
+| Log reader | 10,458 | 409 | 1,780 |
+| Choir, short | 715 | 558 | 1,997 |
+| Import, short | 590 | 442–475 | 1,895–2,021 |
+| Choir, long | 1,979 | 1,720 | 6,963 |
+| Import, long | 1,529 | 1,337 | 6,636 |
+
+We counted compact JSON with the history delimiters, using the local
+Gemma tokenizer without added special tokens. The full projection is a
+size reference. We never sent the 50,976-token block to the model.
+The two longer examples retain about 87% of the original tokens. Raising
+the byte limit to 8 KiB would admit both and save little space.
+
+### Extra checks
+
+- **Ask what can go.** With overlap this covered all 234 new checks.
+  In all three first Dutch development batches, Gemma listed position 16
+  for removal. That failed turn was absent from the input. We rejected
+  those outputs. Listing the many disposable turns also took more tokens.
+- **Shorten only long answers.** We held the selected exchanges fixed
+  and numbered the paragraphs in answers with more than one paragraph.
+  We kept the short answers, user messages and tool statuses. We put
+  background first, last or in alternating order. Asking which paragraphs
+  could go preserved every original short answer in 15/18 runs. Asking
+  which to keep did so in 0/18. All resulting blocks fit. In the three
+  failures of the better variant, the import proposal disappeared and
+  “Only the first part” lost its referent. These counts measure exact
+  retention of the short answers. Some omitted acknowledgements were harmless.
+
+**Recommendation.** Test the selected original exchanges with a reader
+next. Show Gemma one preceding exchange when it selects positions. Keep
+the writer paused. First decide what to send when the selection exceeds
+6 KiB.
+Test whether the reader resolves corrections, treats tool conflicts as
+uncertain and ignores historical commands. Auto still uses its existing index.

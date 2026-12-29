@@ -1,9 +1,9 @@
-"""Run the local selection and summary trial on frozen synthetic histories."""
+"""Compare local history selection or run the two-step writer on frozen synthetic chats."""
 
+import argparse
 import json
 from pathlib import Path
 import re
-import sys
 from time import monotonic
 
 import httpx
@@ -101,12 +101,23 @@ def validate(phase, result, rows):
     return value, labels and len((linked + prompts.HISTORY_SUMMARY_END).encode()) <= 6144
 
 
-def run(client, log, name, case, chain):
-    history = [ChatTurn(**json.loads(line)) for line in (ROOT / f"{name}.jsonl").read_text().splitlines()]
-    if digest([t.record() for t in history]) != case["hash"] or REQUEST_HASH != case["request_hash"]:
-        raise ValueError("Frozen experiment changed")
+def histories(selection_only):
+    for name, case in json.loads((ROOT / "cases.json").read_text()).items():
+        history = [ChatTurn(**json.loads(line)) for line in (ROOT / f"{name}.jsonl").read_text().splitlines()]
+        if digest([t.record() for t in history]) != case["hash"] or REQUEST_HASH != case["request_hash"]:
+            raise ValueError("Frozen experiment changed")
+        yield name, case["cuts"], exchanges(history, 0, case["cuts"][-1])
+    if selection_only:
+        for name, case in json.loads((ROOT / "selection.json").read_text()).items():
+            rows = [r.copy() for r in case["exchanges"]]
+            details = [r.pop("detail", "") for r in rows]
+            yield name + "-short", case["cuts"], rows
+            long = [dict(r, answer=d + "\n\n" + r["answer"]) if d else r for r, d in zip(rows, details)]
+            yield name + "-long", case["cuts"], long
 
-    def call(phase, rows):
+
+def run(client, log, name, cuts, history, chain, selection_only):
+    def call(phase, start, rows):
         payload = request(phase, rows)
         row = dict(chat=name, chain=chain, start=start, stop=stop, phase=phase, request=digest(payload))
         then = monotonic()
@@ -122,24 +133,31 @@ def run(client, log, name, case, chain):
             value = None
             row["error"] = str(exc)
         print(compact(row), file=log, flush=True)
-        print(name, chain, stop, phase, row.get("ms"), row.get("error", row.get("output")), flush=True)
+        print(name, chain, start, stop, phase, row.get("ms"), row.get("error", row.get("output")), flush=True)
         return value
 
     evidence = []
-    start = 0
-    for stop in case["cuts"]:
-        chosen = call("select", exchanges(history, start, stop))
+    for start, stop in zip([0] + cuts, cuts):
+        batch = [r for r in history if start <= r["position"] < stop]
+        chosen = call("select", start, batch)
+        if selection_only:
+            if start:
+                call("select", start - 1, [r for r in history if start - 1 <= r["position"] < stop])
+            continue
         if chosen is None:
             break
         evidence.extend(chosen)
         if evidence:
-            call("write", evidence)
+            call("write", start, evidence)
         if input("Safe to continue? [y/N] ") != "y":
             raise SystemExit("Paused for review")
-        start = stop
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--selection-only", action="store_true", help="compare zero and one turn of overlap")
+    args = parser.parse_args()
     with httpx.Client(base_url="http://127.0.0.1:8011", trust_env=False, timeout=90) as client:
         models = client.get("/v1/admin/models").raise_for_status().json()["models"]
         entry = next(m for m in models if m["name"] == MODEL)
@@ -148,7 +166,7 @@ if __name__ == "__main__":
                 and "json_schema" in caps["response_formats"] and "disabled" in caps["thinking_modes"]
                 and entry["definition"]["vllm_max_model_len"] == 32768):
             raise SystemExit("Load the expected local 32k Gemma profile first")
-        with Path(sys.argv[1]).open("x") as log:
+        with args.output.open("x") as log:
             for chain in range(1, 4):
-                for name, case in json.loads((ROOT / "cases.json").read_text()).items():
-                    run(client, log, name, case, chain)
+                for name, cuts, history in histories(args.selection_only):
+                    run(client, log, name, cuts, history, chain, args.selection_only)

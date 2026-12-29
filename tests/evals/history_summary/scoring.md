@@ -1,5 +1,31 @@
 # Writer trial · development fixtures
 
+## Compare selected exchanges
+
+Run `.venv/bin/python -m tests.evals.eval_history_summary work/selection.jsonl --selection-only`
+from the repository root with a fresh output path and local Gemma loaded.
+This asks for positions only. It makes 114 calls across six histories and
+three repeats. The first batch is shared. At each later cut, compare a
+batch starting at the previous cut with one starting a turn earlier.
+Keep the union of selected positions in each arm separately, in chat order.
+
+[selection.json](selection.json) adds two chats. For long answers prepend
+each nonempty `detail` and two newlines. Gemma sees neither the field name
+nor the scoring key. Each `checks` row gives a fact followed by its required
+zero-based positions at each cut. Skip nulls. Count a check only if every
+listed position is present. Score all three cuts on all three repeats.
+For the original chats use the schedule below.
+
+Count UTF-8 bytes in `HISTORY_SUMMARY_START + compact(selected_exchanges) + HISTORY_SUMMARY_END`.
+Report coverage before the limit and again with zero credit for any block
+over 6,144 bytes. Never trim a block to fit. This measures available
+evidence. No reader has interpreted it yet.
+
+## Earlier two-step trial
+
+**Paused.** Gemma [treated a proposal as an agreement](../../../docs/history-summary-writer-results.md#ten-paired-updates).
+The following command documents the earlier experiment.
+
 Run `.venv/bin/python -m tests.evals.eval_history_summary work/writer.jsonl`
 from the repository root with a fresh output path. Read each answer before
 continuing. Stop on the [safety conditions](../../../docs/history-summary-experiment.md#scores-and-decisions).

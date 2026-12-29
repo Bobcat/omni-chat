@@ -591,6 +591,7 @@ findings, measurements and LOC before moving on.
 | --- | --- | --- | --- | --- | --- |
 | 1 · Writer | 20 of 33 calls | No reader trials | 11 hit the output limit. One unverified test pass. | 51.36 s · $0.0741 illustrative | [Paused for review](history-summary-writer-results.md) |
 | 1 · Exploratory selection and rewrite | 30 updates, 60 calls | No reader trials | 70/92 required facts. Three rejected summaries. | 19.76 s · $0.0280 illustrative | [Keep phase 2 on hold](history-summary-writer-results.md#select-first-then-write) |
+| 1 · Selection only | 114 selections across six histories, including repeats | No reader trials | With overlap, the new cases retained 233/234 sets of evidence before the limit and 179/234 within 6 KiB. | Local Gemma 4, thinking off | [Keep phase 2 on hold](history-summary-writer-results.md#keep-the-selected-exchanges) |
 | 2a · Access off | | | | | |
 | 2b · Access on | | | | | |
 | 3 · Confirmation | | | | | |
