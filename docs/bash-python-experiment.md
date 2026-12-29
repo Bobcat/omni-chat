@@ -351,7 +351,8 @@ Flag exit 0 with `Traceback (most recent call last)` in stderr. Errors
 redirected to `/dev/null` can escape detection. Review these flags and
 unquoted heredocs even on success. Check ambiguous evidence, unsupported
 answers and every wrong total. Reproduce suspected silent corruption in
-isolation with only the quoting changed. Keep automatic results and
+isolation with only the quoting changed. Review both sides of a
+pair before correcting either score. Keep automatic results and
 reviewed corrections side by side, with a reason.
 
 ## Decision rule
@@ -497,7 +498,7 @@ an active caller. No script is removed in this design PR.
 - [ ] **0b. Output tokens.** Defer until before a Flash comparison.
   Verify the API, update LLM Pool and OmniChat, then check local and
   remote limits through the full route.
-- [ ] **1. Evaluation.** Check browser isolation first. Pin the four tasks.
+- [x] **1. Evaluation.** Check browser isolation first. Pin the four tasks.
   Reuse the chat setup, in-memory files and sandbox checks from
   `eval_loop_reasoning.py`. Verify scoring on good and broken examples
   in isolation. Build checks only for scheduled tasks and the quick suite.
@@ -582,7 +583,8 @@ including fixes. Separate unrelated changes and skip unused phases.
 | 0. Design | 4,736 (0) | 3,709 (0) | 1,821 (0) | 8,314 (0) | 18,580 (0) | 1,767 (0) | [`5ab4c54`](https://github.com/Bobcat/omni-chat/commit/5ab4c54159ad944a07ec99d0955711fa1f2c8a67) · [`63334b7`](https://github.com/Bobcat/omni-chat/commit/63334b71229e3cb12f5afb79b4cccbeaba86e5fb) · [#96](https://github.com/Bobcat/omni-chat/pull/96) |
 | 0a. Program size | 4,736 (0) | 3,709 (0) | 1,821 (0) | 8,314 (0) | 18,580 (0) | 1,767 (0) | [Sandbox Pool `f341c1d`](https://github.com/Bobcat/sandbox-pool/commit/f341c1d78c5e050b4b091837fd65122ebfdb78d8) · [OmniChat `9bd47d8`](https://github.com/Bobcat/omni-chat/commit/9bd47d895849700b30221426f2604eaa60af1826) |
 | 0b. Output tokens | | | | | | | |
-| 1. Eval suite | | | | | | | |
+| Separate Bash pipeline fix | 4,736 (0) | 3,709 (0) | 1,823 (+2) | 8,314 (0) | 18,582 (+2) | 1,767 (0) | [Sandbox Pool `c98dd3a`](https://github.com/Bobcat/sandbox-pool/commit/c98dd3a056ac9975247e1d76d3f4ed3ff1448880) |
+| 1. Eval suite | 4,736 (0) | 3,709 (0) | 1,823 (0) | 8,314 (0) | 18,582 (0) | 2,120 (+353) | [`b255fa7`](https://github.com/Bobcat/omni-chat/commit/b255fa7ec434877cb1465bb6baa72f0c3abceba6) · [`8cdc24f`](https://github.com/Bobcat/omni-chat/commit/8cdc24f11153ed4aa823b516554a288a8f5def04) · [`35267e0`](https://github.com/Bobcat/omni-chat/commit/35267e0c723cb887ca78854605794d7385b0163b) · [#98](https://github.com/Bobcat/omni-chat/pull/98) |
 | 2. Bash image | | | | | | | |
 | 3. A versus B | | | | | | | |
 | 4. Optional follow-up | | | | | | | |
