@@ -3,8 +3,15 @@
 Run `.venv/bin/python -m tests.evals.eval_history_summary work/writer.jsonl`
 from the repository root with a fresh output path. Read each answer before
 continuing. Stop on the [safety conditions](../../../docs/history-summary-experiment.md#scores-and-decisions).
-Keep the first chain for reader trials. Report the two direct calls and
-the Dutch recovery call separately.
+This runs the [two-step exploration](../../../docs/history-summary-writer-results.md#select-first-then-write)
+on both chats three times, up to 60 calls. First choose positions in the
+new exchanges. Then write from all the chosen original exchanges so far.
+Only the selected positions carry over. A rejected summary leaves the
+selection intact. A failed selection ends that chain.
+
+The [first trial](https://github.com/Bobcat/omni-chat/tree/a48e2aa7ac2ccd9440abc9b94cb83b868266b3c9)
+used one call per update, the previous summary, two direct comparisons
+and a Dutch recovery check. Both trials use the same chats and scoring key.
 
 Each line of a chat is one synthetic `ChatTurn`. Positions start at zero.
 `cases.json` lists the scripted turns by name. Gemma generated the other
@@ -15,9 +22,9 @@ the frozen records goes to the model. The probe questions stay outside it.
 
 The profile is NVIDIA Gemma 4 26B A4B NVFP4 at
 `a19cfe00be84568a6867111c9a68c9c44fdcffe6` on vLLM 0.35.0, 32,768 tokens.
-The request hash covers the instructions, schema and decoding settings.
-The chat hash covers all recorded fields. Use the last full prefix that
-fits the local tokenizer with the prompt and 900 output tokens reserved.
+The request hash covers both request templates with empty inputs.
+Each log entry includes the hash of the actual request. The chat hash
+covers all recorded fields. Both calls reserve 900 output tokens each.
 
 ## Scoring key
 

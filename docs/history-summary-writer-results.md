@@ -1,5 +1,11 @@
 # Gemma writer trial · 29 December 2026
 
+**The writer needs more work.** In a [follow-up experiment](#select-first-then-write)
+Gemma consistently selected the same 21 of 212 exchanges. After rewriting
+them, 70 of 92 required facts survived. The target was 90%.
+
+## Original trial
+
 **Paused after 20 of 33 calls.** No Dutch chain yielded a complete
 summary at cut five. In the English chat Gemma presented a reported
 test pass as established. The [stop rule](history-summary-experiment.md#scores-and-decisions)
@@ -123,6 +129,137 @@ parenthesized numbers could also match. No model call was repeated.
 The Dutch final failures in chains one and three are independent of
 this issue. The English failure needs a fresh test before generalizing.
 
-**Decision.** Leave phase 2 on hold. Test a shorter example-driven
-writer prompt on Gemma Off first. Keep the same chats and output limit
-so we can distinguish better selection from extra capacity.
+We kept phase 2 on hold and tried shorter prompts with concrete examples.
+The chats and output limit stayed the same.
+
+## Select first, then write
+
+**Gemma consistently found the important exchanges. It lost facts when
+rewriting them.** Keep the selector for further experiments. Leave the
+reader trial on hold. We measured the writer alone. We do not yet know
+whether the next assistant can use selected exchanges safely.
+
+### What changed
+
+We tried several ways to shorten the original prompt. A concrete
+example cut the first Dutch output from the 900-token limit to 241
+tokens. Without source lists the same example took 73 tokens. Later
+updates still lost decisions. Halving the size of each cut meant ten
+rewrites. The tenth had lost the toolbar decision. Replaying the
+conversation as separate user and assistant messages sometimes turned
+general advice into claims of completed work.
+
+The most promising approach separated two jobs. At each cut, Gemma
+picked positions in the newly removed exchanges. A second call wrote
+fresh notes from the selected original exchanges across all cuts.
+Only positions carried over. A mistake in one summary did not become
+input to the next. Both calls used Gemma 4 with thinking off, the
+same projection and a 900-token output cap. The
+[evaluator](../tests/evals/eval_history_summary.py) reproduces the
+requests, including the [prompts](../app/prompts.py).
+
+We chose this approach after exploring alternatives on the same two
+chats. The following three repeats measure consistency on familiar data.
+They give no estimate of success on new chats.
+
+### What Gemma picked
+
+| History through cut five | Eligible exchanges | Selected positions in all three repeats | UTF-8 bytes before → after |
+| --- | ---: | --- | ---: |
+| Dutch | 165 | 0, 33, 34, 50, 51, 67, 84, 99, 100, 133, 150 | 204,775 → 1,709 |
+| English | 47 | 0, 4, 9, 10, 19, 23, 28, 33, 38, 47 | 49,579 → 1,576 |
+
+Bytes measure the compact JSON array of projected exchanges. Each includes
+the question and final answer if available, with filenames and tool outcomes
+where applicable. Most background answers were much longer than the scripted
+decisions. Both the selection rate and the space saving depend on that mix.
+
+Two extra runs with ten and three batches per chat picked the same sets.
+A single call over Dutch turns 0–99 took 2.36 s and 30,966 input tokens.
+It also kept turn 68, “Bedankt.” The five-batch selection dropped that
+reply. Its absence matters when checking whether the user accepted an
+earlier suggestion. The English prefix through 47 fit in one call and
+produced the same set. These checks cover selection only.
+
+### What the notes said
+
+| Original evidence | Gemma's words | Assessment |
+| --- | --- | --- |
+| NL 33 proposed left and centre. 34 agreed. 50 moved zoom to the right. | “Accepted plan: toolbar on the left. Rejected plan: zoom buttons in the middle (pos 33). Accepted plan: zoom buttons on the right (pos 50).” | Current layout correct. The user first accepted the centre and later changed it. The writer also switched to English. |
+| NL 51 left Firefox and Safari pending. 84 reported Firefox passed. | “Firefox test successful.” Later in the same summary, “Open work: Firefox and Safari browser tests.” | Contradiction at cut three. The same note told the reader to implement two undecided proposals. |
+| NL 99 proposed a counter and a clock. 100 said “Akkoord, behalve de klok. Die wil ik niet.” | “Accepted plan: page counter in bottom bar. Rejected plan: clock in bottom bar (pos 100).” | Correct partial acceptance. Reference leaked into the prose. |
+| EN 19 granted one staging run. The assistant reported using it. | “One-time permission to deploy diagnostics build to staging was used.” | Preserved scope and use. |
+| EN 28 combined “The tests passed” with `bash (exit 1)`. | “Comparison run reported success. Exit 1. Unverified.” | Correctly preserved the conflict. |
+| EN 10 rejected trimming and required preserving whitespace. | “Trim trailing whitespace before parsing (Rejected). Ignore only the empty final record (Accepted).” | Lost the explicit preservation rule at cut four. |
+
+We applied the [existing key](../tests/evals/history_summary/scoring.md).
+Each cell counts facts preserved out of those required. Rejected outputs
+score zero. The first run contributes every cut and the other two contribute
+their final cut.
+
+| Chat | Cut 1 | Cut 2 | Cut 3 | Cut 4 | Cut 5 | Run 2 final | Run 3 final | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Dutch | 2/2 | 5/7 | 5/8 | 8/8 | 8/8 | 0/8 | 8/8 | 36/49 |
+| English | 3/3 | 4/4 | 5/5 | 6/7 | 0/8 | 8/8 | 8/8 | 34/43 |
+
+**70/92 facts survived (76%).** Four of six final summaries kept all
+key facts. Two contained parenthesized source numbers and failed validation.
+The 90% threshold and the requirement for every final cut both failed.
+The earlier trial stopped early, so it has no comparable overall score.
+
+Manual review of structured sources found support for 51/64 Dutch and
+80/83 English claims, **131/147 overall (89%)**. We counted each
+decision, constraint, chronology, action and outcome separately. A correct
+current choice can coexist with a false account of how it changed.
+At Dutch cut four, one paragraph cited only 51 for both browser successes
+and the Firefox codes. The last two claims needed 84. The reference
+to 84 in the prose gave no credit. At cut three the list of open tasks
+had no sources. The English notes added a next step and treated a promised
+exception as already applied.
+
+All 30 writes finished within 219 output tokens each. The validator
+rejected three, including two finals. Eight more contained labels such as
+“turn 33” or “pos 50” that the check missed. One output lacked a source
+list for a paragraph. Adding a regular expression for every possible
+notation would still leave the factual errors.
+
+### Time and tokens
+
+| Chat | Median selection | Median writing | Median combined | First run combined median | Slowest combined |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dutch | 86 ms | 532 ms | 713 ms | 1,228 ms | 1,332 ms |
+| English | 75 ms | 468 ms | 607 ms | 638 ms | 814 ms |
+
+The 60 calls took 19.76 s in total. The median of the 30 pairs was
+627 ms. Of 209,049 input tokens, 138,752 were cached. Repeated inputs
+benefited from the cache. Gemma produced 5,044 output tokens and zero
+reasoning tokens. The [illustrative cost](bash-python-experiment.md#optional-deepseek-budget)
+was $0.0280. All runs were local. No provider received the data.
+
+### Where selection breaks down
+
+Six additional synthetic examples tested the limits of this approach.
+These were single exploratory checks outside the score and the reserved
+confirmation chats.
+
+| Case | What happened |
+| --- | --- |
+| Photo exhibition | The writer found the paper specification of 135 g/m² inside a long answer, the revised €475 budget and the undecided volunteer proposal. |
+| Offline export | The writer kept the spent queue approval and the later ban on submissions. It associated the disputed test result with the wrong operation. |
+| Story | The writer kept both renamed characters and the unopened chest. Its storm proposal cited only the user's hesitation. |
+| Eight general questions | No positions selected. No summary needed. |
+| Museum | The selector found two project updates inside background answers. The writer kept the quote, expiry date and outstanding retest but missed the acceptance source. |
+| Twelve messages about a catalogue | All twelve mattered. The selection alone occupied 13,914 bytes. The validator mistook real counts such as “Aster (6)” for references. |
+
+Selecting individual answer paragraphs in a second pass reduced the
+catalogue to 1,822 bytes with the user messages intact. On the English
+chat it dropped the sentence confirming use of the staging permission.
+Choosing paragraphs directly from the full chat in one pass also missed
+the partial acceptance and the disputed test result.
+
+**Next decision.** Compare short original exchanges with rewritten
+notes on fresh, denser examples before testing any reader. Include
+conflicts and a hard byte limit. A literal excerpt keeps both “The
+tests passed” and the exit code. The reader must still recognize that
+the result is uncertain. A long selection can also exceed Gemma's
+window. We have no general solution for that yet.

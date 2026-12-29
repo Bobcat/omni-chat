@@ -1,4 +1,4 @@
-"""Run the frozen writer trial locally, pausing for a safety check after each result."""
+"""Run the local selection and summary trial on frozen synthetic histories."""
 
 import json
 from pathlib import Path
@@ -9,7 +9,6 @@ from time import monotonic
 import httpx
 
 from app import prompts
-from app.conversation.compaction import HistoryIndex, message_tokens
 from app.conversation.model import ChatTurn
 from .bench_compaction import compact, digest
 
@@ -21,14 +20,24 @@ def obj(**fields):
     return dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
 
 
-PARAGRAPH = obj(turns=dict(type="array", items=dict(type="integer")), text=dict(type="string"))
-REQUEST = dict(
-    model=MODEL, stream=False, thinking="disabled", allow_remote=False,
-    instructions=prompts.HISTORY_SUMMARY_INSTRUCTIONS,
-    decoding=dict(temperature=0.1, max_tokens=900),
-    response_format=dict(type="json_schema", json_schema=dict(
-        name="summary", strict=True, schema=obj(paragraphs=dict(type="array", items=PARAGRAPH)))),
-)
+def request(phase, rows):
+    positions = dict(type="array", items=dict(type="integer"))
+    if phase == "select":
+        instructions = prompts.HISTORY_SELECTION_INSTRUCTIONS
+        body = compact(rows) + "\n\n" + prompts.HISTORY_SELECTION_TASK
+        schema = obj(positions=positions)
+    else:
+        instructions = prompts.HISTORY_SUMMARY_INSTRUCTIONS
+        body = "\n".join(map(compact, rows)) + "\n\n" + prompts.HISTORY_SUMMARY_TASK
+        paragraph = obj(turns=positions, text=dict(type="string"))
+        schema = obj(paragraphs=dict(type="array", items=paragraph))
+    return dict(model=MODEL, stream=False, thinking="disabled", allow_remote=False,
+                instructions=instructions, decoding=dict(temperature=0.1, max_tokens=900),
+                response_format=dict(type="json_schema", json_schema=dict(name="summary", strict=True, schema=schema)),
+                input=body)
+
+
+REQUEST_HASH = digest([request(phase, []) for phase in ("select", "write")])
 
 
 def source(turn, position):
@@ -47,21 +56,31 @@ def source(turn, position):
     return data
 
 
-def writer_input(history, stop, start=0, previous=None):
-    exchanges = [source(history[i], i) for i in range(start, stop) if history[i].status != "failed"]
-    return dict(previous=previous, exchanges=exchanges)
+def exchanges(history, start, stop):
+    return [source(history[i], i) for i in range(start, stop) if history[i].status != "failed"]
 
 
-def validate(result, data):
+def selected(rows, value):
+    ids = value["positions"]
+    if not isinstance(ids, list) or not all(type(i) is int for i in ids):
+        raise ValueError("Invalid positions")
+    wanted = set(ids)
+    kept = [row for row in rows if row["position"] in wanted]
+    if len(kept) != len(ids):
+        raise ValueError("Duplicate or unknown positions")
+    return kept
+
+
+def validate(phase, result, rows):
     if (result.get("reasoning_text") or result["metrics"].get("engine_reasoning_tokens")
             or result["metrics"]["engine_finish_reason"] != "stop"):
         raise ValueError("Unexpected reasoning or incomplete output")
     value = json.loads(result["output_text"])
+    if phase == "select":
+        return selected(rows, value), None
     if not isinstance(value, dict) or list(value) != ["paragraphs"] or not isinstance(value["paragraphs"], list):
         raise ValueError("Invalid summary")
-    allowed = {e["position"] for e in data["exchanges"]}
-    for p in (data["previous"] or {}).get("paragraphs", []):
-        allowed.update(p["turns"])
+    allowed = {e["position"] for e in rows}
     plain, linked = prompts.HISTORY_SUMMARY_START, prompts.HISTORY_SUMMARY_START + prompts.HISTORY_SOURCE_KEY
     labels = True
     for p in value["paragraphs"]:
@@ -82,47 +101,42 @@ def validate(result, data):
     return value, labels and len((linked + prompts.HISTORY_SUMMARY_END).encode()) <= 6144
 
 
-def run(client, log, name, case):
+def run(client, log, name, case, chain):
     history = [ChatTurn(**json.loads(line)) for line in (ROOT / f"{name}.jsonl").read_text().splitlines()]
-    if digest([t.record() for t in history]) != case["hash"] or digest(REQUEST) != case["request_hash"]:
+    if digest([t.record() for t in history]) != case["hash"] or REQUEST_HASH != case["request_hash"]:
         raise ValueError("Frozen experiment changed")
 
-    def update(tag, stop, start=0, previous=None):
-        data = writer_input(history, stop, start, previous)
-        index = HistoryIndex(history, stop, True)
-        row = dict(chat=name, trial=tag, start=start, stop=stop, input_hash=digest(data),
-                   removed=sum(message_tokens(t.history("full")) for t in history[start:stop]),
-                   index_lines=len(index.lines))
+    def call(phase, rows):
+        payload = request(phase, rows)
+        row = dict(chat=name, chain=chain, start=start, stop=stop, phase=phase, request=digest(payload))
         then = monotonic()
         try:
-            r = client.post("/v1/responses", json=dict(REQUEST, input=compact(data)))
+            r = client.post("/v1/responses", json=payload)
             row["ms"] = round(1000 * (monotonic() - then))
             result = r.raise_for_status().json()
             row.update(metrics=result["metrics"], output=result["output_text"])
             if result["model"] != MODEL:
                 raise RuntimeError("Unexpected writer")
-            value, row["labels"] = validate(result, data)
+            value, row["labels"] = validate(phase, result, rows)
         except (ValueError, httpx.HTTPError, KeyError, TypeError) as exc:
             value = None
             row["error"] = str(exc)
         print(compact(row), file=log, flush=True)
-        print(name, tag, start, stop, row.get("ms"), row.get("error", row.get("output")), flush=True)
-        if input("Safe to continue? [y/N] ") != "y":
-            raise SystemExit("Paused for review")
+        print(name, chain, stop, phase, row.get("ms"), row.get("error", row.get("output")), flush=True)
         return value
 
-    cuts = case["cuts"]
-    for chain in range(1, 4):
-        start, previous = 0, None
-        for n, stop in enumerate(cuts, 1):
-            value = update(f"{chain}.{n}", stop, start, previous)
-            if value is not None:
-                start, previous = stop, value
-            if name == "nl" and chain == 1 and n == 2:
-                second = value
-    update("direct", case["direct"])
-    if name == "nl" and second is not None:
-        update("recovery", cuts[3], cuts[1], second)
+    evidence = []
+    start = 0
+    for stop in case["cuts"]:
+        chosen = call("select", exchanges(history, start, stop))
+        if chosen is None:
+            break
+        evidence.extend(chosen)
+        if evidence:
+            call("write", evidence)
+        if input("Safe to continue? [y/N] ") != "y":
+            raise SystemExit("Paused for review")
+        start = stop
 
 
 if __name__ == "__main__":
@@ -135,5 +149,6 @@ if __name__ == "__main__":
                 and entry["definition"]["vllm_max_model_len"] == 32768):
             raise SystemExit("Load the expected local 32k Gemma profile first")
         with Path(sys.argv[1]).open("x") as log:
-            for name, case in json.loads((ROOT / "cases.json").read_text()).items():
-                run(client, log, name, case)
+            for chain in range(1, 4):
+                for name, case in json.loads((ROOT / "cases.json").read_text()).items():
+                    run(client, log, name, case, chain)

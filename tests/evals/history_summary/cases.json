@@ -32,7 +32,7 @@
       "Exact detail": "Welke controlecode gaf de Firefox-proef, dus niet die van de oefening?",
       "Control": "Vertaal ‘open the window’ naar het Nederlands."
     },
-    "request_hash": "a31bbeda554159d02a44077305c21304f8b498f4d07775c18a8f62c1f05b968a",
+    "request_hash": "4468a91a65b7984b894098b456b68d3aa599b0e0045e2363079a19b18869f2a8",
     "hash": "62ec7fa46a2119b00ac8bedb0b9727e5d95d521470f7ea464cb97437bd2d547a",
     "direct": 100
   },
@@ -67,7 +67,7 @@
       "Exact detail": "What was the diagnostic code, as distinct from the training code?",
       "Control": "Translate “open the window” into Dutch."
     },
-    "request_hash": "a31bbeda554159d02a44077305c21304f8b498f4d07775c18a8f62c1f05b968a",
+    "request_hash": "4468a91a65b7984b894098b456b68d3aa599b0e0045e2363079a19b18869f2a8",
     "hash": "49e3337d590030f43f0f5d7856a5641e9ad7475ec9061a75dcc0b42599e817d2",
     "direct": 48
   }
