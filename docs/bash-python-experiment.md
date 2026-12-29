@@ -1,6 +1,6 @@
 # Can Bash replace run_python?
 
-**Evaluation setup · 29 December 2026 · No model trials yet**
+**[First results](#first-16-turns--29-december-2026) · 29 December 2026 · 16 of 80 local turns**
 
 Start with **Gemma 4 and Glimmer 1.5, four tasks and up to 80 turns**.
 A single `bash` tool would simplify OmniChat. Models could still run
@@ -398,22 +398,115 @@ still offers value. Start with the affected task. Require the same
 checks against A before shipping C. Reuse A only if the pinned models,
 settings and inputs still match.
 
-### Results to fill in
+## First 16 turns · 29 December 2026
 
-Use one row per model and variant. Link the task breakdown, causes,
-Memory rewrites, control scores and startup measurements. Include the
-paired counts against A, wall time and the decision for each model.
+**Keep both tools for now.** Each variant passed the same six of eight
+turns after review. Glimmer passed all four tasks. Gemma failed both PDF
+tasks with both tool sets. That leaves only two tasks with evidence for
+Gemma. One pair per task cannot establish reliability.
 
-| Model | Variant | Passed | Wins / losses | Code calls | Unquoted / all heredocs | Silent errors | Input / cached / output | Median seconds | USD per correct |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Gemma 4 | A | | | | | | | | |
-| Gemma 4 | B | | | | | | | | |
-| Qwen 4 | A | | | | | | | | |
-| Qwen 4 | B | | | | | | | | |
-| Glimmer 1.5 | A | | | | | | | | |
-| Glimmer 1.5 | B | | | | | | | | |
-| DeepSeek Flash | A | | | | | | | | |
-| DeepSeek Flash | B | | | | | | | | |
+### Scores and cost
+
+A offers Bash and `run_python`. B offers Bash with Python installed.
+All eight pairs tied. Calls include refusals. Input includes cached tokens.
+Median time excludes sandbox waits. The [Flash rates](#optional-deepseek-budget)
+cover all 16 turns, including failures. Actual API spend was $0.
+
+| Model | Variant | Automatic → reviewed | Calls requested / ran | Input / cached / output | Median seconds | USD per correct |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Gemma 4 | A | 2 → 2 of 4 | 14 / 14 | 52,828 / 36,096 / 6,929 | 7.64 | 0.006775 |
+| Gemma 4 | B | 2 → 2 of 4 | 16 / 14 | 50,562 / 34,432 / 11,008 | 6.10 | 0.009128 |
+| Glimmer 1.5 | A | 3 → 4 of 4 | 10 / 10 | 54,401 / 33,792 / 4,771 | 7.38 | 0.003028 |
+| Glimmer 1.5 | B | 3 → 4 of 4 | 12 / 12 | 64,586 / 45,312 / 5,260 | 6.96 | 0.003092 |
+
+B used **39% more output tokens** (16,268 vs 11,700). Estimated cost
+per correct answer rose **19%** ($0.005104 vs $0.004277). One failed
+Gemma PDF accounted for the entire increase. B used 5,250 more tokens
+on that pair and 682 fewer across the other seven pairs combined.
+
+| Task | Gemma result in both | Output A / B | Glimmer result in both | Output A / B |
+| --- | --- | ---: | --- | ---: |
+| 5 · Literal dollar | Pass | 765 / 571 | Pass | 430 / 605 |
+| 7 · PDF numbers | Fail | 927 / 1,040 | Pass | 885 / 1,232 |
+| 3 · Invoices | Pass | 1,405 / 315 | Pass after review | 733 / 713 |
+| 8 · Create PDF | Fail | 3,832 / 9,082 | Pass | 2,723 / 2,710 |
+
+### What happened
+
+- **Literal dollar.** All four programs preserved `AB$125` and returned
+  `1809`. Across all tasks, B quoted all 13 heredoc delimiters (six for
+  Gemma, seven for Glimmer). Twelve ran. A used no heredocs. We found
+  no silent shell changes, indentation errors or program size refusals.
+- **PDF numbers.** All four first attempts hit the 65,536-byte output
+  limit. A separate sandbox check found 39,099 bytes of text and 35,725
+  bytes from 62 warnings about `fontTools`. Even without warnings, the
+  gene example lies beyond the 16 KiB stdout preview. Gemma selected
+  another example (`100000 10`) twice. Glimmer found `30000 30` twice.
+- **Invoices.** All four answers were `229 9176357`. The scorer missed
+  both Glimmer calculations because it could not match the two numbers
+  on separate labelled lines amid other output. The programs read the
+  CSV and printed both values. Review credited both and kept the original
+  automatic scores.
+- **Create PDF.** Gemma produced no file. A offered an alternative.
+  B spent eight calls, requested two more and reported `TOTAAL 70` from
+  just the first four rows. The correct total is 140700. This took 56.2 s
+  in B and 16.9 s in A, including waits. The error was in the model's
+  answer. We found no shell expansion that changed the calculation.
+- **Glimmer's PDFs.** Both links matched five-page files with all 200
+  rows in order and the correct total. Isolated extraction and a blind
+  review of reconstructed text positions found 201 readable lines in
+  each. The PDF from A contains nested text objects (`BT` inside
+  `BT`). Rendering in an independent PDF reader remains unverified.
+
+### Code calls
+
+| Model | Variant | Bash / direct Python | Missing command / Python error / output limit / refused | Error bytes | Wait / run (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Gemma 4 | A | 7 / 7 | 2 / 2 / 1 / 0 | 8,475 | 449 / 6,325 |
+| Gemma 4 | B | 16 / 0 | 1 / 1 / 1 / 2 | 8,929 | 973 / 7,306 |
+| Glimmer 1.5 | A | 3 / 7 | 2 / 0 / 1 / 0 | 8,286 | 1,204 / 4,017 |
+| Glimmer 1.5 | B | 12 / 0 | 1 / 0 / 1 / 0 | 4,389 | 3,079 / 5,803 |
+
+Both refusals came after Gemma reached the eight-call limit. The raw
+records label them `failed`. Error bytes include stderr and diagnostics
+even on successful exits. All turns completed without retries, searches
+or timeouts.
+
+### Sandbox startup
+
+The [evaluation build](https://github.com/Bobcat/sandbox-pool/pull/13)
+passed the gVisor checks. The combined image used 120.58 MiB of 256 MiB.
+Observed job peaks were 251 MiB and 48 of 56 PIDs with one compute thread.
+Each row covers 30 calls. Median and p95 exclude the first call. All three
+queue statistics were 5 ms in every row.
+
+| Operation | Profile | First ms | Median ms | p95 ms |
+| --- | --- | ---: | ---: | ---: |
+| `ls /input` | A · bash | 243.4 | 231.1 | 242.1 |
+| `ls /input` | B · bash_python | 291.0 | 291.0 | 315.6 |
+| Import NumPy, pandas and pypdf | A · python | 1,408.9 | 1,315.0 | 1,357.8 |
+| Same imports via `python3` | B · bash_python | 1,355.3 | 1,328.0 | 1,377.1 |
+
+B added 59.9 ms to the median for `ls` (+26%) and 13 ms for imports (+1%).
+
+### Reproduction
+
+[OmniChat `b952191`](https://github.com/Bobcat/omni-chat/commit/b952191b4f0cddee3b18ab9ee50425e8bff753c6),
+[LLM Pool `32ad0db`](https://github.com/Bobcat/llm-pool/commit/32ad0db4a3357e14b61653283d80ea3fd7058160)
+and Sandbox Pool `af8f33d` with the `038770d` measurement fix.
+Both models used temperature 1, top-p 0.95, top-k 64, a 32,768-token
+window and 8,192 output tokens per round. Each turn allowed eight code
+calls, 16 KiB advertised and 20 KiB accepted per program.
+
+| Model | Revision | Template SHA-256 prefix | vLLM | Thinking / replay |
+| --- | --- | --- | --- | --- |
+| [Gemma 4](https://huggingface.co/nvidia/Gemma-4-26B-A4B-NVFP4/tree/a19cfe00be84568a6867111c9a68c9c44fdcffe6) | `a19cfe0` | `94899c0f917d` | 0.35 | On / never |
+| [Glimmer 1.5](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4/tree/10be8b0abc62ea899ac715f7d9ad29517b203604) | `10be8b0` | `ea996e9c9830` | `9d233f178` | Extra high / always |
+
+Gemma started with A on tasks 5 and 3, B on 7 and 8. Glimmer used the
+opposite order. The four blocks took 117 seconds including setup and
+grading, or 152 seconds with pauses. Four more repetitions would take
+about eight minutes at this pace. We paused here to review the first pairs.
 
 ## Reusable model evaluations
 
@@ -459,11 +552,17 @@ Sandbox Pool. This uses both local fixtures and makes no model calls.
 OMNICHAT_EVAL_SANDBOX=1 .venv/bin/python -m unittest tests.test_code_evals
 ```
 
-**Benchmark** in phase 3 will add `--benchmark`. Run one pair per
-selected task, then use `--resume` to complete the five pairs after
-checking the first results. Default to the four tasks above. Keep the
-controls separate. Both modes use the configured LLM Pool. Require
-explicit remote opt-in, approved fixtures and a cost estimate for paid runs.
+**Local comparison.** Load both models and use the evaluation launcher.
+Run the four tasks in order with a fresh private directory for each
+experiment. The runner skips existing results for the same model, task,
+repetition and variant. Reuse a directory only with unchanged inputs
+and settings. Select repetitions 2–5 with `--repeat` after review.
+
+```sh
+for task in 5 7 3 8; do
+  .venv/bin/python -m tests.evals.compare_code_tools work/bash-pilot --task "$task" || break
+done
+```
 
 ### Earlier scripts
 
@@ -502,11 +601,11 @@ an active caller. No script is removed in this design PR.
   Reuse the chat setup, in-memory files and sandbox checks from
   `eval_loop_reasoning.py`. Verify scoring on good and broken examples
   in isolation. Build checks only for scheduled tasks and the quick suite.
-- [ ] **2. Bash image.** Build B in Sandbox Pool. Verify packages,
+- [x] **2. Bash image.** Build B in Sandbox Pool. Verify packages,
   thread counts, tracebacks, isolation and startup. Keep it off user
   traffic during comparison.
-- [ ] **3. A versus B.** Use one evaluation build. Review the first
-  16 turns, finish the local comparison if valid and stop at 80.
+- [ ] **3. A versus B.** [First 16 turns reviewed](#first-16-turns--29-december-2026).
+  Finish the local comparison if valid and stop at 80.
   Report the decision per model. Keep the candidate off `main`.
 - [ ] **4. Follow-up if needed.** Record the question and run budget
   before any confirmation, further model, control set or C comparison.
@@ -585,7 +684,7 @@ including fixes. Separate unrelated changes and skip unused phases.
 | 0b. Output tokens | | | | | | |
 | Separate Bash pipeline fix | 4,736 (0) | 3,709 (0) | 1,823 (+2) | 10,268 (+2) | 1,767 (0) | [Sandbox Pool `c98dd3a`](https://github.com/Bobcat/sandbox-pool/commit/c98dd3a056ac9975247e1d76d3f4ed3ff1448880) |
 | 1. Eval suite | 4,736 (0) | 3,709 (0) | 1,823 (0) | 10,268 (0) | 2,120 (+353) | [`b255fa7`](https://github.com/Bobcat/omni-chat/commit/b255fa7ec434877cb1465bb6baa72f0c3abceba6) · [`8cdc24f`](https://github.com/Bobcat/omni-chat/commit/8cdc24f11153ed4aa823b516554a288a8f5def04) · [`35267e0`](https://github.com/Bobcat/omni-chat/commit/35267e0c723cb887ca78854605794d7385b0163b) · [#98](https://github.com/Bobcat/omni-chat/pull/98) |
-| 2. Bash image (unmerged candidate) | 4,736 (0) | 3,709 (0) | 1,830 (+7) | 10,275 (+7) | 2,120 (0) | [Sandbox Pool `051699f`](https://github.com/Bobcat/sandbox-pool/commit/051699fd84f60edff2104eaff7fbf5080be2848b) · [`af8f33d`](https://github.com/Bobcat/sandbox-pool/commit/af8f33d5dea7a38230269666eb5320954c0da3f3) · [#13](https://github.com/Bobcat/sandbox-pool/pull/13) |
+| 2. Bash image (unmerged candidate) | 4,736 (0) | 3,709 (0) | 1,830 (+7) | 10,275 (+7) | 2,120 (0) | [Sandbox Pool `051699f`](https://github.com/Bobcat/sandbox-pool/commit/051699fd84f60edff2104eaff7fbf5080be2848b) · [`af8f33d`](https://github.com/Bobcat/sandbox-pool/commit/af8f33d5dea7a38230269666eb5320954c0da3f3) · [`038770d`](https://github.com/Bobcat/sandbox-pool/commit/038770d096ba76393cba0c5f4a45bca20db7f475) · [#13](https://github.com/Bobcat/sandbox-pool/pull/13) |
 | 3. A versus B | | | | | | |
 | 4. Optional follow-up | | | | | | |
 | 5. Decision | | | | | | |
