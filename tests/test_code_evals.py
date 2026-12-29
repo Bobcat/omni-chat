@@ -91,6 +91,23 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(set(model.offered), expected)
                 self.assertTrue(row["mocked"])
 
+    async def test_weather_follow_up(self):
+        cases = list(comparison.weather_cases())
+        self.assertEqual([case["history"] for _, _, case in cases],
+                         [[], run.choice.EARLIER[0].messages, run.choice.FAILED[0].messages])
+        lookup = [("web_search", {"query": "actueel weer Nederland", "language": "nl"})]
+        answer = "Het regent en het is 7 °C [1]."
+        for variant in (None, comparison.BashOnly):
+            for group, key, case in cases:
+                model = Model(lookup, answer)
+                row = await run.evaluate(model, {}, None, group, key, case, self.directory, bash_only=variant)
+                self.assertTrue(row["passed"] and row["mocked"], row["errors"])
+                self.assertEqual(set(model.offered), {"web_search", "bash"} | (set() if variant else {"run_python"}))
+        for steps in (["Regen, 7 graden."], [lookup, "Regen, 17 °C."], [lookup, answer + " Som: 333.833.500"],
+                      [lookup, "7 °C."], [bash("date"), lookup, answer]):
+            row = await run.evaluate(Model(*steps), {}, None, *cases[0], self.directory, bash_only=comparison.BashOnly)
+            self.assertFalse(row["passed"])
+
     async def test_controls_cannot_claim_execution(self):
         for call in (python("print(1)"), bash("echo 1")):
             row = await run.evaluate(Model(call, "333833500"), {}, None, "Choice", "sum",

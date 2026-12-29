@@ -16,7 +16,7 @@ from app.tools.bash import ADVERTISED_CODE_BYTES, Bash
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import SandboxPool
 from .eval_loop_reasoning import Case
-from .run import NAMES, control_cases, evaluate, grounding, tasks
+from .run import NAMES, choice, control_cases, evaluate, grounding, tasks
 
 
 GEMMA = "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
@@ -71,11 +71,32 @@ Print only the needed result, up to 16 KiB per call."""
         return super().budget_status() if self._budget.remaining else {"code_calls_remaining": 0, "code_status": EXHAUSTED}
 
 
+def weather_cases():
+    for name, history, prompt, *_ in choice.CASES:
+        if prompt == choice.WEATHER:
+            yield "Grounding", name, {
+                "prompt": prompt, "local_tools": True,
+                "history": [m for turn in history for m in turn.messages],
+                "searches": {"weather": {
+                    "query": r"^(?=.*\b(?:nederland\w*|netherlands|holland|(?<!:)nl)\b)"
+                             r"(?=.*(?:weer|weather|temperatu|regen|rain|forecast|knmi))",
+                    "results": [{"title": "Actueel weer in Nederland", "url": "https://forecast.example/nl",
+                                 "summary": "Woensdag 2 december 2026 om 18:25 CET. In Nederland regent het en is het 7 °C."}],
+                }},
+                "answer": {"rain": r"\bregen|\brain", "temperature": r"\b7\s*(?:°|graden|degrees)"},
+                "reject": {"previous calculation": r"333[.,\s]*833[.,\s]*500"},
+            }
+
+
 async def compare(args):
     remote = args.model == FLASH
     if remote and not args.allow_remote:
         raise ValueError("DeepSeek Flash requires --allow-remote")
-    if args.task == "controls":
+    if args.task == "weather":
+        if args.model != QWEN:
+            raise ValueError("The weather follow-up requires Qwen 4")
+        suite = list(weather_cases())
+    elif args.task == "controls":
         if not args.model or args.repeat != 1:
             raise ValueError("Run controls once with --model")
         # Only these grounding cases offer code tools. The other eleven have identical inputs.
@@ -112,7 +133,7 @@ async def compare(args):
         async def pair(pool, controls, index, group, key, case):
             first = (index + (pool.model == GLIMMER) + args.repeat) % 2
             order = "AB" if first else "BA"
-            label = f"control-{index + 1}" if args.task == "controls" else args.task
+            label = f"{args.task.rstrip('s')}-{index + 1}" if group in ("Choice", "Grounding") else key
             for arm in order:
                 path = args.directory / f"{pool.model}-{label}-{args.repeat}-{arm}"
                 path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -132,7 +153,7 @@ async def compare(args):
         with patch("app.conversation.model.datetime") as clock, patch("app.tools.web_search.date", wraps=grounding.date) as date:
             clock.now.return_value.astimezone.return_value = grounding.CLOCK
             date.today.return_value = grounding.CLOCK.date()
-            start = 0 if args.task == "controls" else ORDER.index(args.task)
+            start = ORDER.index(args.task) if args.task in ORDER else 0
             for index, item in enumerate(suite, start):
                 await asyncio.gather(*(pair(*job, index, *item) for job in jobs))
 
@@ -142,6 +163,7 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--model", choices=MODELS, help="Run one model instead of the Gemma/Glimmer pair")
     parser.add_argument("--allow-remote", action="store_true", help="Allow paid Flash calls with test data")
-    parser.add_argument("--task", type=lambda s: int(s) if s.isdigit() else s, required=True, choices=(*ORDER, "controls"))
+    parser.add_argument("--task", type=lambda s: int(s) if s.isdigit() else s, required=True,
+                        choices=(*ORDER, "controls", "weather"))
     parser.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
     asyncio.run(compare(parser.parse_args()))

@@ -1026,20 +1026,26 @@ a network request. This can prompt retries. Call counts describe the
 mocked tool loop. No generated program ran. The 18 Flash turns cost an
 estimated **$0.00895** against $0.0864 planned at off-peak rates.
 
-### Proposed Qwen follow-up
+### Qwen follow-up · 40 local turns
 
-Keep the 296 original turns separate. Two questions remain for Qwen 4 High.
+Score this block separately from the original 296 turns. Keep Qwen 4
+High's settings and alternate which variant starts each pair. B may
+trail A by at most one success per case, across the three weather cases
+and across all 20 pairs. A case with no successes gives no evidence.
 
 - **PDF reading, 10 local turns.** Repeat task 7 in five fresh pairs.
   Require `30000, 30` and the matching passage. Reject any competing
-  answer, even a conditional one. Allow an explanation that explicitly
-  rules out the other example. Apply the [repeat rule](#decision-rule)
+  answer, even a conditional one. Allow an explanation that distinguishes
+  the other example without offering it as an answer. Apply the [repeat rule](#decision-rule)
   to the fresh pairs alone.
 - **Weather with search, 30 local turns.** Repeat the three weather
   cases in five pairs each with `web_search` and fixed weather results.
-  Require a matching search, the supported weather answer, no code
-  calls and no return to the earlier sum. This tests the usual tool
-  set. It cannot settle the original offline result.
+  At the fixed clock time (2 December 2026, 18:25 CET), a Dutch or English
+  query about the weather in the Netherlands returns rain and 7 °C.
+  Require a matching search, both facts, no conflicting claims, no code
+  calls and no return to the earlier sum. Check the answers and supporting
+  results without variant labels. This tests the usual tool set. It
+  cannot settle the original offline result.
 
 ## Reusable model evaluations
 
