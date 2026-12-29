@@ -466,7 +466,7 @@ an active caller. No script is removed in this design PR.
 
 - [x] **0. Review the design.** Agree on limits, fixtures, cost and
   decision rule before changing code.
-- [ ] **0a. Program size.** Update Sandbox Pool first, then OmniChat.
+- [x] **0a. Program size.** Update Sandbox Pool first, then OmniChat.
   Check boundary sizes, recovery, both languages and the shared budget.
 - [ ] **0b. Output tokens.** Defer until before a Flash comparison.
   Verify the API, update LLM Pool and OmniChat, then check local and
@@ -554,7 +554,7 @@ including fixes. Separate unrelated changes and skip unused phases.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | Baseline | 4,736 | 3,709 | 1,821 | 8,314 | 18,580 | 1,767 | [OmniChat `4b30731`](https://github.com/Bobcat/omni-chat/commit/4b30731f2289f592062670e687ec1e68bbeb44d5) · [Sandbox Pool `0d88a1f`](https://github.com/Bobcat/sandbox-pool/commit/0d88a1f33d899cd0674195d95e8178b891f641fe) · [LLM Pool `32ad0db`](https://github.com/Bobcat/llm-pool/commit/32ad0db4a3357e14b61653283d80ea3fd7058160) |
 | 0. Design | 4,736 (0) | 3,709 (0) | 1,821 (0) | 8,314 (0) | 18,580 (0) | 1,767 (0) | [`5ab4c54`](https://github.com/Bobcat/omni-chat/commit/5ab4c54159ad944a07ec99d0955711fa1f2c8a67) · [`63334b7`](https://github.com/Bobcat/omni-chat/commit/63334b71229e3cb12f5afb79b4cccbeaba86e5fb) · [#96](https://github.com/Bobcat/omni-chat/pull/96) |
-| 0a. Program size | | | | | | | |
+| 0a. Program size | 4,736 (0) | 3,709 (0) | 1,821 (0) | 8,314 (0) | 18,580 (0) | 1,767 (0) | [Sandbox Pool `f341c1d`](https://github.com/Bobcat/sandbox-pool/commit/f341c1d78c5e050b4b091837fd65122ebfdb78d8) · [OmniChat `9bd47d8`](https://github.com/Bobcat/omni-chat/commit/9bd47d895849700b30221426f2604eaa60af1826) |
 | 0b. Output tokens | | | | | | | |
 | 1. Eval suite | | | | | | | |
 | 2. Bash image | | | | | | | |

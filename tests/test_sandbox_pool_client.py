@@ -153,10 +153,20 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             tool.prepare('{"code":"print(3)"}')
         runner.run.assert_not_called()
 
+    async def test_both_tools_measure_utf8_after_decoding_json(self):
+        runner = SimpleNamespace(available=True, run=AsyncMock(return_value=ProgramResult("ok")))
+        for tool, field in ((RunPython, "code"), (Bash, "command")):
+            handler = tool(runner, owner="guest")
+            for size in (16_384, 16_385, 20_480):
+                with self.subTest(tool=tool.__name__, size=size):
+                    code = "#é".encode().ljust(size, b"x").decode()
+                    await handler.prepare(json.dumps({field: code})).run()
+                    self.assertEqual(runner.run.await_args.kwargs["code"], code)
+
     async def test_sandbox_client_rejects_oversize_programs_before_connecting(self):
         for profile in ("python", "bash"):
             with self.assertRaisesRegex(SandboxError, "Invalid .* code"):
-                await self.runner().run(0, code="é" * 4097, profile=profile, fairness_key="guest")
+                await self.runner().run(0, code="#" + "é" * 10_240, profile=profile, fairness_key="guest")
 
 
     def test_pilot_denies_proxy_nonlocal_and_wrong_listener_requests(self):

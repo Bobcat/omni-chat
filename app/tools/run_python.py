@@ -11,7 +11,7 @@ from app.upstreams.sandbox.client import MAX_CODE_BYTES, ProgramResult, SandboxE
 
 
 # Allow for inaccurate byte estimates without encouraging longer programs.
-ADVERTISED_CODE_BYTES = min(MAX_CODE_BYTES, 4096)
+ADVERTISED_CODE_BYTES = min(MAX_CODE_BYTES, 16 * 1024)
 
 
 @dataclass

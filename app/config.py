@@ -80,7 +80,7 @@ class Limits(BaseModel):
     voice_frame_bytes: PositiveInt = Field(ge=2560, le=32000, multiple_of=2)
     code_timeout_s: PositiveInt
     message_timeout_s: PositiveInt
-    code_bytes: PositiveInt = Field(le=8192)
+    code_bytes: PositiveInt = Field(le=20 * 1024)
     code_calls_per_reply: PositiveInt
     code_diagnostic_bytes: PositiveInt = Field(le=512)
     tool_argument_overhead_chars: PositiveInt
