@@ -1,4 +1,60 @@
-# Summaries for Auto history compaction
+# Keeping earlier exchanges in Auto
+
+## Decision · 30 December 2026
+
+Gemma once turned a proposal into an accepted decision. We stopped the
+[writer trials](https://github.com/Bobcat/omni-chat/blob/8784561f8acd5e4c6016b71f0040d52de5225239/docs/history-summary-writer-results.md)
+and tried keeping original exchanges. In the
+[reader pilot](https://github.com/Bobcat/omni-chat/blob/8784561f8acd5e4c6016b71f0040d52de5225239/docs/history-summary-reader-results.md),
+Gemma and Glimmer answered 31/40 questions correctly with selected
+exchanges and 9/40 with the notice alone. All questions depended on
+earlier turns. The pilot used fixed cuts.
+
+- [x] **1. Remove the index.** [PR #101](https://github.com/Bobcat/omni-chat/pull/101)
+  keeps the short omission notice, 70% trigger, 40% target and single
+  retry. Hold deployment until verification.
+- [ ] **2. Select original exchanges.** Review the integration below.
+- [ ] **3. Verify before rollout.** Repeat the walk questions, check
+  unrelated requests, test the lookup hint separately and replay a long
+  conversation through Auto. Measure selection time, cuts, rejected
+  requests and unnecessary reads. Review the answers before deployment.
+
+### Selection in Auto
+
+If the prompt exceeds the input ceiling, try shortening large tool
+results in the last two turns before dropping earlier exchanges.
+Preserve the active tool loop. The other four history modes stay unchanged.
+
+When Auto needs to omit whole turns, the configured local
+`llm_pool.locked_model` (Gemma 4 here) selects positions with thinking
+off. It sees questions, final answers, filenames, tool outcomes and
+interruption or truncation flags. It gets no tools. Split the candidate
+range into batches with one preceding exchange for context. Skip failed
+turns and keep their original positions vacant.
+
+The selection gets up to **one eighth of the window inside the 40%
+target**. Auto considers cuts up to that allowance, then uses the earliest
+one that fits the selection. Keep the original user and assistant roles
+with Minimal tool outcomes. Shorten older answers first, keeping the
+first and last paragraphs and a pointer when the snapshot is available.
+If necessary, drop whole exchanges oldest first. Never shorten a question.
+
+Save positions and the shortening boundary once on the turn that moved
+the cut. Reuse them until the cut changes or Auto resets. A later selection
+includes the previous picks. No model is loaded for selection. A missing
+or ineligible model, invalid batch, three-second deadline or retry moving
+the cut leaves only the notice for that prefix. No server switch is needed.
+
+On the synthetic walk, Gemma selected all 13 turns in 437 ms of pool
+time. Shortening ten answers kept the first question about locker 73.
+The projected exchanges cost about 3,802 Gemma or 3,633 Glimmer tokens
+including a 12-token allowance per message. These are tokenizer counts.
+The reader still needs to answer the questions in step 3.
+
+## Original experiment plan · superseded
+
+The sections below preserve the original hypotheses and estimates.
+The decision above replaces the writing, comparison and rollout plan.
 
 **Design · 29 December 2026**
 
@@ -564,7 +620,7 @@ real reader request. Verify the original messages and file bytes stay
 unchanged. No new settings UI, general memory, background jobs, tool,
 Sandbox Pool change or LLM Pool API is planned.
 
-## Phases and reviews
+## Original phases and reviews
 
 Use a branch from `main` and a PR per phase. Prepare a local
 [review prompt](../AGENTS.md#review-files) with exact commits. Review
@@ -635,8 +691,6 @@ reviewed commits and separate unrelated changes.
 | --- | ---: | ---: | ---: | ---: | --- |
 | Baseline | 4,670 | 3,707 | 8,377 | 2,120 | [`e340e6e`](https://github.com/Bobcat/omni-chat/commit/e340e6e1c9140a0ee71a3f409236bfceea0ff841) |
 | 0. Design | 4,670 (0) | 3,707 (0) | 8,377 (0) | 2,120 (0) | [`71f2e3c`](https://github.com/Bobcat/omni-chat/commit/71f2e3c052d35690fc625a9f97bdcf3f1aa93f45) · [`b70445c`](https://github.com/Bobcat/omni-chat/commit/b70445c3175e3858f31552ea84213b5a84bab49d) · [#100](https://github.com/Bobcat/omni-chat/pull/100) |
-| 1. Writer | | | | | |
-| 2. Reader pilot | | | | | |
-| 3. Confirmation | | | | | |
-| 4. Auto integration | | | | | |
-| 5. Verification and decision | | | | | |
+| 1. Remove the index | 4,626 (−44) | 3,707 (0) | 8,333 (−44) | 2,120 (0) | [`2f27332`](https://github.com/Bobcat/omni-chat/commit/2f273323523b0f56d582e54de452333e526c830d) · [`cdfe4f2`](https://github.com/Bobcat/omni-chat/commit/cdfe4f2011a986759ed22a491f84c66476ee7595) · [#101](https://github.com/Bobcat/omni-chat/pull/101) |
+| 2. Select exchanges | | | | | |
+| 3. Verify and decide | | | | | |

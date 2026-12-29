@@ -9,9 +9,10 @@ from typing import Any
 
 from app import prompts
 from app.config import SANDBOX_CHAT_JSON, TOOL_HISTORY_MODE, ChatSettings
-from app.conversation.compaction import compact, encoded, history_notice, tokens
+from app.conversation.compaction import compact, encoded, history_notice, selected_history, tokens
 from app.conversation.instructions import reply_instructions
 from app.conversation.model import ChatJSON, ChatTurn, TurnReasoning, tool_event
+from app.conversation.selection import select_history
 from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
 from app.upstreams.llm.client import ContextLimitExceeded, LLMPool, PoolError, output_budget
 from app.upstreams.llm.trace import PoolTrace
@@ -172,6 +173,7 @@ class Conversation:
             round_number = 0
             retrying = False
             projection = None
+            selection = None
             linked = False
             final_retry = False
             refusals = 0
@@ -190,9 +192,13 @@ class Conversation:
                 can_read = settings.transcript_access and not blocked and eligible
                 if auto:
                     if not round_number:
-                        turn.placeholder_from, turn.full_from = await asyncio.to_thread(
+                        plan = await asyncio.to_thread(
                             compact, self.turns, turn, active[1:], header, reserve, can_read,
                         )
+                        selection = await select_history(pool, self.turns, plan, self.temporary)
+                        turn.placeholder_from, turn.full_from = plan.bounds
+                        if turn.placeholder_from != plan.since:
+                            turn.selection = selection
                     omitted = bool(turn.full_from)
                 chat_json = None
                 if not settings.transcript_access:
@@ -214,7 +220,7 @@ class Conversation:
                 instructions = base + (prompts.CHAT_JSON_INSTRUCTIONS if linked else "")
                 key = (turn.full_from, linked, turn.placeholder_from)
                 if key != projection:
-                    history = self._model_history(mode, *key)
+                    history = selected_history(self.turns, selection, linked) + self._model_history(mode, *key)
                     projection = key
                     if trace:
                         trace.history = len(history)
@@ -280,13 +286,15 @@ class Conversation:
                 except ContextLimitExceeded as exc:
                     if not auto or retrying or round_chunks or "reasoning" in step or exc.emitted:
                         raise
-                    boundary = await asyncio.to_thread(
+                    plan = await asyncio.to_thread(
                         compact, self.turns, turn, active[1:], step["header_tokens"], reserve,
                         linked or (can_read and not omitted), retry=True,
                     )
-                    if boundary == (turn.placeholder_from, turn.full_from):
+                    if plan.bounds == (turn.placeholder_from, turn.full_from):
                         raise
-                    turn.placeholder_from, turn.full_from = boundary
+                    if plan.bounds[0] != turn.placeholder_from:
+                        selection = turn.selection = None
+                    turn.placeholder_from, turn.full_from = plan.bounds
                     retrying = True
                     step["status"] = "context_limit_exceeded"
                     if trace and trace.pending:
