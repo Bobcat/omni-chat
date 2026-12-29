@@ -361,7 +361,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         if dev:
             drag_divider(page, handle, -64)
     assert preview.evaluate("e => e.scrollTop") == 300
-    original_bytes, content = content, b"csv"
+    original_bytes, content = content, "naam;bedrag\r\ncafé;€ 3,50".encode("cp1252")
     page.evaluate("window.dispatchEvent(new Event('focus'))")
     with page.expect_download() as downloaded:
         save.click()
@@ -371,6 +371,14 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
     page.keyboard.press("Escape")
     expect(view).to_be_focused()
     expect(preview).to_be_empty()
+    view.click()
+    expect(preview).to_contain_text("Windows-1252")
+    expect(preview.locator("tr").nth(1).locator("td")).to_have_text(["café", "€ 3,50"])
+    with page.expect_download() as downloaded:
+        save.click()
+    assert downloaded.value.path().read_bytes() == content
+    go_back.click()
+    content = b"csv"
     if mobile:
         for _ in range(5):
             view.tap()
