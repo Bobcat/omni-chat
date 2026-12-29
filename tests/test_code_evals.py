@@ -59,6 +59,21 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(trial.unavailable_reason, comparison.EXHAUSTED)
         self.assertEqual(trial.budget_status(), {"code_calls_remaining": 0, "code_status": comparison.EXHAUSTED})
 
+    async def test_everyday_answers_need_review_with_or_without_tools(self):
+        async def execute(deadline, *, on_admitted, **options):
+            on_admitted()
+            return ProgramResult("4\n")
+
+        runner = SimpleNamespace(available=True, run=execute)
+        case = comparison.Case(comparison.EVERYDAY["h"], {})
+        for steps in (["Vier uur."], [bash("echo $((240/60))"), "4 uur."]):
+            row = await run.evaluate(Model(*steps), {}, runner, "Everyday", "h", case, self.directory,
+                                     bash_only=comparison.BashOnly)
+            self.assertTrue(row["review_answer"])
+            self.assertIsNone(row["passed"])
+            self.assertEqual(row["answer"], steps[-1])
+            self.assertEqual([c["exit_code"] for c in row["calls"]], [0] * (len(steps) - 1))
+
     async def test_controls_cannot_claim_execution(self):
         for call in (python("print(1)"), bash("echo 1")):
             row = await run.evaluate(Model(call, "333833500"), {}, None, "Choice", "sum",

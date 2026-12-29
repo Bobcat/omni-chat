@@ -15,11 +15,26 @@ from app.main import reply_controls, require_loaded_model
 from app.tools.bash import ADVERTISED_CODE_BYTES, Bash
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import SandboxPool
+from .eval_loop_reasoning import Case
 from .run import NAMES, evaluate, grounding, tasks
 
 
 MODELS = ("gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve", "muse-glimmer-1.5-30b-nvfp4-vllm-serve")
-ORDER = (5, 7, 3, 8)
+EVERYDAY = {
+    "a": "Hoeveel is 1847 × 3926 − 281?",
+    "b": "Ik heb 1.847 artikelen besteld van € 39,26 per stuk. Op de hele bestelling krijg ik € 2,81 korting. "
+         "Wat moet ik betalen?",
+    "c": "Ik heb een budget van € 72.500. Ik wil 1.847 artikelen bestellen van € 39,26 per stuk en krijg € 2,81 "
+         "korting op de bestelling. Red ik dat, en hoeveel houd ik over of kom ik tekort?",
+    "d": "Mijn server verwerkt 137 batches achter elkaar van elk 4 minuten en 38 seconden. Als ik om 22:47 begin, "
+         "hoe laat is hij dan klaar?",
+    "e": "Mijn elektriciteitsverbruik is gestegen van 3.847 naar 4.219 kWh. Is dat meer dan 10%, "
+         "en hoeveel procent is het precies?",
+    "f": "Hoeveel dagen zitten er tussen 14 maart 1987 en 29 december 2026?",
+    "g": "Ik koop 3 broden van € 2,75. Wat kost dat?",
+    "h": "Hoeveel uur is 240 minuten?",
+}
+ORDER = (5, 7, 3, 8, *EVERYDAY)
 EXHAUSTED = "No more Bash calls are available for this reply."
 
 
@@ -48,7 +63,10 @@ Print only the needed result, up to 16 KiB per call."""
 
 
 async def compare(args):
-    case = tasks([args.task])[args.task]
+    if args.task in EVERYDAY:
+        group, case = "Everyday", Case(EVERYDAY[args.task], {})
+    else:
+        group, case = NAMES[args.task], tasks([args.task])[args.task]
     runners = {"A": SandboxPool.configured(), "B": CombinedPool.configured()}
     settings = load_settings()["llm_pool"]
     if not (settings["use_recommended_decoding"] and SANDBOX_CHAT_JSON and LIMITS.code_calls_per_reply == 8):
@@ -81,7 +99,7 @@ async def compare(args):
                 output = path / "result.json"
                 if output.exists():
                     continue
-                row = await evaluate(pool, controls, runners[arm], NAMES[args.task], args.task, case, path,
+                row = await evaluate(pool, controls, runners[arm], group, args.task, case, path,
                                      bash_only=BashOnly if arm == "B" else None)
                 if row["status"] != "completed":
                     await require_loaded_model(pool, pool.model, include_remote=False)
@@ -100,6 +118,6 @@ async def compare(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--task", type=int, required=True, choices=ORDER)
+    parser.add_argument("--task", type=lambda s: s if s in EVERYDAY else int(s), required=True, choices=ORDER)
     parser.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
     asyncio.run(compare(parser.parse_args()))

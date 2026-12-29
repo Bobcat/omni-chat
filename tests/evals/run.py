@@ -125,7 +125,7 @@ def calls_for(turn, observed):
 
 async def evaluate(pool, controls, runner, group, key, case, directory, *, bash_only=None):
     saved = []
-    observed = ObservedRunner(runner) if isinstance(key, int) else None
+    observed = ObservedRunner(runner) if group not in ("Choice", "Grounding") else None
     start = monotonic()
     if group == "Choice":
         _, _, errors = await choice.evaluate(pool, case, controls=controls, save_turn=saved.append)
@@ -154,7 +154,9 @@ async def evaluate(pool, controls, runner, group, key, case, directory, *, bash_
         errors.append(turn.error_code or "no final answer")
     calls = list(calls_for(turn, observed))
     extra = {}
-    if observed:
+    if group == "Everyday":
+        extra["review_answer"] = True
+    elif observed:
         if key == 8 and (pdf := files.entries.get("output/uitgaven.pdf")) and pdf.data:
             (directory / "uitgaven.pdf.bin").write_bytes(pdf.data)
         extra = await grade(key, case, answer, calls, files, runner, owner)
@@ -165,7 +167,8 @@ async def evaluate(pool, controls, runner, group, key, case, directory, *, bash_
                  if k.startswith("review_") or k == "unquoted")
     steps = [{k: s[k] for k in ("status", "finish_reason", "metrics") if k in s} for s in turn.rounds]
     return dict(model=pool.model, controls=controls, group=group, case=key, status=turn.status, answer=answer,
-                errors=errors, passed=not errors, review=review, calls=calls, steps=steps, seconds=elapsed,
+                errors=errors, passed=None if extra.get("review_answer") and not errors else not errors,
+                review=review, calls=calls, steps=steps, seconds=elapsed,
                 **usage(steps), **extra)
 
 

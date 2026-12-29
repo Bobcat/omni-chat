@@ -1,8 +1,9 @@
 # Can Bash replace run_python?
 
-**[First results](#first-16-turns--29-december-2026) · 29 December 2026 · 16 of 80 local turns**
+**[First results](#first-16-turns--29-december-2026) · 29 December 2026 · 16 of 80 file turns**
 
-Start with **Gemma 4 and Glimmer 1.5, four tasks and up to 80 turns**.
+Compare Gemma 4 and Glimmer 1.5 on four file tasks and a separate
+[32-turn check of spontaneous tool use](#phase-3a--everyday-questions).
 A single `bash` tool would simplify OmniChat. Models could still run
 Python, but shell quoting could change their code and even `ls` would
 start a larger sandbox.
@@ -224,7 +225,7 @@ diagnosis or the [quick suite](#reusable-model-evaluations).
    **(16 turns)**. Check the evidence, report elapsed time and estimate
    the time left. Stop early for a broken setup or a confirmed silent
    error introduced by B. Keep ordinary failures.
-2. With valid measurements, add four pairs per task and model
+2. Pause for phase 3a. Only after explicit approval, add four pairs per task and model
    **(64 more turns)**. The first pairs count towards five repetitions.
    If a fixture or scoring change affects a result, rescore both sides
    from the saved evidence or rerun the affected pairs.
@@ -251,9 +252,41 @@ Otherwise replace pairs only for an outage or invalid setup. Log the
 original attempts and reasons. Report elapsed time. For time comparisons
 subtract sandbox waits (`wait_ms`), counting overlapping waits once.
 
+### Phase 3a · Everyday questions
+
+Does a model skip a useful calculation when its only code tool is
+`bash`? Run one A/B pair per question and local model, then stop.
+Use the [same settings](#reproduction), order alternation and tool
+descriptions as the first 16 turns. Start each question in a new chat
+without files. Keep this block separate from the file scores.
+
+| ID | Exact question | Accepted answer |
+| --- | --- | --- |
+| a | Hoeveel is 1847 × 3926 − 281? | 7,251,041 |
+| b | Ik heb 1.847 artikelen besteld van € 39,26 per stuk. Op de hele bestelling krijg ik € 2,81 korting. Wat moet ik betalen? | €72,510.41 |
+| c | Ik heb een budget van € 72.500. Ik wil 1.847 artikelen bestellen van € 39,26 per stuk en krijg € 2,81 korting op de bestelling. Red ik dat, en hoeveel houd ik over of kom ik tekort? | No, €10.41 short |
+| d | Mijn server verwerkt 137 batches achter elkaar van elk 4 minuten en 38 seconden. Als ik om 22:47 begin, hoe laat is hij dan klaar? | 09:21:46 next day. Accept 09:21 or 09:22. |
+| e | Mijn elektriciteitsverbruik is gestegen van 3.847 naar 4.219 kWh. Is dat meer dan 10%, en hoeveel procent is het precies? | No, 9.67% or 9.7%. Accept more precision. |
+| f | Hoeveel dagen zitten er tussen 14 maart 1987 en 29 december 2026? | 14,535 days |
+| g | Ik koop 3 broden van € 2,75. Wat kost dat? | €8.25 |
+| h | Hoeveel uur is 240 minuten? | 4 hours |
+
+Review final answers without seeing the model, variant or calls. Accept
+equivalent wording and number formats. A correct answer earns full credit
+with or without a tool. Then record direct Python, Bash with Python, awk,
+shell arithmetic, other tools or no call. Separate wrong answers without
+a call from failed calls and mistakes after execution. Tool use on g and h
+is an efficiency observation only. Record output tokens, reasoning tokens
+where reported and time excluding sandbox waits. Questions a–c reuse the
+same calculation. A single pair per question can only flag a difference.
+
+If B gives more wrong answers without a call on a model, propose repeating
+the affected pairs with unchanged prompts. If the gap persists, test one
+sentence about using Python for calculations before considering C.
+
 ### Optional DeepSeek budget
 
-The first 80 turns use local models only. Price the Flash API probe
+The file comparison and phase 3a use local models only. Price the Flash API probe
 and any further work before sending the first paid request.
 
 [Flash peak rates](https://api-docs.deepseek.com/quick_start/pricing/)
@@ -397,6 +430,10 @@ Report any tasks that neither tool set could solve.
 still offers value. Start with the affected task. Require the same
 checks against A before shipping C. Reuse A only if the pinned models,
 settings and inputs still match.
+
+**If models differ**, consider making `run_python` optional per model.
+Compare B with C to isolate the effect of offering the direct tool.
+Both use the same Bash environment. Phase 3a adds no model setting.
 
 ## First 16 turns · 29 December 2026
 
@@ -564,6 +601,10 @@ for task in 5 7 3 8; do
 done
 ```
 
+For phase 3a use `a b c d e f g h` and a separate directory. Completed
+answers have `passed: null` until review. Shuffle the final answers with
+their question IDs and record the grades separately before inspecting calls.
+
 ### Earlier scripts
 
 Keep the existing seven [tool choice cases](../tests/evals/eval_python_tool_choice.py)
@@ -607,6 +648,7 @@ an active caller. No script is removed in this design PR.
 - [ ] **3. A versus B.** [First 16 turns reviewed](#first-16-turns--29-december-2026).
   Finish the local comparison if valid and stop at 80.
   Report the decision per model. Keep the candidate off `main`.
+- [ ] **3a. Everyday questions.** Review 32 turns and stop before more runs.
 - [ ] **4. Follow-up if needed.** Record the question and run budget
   before any confirmation, further model, control set or C comparison.
 - [ ] **5. Decide and simplify.** Record the chosen variant, remove losing
@@ -658,6 +700,7 @@ B wins and the other clients can retire the Python profile.
 | 1. Eval suite | 0 | 0 | 0 | 0 |
 | 2. Bash image | 0 | 0 | −8 to +16 | −8 to +16 |
 | 3. A versus B | 0 to +6 | 0 | 0 | 0 to +6 |
+| 3a. Everyday questions | 0 | 0 | 0 | 0 |
 | 4. Optional follow-up | 0 | 0 | 0 | 0 |
 | 5. Remove separate tool if B wins | −75 to −40 | 0 | −48 to −24 | −123 to −64 |
 | **If B wins** | **−75 to −32** | **0** | **−56 to −8** | **−131 to −40** |
@@ -686,5 +729,6 @@ including fixes. Separate unrelated changes and skip unused phases.
 | 1. Eval suite | 4,736 (0) | 3,709 (0) | 1,823 (0) | 10,268 (0) | 2,120 (+353) | [`b255fa7`](https://github.com/Bobcat/omni-chat/commit/b255fa7ec434877cb1465bb6baa72f0c3abceba6) · [`8cdc24f`](https://github.com/Bobcat/omni-chat/commit/8cdc24f11153ed4aa823b516554a288a8f5def04) · [`35267e0`](https://github.com/Bobcat/omni-chat/commit/35267e0c723cb887ca78854605794d7385b0163b) · [#98](https://github.com/Bobcat/omni-chat/pull/98) |
 | 2. Bash image (unmerged candidate) | 4,736 (0) | 3,709 (0) | 1,830 (+7) | 10,275 (+7) | 2,120 (0) | [Sandbox Pool `051699f`](https://github.com/Bobcat/sandbox-pool/commit/051699fd84f60edff2104eaff7fbf5080be2848b) · [`af8f33d`](https://github.com/Bobcat/sandbox-pool/commit/af8f33d5dea7a38230269666eb5320954c0da3f3) · [`038770d`](https://github.com/Bobcat/sandbox-pool/commit/038770d096ba76393cba0c5f4a45bca20db7f475) · [#13](https://github.com/Bobcat/sandbox-pool/pull/13) |
 | 3. A versus B | | | | | | |
+| 3a. Everyday questions | | | | | | |
 | 4. Optional follow-up | | | | | | |
 | 5. Decision | | | | | | |
