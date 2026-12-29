@@ -1124,13 +1124,15 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.access.lock.locked())
 
     async def test_program_gets_its_full_deadline_after_the_chat_lock(self):
-        async with self.access.lock:
-            program = asyncio.create_task(self.call(bash=True))
-            await asyncio.sleep(0)
-            self.runner.run.assert_not_awaited()
-            released = asyncio.get_running_loop().time()
-        await program
-        self.assertGreaterEqual(self.runner.run.await_args.args[0], released + LIMITS.code_timeout_s)
+        limits = LIMITS.model_copy(update={"code_timeout_s": 0.2})
+        with patch("app.tools.run_python.LIMITS", limits):
+            async with self.access.lock:
+                program = asyncio.create_task(self.call(bash=True))
+                await asyncio.sleep(0.25)
+                self.runner.run.assert_not_awaited()
+                released = asyncio.get_running_loop().time()
+            await program
+        self.assertGreaterEqual(self.runner.run.await_args.args[0], released + limits.code_timeout_s)
 
     async def test_one_busy_chat_does_not_block_another_chat_of_the_same_guest(self):
         other = str(uuid4())

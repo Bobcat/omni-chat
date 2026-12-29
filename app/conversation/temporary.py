@@ -109,6 +109,7 @@ class Session:
                 async for event in events:
                     if self.closed:
                         return
+                    self.touch()
                     if event.get("unsaved"):
                         attempt["files"] = event["files"]
                     yield event

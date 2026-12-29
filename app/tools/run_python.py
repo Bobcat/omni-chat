@@ -91,13 +91,10 @@ class RunPython(ReplyTool):
 
         async def run() -> ProgramResult:
             try:
-                # Bound the lock wait separately so earlier calls cannot consume this call's pool time.
-                async with asyncio.timeout(LIMITS.code_timeout_s) as timer, self._serial:
-                    deadline = asyncio.get_running_loop().time() + LIMITS.code_timeout_s
-                    timer.reschedule(deadline)
+                async with self._serial, asyncio.timeout(LIMITS.code_timeout_s) as timer:
                     snapshot = await self.files.load() if self.files else ()
                     result = await self.runner.run(
-                        deadline, code=code, profile=self._profile, fairness_key=self.owner, on_admitted=admitted,
+                        timer.when(), code=code, profile=self._profile, fairness_key=self.owner, on_admitted=admitted,
                         files=snapshot, public=self.public, chat_json=prepared.chat_json,
                     )
                     if (self.files and result.output is not None and result.exit_code is not None

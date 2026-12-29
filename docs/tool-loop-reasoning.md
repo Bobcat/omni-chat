@@ -300,9 +300,8 @@ experiment describe tool availability. Each model kept its reasoning policy.
 
 We chose **A+B**. Refuse calls against a spent budget and let other tools
 run, even in the same batch. Close all tools after two consecutive rounds
-of only unavailable calls, when all tools are unavailable or when the
-execution deadline arrives. Keep the closing message and counters out of
-saved results. The live Inspector request shows them.
+of only unavailable calls or when all tools are unavailable. Keep the closing
+message and counters out of saved results. The live Inspector request shows them.
 
 In the original A and A+B trials, Gemma and Glimmer never triggered the
 extra answer attempt. The current controller also retries once when a

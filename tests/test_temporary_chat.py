@@ -519,6 +519,21 @@ class TemporaryChatTests(ChatFixture):
             self.assertEqual(self.client.post(path).status_code, 201)
             self.assertEqual(len(self.registry.sessions), 4)
 
+    def test_streaming_reply_keeps_temporary_chat_active_until_it_goes_idle(self):
+        async def slow_reply(*args, **kwargs):
+            for _ in range(3):
+                clock.return_value += LIMITS.temporary_idle_s / 2
+                self.registry.sweep()
+                yield "OK "
+
+        with patch("app.conversation.temporary.monotonic", return_value=0) as clock, \
+                patch.object(app.state.llm_pool, "stream_reply", slow_reply):
+            self.assertIn('"type": "done"', self.send().text)
+            self.assertEqual(self.registry.sessions[self.key].expires, clock.return_value + LIMITS.temporary_idle_s)
+            clock.return_value += LIMITS.temporary_idle_s
+            self.registry.sweep()
+            self.assertNotIn(self.key, self.registry.sessions)
+
     def test_expiry_runs_without_requests_and_keeps_other_sessions(self):
         headers = self.enable_public()
         key = self.client.post("/api/temporary/start", headers=headers).json()["key"]
