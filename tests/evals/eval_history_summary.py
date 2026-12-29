@@ -69,7 +69,7 @@ def validate(result, data):
                 or not isinstance(p["turns"], list) or not isinstance(p["text"], str)):
             raise ValueError("Invalid paragraph")
         text = p["text"].strip()
-        if not text or re.search(r"\[(?:T?\d|turns\[)|\bturns\[\d", text):
+        if not text or re.search(r"\[T?\d|\bturns\[\d|\(T?\d+(?:, *T?\d+)*\)", text):
             raise ValueError("Blank paragraph or inline label")
         text = " ".join(text.splitlines()).replace("[", "\\[").replace("]", "\\]")
         refs = p["turns"]

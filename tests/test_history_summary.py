@@ -48,6 +48,8 @@ class SummaryTrial(unittest.TestCase):
     def test_unusable_output(self):
         data = {"exchanges": [{"position": 4}], "previous": None}
         for change in ({"reasoning_text": "unexpected"}, {"metrics": {"engine_finish_reason": "length"}},
-                       {"output_text": "{"}, response([4], ""), response([4], "old [T4]"), response([4], "é" * 3100)):
+                       {"output_text": "{"}, response([4], ""), response([4], "old [T4]"),
+                       response([4], "The tests passed (28)."), response([4], "old (1, 4)"),
+                       response([4], "é" * 3100)):
             with self.assertRaises(ValueError):
                 writer.validate({**response([4]), **change}, data)

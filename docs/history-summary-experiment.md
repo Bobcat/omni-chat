@@ -589,7 +589,7 @@ findings, measurements and LOC before moving on.
 
 | Block | Cases and completed turns | Paired wins / ties / losses | Errors and unnecessary reads | Time and cost | Decision and evidence |
 | --- | --- | --- | --- | --- | --- |
-| 1 · Writer | | | | | |
+| 1 · Writer | 20 of 33 calls | No reader trials | 11 hit the output limit. One unverified test pass. | 51.36 s · $0.0741 illustrative | [Paused for review](history-summary-writer-results.md) |
 | 2a · Access off | | | | | |
 | 2b · Access on | | | | | |
 | 3 · Confirmation | | | | | |
