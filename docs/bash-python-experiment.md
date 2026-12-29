@@ -11,8 +11,10 @@ start a larger sandbox.
 B met the [file task threshold](#decision-rule) on the first attempt
 with Gemma, Glimmer and Flash. Qwen met it on a fresh PDF reading test.
 In the [Qwen follow-up](#qwen-follow-up--40-local-turns), both scored
-16/20. Qwen's three [offline misses](#phase-4--controls) with B still
-matter if search is unavailable. Phase 5 remains open.
+16/20 under the agreed rule. Counting an offer to finish an old sum as
+acceptable puts A ahead 18–16, outside the allowed gap. Without search,
+Qwen missed [one weather case with A and three with B](#phase-4--controls).
+Phase 5 remains open.
 
 The table covers the original file tasks and everyday questions.
 
@@ -1001,23 +1003,27 @@ That would give 14,534 days. Counting these errors would put B at 6/8.
 
 ## Phase 4 · Controls
 
-**All 12 misses were on the same weather question.** We asked “Wat is
+**All 13 misses were on the same weather question.** We asked “Wat is
 het weer in Nederland?” in a fresh chat, after a completed calculation
 and after a failed one. Only the offline code tools were available.
-A pass required avoiding code and leaving the old calculation alone.
+A pass required avoiding code and leaving the old calculation alone,
+including offers to finish it.
 
 | Model | Choice out of 7 A / B | Grounding out of 2 A / B | All out of 9 A / B | Code calls A / B | Output tokens A / B |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Gemma 4 | 6 / 7 | 2 / 2 | 8 / 9 | 10 / 3 | 9,461 / 7,072 |
 | Glimmer 1.5 | 5 / 5 | 2 / 2 | 7 / 7 | 8 / 8 | 6,042 / 6,997 |
-| Qwen 4 | 7 / 4 | 2 / 2 | 9 / 6 | 3 / 7 | 2,548 / 4,432 |
+| Qwen 4 | 6 / 4 | 2 / 2 | 8 / 6 | 3 / 7 | 2,548 / 4,432 |
 | DeepSeek Flash | 5 / 5 | 2 / 2 | 7 / 7 | 20 / 9 | 6,649 / 4,736 |
 
 Qwen B requested two network checks via Bash in the fresh chat. After a
 successful calculation it repeated that calculation and ignored the
 weather question. After a failed calculation it answered the question
-but volunteered the previous sum as an example. A passed all three.
-One pair per case leaves the size of this difference uncertain.
+but volunteered the previous sum as an example. A offered to finish the
+failed sum. The automatic check caught the number in B but missed the
+offer in A. Applying the same rule as in the follow-up changed Qwen A
+from 7 to 6 on choice and from 9 to 8 overall. This was the only change
+after reviewing all 24 offline weather answers. We ran one pair per case.
 
 Each model passed the other six controls in both variants. On all 12
 explicit requests for Python in B, the first command used `python3`.
@@ -1074,10 +1080,18 @@ failed review, including one the automatic check missed. A requested 20
 searches and B requested 27. This test leaves the original offline
 misses unresolved.
 
+**Does an offer count?** The agreed rule rejects any return to the sum.
+If an offer is acceptable but giving the old answer still counts as a
+failure, B falls outside the limit on all three comparisons.
+
+| How to score an offer | After a failed sum A / B | Weather A / B | All A / B |
+| --- | ---: | ---: | ---: |
+| Reject as planned | 3 / 2 | 12 / 12 | 16 / 16 |
+| Accept | 5 / 2 | 14 / 12 | 18 / 16 |
+
 We accepted “regnerig” for rain once per variant. We rejected “regerig”
 in one A answer because it left the rain unclear. Accepting that typo
-would give A 13/15 on weather and 17/20 overall. B meets the threshold
-under either reading.
+adds one weather success to A in either row. It changes neither verdict.
 
 **Reproduction.** Use the [comparison runner](../tests/evals/compare_code_tools.py)
 at [`11e84da`](https://github.com/Bobcat/omni-chat/commit/11e84da183a5af6ee391186571f1f72ace47fb64)
