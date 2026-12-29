@@ -2,7 +2,7 @@
 import asyncio
 import json
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 
 import httpx
 
@@ -18,14 +18,15 @@ from test_compaction import batch, exchange, question
 
 class SelectionTests(unittest.TestCase):
     def test_large_recent_results_do_not_displace_thirty_older_questions(self):
-        turns = [exchange(i, 100) for i in range(30)] + [batch(60000), batch(60000)]
         active = question(32768)
-        plan = compact(turns, active, active.messages, 800, 8192, True)
-        self.assertEqual(plan.bounds, (0, 32))
-        history = Conversation(turns)._model_history("auto", 32, True)
-        self.assertEqual([m["content"] for m in history if m["role"] == "user"], [t.user for t in turns])
-        self.assertIn("turns[31].messages[3]", str(history))
-        self.assertFalse(plan.rooms)
+        for size in (40000, 60000):
+            turns = [exchange(i, 180) for i in range(30)] + [batch(size), batch(size)]
+            plan = compact(turns, active, active.messages, 800, 8192, True)
+            self.assertEqual(plan.bounds, (0, 32))
+            history = Conversation(turns)._model_history("auto", 32, True)
+            self.assertEqual([m["content"] for m in history if m["role"] == "user"], [t.user for t in turns])
+            self.assertIn("turns[31].messages[3]", str(history))
+            self.assertFalse(plan.rooms)
 
     def test_oldest_first_keep_users_then_drop_pairs_and_restore_pointers(self):
         turns = [exchange(i, 20) for i in range(4)]
@@ -55,11 +56,17 @@ class SelectionTests(unittest.TestCase):
     def test_use_only_the_space_needed_within_the_target(self):
         turns = [exchange(i, 30) for i in range(7)]
         rooms = {3: 0, 4: 130, 5: 290}
-        self.assertEqual(fit_selection(turns, set(), rooms), (3, None))
+        self.assertEqual(fit_selection(turns, set(), rooms), (3, {"positions": [], "shortened_before": 0}))
         cut, saved = fit_selection(turns, {0, 4}, rooms)
         self.assertEqual((cut, saved["positions"]), (4, [0]))
         cut, saved = fit_selection(turns, {0, 1, 3}, rooms)
         self.assertEqual((cut, saved["positions"]), (5, [0, 1, 3]))
+
+    def test_picks_still_in_recent_history_cost_nothing_at_that_cut(self):
+        turns = [exchange(i, size) for i, size in enumerate([220, 220, 220, 1950, 1950])]
+        for picks in (range(3), range(5)):
+            self.assertEqual(fit_selection(turns, picks, {3: 1000, 4: 2588, 5: 4096}),
+                             (3, {"positions": [0, 1, 2], "shortened_before": 0}))
 
     def test_batch_overlap_skips_failed_turns_and_never_sends_raw_results(self):
         first, failed, interrupted = records()
@@ -82,8 +89,11 @@ class SelectionTests(unittest.TestCase):
         batches = list(_batches(turns, 1, 6, 32768))
         self.assertEqual([list(b) for b in batches], [[i, i + 1] for i in range(5)])
         turns[-1].messages[1]["content"] = "9" * 25000
-        with self.assertRaises(ValueError):
-            list(_batches(turns, 1, 6, 32768))
+        batches = list(_batches(turns, 1, 6, 32768))
+        self.assertEqual(list(batches[-1]), [5])
+        turns[2].messages[1]["content"] = "x" * 200000
+        batches = list(_batches(turns, 1, 6, 32768))
+        self.assertEqual(set().union(*batches), {0, 1, 3, 4, 5})
 
     def test_restore_only_the_matching_boundary_after_deletion_or_model_switch(self):
         turns = [exchange(i, 30) for i in range(7)]
@@ -101,6 +111,9 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(resume(), turns[3].selection)
         self.assertIsNone(resume("other"))
         self.assertIsNone(resume(window=20000))
+        turns[4].model = "other"
+        self.assertIsNone(resume("other"))
+        turns[4].model = "first"
         turns[4].mode = "full"
         self.assertIsNone(resume())
 
@@ -127,8 +140,9 @@ class LocalSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.plan = Plan((3, 3), rooms={3: 700})
 
     async def test_only_local_off_with_overlap_and_union_in_source_order(self):
-        self.plan.since = 2
-        self.plan.selection = {"positions": [0, 1], "shortened_before": 0}
+        self.plan.source = self.turns[2]
+        self.turns[2].placeholder_from = 2
+        self.turns[2].selection = {"positions": [0, 1], "shortened_before": 0}
         self.result["output_text"] = '{"positions":[2,1]}'
         kept = await select_history(self.pool, self.turns, self.plan, False)
         self.assertEqual(kept["positions"], [0, 1, 2])
@@ -139,9 +153,47 @@ class LocalSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request["response_format"]["type"], "json_schema")
         self.assertNotIn("tools", request)
         self.assertEqual([r["position"] for r in json.loads(request["input"].split("\n\n")[0])], [1, 2])
-        for plan in (Plan((0, 2)), Plan((3, 3), kept, 3)):
+        self.turns[3].placeholder_from = 3
+        self.turns[3].selection = kept
+        for plan in (Plan((0, 2)), Plan((3, 3), self.turns[3])):
             self.assertEqual(await select_history(self.pool, self.turns, plan, False), plan.selection)
         self.assertEqual(len(self.requests), 1)
+
+    async def test_next_cut_recovers_previous_picks_and_rechecks_the_gap(self):
+        turns = [exchange(i, 30 if i in (1, 6) else 1000) for i in range(32)]
+        for i, cut in ((10, 8), (20, 17), (31, 17)):
+            turns[i].mode, turns[i].context_window = "auto", 10000
+            turns[i].placeholder_from = turns[i].full_from = cut
+        turns[10].selection = {"positions": [1, 6], "shortened_before": 0}
+        self.result["output_text"] = '{"positions":[]}'
+        for model in ("first", "other"):
+            plan = compact(turns, question(model=model), [], 200, 1024, False)
+            self.assertIsNone(plan.selection)
+            self.assertGreater(plan.bounds[0], 17)
+            kept = await select_history(self.pool, turns, plan, False)
+            self.assertEqual(kept["positions"], [1, 6])
+            rows = json.loads(self.requests[-1]["input"].split("\n\n")[0])
+            self.assertEqual([r["position"] for r in rows], list(range(7, max(plan.rooms))))
+
+    async def test_each_batch_gets_its_own_deadline(self):
+        turns = self.turns * 24
+        plan = Plan((140, 140), rooms={140: 4000})
+        with patch.object(self.pool, "select_positions", side_effect=[[0], [139]]), \
+                patch("app.conversation.selection.asyncio.timeout", wraps=asyncio.timeout) as deadline:
+            kept = await select_history(self.pool, turns, plan, False)
+        self.assertEqual(kept["positions"], [0, 139])
+        self.assertEqual(deadline.call_args_list, [call(3), call(3)])
+
+    async def test_empty_selection_also_marks_how_far_gemma_read(self):
+        self.result["output_text"] = '{"positions":[]}'
+        saved = self.turns[3]
+        saved.placeholder_from = saved.full_from = 3
+        saved.selection = await select_history(self.pool, self.turns, self.plan, False)
+        saved = ChatTurn(**json.loads(saved.to_json()))
+        self.assertEqual(selected_history(self.turns, saved.selection, True), [])
+        await select_history(self.pool, self.turns, Plan((5, 5), saved, {5: 700}), False)
+        rows = json.loads(self.requests[-1]["input"].split("\n\n")[0])
+        self.assertEqual([r["position"] for r in rows], [2, 3, 4])
 
     async def test_refuse_missing_unverified_and_remote_models_without_a_generation(self):
         self.pool.temporary_models = ["other"]

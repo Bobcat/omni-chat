@@ -8,6 +8,9 @@ from app.conversation.compaction import Plan, fit_selection, prose_tokens
 from app.conversation.model import ChatTurn
 from app.upstreams.llm.client import LLMPool, PoolError
 
+# Allow for the template, schema, instructions and 900 output tokens.
+SELECTOR_RESERVE = 1536
+
 
 def _row(turn: ChatTurn, position: int) -> str:
     data = {"position": position, "user": turn.user}
@@ -26,8 +29,7 @@ def _row(turn: ChatTurn, position: int) -> str:
 
 
 def _batches(turns, start, stop, window):
-    # Leave room for the template, schema, instructions and 900 output tokens.
-    limit = window - 1536
+    limit = window - SELECTOR_RESERVE
     previous = next((i for i in reversed(range(start)) if turns[i].status != "failed"), start)
     batch = {}
     used = 0
@@ -36,41 +38,47 @@ def _batches(turns, start, stop, window):
             continue
         row = _row(turns[i], i)
         cost = prose_tokens(row) + 1
-        if batch and (used + cost > limit or len(batch) >= 128):
-            if len(batch) == 1:
-                raise ValueError("The pair does not fit")
-            yield batch
+        if cost > limit:
+            continue
+        if used + cost > limit or len(batch) >= 128:
             last = next(reversed(batch))
-            batch = {last: batch[last]}
+            if last >= start:
+                yield batch
+            # Keep the overlap only if both exchanges fit together.
             used = prose_tokens(batch[last]) + 1
-        if used + cost > limit:
-            raise ValueError("Exchange too large")
+            batch = {last: batch[last]}
+            if used + cost > limit:
+                batch, used = {}, 0
         batch[i] = row
         used += cost
-    if batch:
+    if batch and next(reversed(batch)) >= start:
         yield batch
 
 
 async def select_history(pool: LLMPool, turns: list[ChatTurn], plan: Plan, temporary: bool) -> dict | None:
-    if plan.bounds[0] == plan.since:
+    if not plan.rooms:
         return plan.selection
     if not any(plan.rooms.values()):
         return None
-    positions = set(plan.selection["positions"]) if plan.selection else set()
+    # Resume at the last successful selection, including any gaps after a failed attempt.
+    start = plan.source.placeholder_from if plan.source else 0
+    positions = set(plan.source.selection["positions"]) if plan.source else set()
+    stop = max(plan.rooms)
     try:
-        async with asyncio.timeout(3):
-            window = await pool.selector_window(temporary)
-            if not window:
+        if start < stop:
+            window = await asyncio.wait_for(pool.selector_window(temporary), 3)
+            if not window or window <= SELECTOR_RESERVE:
                 return None
-            batches = await asyncio.to_thread(lambda: list(_batches(turns, plan.since, max(plan.rooms), window)))
+            batches = await asyncio.to_thread(lambda: list(_batches(turns, start, stop, window)))
             for batch in batches:
                 text = "[" + ",".join(batch.values()) + "]\n\n" + prompts.HISTORY_SELECTION_TASK
-                ids = await pool.select_positions(prompts.HISTORY_SELECTION_INSTRUCTIONS, text)
+                async with asyncio.timeout(3):
+                    ids = await pool.select_positions(prompts.HISTORY_SELECTION_INSTRUCTIONS, text)
                 if not set(ids) <= batch.keys():
                     return None
                 positions.update(ids)
-            cut, selection = await asyncio.to_thread(fit_selection, turns, positions, plan.rooms)
-            plan.bounds = cut, max(cut, plan.bounds[1])
-            return selection
-    except (TimeoutError, PoolError, ValueError):
+        cut, selection = await asyncio.to_thread(fit_selection, turns, positions, plan.rooms)
+        plan.bounds = cut, max(cut, plan.bounds[1])
+        return selection
+    except (TimeoutError, PoolError):
         return None

@@ -29,7 +29,8 @@ MORE = [
     {**SAVED["messages"][1], "reasoning_content": "Returned reasoning"},
     {"role": "tool", "tool_call_id": "c1", "content": '{"stdout":"hello\\nworld"}'},
 ]
-STORED = {**SAVED, "mode": "auto", "placeholder_from": 1, "full_from": 3, "transcript_access": True, "rounds": [
+STORED = {**SAVED, "mode": "auto", "placeholder_from": 3, "full_from": 3, "transcript_access": True,
+          "selection": {"positions": [0, 2], "shortened_before": 1}, "rounds": [
     {**SAVED["rounds"][0], "transcript": AVAILABLE},
     *[{**SAVED["rounds"][1], "number": i, "transcript": CLOSED} for i in range(2, 6)],
 ]}
@@ -306,7 +307,8 @@ def exercise(browser, url, public, screenshots):
     btn("Turn").click()
     expect(panel.locator("[data-round='5']")).to_be_in_viewport()
     expect(panel).to_contain_text("Auto (compaction)")
-    expect(panel).to_contain_text("Omitted before turns[1]")
+    expect(panel).to_contain_text("History cut at turns[3]")
+    expect(panel).to_contain_text("Kept turns[0, 2]")
     expect(panel).to_contain_text("Full from turns[3]")
     expect(panel.locator("[data-round='1']")).to_contain_text(available)
     expect(panel.locator("[data-round='5']")).to_contain_text(closed)
@@ -358,7 +360,8 @@ def exercise(browser, url, public, screenshots):
     expect(panel).to_contain_text("Partial")
     expect(panel).to_contain_text("On · Nothing omitted")
     expect(panel).to_contain_text("Full from turns[0]")
-    expect(panel).not_to_contain_text("Omitted before turns[")
+    expect(panel).not_to_contain_text("History cut at turns[")
+    expect(panel).not_to_contain_text("Kept turns[")
     btn("Prompt").click()
     expect(panel).to_contain_text("Rendered prompt unavailable for this round")
     btn("Request").click()

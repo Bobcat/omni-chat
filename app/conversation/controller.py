@@ -197,7 +197,7 @@ class Conversation:
                         )
                         selection = await select_history(pool, self.turns, plan, self.temporary)
                         turn.placeholder_from, turn.full_from = plan.bounds
-                        if turn.placeholder_from != plan.since:
+                        if plan.rooms:
                             turn.selection = selection
                     omitted = bool(turn.full_from)
                 chat_json = None
@@ -220,7 +220,8 @@ class Conversation:
                 instructions = base + (prompts.CHAT_JSON_INSTRUCTIONS if linked else "")
                 key = (turn.full_from, linked, turn.placeholder_from)
                 if key != projection:
-                    history = selected_history(self.turns, selection, linked) + self._model_history(mode, *key)
+                    kept = selected_history(self.turns, selection, linked)
+                    history = kept + self._model_history(mode, *key)
                     projection = key
                     if trace:
                         trace.history = len(history)
@@ -248,6 +249,9 @@ class Conversation:
                 if turn.placeholder_from:
                     first = 0 if history else 1  # The active question follows the clock.
                     messages[first] = {**messages[first], "content": history_notice(linked) + messages[first]["content"]}
+                    if kept:
+                        resume = len(kept) if len(kept) < len(history) else len(history) + 1
+                        messages[resume] = {**messages[resume], "content": prompts.HISTORY_END + messages[resume]["content"]}
                 upstream = pool.stream_reply(
                     messages,
                     model=self.model or None,

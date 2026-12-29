@@ -143,7 +143,7 @@ class AutoHistoryTests(unittest.TestCase):
             ([old, plain], 10000, 7500, 2500, 0),
             ([old, plain], 10000, 6500, 3501, 1),
             ([old, plain], None, 100000, 0, 0),
-            ([plain, old, old, plain], 10000, 9000, 0, 2),
+            ([plain, old, old, plain], 10000, 9000, 0, 3),
         ]:
             current = question(window)
             active = current.messages
@@ -346,7 +346,8 @@ class AutoRetryTests(ChatFixture):
         history = first["request"]["messages"][:6]
         self.assertEqual(history[0]["content"].count("[Older history omitted.]"), 1)
         self.assertIn("Opening.\n\n[Middle omitted. See /chat.json at turns[0].]", history[1]["content"])
-        self.assertIn("Closing.", history[1]["content"])
+        self.assertTrue(history[1]["content"].endswith("Closing."))
+        self.assertEqual(history[2], {"role": "user", "content": prompts.HISTORY_END + "Question"})
         self.assertEqual([m["content"] for m in history[3::2]], ["Second", "Third"])
         self.assertEqual(traces[1]["reuse"], 8)
         snapshot = json.loads(self.runner.run.await_args.kwargs["chat_json"])

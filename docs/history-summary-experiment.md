@@ -21,29 +21,37 @@ earlier turns. The pilot used fixed cuts.
 
 ### Selection in Auto
 
-If the prompt exceeds the input ceiling, try shortening large tool
-results in the last two turns before dropping earlier exchanges.
-Preserve the active tool loop. The other four history modes stay unchanged.
+After the trigger, try shortening large tool results in the last two
+turns if the prompt exceeds the input ceiling or those turns crowd out
+earlier decisions. Preserve the active tool loop. The other four history
+modes stay unchanged.
 
 When Auto needs to omit whole turns, the configured local
 `llm_pool.locked_model` (Gemma 4 here) selects positions with thinking
 off. It sees questions, final answers, filenames, tool outcomes and
-interruption or truncation flags. It gets no tools. Split the candidate
-range into batches with one preceding exchange for context. Skip failed
-turns and keep their original positions vacant.
+interruption or truncation flags. It gets no tools. Each batch has three
+seconds, including queue time. Include one preceding exchange for context
+when it fits. Skip failed turns and individual exchanges too large for
+the selector. Keep the original numbering.
 
 The selection gets up to **one eighth of the window inside the 40%
-target**. Auto considers cuts up to that allowance, then uses the earliest
-one that fits the selection. Keep the original user and assistant roles
-with Minimal tool outcomes. Shorten older answers first, keeping the
-first and last paragraphs and a pointer when the snapshot is available.
-If necessary, drop whole exchanges oldest first. Never shorten a question.
+target**. For each possible cut, count only the picks before it. Shorten
+older answers first, keeping the first and last paragraphs and a pointer
+when the snapshot is available. Drop whole exchanges oldest first if
+necessary. Prefer the cut that drops the fewest picks, then shortens the
+fewest answers, then keeps the most recent history. Never shorten a question.
+
+Keep the original user and assistant roles with Minimal tool outcomes.
+Prefix the next user message with the end marker. The pilot used a
+separate system message. Step 3 tests the format used by Auto.
 
 Save positions and the shortening boundary once on the turn that moved
-the cut. Reuse them until the cut changes or Auto resets. A later selection
-includes the previous picks. No model is loaded for selection. A missing
-or ineligible model, invalid batch, three-second deadline or retry moving
-the cut leaves only the notice for that prefix. No server switch is needed.
+the cut. An empty list records a successful selection too. Reuse the
+selection while the cut, model and window stay the same. A missing or
+ineligible model, invalid batch, timeout or retry moving the cut leaves
+only the notice for that prefix. At the next cut, carry forward the last
+successful picks and cover any gap since then, even after a model switch.
+No model is loaded for selection. No server switch is needed.
 
 On the synthetic walk, Gemma selected all 13 turns in 437 ms of pool
 time. Shortening ten answers kept the first question about locker 73.
