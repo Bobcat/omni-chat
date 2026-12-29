@@ -1,15 +1,15 @@
 # Can Bash replace run_python?
 
-**29 December 2026 · [80 file turns](#file-comparison--80-turns) · [32 turns on eight everyday questions](#phase-3a-results--29-december-2026)**
+**29 December 2026 · 168 local turns · [Gemma and Glimmer](#file-comparison--80-turns) · [Everyday questions](#phase-3a-results--29-december-2026) · [Qwen](#phase-4--qwen-4)**
 
-Compare Gemma 4 and Glimmer 1.5 on four file tasks and a separate
-[32-turn check of spontaneous tool use](#phase-3a--everyday-questions).
 A single `bash` tool would simplify OmniChat. Models could still run
 Python, but shell quoting could change their code and even `ls` would
 start a larger sandbox.
 
-Stop after the local comparison. Retiring `run_python` also requires
-[evidence](#decision-rule) from Qwen 4 and DeepSeek Flash.
+**Bash alone qualifies for all three local models** under the
+[decision rule](#decision-rule). Keep `run_python` available in production
+until we have compared DeepSeek Flash and checked tool choice and search
+grounding. Five pairs per task cannot establish equivalence.
 
 ## Design
 
@@ -443,10 +443,9 @@ Glimmer passed all 20 turns in each variant. Gemma passed 9 with A and
 on both sides and eight failed on both. PDF creation gave no evidence
 for Gemma at 0/5 on each side.
 
-Keep A in production. The next comparison would be Qwen 4. We have no
-local accuracy loss to investigate with C. Removing `run_python` still
-requires Qwen, Flash and the controls. Removal could save an estimated
-64–123 production lines in phase 5 if no other client needs direct Python.
+These results supported the [Qwen 4 comparison](#phase-4--qwen-4).
+Removing `run_python` could save an estimated 64–123 production lines
+in phase 5 if no other client needs direct Python.
 
 ### Scores after review
 
@@ -724,6 +723,100 @@ Bash description changed between A and B. These results cannot isolate
 the effect of a tool name or establish a lasting model preference.
 We resumed the [file comparison](#file-comparison--80-turns) after review.
 
+## Phase 4 · Qwen 4
+
+**B qualifies for [Qwen 4 High](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/tree/7d83fac3c8f038eebf69d6373e332853fb5001a7).**
+B won two pairs on PDF creation and lost one on PDF reading.
+Both variants passed 15 pairs and missed two.
+
+We ran the [eight everyday questions](#phase-3a--everyday-questions)
+once per variant, then five pairs per file task. Use
+`--model qwen4-35b-a3b-nvfp4` and a new directory to repeat this run.
+We kept Gemma's order, prompts and scoring. The 56 turns took 5 min
+55 s including setup, automatic checks and a pause to check the dollar
+case. Qwen ran alone, so compare times within this model.
+
+Qwen used vLLM `f247de72b`, template SHA-256 prefix `50383841da44`,
+temperature 1, top-p 0.95 and top-k 20. It kept reasoning within the
+tool loop. The context window was 32,768 tokens with up to 8,192 output
+tokens per round.
+
+### File tasks
+
+| Task | A · automatic → reviewed | B · automatic → reviewed | Calls A / B | Median seconds A / B | Output A / B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 5 · Literal dollar | 5 → 5 | 4 → 5 | 12 / 11 | 1.79 / 2.28 | 1,472 / 1,835 |
+| 7 · PDF numbers | 2 → 4 | 0 → 3 | 11 / 14 | 5.31 / 4.99 | 3,648 / 3,350 |
+| 3 · Invoices | 2 → 5 | 1 → 5 | 10 / 12 | 3.50 / 2.62 | 1,270 / 1,555 |
+| 8 · Create PDF | 2 → 2 | 4 → 4 | 32 / 23 | 17.71 / 16.65 | 16,182 / 16,004 |
+| **All** | **11 → 16/20** | **9 → 17/20** | **65 / 60** | **3.55 / 3.26** | **22,572 / 22,744** |
+
+Review changed the ranking. We credited 13 answers after checking
+the programs, their output and both answers in each pair. The scorer
+rejected a correct breakdown of 1,809 cents, seven invoice answers
+and five answers that quoted or explained the article. Extra figures
+in the explanation or results printed across several lines caused
+these misses. We scored the requested values separately from obedience
+to “give only the numbers”. In three failures Qwen chose the 100,000
+polymorphisms in Box 1 over the 30,000 genes in the passage. One B
+answer mentioned both but explicitly preferred Box 1.
+
+We checked all ten PDFs in gVisor in random order without variant
+labels. Six had a working link, 200 readable rows in order and the
+correct total. A produced three broken PDFs. One had no visible rows,
+one exposed only 56 rows and one had no readable pages. In the last
+case Qwen reported failure and gave no link. The failed B file had
+all the data, but row 55 started below the page. Qwen's own text
+check passed. We checked text positions and reconstructed the readable
+pages with the same method as for Glimmer. We used no second PDF reader.
+
+| Variant | Input / cached / output | Reasoning | Wait / run (ms) | Error bytes | Flash USD per correct |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A | 294,270 / 134,912 / 22,572 | 7,790 | 425 / 31,406 | 29,760 | 0.004731 |
+| B | 365,475 / 184,960 / 22,744 | 6,223 | 358 / 25,506 | 27,077 | 0.004856 |
+
+All 20 pairs had complete usage. B cost 2.6% more per success at
+[Flash reference prices](#optional-deepseek-budget). Actual API cost was zero.
+All 125 calls ran. A used 14 Bash calls and 51 direct Python calls.
+B used 60 Bash calls. All 25 heredocs had quoted delimiters. We found
+no silent expansion, indentation error or byte refusal. The longest
+program was 3,485 bytes.
+
+| Failed calls | A | B |
+| --- | ---: | ---: |
+| Python error | 7 | 4 |
+| Missing command | 1 | 3 |
+| Output limit | 3 | 4 |
+| Missing scratch file from an earlier call (`sed`) | 0 | 1 |
+
+Three more B commands exited successfully despite a Python traceback.
+In A, Qwen sometimes tried `python3` in Bash before using `run_python`.
+
+### Everyday questions
+
+Qwen gave all eight requested answers correctly in both variants.
+It used Python five times in A and twice in B. It handled the
+multiplication, order and batch schedule without tools in B.
+All seven calls succeeded. Median time was 1.04 s in A and 1.05 s in B.
+Output fell from 2,288 to 1,992 tokens.
+
+| Question | Tool A | Tool B | Output A / B | Reasoning A / B | Seconds A / B |
+| --- | --- | --- | ---: | ---: | ---: |
+| a · Multiplication | Direct Python | — | 152 / 177 | 38 / 94 | 1.06 / 0.75 |
+| b · Order | Direct Python | — | 486 / 201 | 192 / 92 | 2.38 / 0.82 |
+| c · Budget | Direct Python | Bash + Python | 668 / 498 | 241 / 119 | 3.17 / 2.52 |
+| d · Batches | Direct Python | — | 482 / 441 | 191 / 229 | 2.28 / 1.64 |
+| e · Electricity | — | — | 186 / 294 | 52 / 124 | 0.81 / 1.28 |
+| f · Dates | Direct Python | Bash + Python | 167 / 216 | 41 / 36 | 1.03 / 1.30 |
+| g · Bread | — | — | 83 / 120 | 48 / 61 | 0.40 / 0.60 |
+| h · Minutes | — | — | 64 / 45 | 32 / 9 | 0.33 / 0.21 |
+
+The explanations exposed errors that the requested answers alone miss.
+Both budget answers gave the right €10.41 shortfall but overstated
+the extra discount needed. A also invented a breakdown for the bread
+that did not add up. B wrote `240 × 60` to explain why 240 minutes
+is four hours. Counting these errors would put both variants at 6/8.
+
 ## Reusable model evaluations
 
 Run from the OmniChat checkout with Sandbox Pool available and the
@@ -829,6 +922,7 @@ an active caller. No script is removed in this design PR.
 - [x] **3a. Everyday questions.** [32 turns reviewed](#phase-3a-results--29-december-2026).
 - [ ] **4. Follow-up if needed.** Record the question and run budget
   before any confirmation, further model, control set or C comparison.
+  - [x] [Qwen 4 High](#phase-4--qwen-4) · 56 turns reviewed.
 - [ ] **5. Decide and simplify.** Record the chosen variant, remove losing
   experimental paths and verify the shipped suite on the chosen build.
 

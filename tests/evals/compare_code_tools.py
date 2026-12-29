@@ -19,7 +19,14 @@ from .eval_loop_reasoning import Case
 from .run import NAMES, evaluate, grounding, tasks
 
 
-MODELS = ("gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve", "muse-glimmer-1.5-30b-nvfp4-vllm-serve")
+GEMMA = "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
+GLIMMER = "muse-glimmer-1.5-30b-nvfp4-vllm-serve"
+QWEN = "qwen4-35b-a3b-nvfp4"
+MODELS = {
+    GEMMA: ("enabled", None, "never"),
+    GLIMMER: (None, "xhigh", "always"),
+    QWEN: (None, "high", "always"),
+}
 EVERYDAY = {
     "a": "Hoeveel is 1847 × 3926 − 281?",
     "b": "Ik heb 1.847 artikelen besteld van € 39,26 per stuk. Op de hele bestelling krijg ik € 2,81 korting. "
@@ -82,15 +89,16 @@ async def compare(args):
     timeout = httpx.Timeout(LIMITS.llm_timeout_s, connect=LIMITS.llm_connect_timeout_s)
     async with httpx.AsyncClient(base_url="http://127.0.0.1:8011", trust_env=False, timeout=timeout) as client:
         jobs = []
-        for i, model in enumerate(MODELS):
+        for model in ([args.model] if args.model else (GEMMA, GLIMMER)):
+            thinking, effort, replay = MODELS[model]
             pool = LLMPool(client, model, remote_chat_models=settings["remote_chat_models"],
                            reasoning_defaults=settings["reasoning_defaults"], use_recommended_decoding=True)
-            controls = await reply_controls(pool, model, None if i else "enabled", "xhigh" if i else None,
-                                            include_remote=False)
+            controls = await reply_controls(pool, model, thinking, effort, include_remote=False)
             if (controls.get("context_limit_tokens"), controls["max_output_tokens"],
-                    controls["tool_loop_reasoning"]) != (32768, 8192, ("never", "always")[i]):
+                    controls["tool_loop_reasoning"]) != (32768, 8192, replay):
                 raise RuntimeError(f"Changed model settings for {model}")
-            jobs.append((pool, controls, "AB" if (ORDER.index(args.task) + i + args.repeat) % 2 else "BA"))
+            first = (ORDER.index(args.task) + (model == GLIMMER) + args.repeat) % 2
+            jobs.append((pool, controls, "AB" if first else "BA"))
 
         async def pair(pool, controls, order):
             for arm in order:
@@ -118,6 +126,7 @@ async def compare(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--model", choices=MODELS, help="Run one model instead of the Gemma/Glimmer pair")
     parser.add_argument("--task", type=lambda s: s if s in EVERYDAY else int(s), required=True, choices=ORDER)
     parser.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
     asyncio.run(compare(parser.parse_args()))
