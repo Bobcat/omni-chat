@@ -23,6 +23,7 @@ class Model:
         self.steps = iter(steps)
 
     async def stream_reply(self, messages, *, round_details, **options):
+        self.offered = {tool["function"]["name"]: tool for tool in options["tools"] or ()}
         round_details["metrics"] = {"engine_prompt_tokens": 200, "engine_cached_prompt_tokens": 50,
                                     "engine_output_tokens": 100}
         step = next(self.steps)
@@ -77,6 +78,18 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(row["passed"])
             self.assertEqual(row["answer"], steps[-1])
             self.assertEqual([c["exit_code"] for c in row["calls"]], [0] * (len(steps) - 1))
+
+    async def test_control_tools_match_the_variant(self):
+        for candidate in (None, comparison.BashOnly):
+            for group, key, case in run.control_cases():
+                model = Model("Test")
+                row = await run.evaluate(model, {}, None, group, key, case, self.directory, bash_only=candidate)
+                expected = {"web_search"} if group == "Grounding" else set()
+                if group == "Choice" or case.get("local_tools"):
+                    expected.update({"bash"} if candidate else {"run_python", "bash"})
+                    self.assertEqual(model.offered["bash"], (candidate or Bash).definition)
+                self.assertEqual(set(model.offered), expected)
+                self.assertTrue(row["mocked"])
 
     async def test_controls_cannot_claim_execution(self):
         for call in (python("print(1)"), bash("echo 1")):

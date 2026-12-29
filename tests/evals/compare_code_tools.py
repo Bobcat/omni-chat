@@ -16,7 +16,7 @@ from app.tools.bash import ADVERTISED_CODE_BYTES, Bash
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import SandboxPool
 from .eval_loop_reasoning import Case
-from .run import NAMES, evaluate, grounding, tasks
+from .run import NAMES, control_cases, evaluate, grounding, tasks
 
 
 GEMMA = "gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve"
@@ -75,10 +75,15 @@ async def compare(args):
     remote = args.model == FLASH
     if remote and not args.allow_remote:
         raise ValueError("DeepSeek Flash requires --allow-remote")
-    if args.task in EVERYDAY:
-        group, case = "Everyday", Case(EVERYDAY[args.task], {})
+    if args.task == "controls":
+        if not args.model or args.repeat != 1:
+            raise ValueError("Run controls once with --model")
+        # Only these grounding cases offer code tools. The other eleven have identical inputs.
+        suite = [(g, k, c) for g, k, c in control_cases() if g == "Choice" or c.get("local_tools")]
+    elif args.task in EVERYDAY:
+        suite = [("Everyday", args.task, Case(EVERYDAY[args.task], {}))]
     else:
-        group, case = NAMES[args.task], tasks([args.task])[args.task]
+        suite = [(NAMES[args.task], args.task, tasks([args.task])[args.task])]
     runners = {"A": SandboxPool.configured(), "B": CombinedPool.configured()}
     settings = load_settings()["llm_pool"]
     if not (settings["use_recommended_decoding"] and SANDBOX_CHAT_JSON and LIMITS.code_calls_per_reply == 8):
@@ -102,17 +107,19 @@ async def compare(args):
             if (controls.get("context_limit_tokens"), controls["max_output_tokens"], controls["tool_loop_reasoning"],
                     controls.get("allow_remote", False)) != (262144 if remote else 32768, 8192, replay, remote):
                 raise RuntimeError(f"Changed model settings for {model}")
-            first = (ORDER.index(args.task) + (model == GLIMMER) + args.repeat) % 2
-            jobs.append((pool, controls, "AB" if first else "BA"))
+            jobs.append((pool, controls))
 
-        async def pair(pool, controls, order):
+        async def pair(pool, controls, index, group, key, case):
+            first = (index + (pool.model == GLIMMER) + args.repeat) % 2
+            order = "AB" if first else "BA"
+            label = f"control-{index + 1}" if args.task == "controls" else args.task
             for arm in order:
-                path = args.directory / f"{pool.model}-{args.task}-{args.repeat}-{arm}"
+                path = args.directory / f"{pool.model}-{label}-{args.repeat}-{arm}"
                 path.mkdir(mode=0o700, parents=True, exist_ok=True)
                 output = path / "result.json"
                 if output.exists():
                     continue
-                row = await evaluate(pool, controls, runners[arm], group, args.task, case, path,
+                row = await evaluate(pool, controls, runners[arm], group, key, case, path,
                                      bash_only=BashOnly if arm == "B" else None)
                 if row["status"] != "completed":
                     await require_loaded_model(pool, pool.model, include_remote=remote)
@@ -125,7 +132,9 @@ async def compare(args):
         with patch("app.conversation.model.datetime") as clock, patch("app.tools.web_search.date", wraps=grounding.date) as date:
             clock.now.return_value.astimezone.return_value = grounding.CLOCK
             date.today.return_value = grounding.CLOCK.date()
-            await asyncio.gather(*(pair(*job) for job in jobs))
+            start = 0 if args.task == "controls" else ORDER.index(args.task)
+            for index, item in enumerate(suite, start):
+                await asyncio.gather(*(pair(*job, index, *item) for job in jobs))
 
 
 if __name__ == "__main__":
@@ -133,6 +142,6 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--model", choices=MODELS, help="Run one model instead of the Gemma/Glimmer pair")
     parser.add_argument("--allow-remote", action="store_true", help="Allow paid Flash calls with test data")
-    parser.add_argument("--task", type=lambda s: s if s in EVERYDAY else int(s), required=True, choices=ORDER)
+    parser.add_argument("--task", type=lambda s: int(s) if s.isdigit() else s, required=True, choices=(*ORDER, "controls"))
     parser.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
     asyncio.run(compare(parser.parse_args()))

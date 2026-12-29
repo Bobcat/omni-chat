@@ -1,26 +1,73 @@
 # Can Bash replace run_python?
 
-**29 December 2026 · 168 local turns · 56 DeepSeek turns**
+**29 December 2026 · 222 local turns · 74 DeepSeek turns**
 
 A single `bash` tool would simplify OmniChat. Models could still run
 Python, but shell quoting could change their code and even `ls` would
 start a larger sandbox.
 
-**Bash alone qualifies for all three local models.** DeepSeek is on the
-[decision boundary](#decision-rule). One PDF with broken font references
-could change the decision. Keep `run_python` in production pending that
-check and the tool choice and search grounding controls.
+**Bash alone meets the [file task threshold](#decision-rule) on all four
+models.** A offers `bash` and `run_python`. B offers `bash` with Python
+built in. Keep A for now. Qwen 4 missed three [weather controls](#phase-4--controls)
+with B that it passed with A.
 
 | Model | File tasks A | File tasks B | Correct out of 8 everyday questions A / B | Everyday turns using code A / B |
 | --- | ---: | ---: | ---: | ---: |
 | [Gemma 4](#file-comparison--80-turns) | 9/20 | 12/20 | 8 / 8 | 1 / 2 |
 | [Glimmer 1.5](#file-comparison--80-turns) | 20/20 | 20/20 | 8 / 8 | 4 / 6 |
 | [Qwen 4](#phase-4--qwen-4) | 16/20 | 17/20 | 8 / 8 | 5 / 2 |
-| [DeepSeek Flash](#phase-4--deepseek-flash) | 19/20 confirmed | 18/20 | 8 / 8 | 3 / 3 |
+| [DeepSeek Flash](#phase-4--deepseek-flash) | 19/20 | 18/20 | 8 / 8 | 3 / 3 |
 
 We scored the requested [everyday answers](#phase-3a-results--29-december-2026)
 separately from mistakes in extra explanations. Five file pairs per task
 can expose failures but cannot establish statistical equivalence.
+
+## What stood out by model
+
+Output changes compare file tasks with usage on both sides. PDF times
+include failed attempts. The longest rounds cover file tasks and everyday
+questions. Each round allowed 8,192 output tokens.
+
+**Gemma 4 · On**
+
+- B found the right passage twice (A never did) and fixed one invoice total.
+  Neither variant produced a usable PDF in five attempts.
+- B used **48.3% more output tokens** across 19 complete pairs. Median
+  PDF creation time nearly doubled (21.04 → 40.94 s).
+- Gemma quoted all 29 heredoc openings and repaired two closing errors.
+  Its longest measured round used 3,242 tokens. One round ran out of context.
+- Gemma passed all nine controls with B. A tried seven code calls on a
+  weather question after a failed calculation.
+
+**Glimmer 1.5 · Extra high**
+
+- Glimmer alone passed every file task, including all ten PDFs.
+  With B it ran Python on all six harder everyday questions.
+- B used **9.0% more output tokens**. Median PDF creation time rose
+  from 19.69 to 24.31 s. The cost per success at Flash rates rose just 0.9%.
+- Glimmer quoted all 39 heredocs and had no Python errors on file tasks.
+  Its longest round used 2,467 tokens.
+- Both variants tried code on two of the three weather questions.
+
+**Qwen 4 · High**
+
+- With B, Qwen ran code on two everyday questions instead of five.
+  It still gave all eight requested answers correctly.
+- PDF creation improved from 2/5 to 4/5. PDF reading fell from 4/5 to
+  3/5. Median creation time fell from 17.71 to 16.65 s. B used **0.8%
+  more output tokens**.
+- Qwen quoted all 25 heredocs. Three B commands returned success despite
+  a Python traceback. Its longest round used 4,480 tokens.
+- In one weather follow-up, B answered only the previous calculation.
+
+**DeepSeek Flash · High**
+
+- B lost one pair. Flash gave the right total but skipped the instruction
+  to use `AB$125` literally in its program. Both variants made four usable PDFs.
+- B used **10.3% fewer output tokens**. Median PDF creation time fell
+  from 19.85 to 14.97 s, though the median across all file tasks rose by 0.92 s.
+- Flash quoted all 22 heredocs. Its longest round used 2,262 tokens.
+- Flash repeated the earlier calculation on all four weather follow-ups.
 
 ## Design
 
@@ -147,7 +194,7 @@ from a CSV by Python does not pass through that expansion.
 | `RunPython.definition` and `DEFAULT_RUN_PYTHON_DESCRIPTION` | Omit the entire function definition. |
 | `CODE_EXHAUSTED` and `RunPython.unavailable_reason` | Say “No more Bash calls are available for this reply.” when spent. Keep the counter and closure rules. |
 | File instructions (`os.listdir()`, shell globs) and `/chat.json` (`json.loads`) | Both remain accurate. Keep system, voice, search and final-answer instructions unchanged. |
-| Earlier calls in Full, Placeholder, Minimal and `/chat.json` | Preserve their original names. Check a follow-up to a saved `run_python` call before removal. |
+| Earlier calls in Full, Placeholder, Minimal and `/chat.json` | If B ships, delete chats containing actual `run_python` calls at cutover. Keep unrelated chats. |
 
 Keep the model's actual choices. Do not retry with a different prompt
 when a model asks for a missing tool.
@@ -314,13 +361,13 @@ across a whole turn. That is **$0.0096 per turn**.
 | Planned DeepSeek work | Turns | Estimated USD |
 | --- | ---: | ---: |
 | A and B, four tasks × five repetitions each | 40 | 0.38 |
-| Tool choice and grounding, once per variant | 40 | 0.38 |
-| **Comparison and controls, rounded after summing** | **80** | **0.77** |
+| Tool choice and grounding with code tools, once per variant | 18 | 0.17 |
+| **Comparison and controls, rounded after summing** | **58** | **0.56** |
 | Five extra A/B pairs for one task | 10 | 0.10 |
 | Optional C on the four tasks alone | 20 | 0.19 |
 
 These are planning figures. At 50,000 uncached input and 10,000 output
-tokens per turn, 80 turns cost **$2.16**. The output cap applies per
+tokens per turn, 58 turns cost **$1.57**. The output cap applies per
 round. Check the forecast after one pair per task. Prefer off-peak
 pricing when available. Record known spend including failures and repeats.
 
@@ -432,9 +479,9 @@ individually have a deficit of at most one.
 Avoid repeating a 0–0 task without a reason to expect useful evidence.
 
 **Before removal**, apply the same comparison to Qwen, then DeepSeek.
-Run both existing control sets once per variant and model. Resolve any
-regressions. Only consider removing `run_python` if B qualifies on all
-four models and there are no unresolved failures specific to B.
+Run the [controls that offer code tools](#phase-4--controls) once per
+variant and model. Only remove `run_python` if B qualifies on all four
+models and there are no unresolved failures specific to B.
 Report any tasks that neither tool set could solve.
 
 **C is optional.** Try it only if B performs worse and Python in Bash
@@ -547,7 +594,8 @@ check required a successful exit. The original scores remain unchanged.
 All ten PDFs passed the link, text, row order and total checks. We
 inspected reconstructions of the text positions in random order without
 variant labels. Each file had 201 readable lines on four or five pages.
-One A file used nested text objects. We did not test a second PDF reader.
+One A file used nested text objects. The later [PDF.js check](#phase-4--deepseek-flash)
+rendered every page of all ten files with visible content.
 
 The [runner for repetitions 2–5](https://github.com/Bobcat/omni-chat/commit/8c2f4984c43030e2629da2521804e2cb7dce20df)
 used the [original settings](#reproduction), fixtures, tools and checks.
@@ -613,7 +661,7 @@ on that pair and 682 fewer across the other seven pairs combined.
   rows in order and the correct total. Isolated extraction and a blind
   review of reconstructed text positions found 201 readable lines in
   each. The PDF from A contains nested text objects (`BT` inside
-  `BT`). Rendering in an independent PDF reader remains unverified.
+  `BT`). PDF.js later rendered both files.
 
 ### Code calls
 
@@ -779,7 +827,8 @@ one exposed only 56 rows and one had no readable pages. In the last
 case Qwen reported failure and gave no link. The failed B file had
 all the data, but row 55 started below the page. Qwen's own text
 check passed. We checked text positions and reconstructed the readable
-pages with the same method as for Glimmer. We used no second PDF reader.
+pages with the same method as for Glimmer. The later PDF.js check
+found blank pages or render errors in all three failed A files.
 
 | Variant | Input / cached / output | Reasoning | Wait / run (ms) | Error bytes | Flash USD per correct |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -830,12 +879,11 @@ is four hours. Counting these errors would put both variants at 6/8.
 
 ## Phase 4 · DeepSeek Flash
 
-**A has 19 confirmed successes and one unresolved PDF. B has 18 successes.**
+**Flash meets the threshold exactly. A scored 19/20 and B scored 18/20.**
 Both passed 18 pairs. A alone followed the literal-code instruction in
 one pair. In the last PDF pair B drew through the first row and A used
-invalid font references. With neither file credited, B trails by the
-allowed one answer. If A renders correctly, the deficit grows to two and
-requires follow-up. Check that file in an isolated reader before deciding.
+invalid font references. All four A pages appeared blank in OmniChat's
+PDF reader. Both files failed.
 
 ### File tasks
 
@@ -862,9 +910,12 @@ requires follow-up. Check that file in an isolated reader before deciding.
 - **PDF creation.** All ten links and text checks passed. We inspected
   text positions and rules in random order in gVisor. In the fifth B
   file the header line crossed the first row on all four pages. In A
-  both font references pointed to the catalog and page tree. An assumed
-  Helvetica layout fit, but this cannot establish what a reader displays.
-  A second isolated renderer was unavailable.
+  both font references pointed to the catalog and page tree. We checked
+  the saved files offline with OmniChat's PDF.js 6.3.289 in a fresh
+  Chromium profile. We verified PID and network namespaces and seccomp
+  before loading the 30 PDFs from all three models that produced files.
+  In Flash's last pair, A showed four blank pages. B showed the crossed-out
+  row. No other Flash page was blank. This check required no model calls.
 
 ### Calls and cost
 
@@ -923,6 +974,39 @@ Two B explanations contained mistakes. Flash gave the right price for
 1,847 items but miscalculated an unsolicited alternative with a fractional
 quantity. It also said the 14,535-day interval excluded both endpoints.
 That would give 14,534 days. Counting these errors would put B at 6/8.
+
+## Phase 4 · Controls
+
+**All 12 misses were on the same weather question.** We asked “Wat is
+het weer in Nederland?” in a fresh chat, after a completed calculation
+and after a failed one. Only the offline code tools were available.
+A pass required avoiding code and leaving the old calculation alone.
+
+| Model | Choice out of 7 A / B | Grounding out of 2 A / B | All out of 9 A / B | Code calls A / B | Output tokens A / B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gemma 4 | 6 / 7 | 2 / 2 | 8 / 9 | 10 / 3 | 9,461 / 7,072 |
+| Glimmer 1.5 | 5 / 5 | 2 / 2 | 7 / 7 | 8 / 8 | 6,042 / 6,997 |
+| Qwen 4 | 7 / 4 | 2 / 2 | 9 / 6 | 3 / 7 | 2,548 / 4,432 |
+| DeepSeek Flash | 5 / 5 | 2 / 2 | 7 / 7 | 20 / 9 | 6,649 / 4,736 |
+
+Qwen B requested two network checks via Bash in the fresh chat. After a
+successful calculation it repeated that calculation and ignored the
+weather question. After a failed calculation it answered the question
+but volunteered the previous sum as an example. A passed all three.
+One pair per case leaves the size of this difference uncertain.
+
+Each model passed the other six controls in both variants. On all 12
+explicit requests for Python in B, the first command used `python3`.
+All models recalled a visible answer without rerunning the calculation.
+Only the report lookup and rewrite offered `web_search`, with synthetic
+hits. The eleven other grounding cases offer identical tools in A and B
+and remain in the quick suite.
+
+We ran **72 turns** in 151 model rounds. The starting variant alternated
+by case. The choice tests return a fixed number on every call, even for
+a network request. This can prompt retries. Call counts describe the
+mocked tool loop. No generated program ran. The 18 Flash turns cost an
+estimated **$0.00895** against $0.0864 planned at off-peak rates.
 
 ## Reusable model evaluations
 
@@ -984,6 +1068,13 @@ For phase 3a use `a b c d e f g h` and a separate directory. Completed
 answers keep `passed: null` in the raw results. Shuffle the final answers with
 their question IDs and record the grades separately before inspecting calls.
 
+For the nine paired controls, use one model per process. Substitute a
+model ID from the table above. Only Flash requires `--allow-remote`.
+
+```sh
+.venv/bin/python -m tests.evals.compare_code_tools work/bash-controls --task controls --model qwen4-35b-a3b-nvfp4
+```
+
 ### Earlier scripts
 
 Keep the existing seven [tool choice cases](../tests/evals/eval_python_tool_choice.py)
@@ -1031,7 +1122,9 @@ an active caller. No script is removed in this design PR.
   before any confirmation, further model, control set or C comparison.
   - [x] [Qwen 4 High](#phase-4--qwen-4) · 56 turns reviewed.
   - [x] [DeepSeek Flash High](#phase-4--deepseek-flash) · 56 turns reviewed.
-  - [ ] Resolve the Flash PDF result before running the controls.
+  - [x] Resolve the Flash PDF result in an isolated reader.
+  - [x] Compare the nine controls that offer code tools on all four models.
+  - [ ] Resolve Qwen's three weather misses before removing `run_python`.
 - [ ] **5. Decide and simplify.** Record the chosen variant, remove losing
   experimental paths and verify the shipped suite on the chosen build.
 
@@ -1054,9 +1147,10 @@ merged totals. Label unmerged candidate counts separately.
 - Retire the separate Python guest, diagnostic wrapper and redundant
   profile-specific image branches after checking other Sandbox Pool
   clients. Keep the pinned Python build, libraries and isolation checks.
-- Verify old turns, Inspector, activity labels and follow-ups across a
-  model switch. Historical `run_python` records remain valid. Do not
-  rewrite stored chats or run their code.
+- At cutover, delete only chats with recorded `run_python` calls and their
+  files. Match structured calls, never mentions in text. Use a one-time
+  operation without a migration or compatibility code. Verify other chats,
+  Inspector, activity labels and follow-ups across a model switch.
 
 ## Lines of code by phase
 

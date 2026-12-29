@@ -52,7 +52,7 @@ def matches(pattern, value):
     return re.search(pattern, value, re.IGNORECASE) is not None
 
 
-async def evaluate(pool, case, controls=None, *, save_turn=None):
+async def evaluate(pool, case, controls=None, *, save_turn=None, bash_only=None):
     searches = []
     routes = case["searches"]
     matched = set()
@@ -81,7 +81,10 @@ async def evaluate(pool, case, controls=None, *, save_turn=None):
             message = "Unexpected local tool call in the search eval."
             runner = Mock(spec=SandboxPool, available=True)
             runner.run.side_effect = SandboxError(message)
-        handlers = select_reply_tools(WebSearch(search_client), owner="eval", runner=runner, allow_bash=True)
+        handlers = select_reply_tools(WebSearch(search_client), owner="eval",
+                                      runner=None if bash_only else runner, allow_bash=True)
+        if bash_only and runner is not None:
+            handlers.append(bash_only(runner, owner="eval"))
         with (
             patch("app.conversation.model.datetime") as clock,
             patch("app.tools.web_search.date", wraps=date) as search_date,

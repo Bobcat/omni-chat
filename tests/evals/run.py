@@ -128,9 +128,10 @@ async def evaluate(pool, controls, runner, group, key, case, directory, *, bash_
     observed = ObservedRunner(runner) if group not in ("Choice", "Grounding") else None
     start = monotonic()
     if group == "Choice":
-        _, _, errors = await choice.evaluate(pool, case, controls=controls, save_turn=saved.append)
+        _, _, errors = await choice.evaluate(pool, case, controls=controls, save_turn=saved.append, bash_only=bash_only)
     elif group == "Grounding":
-        _, _, tool_errors, answer_errors = await grounding.evaluate(pool, case, controls, save_turn=saved.append)
+        _, _, tool_errors, answer_errors = await grounding.evaluate(pool, case, controls, save_turn=saved.append,
+                                                                    bash_only=bash_only)
         errors = tool_errors + answer_errors
     else:
         errors = []
@@ -187,15 +188,17 @@ def summary(rows):
         print(f"{group:14} {score:>5} {review:6} {calls:6} {str(output):>8} {seconds:8.1f} {cost:>11}")
 
 
+def control_cases():
+    yield from (("Choice", c[0], c) for c in choice.CASES)
+    searches = json.loads(Path(__file__).with_name("search_grounding_cases.json").read_text())
+    yield from (("Grounding", c["name"], c) for c in searches)
+
+
 async def run(args):
     runner = SandboxPool.configured()
     if not runner or not runner.available:
         raise RuntimeError("Sandbox Pool unavailable")
-    suite = []
-    if not args.tasks:
-        suite.extend(("Choice", c[0], c) for c in choice.CASES)
-        searches = json.loads(Path(__file__).with_name("search_grounding_cases.json").read_text())
-        suite.extend(("Grounding", c["name"], c) for c in searches)
+    suite = [] if args.tasks else list(control_cases())
     suite.extend((NAMES[i], i, c) for i, c in tasks(args.tasks or QUICK).items())
     settings = load_settings()["llm_pool"]
     url = os.environ.get("OMNICHAT_LLM_POOL_URL", "http://127.0.0.1:8011")
