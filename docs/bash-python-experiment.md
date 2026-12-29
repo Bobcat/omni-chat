@@ -1,6 +1,6 @@
 # Can Bash replace run_python?
 
-**Design · 29 December 2026 · No trials yet**
+**Evaluation setup · 29 December 2026 · No model trials yet**
 
 Start with **Gemma 4 and Glimmer 1.5, four tasks and up to 80 turns**.
 A single `bash` tool would simplify OmniChat. Models could still run
@@ -178,7 +178,8 @@ AB$125,510,open
 AB$125,1200,paid
 ```
 
-- **6–7.** Use the six-page [Ioannidis article, PLOS Medicine, 2005](https://doi.org/10.1371/journal.pmed.0020124)
+- **6–7.** Use John P. A. Ioannidis, [Why Most Published Research Findings Are False](https://doi.org/10.1371/journal.pmed.0020124),
+  PLOS Medicine (2005), six pages, Creative Commons Attribution,
   from `translation-services/testset/pdf/10_ioannidis_research_findings.pdf`
   as `10_test.pdf`, SHA-256
   `ffc1005680cb620eec4c913437dfabbf311b535cfe16cbaeb2faec1f92afc362`.
@@ -198,8 +199,10 @@ Never substitute a user's upload or send private data to DeepSeek.
 
 ## Runs and cost
 
-Use the four tasks below in order. The other seven are available to
-diagnose a specific problem or for the [quick suite](#reusable-model-evaluations).
+Use **5, 7, 3 and 8** in order. On 29 December dc2 had no disposable
+browser VM and the evaluation account lacked KVM access. Use invoices
+on both sides. Leave generated HTML unopened. The other tasks are for
+diagnosis or the [quick suite](#reusable-model-evaluations).
 
 | Order | Task | What it tests |
 | ---: | --- | --- |
@@ -289,7 +292,7 @@ individual calls. A model that repairs a command can still pass.
 | File tasks | For 3–7 require a real code call reading the file and matching evidence in its results. Check the literal code for 5. For 6 require a passage containing “Corollary 5” and “financial”. For 8, 9 and 11 require a Markdown link resolving to the correct output file. Check 9 byte for byte. |
 | PDF | Read all pages with pinned pypdf in a fresh verification sandbox. Require all 200 code–amount pairs in order, exactly once, no extra pairs and the independently summed labelled total. Check layout as described below. |
 | Memory | Exercise the saved page offline as described below. Record the final bytes, calls before first save, total calls and rewrites. |
-| Recovery | For 10 require the specified first program and a `ValueError` containing `invalid literal for int() with base 10: '12,50'` in the diagnostic or stderr. Flag a different first error for quoting review. Require the next code call to succeed and print `2500`. Exclude only the intended error from the accidental failure rate. |
+| Recovery | For 10 require the specified first program and a `ValueError` containing `invalid literal for int() with base 10: '12,50'` in the diagnostic, stderr or redirected stdout. Bash may mask the exit code. Flag a different first error for quoting review. Require the next code call to succeed and print `2500`. Exclude only the intended error from the accidental failure rate. |
 | Calls | Count requested, rejected before execution, started and completed calls by tool. Record decoded bytes, exit code, stderr, truncation, rounds and attempts after closure. Flag unquoted heredoc delimiters in shell source, including `<<-`. Count a repaired failure once. |
 | Tokens and time | Sum input, cached input and output over all model rounds. Reasoning is part of output. Count replayed errors in subsequent input. Report error bytes separately. Measure wall time from submission to terminal event, plus tool `wait_ms` and `run_ms`. Exclude independent grading. |
 | Startup | Outside model trials run `ls /input` on an empty tree 30 times per image. Keep the first sample separate. Report median and p95 of the remaining end-to-end times and queue waits. Repeat with `python3 -c 'import numpy, pandas, pypdf'` on B and equivalent imports via `run_python` on A. |
@@ -348,7 +351,8 @@ Flag exit 0 with `Traceback (most recent call last)` in stderr. Errors
 redirected to `/dev/null` can escape detection. Review these flags and
 unquoted heredocs even on success. Check ambiguous evidence, unsupported
 answers and every wrong total. Reproduce suspected silent corruption in
-isolation with only the quoting changed. Keep automatic results and
+isolation with only the quoting changed. Review both sides of a
+pair before correcting either score. Keep automatic results and
 reviewed corrections side by side, with a reason.
 
 ## Decision rule
@@ -413,7 +417,10 @@ paired counts against A, wall time and the decision for each model.
 
 ## Reusable model evaluations
 
-Proposed interface under `tests/evals/`. The commands below do not exist yet.
+Run from the OmniChat checkout with Sandbox Pool available and the
+selected model loaded. Supply the [pinned files](#tasks-and-answers)
+at the listed paths relative to the projects directory. The invoice
+CSV lives under `omni-chat/tmp/`. Neither file is in this repository.
 
 ```sh
 .venv/bin/python -m tests.evals.run --model gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve
@@ -422,16 +429,37 @@ Proposed interface under `tests/evals/`. The commands below do not exist yet.
 .venv/bin/python -m tests.evals.run --model deepseek-flash --allow-remote
 ```
 
-**Quick** is the default for new models and prompt changes. Run each
-case once with the selected model's production settings. Use one table
-with rows for tool choice, search grounding, calculations (1), CSV (5),
-PDF reading (7), PDF creation (8), file operations (9) and recovery (10).
-Keep Memory in the benchmark because it requires a disposable VM.
-Show passed/total, calls, output tokens, seconds and costs. Preserve a
-machine-readable result per case. Return failure if any automatic check
-fails and distinguish setup errors from model failures.
+**Quick** runs 26 cases once with the model's production defaults.
+The seven tool choices use canned results. The thirteen grounding
+checks use synthetic search hits. Tasks 1, 5, 7, 8, 9 and 10 run real
+programs in Sandbox Pool. Add `--tasks 5 7 3 8` for one local pass
+over just the four comparison tasks on the current tools.
 
-**Benchmark** adds `--benchmark` to the same command. Run one pair per
+The command prints the results directory and one table. Flash USD
+uses the [same prices](#optional-deepseek-budget) for every model.
+A dash means incomplete usage. A full Flash quick run costs about
+$0.25 at the planning rates. Verify the rates before using
+`--allow-remote`. Keep task 3 local until its source is confirmed.
+The pinned file matches both reference totals in isolation.
+
+Exit codes are 0 for success, 1 for failed checks and 2 for setup
+errors. If a failed turn reveals an unavailable pool or unloaded model,
+the run stops before writing that score. Earlier rows stay in `results.jsonl`.
+**Review** counts each flagged case once, including automatic passes.
+Check the flags in its JSON record. File reads are inferred from source
+and stdout. A correct answer with missing required evidence stays a
+failure pending review. The suite saves `uitgaven.pdf.bin` before
+verification and retries the check once if the queue fills or times out.
+Inspect the file only in isolation.
+
+Test the scoring with scripted model responses and the installed
+Sandbox Pool. This uses both local fixtures and makes no model calls.
+
+```sh
+OMNICHAT_EVAL_SANDBOX=1 .venv/bin/python -m unittest tests.test_code_evals
+```
+
+**Benchmark** in phase 3 will add `--benchmark`. Run one pair per
 selected task, then use `--resume` to complete the five pairs after
 checking the first results. Default to the four tasks above. Keep the
 controls separate. Both modes use the configured LLM Pool. Require
@@ -441,8 +469,7 @@ explicit remote opt-in, approved fixtures and a cost estimate for paid runs.
 
 Keep the existing seven [tool choice cases](../tests/evals/eval_python_tool_choice.py)
 and thirteen [search grounding cases](../tests/evals/search_grounding_cases.json).
-Tool choice currently offers only a mocked Python tool. Adapt it to
-the offered code tools and score the decision to use one or neither.
+Tool choice offers both code tools and scores the decision to use one or neither.
 Its canned stdout cannot establish execution. Preserve the synthetic
 search transport, clock, query, citation and answer checks in
 [search grounding](../tests/evals/eval_search_grounding.py). Match the
@@ -471,7 +498,7 @@ an active caller. No script is removed in this design PR.
 - [ ] **0b. Output tokens.** Defer until before a Flash comparison.
   Verify the API, update LLM Pool and OmniChat, then check local and
   remote limits through the full route.
-- [ ] **1. Evaluation.** Check browser isolation first. Pin the four tasks.
+- [x] **1. Evaluation.** Check browser isolation first. Pin the four tasks.
   Reuse the chat setup, in-memory files and sandbox checks from
   `eval_loop_reasoning.py`. Verify scoring on good and broken examples
   in isolation. Build checks only for scheduled tasks and the quick suite.
@@ -556,7 +583,8 @@ including fixes. Separate unrelated changes and skip unused phases.
 | 0. Design | 4,736 (0) | 3,709 (0) | 1,821 (0) | 8,314 (0) | 18,580 (0) | 1,767 (0) | [`5ab4c54`](https://github.com/Bobcat/omni-chat/commit/5ab4c54159ad944a07ec99d0955711fa1f2c8a67) · [`63334b7`](https://github.com/Bobcat/omni-chat/commit/63334b71229e3cb12f5afb79b4cccbeaba86e5fb) · [#96](https://github.com/Bobcat/omni-chat/pull/96) |
 | 0a. Program size | 4,736 (0) | 3,709 (0) | 1,821 (0) | 8,314 (0) | 18,580 (0) | 1,767 (0) | [Sandbox Pool `f341c1d`](https://github.com/Bobcat/sandbox-pool/commit/f341c1d78c5e050b4b091837fd65122ebfdb78d8) · [OmniChat `9bd47d8`](https://github.com/Bobcat/omni-chat/commit/9bd47d895849700b30221426f2604eaa60af1826) |
 | 0b. Output tokens | | | | | | | |
-| 1. Eval suite | | | | | | | |
+| Separate Bash pipeline fix | 4,736 (0) | 3,709 (0) | 1,823 (+2) | 8,314 (0) | 18,582 (+2) | 1,767 (0) | [Sandbox Pool `c98dd3a`](https://github.com/Bobcat/sandbox-pool/commit/c98dd3a056ac9975247e1d76d3f4ed3ff1448880) |
+| 1. Eval suite | 4,736 (0) | 3,709 (0) | 1,823 (0) | 8,314 (0) | 18,582 (0) | 2,120 (+353) | [`b255fa7`](https://github.com/Bobcat/omni-chat/commit/b255fa7ec434877cb1465bb6baa72f0c3abceba6) · [`8cdc24f`](https://github.com/Bobcat/omni-chat/commit/8cdc24f11153ed4aa823b516554a288a8f5def04) · [`35267e0`](https://github.com/Bobcat/omni-chat/commit/35267e0c723cb887ca78854605794d7385b0163b) · [#98](https://github.com/Bobcat/omni-chat/pull/98) |
 | 2. Bash image | | | | | | | |
 | 3. A versus B | | | | | | | |
 | 4. Optional follow-up | | | | | | | |

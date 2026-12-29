@@ -27,11 +27,11 @@ def grade(row, answer, failed, decisions, pending):
 
 
 def usage(steps):
-    data = [s["metrics"] for s in steps]
+    data = [s.get("metrics", {}) for s in steps]
     counts = {}
     for key in ("prompt", "cached_prompt", "output", "reasoning"):
         values = [m.get(f"engine_{key}_tokens") for m in data]
-        counts[key] = None if None in values else sum(values)
+        counts[key] = None if not values or None in values else sum(values)
     peak = cost = cold = None
     if counts["prompt"] is not None and counts["output"] is not None:
         peak = max(m["engine_prompt_tokens"] + m["engine_output_tokens"] for m in data)
