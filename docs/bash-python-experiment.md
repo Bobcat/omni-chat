@@ -539,8 +539,8 @@ merged totals. Label unmerged candidate counts separately.
 ## Lines of code by phase
 
 Follow the [filesystem counting rules](persistent-chat-filesystem.md#lines-of-code-by-phase).
-Count tracked Python in both `app/` trees and `sandbox_pool/`, and
-OmniChat JavaScript under `static/src/`. Exclude generated files, vendor
+Count tracked Python in OmniChat’s `app/` and Sandbox Pool’s `sandbox_pool/`,
+plus OmniChat JavaScript under `static/src/`. Exclude generated files, vendor
 code, tests, blank and comment-only lines. Track `tests/evals/` Python
 separately so suite growth and deletions remain visible. JSON settings
 and documentation do not count.
@@ -551,17 +551,17 @@ Net production LOC from the preceding phase. Keep these ranges fixed.
 Review the diff together near an upper bound. Candidate estimates assume
 B wins and the other clients can retire the Python profile.
 
-| Phase | OmniChat Python Δ | JS Δ | Sandbox Pool Δ | LLM Pool Δ | Total Δ |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 0. Design | 0 | 0 | 0 | 0 | 0 |
-| 0a. Program size | 0 to +2 | 0 | 0 | 0 | 0 to +2 |
-| 0b. Output tokens | 0 | 0 | 0 | 0 | 0 |
-| 1. Eval suite | 0 | 0 | 0 | 0 | 0 |
-| 2. Bash image | 0 | 0 | −8 to +16 | 0 | −8 to +16 |
-| 3. A versus B | 0 to +6 | 0 | 0 | 0 | 0 to +6 |
-| 4. Optional follow-up | 0 | 0 | 0 | 0 | 0 |
-| 5. Remove separate tool if B wins | −75 to −40 | 0 | −48 to −24 | 0 | −123 to −64 |
-| **If B wins** | **−75 to −32** | **0** | **−56 to −8** | **0** | **−131 to −40** |
+| Phase | OmniChat Python Δ | JS Δ | Sandbox Pool Δ | Total Δ |
+| --- | ---: | ---: | ---: | ---: |
+| 0. Design | 0 | 0 | 0 | 0 |
+| 0a. Program size | 0 to +2 | 0 | 0 | 0 to +2 |
+| 0b. Output tokens | 0 | 0 | 0 | 0 |
+| 1. Eval suite | 0 | 0 | 0 | 0 |
+| 2. Bash image | 0 | 0 | −8 to +16 | −8 to +16 |
+| 3. A versus B | 0 to +6 | 0 | 0 | 0 to +6 |
+| 4. Optional follow-up | 0 | 0 | 0 | 0 |
+| 5. Remove separate tool if B wins | −75 to −40 | 0 | −48 to −24 | −123 to −64 |
+| **If B wins** | **−75 to −32** | **0** | **−56 to −8** | **−131 to −40** |
 
 Allow +250 to +450 Python lines in `tests/evals/` for the shared command
 and scoring in phase 1. Memory adds +50 to +90 for grading alone.
@@ -577,15 +577,15 @@ integration before phase 5.
 Enter totals with deltas in parentheses. Link the reviewed code commits,
 including fixes. Separate unrelated changes and skip unused phases.
 
-| Phase | OmniChat Python | JS | Sandbox Pool | LLM Pool | Production total | Eval Python | Commit hashes |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| Baseline | 4,736 | 3,709 | 1,821 | 8,314 | 18,580 | 1,767 | [OmniChat `4b30731`](https://github.com/Bobcat/omni-chat/commit/4b30731f2289f592062670e687ec1e68bbeb44d5) · [Sandbox Pool `0d88a1f`](https://github.com/Bobcat/sandbox-pool/commit/0d88a1f33d899cd0674195d95e8178b891f641fe) · [LLM Pool `32ad0db`](https://github.com/Bobcat/llm-pool/commit/32ad0db4a3357e14b61653283d80ea3fd7058160) |
-| 0. Design | 4,736 (0) | 3,709 (0) | 1,821 (0) | 8,314 (0) | 18,580 (0) | 1,767 (0) | [`5ab4c54`](https://github.com/Bobcat/omni-chat/commit/5ab4c54159ad944a07ec99d0955711fa1f2c8a67) · [`63334b7`](https://github.com/Bobcat/omni-chat/commit/63334b71229e3cb12f5afb79b4cccbeaba86e5fb) · [#96](https://github.com/Bobcat/omni-chat/pull/96) |
-| 0a. Program size | 4,736 (0) | 3,709 (0) | 1,821 (0) | 8,314 (0) | 18,580 (0) | 1,767 (0) | [Sandbox Pool `f341c1d`](https://github.com/Bobcat/sandbox-pool/commit/f341c1d78c5e050b4b091837fd65122ebfdb78d8) · [OmniChat `9bd47d8`](https://github.com/Bobcat/omni-chat/commit/9bd47d895849700b30221426f2604eaa60af1826) |
-| 0b. Output tokens | | | | | | | |
-| Separate Bash pipeline fix | 4,736 (0) | 3,709 (0) | 1,823 (+2) | 8,314 (0) | 18,582 (+2) | 1,767 (0) | [Sandbox Pool `c98dd3a`](https://github.com/Bobcat/sandbox-pool/commit/c98dd3a056ac9975247e1d76d3f4ed3ff1448880) |
-| 1. Eval suite | 4,736 (0) | 3,709 (0) | 1,823 (0) | 8,314 (0) | 18,582 (0) | 2,120 (+353) | [`b255fa7`](https://github.com/Bobcat/omni-chat/commit/b255fa7ec434877cb1465bb6baa72f0c3abceba6) · [`8cdc24f`](https://github.com/Bobcat/omni-chat/commit/8cdc24f11153ed4aa823b516554a288a8f5def04) · [`35267e0`](https://github.com/Bobcat/omni-chat/commit/35267e0c723cb887ca78854605794d7385b0163b) · [#98](https://github.com/Bobcat/omni-chat/pull/98) |
-| 2. Bash image | | | | | | | |
-| 3. A versus B | | | | | | | |
-| 4. Optional follow-up | | | | | | | |
-| 5. Decision | | | | | | | |
+| Phase | OmniChat Python | JS | Sandbox Pool | Production total | Eval Python | Commit hashes |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Baseline | 4,736 | 3,709 | 1,821 | 10,266 | 1,767 | [OmniChat `4b30731`](https://github.com/Bobcat/omni-chat/commit/4b30731f2289f592062670e687ec1e68bbeb44d5) · [Sandbox Pool `0d88a1f`](https://github.com/Bobcat/sandbox-pool/commit/0d88a1f33d899cd0674195d95e8178b891f641fe) |
+| 0. Design | 4,736 (0) | 3,709 (0) | 1,821 (0) | 10,266 (0) | 1,767 (0) | [`5ab4c54`](https://github.com/Bobcat/omni-chat/commit/5ab4c54159ad944a07ec99d0955711fa1f2c8a67) · [`63334b7`](https://github.com/Bobcat/omni-chat/commit/63334b71229e3cb12f5afb79b4cccbeaba86e5fb) · [#96](https://github.com/Bobcat/omni-chat/pull/96) |
+| 0a. Program size | 4,736 (0) | 3,709 (0) | 1,821 (0) | 10,266 (0) | 1,767 (0) | [Sandbox Pool `f341c1d`](https://github.com/Bobcat/sandbox-pool/commit/f341c1d78c5e050b4b091837fd65122ebfdb78d8) · [OmniChat `9bd47d8`](https://github.com/Bobcat/omni-chat/commit/9bd47d895849700b30221426f2604eaa60af1826) |
+| 0b. Output tokens | | | | | | |
+| Separate Bash pipeline fix | 4,736 (0) | 3,709 (0) | 1,823 (+2) | 10,268 (+2) | 1,767 (0) | [Sandbox Pool `c98dd3a`](https://github.com/Bobcat/sandbox-pool/commit/c98dd3a056ac9975247e1d76d3f4ed3ff1448880) |
+| 1. Eval suite | 4,736 (0) | 3,709 (0) | 1,823 (0) | 10,268 (0) | 2,120 (+353) | [`b255fa7`](https://github.com/Bobcat/omni-chat/commit/b255fa7ec434877cb1465bb6baa72f0c3abceba6) · [`8cdc24f`](https://github.com/Bobcat/omni-chat/commit/8cdc24f11153ed4aa823b516554a288a8f5def04) · [`35267e0`](https://github.com/Bobcat/omni-chat/commit/35267e0c723cb887ca78854605794d7385b0163b) · [#98](https://github.com/Bobcat/omni-chat/pull/98) |
+| 2. Bash image (unmerged candidate) | 4,736 (0) | 3,709 (0) | 1,830 (+7) | 10,275 (+7) | 2,120 (0) | [Sandbox Pool `051699f`](https://github.com/Bobcat/sandbox-pool/commit/051699fd84f60edff2104eaff7fbf5080be2848b) · [`af8f33d`](https://github.com/Bobcat/sandbox-pool/commit/af8f33d5dea7a38230269666eb5320954c0da3f3) · [#13](https://github.com/Bobcat/sandbox-pool/pull/13) |
+| 3. A versus B | | | | | | |
+| 4. Optional follow-up | | | | | | |
+| 5. Decision | | | | | | |
