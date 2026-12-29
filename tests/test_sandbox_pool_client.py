@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from starlette.requests import Request
 
+from app.config import LIMITS
 from app.conversation.controller import Conversation
 from app.conversation.store import ChatStore
 from app.files import TemporaryFiles
@@ -299,11 +300,49 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         runner.run.assert_not_awaited()
 
 
+    async def test_each_program_has_its_own_timeout_and_can_recover(self):
+        async def run(deadline, *, on_admitted, **kwargs):
+            on_admitted()
+            if kwargs["code"] == CODE:
+                await asyncio.Event().wait()
+            return ProgramResult("42")
+
+        async def stream_reply(messages, **kwargs):
+            if messages[-1]["role"] == "user":
+                yield [python_call(CODE)]
+            elif messages[-1]["tool_call_id"] == "python":
+                self.assertIn("timed out", messages[-1]["content"])
+                self.assertFalse(kwargs["tools_closed"])
+                yield [python_call("print(42)", "retry")]
+            else:
+                self.assertEqual(json.loads(messages[-1]["content"])["stdout"], "42")
+                yield "42"
+
+        runner = SimpleNamespace(available=True, run=run)
+        pool = SimpleNamespace(stream_reply=stream_reply)
+        limits = LIMITS.model_copy(update={"code_timeout_s": 0.05})
+        with patch("app.tools.run_python.LIMITS", limits):
+            for spoken in (False, True):
+                chat = Conversation()
+                async with asyncio.timeout(2):
+                    events = [event async for event in chat.reply(
+                        pool, "Calculate.", spoken=spoken, handlers=[RunPython(runner, owner="guest")])]
+                self.assertEqual(events[-1], {"type": "done"})
+                self.assertEqual([t["outcome"] for t in chat.turns[0].tool_outcomes], ["failed", "succeeded"])
+
     async def test_cancelling_the_conversation_closes_the_probe_socket(self):
+        for admitted in (False, True):
+            with self.subTest(admitted=admitted):
+                await self.cancel_program(admitted)
+
+    async def cancel_program(self, admitted):
         received, closed = asyncio.Event(), asyncio.Event()
 
         async def respond(reader, writer):
-            await receive(reader)
+            job = await receive(reader)
+            if admitted:
+                writer.write(frame({"run_id": job["run_id"], "status": "admitted", "storage": "volatile-v2"}))
+                await reader.readexactly(job["program_size"])
             received.set()
             self.assertEqual(await reader.read(), b"")
             closed.set()
@@ -318,6 +357,8 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             async with aclosing(conversation.reply(pool, "Run a calculation.", handlers=[RunPython(runner, owner="guest")])) as events:
                 self.assertEqual(await anext(events), {"type": "model_round", "round": 1})
                 self.assertEqual((await anext(events))["status"], "waiting")
+                if admitted:
+                    self.assertEqual((await asyncio.wait_for(anext(events), 1))["status"], "started")
                 pending = asyncio.create_task(anext(events))
                 try:
                     await asyncio.wait_for(received.wait(), timeout=1)

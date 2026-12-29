@@ -89,12 +89,12 @@ class RunPython(ReplyTool):
                 self.files.require_owner()
             ready.set_result(monotonic())
 
-        async def run(deadline: float) -> ProgramResult:
+        async def run() -> ProgramResult:
             try:
-                async with asyncio.timeout_at(deadline), self._serial:
+                async with self._serial, asyncio.timeout(LIMITS.code_timeout_s) as timer:
                     snapshot = await self.files.load() if self.files else ()
                     result = await self.runner.run(
-                        deadline, code=code, profile=self._profile, fairness_key=self.owner, on_admitted=admitted,
+                        timer.when(), code=code, profile=self._profile, fairness_key=self.owner, on_admitted=admitted,
                         files=snapshot, public=self.public, chat_json=prepared.chat_json,
                     )
                     if (self.files and result.output is not None and result.exit_code is not None
@@ -122,7 +122,7 @@ class RunPython(ReplyTool):
                 status = "discarded: deadline" if self.files and ready.done() else None
                 if prepared.publication == "unknown":
                     status = "unknown"
-                raise ToolError(f"{self._name} did not complete before the reply deadline.", files=status) from None
+                raise ToolError(f"{self._name} timed out.", files=status) from None
             except SandboxError as exc:
                 status = f"discarded: {exc.reason or 'failed'}" if self.files and ready.done() else None
                 raise ToolError(str(exc), files=status) from exc

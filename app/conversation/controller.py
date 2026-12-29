@@ -8,7 +8,7 @@ from traceback import clear_frames
 from typing import Any
 
 from app import prompts
-from app.config import LIMITS, SANDBOX_CHAT_JSON, TOOL_HISTORY_MODE, ChatSettings
+from app.config import SANDBOX_CHAT_JSON, TOOL_HISTORY_MODE, ChatSettings
 from app.conversation.compaction import HistoryIndex, compact, encoded, tokens
 from app.conversation.instructions import reply_instructions
 from app.conversation.model import ChatJSON, ChatTurn, TurnReasoning, tool_event
@@ -16,10 +16,6 @@ from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
 from app.upstreams.llm.client import ContextLimitExceeded, LLMPool, PoolError, output_budget
 from app.upstreams.llm.trace import PoolTrace
 from app.upstreams.sandbox.client import MAX_CHAT_BYTES
-
-
-REPLY_TIMEOUT_S = LIMITS.reply_timeout_s
-FINAL_REPLY_RESERVE_S = LIMITS.final_reply_reserve_s
 
 
 def _with_status(message: dict, **fields) -> dict:
@@ -170,8 +166,6 @@ class Conversation:
             self.playback = SpokenReply(response_id, turn)
         handlers = {handler.definition["function"]["name"]: handler for handler in handlers}
         try:
-            loop = asyncio.get_running_loop()
-            deadline = tool_deadline = None
             tools_closed = False
             seen_ids: set[str] = set()
             writer = None
@@ -186,7 +180,6 @@ class Conversation:
             if auto:
                 header = tokens(base + context) + encoded(tools)
             while True:
-                tools_closed |= tool_deadline is not None and loop.time() >= tool_deadline
                 # A returning runner must wait for the next round's file snapshot.
                 unavailable = {name: reason for name, handler in handlers.items()
                                if seen_ids and (reason := handler.unavailable_reason)}
@@ -262,14 +255,7 @@ class Conversation:
                 )
                 try:
                     async with aclosing(upstream) as events:
-                        while True:
-                            delta_deadline = tool_deadline if not tools_closed and not round_chunks else deadline
-                            if delta_deadline is not None and loop.time() >= delta_deadline:
-                                raise TimeoutError
-                            async with asyncio.timeout_at(delta_deadline):
-                                chunk = await anext(events, None)
-                            if chunk is None:
-                                break
+                        async for chunk in events:
                             if charge and not isinstance(chunk, dict):
                                 charge(chunk)
                             if isinstance(chunk, dict):
@@ -306,15 +292,6 @@ class Conversation:
                     step["status"] = "context_limit_exceeded"
                     if trace and trace.pending:
                         yield trace.event(step, exc.code)
-                    continue
-                except TimeoutError:
-                    if deadline is None or tools_closed or round_chunks or not tool_deadline <= loop.time() < deadline:
-                        raise
-                    step["status"] = "timeout"
-                    retrying = False
-                    tools_closed = True
-                    if trace and trace.pending:
-                        yield trace.event(step, "timeout")
                     continue
                 finally:
                     round_text = "".join(round_chunks)
@@ -376,10 +353,6 @@ class Conversation:
                     else:
                         batch.append((tool, handler, prepared, None))
 
-                if tool_deadline is None:
-                    deadline = loop.time() + REPLY_TIMEOUT_S
-                    tool_deadline = deadline - FINAL_REPLY_RESERVE_S
-
                 tasks = {}
                 results = {}
 
@@ -419,7 +392,7 @@ class Conversation:
                             if "query" in prepared.activity:
                                 tool["query"] = prepared.activity["query"]
                             tasks[call_id] = asyncio.create_task(prepared.timed_run(
-                                tool_deadline, tool, chat_json if handler.file_access else None,
+                                tool, chat_json if handler.file_access else None,
                             ))
                             status = "waiting" if prepared.ready is not None else "started"
                             yield tool_event(round_number, tool, status, **prepared.activity)

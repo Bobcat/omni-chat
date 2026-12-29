@@ -168,8 +168,44 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             base_url="https://api.deepseek.com",
             transport=httpx.MockTransport(unexpected_request),
         ) as client:
-            with self.assertRaisesRegex(WebSearchError, "invalid"):
+            with self.assertRaisesRegex(WebSearchError, "non-empty string for query"):
                 await WebSearch(client).search(WebSearch.prepare('{"query":" ","language":"en"}'))
+
+    def test_invalid_search_fields_explain_the_allowed_values(self):
+        for fields, hint in [
+            ({"recent_days": 0}, f"1 to {LIMITS.search_days} for recent_days"),
+            ({"recent_days": True}, "integer"),
+            ({"extra": 1}, "only query, language"),
+        ]:
+            with self.subTest(fields=fields), self.assertRaisesRegex(WebSearchError, hint):
+                WebSearch.prepare(json.dumps({"query": "weer", "language": "nl", **fields}))
+
+    async def test_model_can_shorten_a_refused_query(self):
+        searches = []
+
+        def llm_pool(request):
+            messages = json.loads(request.content)["messages"]
+            if messages[-1]["role"] == "user":
+                return stream(("response.completed", {"tool_calls": [search_call("long", "é" * 129)]}))
+            result = json.loads(messages[-1]["content"])
+            if messages[-1]["tool_call_id"] == "long":
+                self.assertEqual(result, {"error": "The query has 129 characters. Use at most 96.",
+                                          "search_calls_remaining": 3})
+                return stream(("response.completed", {"tool_calls": [search_call("short", "weer")]}))
+            self.assertEqual(result["search_calls_remaining"], 2)
+            return stream(("response.output_text.delta", {"delta": "Geen resultaten."}), ("response.completed", {}))
+
+        def search(request):
+            searches.append(json.loads(request.content)["query"])
+            return httpx.Response(200, json={"results": []})
+
+        async with (
+            httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm,
+            httpx.AsyncClient(base_url="https://search.example", transport=httpx.MockTransport(search)) as client,
+        ):
+            events = await search_reply(Conversation(), LLMPool(llm, "gemma"), "Zoek dit op.", WebSearch(client))
+        self.assertEqual(events[-1], {"type": "done"})
+        self.assertEqual(searches, ["weer lang:nl"])
 
     async def test_incomplete_tool_call_stops_before_search_and_model_followup(self):
         requests = []
@@ -289,6 +325,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[1]["messages"][-2]["tool_calls"], [call])
         tool_result = requests[1]["messages"][-1]
         self.assertEqual(tool_result["tool_call_id"], call["id"])
+        self.assertIn('"nl,en"', events[1]["error"])
         self.assertEqual(json.loads(tool_result["content"]), {"error": events[1]["error"], "search_calls_remaining": 3})
 
     async def test_parallel_searches_and_later_round_keep_model_order(self):
@@ -483,14 +520,13 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conversation.turns[-1].status, "failed")
         self.assertEqual(conversation._model_history("full"), [])
 
-    async def test_direct_answer_does_not_use_tool_deadline(self):
+    async def test_direct_answer_with_and_without_search(self):
         for search in (None, WebSearch(None)):
             with self.subTest(search_enabled=search is not None):
                 requests = []
 
                 async def llm_pool(request):
                     requests.append(json.loads(request.content))
-                    await asyncio.sleep(0.03)
                     return stream(
                         ("response.output_text.delta", {"delta": "Hallo."}),
                         ("response.completed", {}),
@@ -498,8 +534,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
 
                 async with httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm_client:
                     conversation = Conversation()
-                    with patch.multiple("app.conversation.controller", REPLY_TIMEOUT_S=0.02, FINAL_REPLY_RESERVE_S=0.01):
-                        events = await search_reply(conversation, LLMPool(llm_client, "gemma"), "Hoi.", search)
+                    events = await search_reply(conversation, LLMPool(llm_client, "gemma"), "Hoi.", search)
 
                 self.assertEqual(len(requests), 1)
                 self.assertEqual("tools" in requests[0], search is not None)
@@ -507,22 +542,21 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                     {"type": "model_round", "round": 1}, {"type": "delta", "text": "Hallo."}, {"type": "done"},
                 ])
 
-    async def test_search_cutoff_starts_after_first_batch_and_closes_silent_later_round(self):
+    async def test_slow_model_can_search_again_after_a_minute(self):
         requests = []
-        cancelled = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        clock, elapsed = loop.time, 0
 
         async def llm_pool(request):
+            nonlocal elapsed
             requests.append(json.loads(request.content))
             if len(requests) == 1:
-                await asyncio.sleep(0.12)
                 return stream(("response.completed", {"tool_calls": [search_call("weather", "weer")]}))
             if len(requests) == 2:
-                try:
-                    await asyncio.Event().wait()
-                finally:
-                    cancelled.set()
+                elapsed += 61
+                return stream(("response.completed", {"tool_calls": [search_call("rain", "regen")]}))
             return stream(
-                ("response.output_text.delta", {"delta": "Regen [1]."}),
+                ("response.output_text.delta", {"delta": "Regen [2]."}),
                 ("response.completed", {}),
             )
 
@@ -537,14 +571,11 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         ):
             conversation = Conversation()
             pool = LLMPool(llm_client, "gemma")
-            with patch.multiple("app.conversation.controller", REPLY_TIMEOUT_S=1.0, FINAL_REPLY_RESERVE_S=0.9):
-                async with asyncio.timeout(2):
-                    events = await search_reply(conversation, pool, "Zoek dit op.", WebSearch(search_client))
+            with patch.object(loop, "time", lambda: clock() + elapsed):
+                events = await search_reply(conversation, pool, "Zoek dit op.", WebSearch(search_client))
 
-        self.assertTrue(cancelled.is_set())
         self.assertEqual(events[-1], {"type": "done"})
         self.assertTrue(all(r["tools"] == requests[0]["tools"] for r in requests))
-        self.assertEqual([r.get("tool_choice") for r in requests], [None, None, "none"])
-        self.assertIn(prompts.DEFAULT_TOOLS_CLOSED, requests[-1]["messages"][-1]["content"])
-        self.assertEqual(requests[-1]["messages"][-1]["tool_call_id"], "weather")
-        self.assertEqual(json.loads(requests[-1]["messages"][-1]["content"])["results"][0]["number"], 1)
+        self.assertEqual([r.get("tool_choice") for r in requests], [None, None, None])
+        self.assertEqual(requests[-1]["messages"][-1]["tool_call_id"], "rain")
+        self.assertEqual(json.loads(requests[-1]["messages"][-1]["content"])["results"][0]["number"], 2)

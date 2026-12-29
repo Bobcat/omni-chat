@@ -87,22 +87,22 @@ class WebSearch:
         if not isinstance(payload, dict):
             raise MalformedSearchArguments(INVALID_SEARCH_REQUEST)
 
-        try:
-            if payload.keys() - {"query", "language", "recent_days"}:
-                raise ValueError("invalid search arguments")
-            query, language = payload.get("query"), payload.get("language")
-            days = payload.get("recent_days")
-            if not isinstance(query, str) or not 1 <= len(query.strip()) <= LIMITS.search_query_chars:
-                raise ValueError("invalid query length")
-            if not isinstance(language, str) or not re.fullmatch(r"[a-z]{2,3}(,[a-z]{2,3})?", language):
-                raise ValueError("invalid language")
-            if days is not None and (type(days) is not int or not 1 <= days <= LIMITS.search_days):
-                raise ValueError("invalid publication window")
-        except ValueError as exc:
-            raise WebSearchError(INVALID_SEARCH_REQUEST) from exc
+        if payload.keys() - {"query", "language", "recent_days"}:
+            raise WebSearchError("Use only query, language and optionally recent_days.")
+        query, language = payload.get("query"), payload.get("language")
+        days = payload.get("recent_days")
+        if not isinstance(query, str) or not query.strip():
+            raise WebSearchError("Provide a non-empty string for query.")
+        query = query.strip()
+        if len(query) > LIMITS.search_query_chars:
+            raise WebSearchError(f"The query has {len(query)} characters. Use at most {LIMITS.search_query_chars}.")
+        if not isinstance(language, str) or not re.fullmatch(r"[a-z]{2,3}(,[a-z]{2,3})?", language):
+            raise WebSearchError('For language, use one or two lowercase codes of 2 or 3 letters, like "nl" or "nl,en".')
+        if days is not None and (type(days) is not int or not 1 <= days <= LIMITS.search_days):
+            raise WebSearchError(f"Use an integer from 1 to {LIMITS.search_days} for recent_days or omit it.")
 
         since = date.today() - timedelta(days=days) if days is not None else None
-        search_query = f"{query.strip()} lang:{language}"
+        search_query = f"{query} lang:{language}"
         if since is not None:
             search_query += f" after:{since.isoformat()}"
         return SearchRequest(payload, search_query, since)
@@ -177,12 +177,9 @@ class SearchTurn:
         self.budget -= 1
         request = self.search.prepare(arguments)
 
-        async def run(deadline: float) -> list[SearchResult]:
-            now = asyncio.get_running_loop().time()
-            if now >= deadline:
-                raise WebSearchError("The search timed out.")
+        async def run() -> list[SearchResult]:
             try:
-                async with asyncio.timeout_at(min(deadline, now + LIMITS.search_timeout_s)):
+                async with asyncio.timeout(LIMITS.search_timeout_s):
                     return await self.search.search(request)
             except TimeoutError as exc:
                 raise WebSearchError("The search timed out.") from exc
