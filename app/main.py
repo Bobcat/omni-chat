@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
-from time import monotonic
+from time import monotonic, time
 from typing import BinaryIO, Literal
 from urllib.parse import quote, unquote_to_bytes
 from uuid import UUID, uuid4
@@ -690,6 +690,8 @@ async def upload_input(conversation_id: UUID, name: str, request: Request, respo
             result = await receive_upload(request, files, name, replace)
     except TimeoutError:
         raise HTTPException(408, "Upload timed out.") from None
+    if replace:
+        result["file_changes"] = {"at": time(), "paths": {"input/" + result["name"]: "updated"}}
     renew_guest(request, response, owner)
     return result
 
@@ -760,9 +762,12 @@ async def download_file(request: Request, conversation_id: UUID, tree: str, path
                 await resources.enter_async_context(slot)
             try:
                 source = await run_in_threadpool(files.open_download, tree, path)
+                # Order this snapshot against live file changes under the same chat lock.
+                opened = time()
             except (OSError, ValueError):
                 raise HTTPException(404, "File not found.") from None
         response = DownloadResponse(source, path.rsplit("/", 1)[-1], resources)
+        response.headers["X-File-Snapshot"] = str(opened)
         renew_guest(request, response, owner)
         return response
     except BaseException:

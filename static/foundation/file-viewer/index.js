@@ -133,11 +133,13 @@ function drawImage(canvas, image, area) {
 
 export function createFileViewer(host, { renderMarkdown } = {}) {
   host.classList.add("file-viewer");
-  let cancel;
+  let cancel, pdf;
 
   function clear() {
     cancel?.();
     cancel = null;
+    pdf?.dispose();
+    pdf = null;
     host.replaceChildren();
     host.scrollTo(0, 0);
   }
@@ -231,7 +233,9 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
     }
   }
 
-  function open(name, blob) {
+  function open(name, blob, { keepPosition = false } = {}) {
+    const position = keepPosition ? pdf?.position() : undefined;
+    const top = keepPosition ? host.scrollTop : 0;
     clear();
     const { size } = blob;
     const truncated = size > textLimit;
@@ -240,7 +244,7 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
     if (/\.pdf$/i.test(name)) {
       const message = notice("Loading PDF…");
       import("./pdf.js").then(({ openPdf }) => {
-        if (host.contains(message)) cancel = openPdf(host, blob, message);
+        if (host.contains(message)) pdf = openPdf(host, blob, message, position);
       }).catch(() => { message.textContent = "Could not load the PDF viewer."; });
       return;
     }
@@ -248,20 +252,26 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
     const reader = new FileReader();
     cancel = () => reader.abort();
     reader.onerror = () => notice("Could not read the file.");
+    if (top) reader.onloadend = () => host.scrollTo(0, top);
     reader.onload = () => {
       const image = /\.(png|jpe?g|webp)$/i.exec(name);
       if (image) return showImage(name, image[1].toLowerCase(), blob, reader.result);
+      const tabular = /\.(csv|tsv)$/i.test(name);
+      let assumedEncoding = false;
       let text;
       try {
         // A capped prefix can end in the middle of a UTF-8 character.
         text = new TextDecoder("utf-8", { fatal: true }).decode(reader.result, { stream: truncated });
       } catch {
-        return unsupported();
+        if (!tabular) return unsupported();
+        text = new TextDecoder("windows-1252").decode(reader.result);
+        assumedEncoding = true;
       }
       if (/[\x00-\x08\x0b\x0e-\x1a\x1c-\x1f]/.test(text)) return unsupported();
+      if (assumedEncoding) notice("Assuming Windows-1252 for this preview.");
       if (truncated) notice(`Preview limited to the first ${textLimit / 1024} KiB.`);
       try {
-        if (/\.(csv|tsv)$/i.test(name)) {
+        if (tabular) {
           const delimiter = /\.tsv$/i.test(name) ? "\t" : csvDelimiter(text);
           return show("Table", tablePreview(text, delimiter, truncated, notice), text);
         }

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
+from time import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -267,6 +268,38 @@ class StoredChatTests(ChatFixture):
         self.assertIn('"type": "done"', stream.text)
         return [json.loads(m["content"]) for m in self.requests[-1]["messages"][-len(calls):]]
 
+    def test_only_published_file_changes_reach_the_live_viewer(self):
+        report = "output/rapport.pdf"
+        old = (Entry(report, b"old", 1), Entry("output/empty", b"", 2))
+        new = (Entry(report, b"new", 1), Entry("output/empty", b"", 3))
+        self.runner.run.return_value = ProgramResult("", output=old)
+        self.ask(PYTHON)
+        started = time()
+        opened = float(self.client.get(self.url + "/" + report).headers["X-File-Snapshot"])
+        self.assertLessEqual(started, opened)
+        self.runner.run.side_effect = [ProgramResult("", output=new, exit_code=1), ProgramResult("", output=())]
+        self.offer_calls(BASH, PYTHON)
+        stream = self.client.post(self.url + "/messages", json={"text": "Change the report."})
+        events = [json.loads(line) for line in stream.iter_lines()]
+        bash, python = [event for event in events if "file_changes" in event]
+        self.assertEqual((bash["name"], bash["file_changes"]["paths"]), ("bash", {report: "updated"}))
+        self.assertLess(opened, bash["file_changes"]["at"])
+        self.assertLessEqual(bash["file_changes"]["at"], time())
+        self.assertEqual((python["name"], python["file_changes"]["paths"]),
+                         ("run_python", {report: "removed", "output/empty": "removed"}))
+        self.assertNotIn(report, json.dumps(self.requests))
+        self.assertNotIn(report, self.client.get(self.url).text)
+        turn = self.client.get(self.url + "/turns/" + str(events[-1]["turn_id"]))
+        self.assertEqual(turn.status_code, 200)
+        self.assertNotIn(report, turn.text)
+        self.runner.run.side_effect = None
+        for output in ((), (Entry("input/wrong", b"bad", 1),)):
+            self.runner.run.return_value = ProgramResult("", output=output)
+            self.offer_calls(PYTHON)
+            stream = self.client.post(self.url + "/messages", json={"text": "No changes."})
+            self.assertIn('"type": "done"', stream.text)
+            self.assertNotIn("file_changes", stream.text)
+
     @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
     def test_batch_exit_one_exception_restore_and_remote_model_switch(self):
         self.assertFalse(self.path.exists())
@@ -445,7 +478,11 @@ class UploadTests(ChatFixture):
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.put(name, b"other").status_code, 409)
         self.assertEqual(path.read_bytes(), original)
-        self.assertEqual(self.put(name, b"", params={"replace": "true"}).status_code, 200)
+        started = time()
+        replaced = self.put(name, b"", params={"replace": "true"})
+        self.assertEqual(replaced.status_code, 200)
+        self.assertLessEqual(started, replaced.json()["file_changes"]["at"])
+        self.assertEqual(replaced.json()["file_changes"]["paths"], {"input/" + name: "updated"})
         self.assertEqual(path.read_bytes(), b"")
         self.assertEqual(list(path.parent.iterdir()), [path])
         self.assertEqual({p.name for p in self.directory.iterdir()}, {"input", "output"})

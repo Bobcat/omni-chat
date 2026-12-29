@@ -79,7 +79,7 @@ def check_prompt_eviction(page):
         const panel = document.querySelector('#inspector').cloneNode(true);
         root.append(panel);
         const inspector = mountInspector(root, {
-            display: () => ({}), onInspect() {}, showPane: pane => pane.show(),
+            display: () => ({}), onInspect: turn => inspector.open(turn), showPane: pane => pane.show(),
             copyButton(label) {
                 const button = document.createElement('button');
                 button.textContent = label;

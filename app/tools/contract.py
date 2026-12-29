@@ -30,6 +30,7 @@ class PreparedCall:
     activity: dict[str, Any] = field(default_factory=dict)
     ready: Future[float] | None = None
     publication: str | None = None
+    file_changes: dict | None = None
     chat_json: bytes | None = field(default=None, repr=False)
 
     async def timed_run(self, deadline: float, tool: dict, chat_json: bytes | None = None) -> Any:

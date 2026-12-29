@@ -62,20 +62,23 @@ export function uploadPicker(form, { mobile, changed, notice }) {
       items = [];
       list.replaceChildren();
     },
-    async send(target, signal) {
+    async send(target, signal, onChange) {
       const names = new Set();
       for (const item of items) {
         signal.throwIfAborted();
         if (!item.saved) {
           try {
-            markSaved(item, await uploadFile(target, item.file, signal));
+            markSaved(item, (await uploadFile(target, item.file, signal)).name);
           } catch (error) {
             signal.throwIfAborted();
             if (error.status !== 409) throw error;
             if (!window.confirm(`Replace “${item.file.name}” in this chat?`)) {
               throw new Error("The existing file was kept. Remove the file from this message or try again.");
             }
-            markSaved(item, await uploadFile(target, item.file, signal, true));
+            const result = await uploadFile(target, item.file, signal, true);
+            signal.throwIfAborted();
+            markSaved(item, result.name);
+            onChange(result.file_changes);
           }
         }
         names.add(item.saved);

@@ -5,13 +5,12 @@ import {
 } from "../../api-client.js";
 import { temporaryChat } from "./temporary.js";
 import { uploadPicker } from "./uploads.js";
-import { mountFiles } from "./files.js";
+import { mountPanes } from "./panes.js";
 import { openAudioCapture } from "./audio-capture.js";
 import { AudioPlayback } from "./audio-playback.js";
 import { languagePicker } from "./language-picker.js";
 import { renderAssistantMarkdown } from "./markdown.js";
 import { modelLabel, modelPicker } from "./model-picker.js";
-import { mountInspector } from "./inspector.js";
 import {
   appendReplySources, finishReplyActivity, hasReplyActivity, interruptToolCalls,
   restoreToolCalls, startReplyActivity, updateReplyActivity, updateToolCall,
@@ -133,10 +132,10 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
     if (root.hasAttribute("data-wide")) panel.show();
     else panel.showModal();
   }
-  const inspector = dev ? mountInspector(root, {
-    display: () => modelDisplay, copyButton, showPane, onInspect: () => chatFiles.close(),
-  }) : null;
-  const chatFiles = mountFiles(root, () => conversationId, inspector, showPane);
+  const panes = mountPanes(root, {
+    dev, chatId: () => conversationId, display: () => modelDisplay, copyButton, showPane,
+  });
+  const { inspector, files: chatFiles } = panes;
   bindSplitPane(root.querySelector(".split-handle"), {
     minLeft: 400, minRight: 352, storageKey: "omni-chat.panel-width",
   });
@@ -162,7 +161,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || root.hidden
         || document.querySelector(":modal, :popover-open")) return;
     if (chatFiles.panel.open) chatFiles.panel.requestClose();
-    else inspector?.close(true);
+    else panes.back(true);
   });
   let readingModels;
   let modelChangeVersion = null;
@@ -187,7 +186,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
       newChat.hidden = false;
     } else if (reason === "started") {
       uploads.clear();
-      chatFiles.reset();
+      panes.reset();
       if (!temporaryOptions?.models.includes(selectedModel)) selectedModel = temporaryOptions?.default_model ?? null;
       setStatus("");
       onHistoryChange(null);
@@ -542,6 +541,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
         if (voiceReply) updateReplyActivity(voiceReply.reply, event);
         break;
       case "tool_call":
+        chatFiles.changed(event.file_changes);
         if (voiceReply) updateReply(() => updateToolCall(voiceReply.reply, event));
         break;
       case "delta":
@@ -807,7 +807,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
       else if (!currentModel()) throw new Error("Select a loaded model.");
       request.signal.throwIfAborted();
       if (uploads.selected) {
-        names = await uploads.send({ id, session }, request.signal).finally(() => void chatFiles.refresh());
+        names = await uploads.send({ id, session }, request.signal, chatFiles.changed).finally(() => void chatFiles.refresh());
       }
       request.signal.throwIfAborted();
       input.value = "";
@@ -826,6 +826,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
         if (event.type === "done") {
           showOutcome(reply, { id: event.turn_id, files: event.files, answer_truncated: event.answer_truncated });
         } else if (event.type === "tool_call") {
+          chatFiles.changed(event.file_changes);
           updateReply(() => updateToolCall(reply, event));
           if (answer && event.sources?.length) renderFrame ??= requestAnimationFrame(renderReply);
         } else if (event.type === "model_round" || event.type === "reasoning_delta") {
@@ -985,11 +986,11 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
   };
 
   async function refreshTurns(notice) {
+    panes.reset({ keepFiles: true });
     chatFiles.refresh();
     const version = chatVersion;
     contextUsage = null;
     renderContextUsage();
-    inspector?.close();
     onHistoryChange(conversationId);
     const chat = await readConversation(conversationId).catch(() => null);
     if (version !== chatVersion) return;
@@ -999,7 +1000,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
   }
 
   function replaceConversation(id, turns, model) {
-    chatFiles.reset();
+    panes.reset();
     inspector?.reset();
     confirmTurn.close();
     deleting = false;

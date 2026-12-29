@@ -25,7 +25,7 @@ export function mountSettings(mobile, chatSettings, onNavigate) {
     const viewChanged = previousView !== view;
     previousView = view;
     page.hidden = !open || onMobile;
-    onNavigate(open, onMobile);
+    if (viewChanged) onNavigate(open, onMobile);
 
     const parent = onMobile ? body : page;
     if (appearance.parentElement !== parent) parent.append(appearance, newChats);

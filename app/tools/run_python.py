@@ -1,7 +1,7 @@
 import asyncio
 from dataclasses import dataclass, replace
 import json
-from time import monotonic
+from time import monotonic, time
 
 from app import prompts
 from app.config import LIMITS
@@ -101,10 +101,14 @@ class RunPython(ReplyTool):
                             and not result.stop_reason and not result.files_error):
                         try:
                             before = {e.path: e.data for e in snapshot if e.path.startswith("output/")}
-                            changed = before != {e.path: e.data for e in result.output}
+                            after = {e.path: e.data for e in result.output}
+                            changes = {path: "removed" if after.get(path) is None else "updated"
+                                       for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
                             prepared.publication = "unknown"
                             await self.files.save(snapshot, result.output)
-                            prepared.publication = "changed" if changed else "unchanged"
+                            prepared.publication = "changed" if changes or before.keys() != after.keys() else "unchanged"
+                            if changes:
+                                prepared.file_changes = {"at": time(), "paths": changes}
                         except UploadLimit:
                             prepared.publication = "discarded"
                             return replace(result, output=None, files_error="quota")
