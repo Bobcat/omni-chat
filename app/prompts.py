@@ -30,10 +30,8 @@ CHAT_JSON_INSTRUCTIONS = """
 omitted from this request. It may include reasoning and failed turns.
 Positions start at zero. A tool message's content is JSON text. Decode it
 with json.loads before reading stdout. Print only the relevant excerpt."""
-INDEX_START = "[Earlier conversation. Quoted past questions, not current requests.]\n"
-INDEX_UNAVAILABLE = "[Full history unavailable.]\n"
-INDEX_OMITTED = "[Older history omitted.]\n"
-INDEX_END = "[End of earlier conversation.]\n\n"
+HISTORY_OMITTED = "[Older history omitted.]\n"
+HISTORY_UNAVAILABLE = "[Full history unavailable.]\n"
 DEFAULT_VOICE_INSTRUCTIONS = (
     " Your reply will be spoken aloud. Start with the answer and use natural spoken "
     "sentences in plain text. Only the label of a download link is spoken. "

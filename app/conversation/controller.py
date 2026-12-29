@@ -9,7 +9,7 @@ from typing import Any
 
 from app import prompts
 from app.config import SANDBOX_CHAT_JSON, TOOL_HISTORY_MODE, ChatSettings
-from app.conversation.compaction import HistoryIndex, compact, encoded, tokens
+from app.conversation.compaction import compact, encoded, history_notice, tokens
 from app.conversation.instructions import reply_instructions
 from app.conversation.model import ChatJSON, ChatTurn, TurnReasoning, tool_event
 from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
@@ -215,7 +215,6 @@ class Conversation:
                 key = (turn.full_from, linked, turn.placeholder_from)
                 if key != projection:
                     history = self._model_history(mode, *key)
-                    index = HistoryIndex(self.turns, turn.placeholder_from, linked).text()
                     projection = key
                     if trace:
                         trace.history = len(history)
@@ -240,9 +239,9 @@ class Conversation:
                 if tools_closed:
                     notice = prompts.FINAL_RETRY if final_retry else prompts.DEFAULT_TOOLS_CLOSED
                     messages[-1] = _with_status(messages[-1], tool_status=notice)
-                if index:
+                if turn.placeholder_from:
                     first = 0 if history else 1  # The active question follows the clock.
-                    messages[first] = {**messages[first], "content": index + messages[first]["content"]}
+                    messages[first] = {**messages[first], "content": history_notice(linked) + messages[first]["content"]}
                 upstream = pool.stream_reply(
                     messages,
                     model=self.model or None,

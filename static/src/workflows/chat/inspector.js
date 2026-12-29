@@ -182,7 +182,7 @@ function showTurn(turn, display) {
   const date = element("small", new Date(turn.created_at).toLocaleString());
   date.title = turn.created_at;
   body.append(date);
-  if (turn.placeholder_from > 0) body.append(element("small", `Index before turns[${turn.placeholder_from}]`));
+  if (turn.placeholder_from > 0) body.append(element("small", `Omitted before turns[${turn.placeholder_from}]`));
   if (Number.isInteger(turn.full_from)) body.append(element("small", `Full from turns[${turn.full_from}]`));
   if (turn.error_code) body.append(element("p", turn.error_code.replaceAll("_", " ")));
   const question = element("section");
