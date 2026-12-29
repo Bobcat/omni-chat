@@ -1,6 +1,6 @@
 # Can Bash replace run_python?
 
-**29 December 2026 · [16 of 80 file turns](#first-16-turns--29-december-2026) · [32 turns on eight everyday questions](#phase-3a-results--29-december-2026)**
+**29 December 2026 · [80 file turns](#file-comparison--80-turns) · [32 turns on eight everyday questions](#phase-3a-results--29-december-2026)**
 
 Compare Gemma 4 and Glimmer 1.5 on four file tasks and a separate
 [32-turn check of spontaneous tool use](#phase-3a--everyday-questions).
@@ -435,6 +435,116 @@ settings and inputs still match.
 Compare B with C to isolate the effect of offering the direct tool.
 Both use the same Bash environment. Phase 3a adds no model setting.
 
+## File comparison · 80 turns
+
+**B qualifies for both local models under the [decision rule](#decision-rule).**
+Glimmer passed all 20 turns in each variant. Gemma passed 9 with A and
+12 with B. On Gemma, B won three pairs and lost none. Nine pairs passed
+on both sides and eight failed on both. PDF creation gave no evidence
+for Gemma at 0/5 on each side.
+
+Keep A in production. The next comparison would be Qwen 4. We have no
+local accuracy loss to investigate with C. Removing `run_python` still
+requires Qwen, Flash and the controls. Removal could save an estimated
+64–123 production lines in phase 5 if no other client needs direct Python.
+
+### Scores after review
+
+Each model ran 20 turns per variant, including the pilot.
+Code calls include requests refused before execution. We
+excluded sandbox waits from the median turn time and independent checks
+from all turn timings.
+
+| Model | Variant | Automatic → reviewed | Calls requested / ran | Median seconds | Priced turns | Input / cached / output | Flash USD per correct |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma 4 | A | 9 → 9 / 20 | 73 / 73 | 7.60 | 19 | 227,697 / 160,512 / 33,977 | 0.006877 |
+| Gemma 4 | B | 12 → 12 / 20 | 89 / 86 | 7.99 | 19 | 377,920 / 274,944 / 50,384 | 0.007750 |
+| Glimmer 1.5 | A | 15 → 20 / 20 | 50 / 50 | 7.71 | 20 | 310,145 / 201,728 / 24,605 | 0.003163 |
+| Glimmer 1.5 | B | 17 → 20 / 20 | 58 / 58 | 7.32 | 20 | 327,509 / 226,560 / 26,823 | 0.003192 |
+| Both | A | 24 → 29 / 40 | 123 / 123 | 7.60 | 39 | 537,842 / 362,240 / 58,582 | 0.004316 |
+| Both | B | 29 → 32 / 40 | 147 / 144 | 7.99 | 39 | 705,429 / 501,504 / 77,207 | 0.004901 |
+
+Tokens and [estimated Flash costs](#optional-deepseek-budget) cover
+39 complete pairs. Gemma B filled its context on the second PDF reading
+trial after repeatedly printing the article. Its last measured prompt
+had 31,149 tokens. The failed round had no usage. We excluded this pair
+from tokens and cost only. Both turns failed.
+
+B used **31.8% more output tokens** and cost **13.6% more per correct
+answer** at the reference rates. For Glimmer the cost difference was
+only **+0.9%**. Gemma spent 11,632 extra output tokens on PDF creation
+alone. Its median time on that task nearly doubled. No API charges
+were incurred.
+
+### Results by task
+
+Wins and losses are B's against A on the same task and repetition.
+A tie can mean two correct answers or two failures.
+
+| Model | Task | A | B | B wins / losses | Calls A / B | Median seconds A / B | Output A / B |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma 4 | 5 · Literal dollar | 5/5 | 5/5 | 0 / 0 | 10 / 10 | 3.74 / 3.60 | 3,058 / 2,751 |
+| Gemma 4 | 7 · Read PDF | 0/5 | 2/5 | 2 / 0 | 10 / 20 | 8.50 / 14.76 | 4,387 / 9,452 |
+| Gemma 4 | 3 · Invoices | 4/5 | 5/5 | 1 / 0 | 16 / 16 | 4.13 / 7.06 | 5,032 / 5,049 |
+| Gemma 4 | 8 · Create PDF | 0/5 | 0/5 | 0 / 0 | 37 / 43 | 21.04 / 40.94 | 21,500 / 33,132 |
+| Glimmer 1.5 | 5 · Literal dollar | 5/5 | 5/5 | 0 / 0 | 10 / 10 | 3.27 / 3.85 | 2,661 / 2,514 |
+| Glimmer 1.5 | 7 · Read PDF | 5/5 | 5/5 | 0 / 0 | 12 / 14 | 9.60 / 9.54 | 5,127 / 5,097 |
+| Glimmer 1.5 | 3 · Invoices | 5/5 | 5/5 | 0 / 0 | 10 / 11 | 3.64 / 3.94 | 3,098 / 3,222 |
+| Glimmer 1.5 | 8 · Create PDF | 5/5 | 5/5 | 0 / 0 | 18 / 23 | 19.69 / 24.31 | 13,719 / 15,990 |
+
+- **Literal dollar.** All 20 turns returned `1809`. None returned the
+  decoy total.
+- **PDF reading.** All 20 first calls hit the output limit. Gemma picked
+  the wrong example (`100000 10`) seven times. In its two successes B
+  narrowed the output to the page or passage containing `30000 30`.
+- **Invoices.** Gemma A counted the header with awk and accepted a
+  rounded sum (`230 9176360`). In the paired B turn it checked the sum
+  with Python and answered `229 9176357`.
+- **PDF creation.** Glimmer produced all ten files. Gemma produced none.
+  Three times it gave the sum of the first four rows as the total
+  (`70` instead of `140700`), once in A and twice in B.
+
+### Call diagnostics
+
+| Model | Variant | Bash / direct Python | Unquoted / all heredocs | Missing command / Python error / heredoc / output limit / refused | Error bytes | Wait / run (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Gemma 4 | A | 34 / 39 | 0 / 0 | 9 / 8 / 0 / 6 / 0 | 42,392 | 3,539 / 31,025 |
+| Gemma 4 | B | 89 / 0 | 0 / 29 | 9 / 7 / 2 / 13 / 3 | 72,739 | 6,182 / 44,273 |
+| Glimmer 1.5 | A | 16 / 34 | 0 / 0 | 3 / 0 / 0 / 6 / 0 | 49,835 | 3,841 / 21,444 |
+| Glimmer 1.5 | B | 58 / 0 | 0 / 39 | 3 / 0 / 0 / 5 / 0 | 21,289 | 7,610 / 26,899 |
+
+All 68 requested heredocs had quoted opening delimiters. One never ran
+because the budget was spent. Gemma twice closed a block incorrectly,
+with `PY'` and `PY]`. The scorer reported Python syntax errors. Replaying
+each call in isolation with only the final character removed confirmed
+the Bash cause. Gemma corrected both in later calls. The PDF writer
+then failed on a missing `fpdf` import. We found no silent shell changes,
+indentation failures or byte refusals. The longest program was 3,876 bytes.
+
+Gemma made three further requests after using its eight calls per turn.
+One other Gemma B call
+returned exit 1 for an empty grep result. A tried `python3` in Bash twice.
+Neither model tried the versioned interpreter in A.
+
+### Review notes
+
+We credited eight Glimmer answers after checking both sides of each pair.
+In seven invoice turns the programs printed the count and cents on separate
+lines with other output. In one A reading turn the correct passage was
+visible before the program stopped at the output limit. The automatic
+check required a successful exit. The original scores remain unchanged.
+
+All ten PDFs passed the link, text, row order and total checks. We
+inspected reconstructions of the text positions in random order without
+variant labels. Each file had 201 readable lines on four or five pages.
+One A file used nested text objects. We did not test a second PDF reader.
+
+The [runner for repetitions 2–5](https://github.com/Bobcat/omni-chat/commit/8c2f4984c43030e2629da2521804e2cb7dce20df)
+used the [original settings](#reproduction), fixtures, tools and checks.
+The 64 new turns took 7 min 44 s including setup and automatic checks.
+The [first 16](#first-16-turns--29-december-2026) count once in the totals.
+The [32 everyday turns](#phase-3a-results--29-december-2026) remain separate.
+
 ## First 16 turns · 29 December 2026
 
 **Keep both tools for now.** Each variant passed the same six of eight
@@ -612,7 +722,7 @@ added 1,160. Across the other 15 pairs B used 330 fewer.
 Each question ran once per model and variant. Both the tool list and the
 Bash description changed between A and B. These results cannot isolate
 the effect of a tool name or establish a lasting model preference.
-The remaining 64 file turns are on hold.
+We resumed the [file comparison](#file-comparison--80-turns) after review.
 
 ## Reusable model evaluations
 
@@ -714,9 +824,8 @@ an active caller. No script is removed in this design PR.
 - [x] **2. Bash image.** Build B in Sandbox Pool. Verify packages,
   thread counts, tracebacks, isolation and startup. Keep it off user
   traffic during comparison.
-- [ ] **3. A versus B.** [First 16 turns reviewed](#first-16-turns--29-december-2026).
-  Finish the local comparison if valid and stop at 80.
-  Report the decision per model. Keep the candidate off `main`.
+- [x] **3. A versus B.** [80 turns reviewed](#file-comparison--80-turns).
+  Both models qualify for B. Keep the candidate off `main`.
 - [x] **3a. Everyday questions.** [32 turns reviewed](#phase-3a-results--29-december-2026).
 - [ ] **4. Follow-up if needed.** Record the question and run budget
   before any confirmation, further model, control set or C comparison.
