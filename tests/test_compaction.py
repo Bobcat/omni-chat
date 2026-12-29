@@ -228,6 +228,7 @@ class AutoRetryTests(ChatFixture):
         traces, final = self.send(response("Compacted"))
         self.assertEqual(len(traces), 1)
         self.assertIn("turns[0].messages[2].content", self.requests[-1]["messages"][2]["content"])
+        self.assertNotIn("[Older history omitted.]", str(self.requests[-1]["messages"]))
         self.assertNotIn("context_limit_tokens", self.requests[-1])
         self.assertEqual(self.requests[-1]["decoding"]["max_tokens"], 4096)
         saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
@@ -263,23 +264,25 @@ class AutoRetryTests(ChatFixture):
         self.assertEqual(self.requests[-1]["messages"][2], first["request"]["messages"][2])
 
     def test_retry_shows_only_a_notice_and_preserves_original_turns(self):
-        for access in (True, False):
-            with self.subTest(access=access):
+        for state in ("available", "off", "too_large"):
+            linked = state == "available"
+            with self.subTest(state=state), patch("app.conversation.controller.MAX_CHAT_BYTES",
+                                                 1 if state == "too_large" else 8192):
                 self.path = self.chat()
-                self.set_settings(self.path, "auto", access)
+                self.set_settings(self.path, "auto", state != "off")
                 _, original = self.send(response("7" * 2200))
                 traces, final = self.send(REFUSED, response("Recovered"))
                 self.assertEqual(final["type"], "done")
                 retry = traces[-1]["exchange"]
                 self.assertEqual(retry["metadata"]["history_messages"], 0)
-                self.assertEqual(retry["metadata"]["transcript"]["state"], "available" if access else "off")
+                self.assertEqual(retry["metadata"]["transcript"]["state"], state)
                 system, user = retry["request"]["messages"]
                 self.assertEqual(system["role"], "system")
                 self.assertNotIn("Earlier conversation", system["content"])
                 self.assertEqual(user["role"], "user")
-                notice = "[Older history omitted.]\n" + ("" if access else "[Full history unavailable.]\n")
+                notice = "[Older history omitted.]\n" + ("" if linked else "[Full history unavailable.]\n")
                 self.assertEqual(user["content"], notice + "\nQuestion")
-                self.assertEqual("/chat.json" in retry["request"]["instructions"], access)
+                self.assertEqual("/chat.json" in retry["request"]["instructions"], linked)
                 app.state.conversations.clear()
                 saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
                 self.assertEqual((saved["placeholder_from"], saved["full_from"]), (1, 1))
