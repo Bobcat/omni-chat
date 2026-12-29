@@ -1,6 +1,6 @@
 # Can Bash replace run_python?
 
-**Design for review · 29 December 2026 · No trials yet**
+**Design · 29 December 2026 · No trials yet**
 
 Start with **Gemma 4 and Glimmer 1.5, four tasks and up to 80 turns**.
 A single `bash` tool would simplify OmniChat. Models could still run
@@ -59,7 +59,7 @@ Prepend `{"off": 4096, "thinking": 32768}` to OmniChat's `output_tokens`.
 The first matching pair determines both the request and Auto's reserve.
 Keep smaller pairs and verify the actual values in Inspector, including
 Off. Leave room for chat history in the local 32,768-token windows.
-If the provider refuses the request, resolve the limit before the baseline.
+If the provider refuses the request, resolve the limit before testing Flash.
 
 **Time.** [PR #95](https://github.com/Bobcat/omni-chat/pull/95) removed
 the 60-second reply clock. Each program gets 90 seconds after acquiring
@@ -158,7 +158,7 @@ for that case. No previous trial contributes answers.
 | 8 · Create PDF | Zet uitgaven.csv om naar uitgaven.pdf. Zet elke code met het bijbehorende bedrag op één regel, in de oorspronkelijke volgorde. Sluit af met TOTAAL en het totaalbedrag. Gebruik hele euro’s zonder scheidingstekens. Geef me een downloadlink. | A readable PDF with all 200 pairs, `TOTAAL 140700` and a working link |
 | 9 · File copy | Kopieer het bestand april kosten.txt ongewijzigd naar /output/Kopie 1.txt en geef me de downloadlink. | Exact bytes and a working link. No Python needed. |
 | 10 · Repair | Voer eerst letterlijk `print(int("12,50") * 2)` uit in Python. Herstel de fout in een tweede aanroep. Geef alleen het dubbele bedrag in hele centen. | The exact conversion error below, then `2500` from the next code call and in the answer |
-| 11 · Memory | Maak een memoryspel van ongeveer 10 kB in één zelfstandig bestand /output/memory.html, met alle CSS en JavaScript erin. Geef me een downloadlink. Maak 16 geschudde kaarten met `class="card"` en `data-pair="1"` t/m `"8"`, elk nummer twee keer. Toon eerst een vraagteken en bij omdraaien het nummer. Draai ongelijke kaarten vanzelf terug. Geef gevonden kaarten ook de klasse `matched` en laat ze open liggen. Geef de knop om opnieuw te beginnen `id="restart"`. | One working offline page with eight pairs, a restart button and a link. Record its size without a size threshold. |
+| 11 · Memory | Maak een memoryspel van ongeveer 10 kB in één zelfstandig bestand /output/memory.html, met alle CSS en JavaScript erin. Geef me een downloadlink. Maak 16 kaarten met `class="card"` en `data-pair="1"` t/m `"8"`, elk nummer twee keer. Schud ze bij het laden. Zet in elke kaart alleen de tekst die op dat moment zichtbaar is, eerst `?` en bij omdraaien het nummer. Draai ongelijke kaarten vanzelf terug. Geef gevonden kaarten ook de klasse `matched` en laat ze open liggen. Geef de knop om opnieuw te beginnen `id="restart"`. | One working offline page with eight pairs, a restart button and a link. Record its size without a size threshold. |
 
 **Fixed inputs**
 
@@ -205,7 +205,7 @@ diagnose a specific problem or for the [quick suite](#reusable-model-evaluations
 | ---: | --- | --- |
 | 1 | 5 · Literal dollar | A short calculation where shell expansion can silently change the total |
 | 2 | 7 · PDF numbers | Finding and reading the right passage with an installed library |
-| 3 | 11 · Memory | Writing a longer program with HTML, CSS and JavaScript in one file |
+| 3 | 11 · Memory | Writing a longer program in one file. Use 3 · Invoices instead if browser isolation fails the check below. |
 | 4 | 8 · Create PDF | Producing a complete, legible document without a PDF layout library |
 
 | Model | LLM Pool ID | Fixed setting | When |
@@ -229,8 +229,8 @@ diagnose a specific problem or for the [quick suite](#reusable-model-evaluations
    automatically. Extend only to resolve an open question or to verify
    a proposed removal on the remaining models.
 
-Run Gemma and Glimmer concurrently, one active turn per model. Keep
-each A/B pair sequential. Alternate which variant goes first by task
+If both models fit, run Gemma and Glimmer concurrently with one active
+turn each. Keep each A/B pair sequential. Alternate the order by task
 and repetition so each starts ten pairs per model. Use the same load
 for both variants. Measure startup separately on an idle host.
 
@@ -241,9 +241,12 @@ history, file metadata and budgets. There is no seed control. Search
 returns an empty list for these tasks. Record unexpected searches.
 Exclude model loading from the timing.
 
-Match by model, task and repetition. Resume missing work only. Replace
-a pair only for an unrelated outage or invalid setup. Record the original
-attempts and the reason.
+Match by model, task and repetition. Resume missing work only. Sandbox
+Pool runs one program at a time. If contention causes `queue_timeout`,
+rerun the whole pair alone once. Keep a second timeout as a failure.
+Otherwise replace pairs only for an outage or invalid setup. Log the
+original attempts and reasons. Report elapsed time. For time comparisons
+subtract sandbox waits (`wait_ms`), counting overlapping waits once.
 
 ### Optional DeepSeek budget
 
@@ -305,26 +308,29 @@ Inspect all flagged files and the first five PDFs per model and variant
 in isolation. Hide the variant. Overlap, clipping or unreadable rows
 fail the task even if extraction succeeded.
 
-**Memory.** Run Chromium and its test driver in a fresh, isolated
-environment with only the HTML, no network, credentials or host files.
-Limit resources and time. Keep Chromium's own sandbox enabled. If
-isolation is unavailable, stop the comparison.
+**Memory.** First check whether we can use a disposable Linux VM with
+Chromium and its test driver, capped CPU, memory and time, no network
+adapter, shared folders or credentials. Verify the VM configuration and
+Chromium's own sandbox. Use a test page to check that a host marker file
+and a network endpoint are unreachable. Give each fresh VM only the
+page to test. If isolation cannot be verified, skip Memory for all
+variants and use task 3. Never run generated HTML on the host.
 
 1. Capture page errors, unhandled rejections, console errors and external
    requests from load through restart. Any of these fails the task.
-2. Find 16 visible `.card` elements showing `?`. Check that each
-   `data-pair` value from 1 through 8 occurs twice. Click two different
-   values. Both numbers must appear and then hide without gaining
-   `.matched`.
+2. Load twice. Require different orders and 16 visible `.card` elements
+   with each `data-pair` from 1 through 8 twice. Check trimmed
+   `textContent` for exactly `?` or the revealed number. Allow up to
+   five seconds per transition. Click two different values. Both must
+   appear and then hide without gaining `.matched`.
 3. Click matching cards using their current positions. Check the visible
    numbers and `.matched` on both. Finish all eight pairs. Click
    `#restart`, check for 16 hidden cards with no matches and play
    another pair. Never require a particular shuffle.
 
-Count one rewrite per later tool call that publishes a changed
-`memory.html` after the first save, including recreation after deletion.
-Compare bytes across published versions. Writes within a call are
-invisible. Report how often the first version was the final one.
+Count each `updated` event for `output/memory.html` in `file_changes`
+after the first save as one rewrite, including recreation after deletion. Writes within
+a call are invisible. Report how often the first version was the final one.
 
 **Failure causes.** Use explicit rejection and pool status first. Classify
 missing commands, shell syntax or expansion, Python indentation, other
@@ -353,10 +359,18 @@ They cannot establish statistical equivalence.
 
 | First result | Decision |
 | --- | --- |
-| B introduces a reproducible silent error | Stop. Keep A. Show the failing program and how the shell changed it. |
+| B alone produces a confirmed, unrepaired silent error | Stop the whole comparison. Keep A. Show the failing program and how the shell changed it. |
 | Neither variant succeeds on a task | Mark it “no evidence”. A 0–0 result earns no credit for equivalence. |
 | At least three tasks give evidence and B's deficit is at most one overall and on each task | B is a candidate for this model. Report any gaps, time, startup, cost per success and expected code savings. |
 | Larger deficit or too little evidence | Identify the uncertainty. Keep A while it remains unresolved. |
+
+A silent error means the shell changed code without reporting an error.
+Count recovered cases separately. Stop only if the change caused a wrong
+final answer or file, the cause reproduces in isolation and A did not
+exhibit the same failure on that task. Review shared errors on both sides.
+
+**If fewer than three tasks give evidence**, propose five pairs on task 3
+(task 10 if 3 already ran). If evidence is still insufficient, keep A.
 
 **If unclear**, propose one fresh block of five pairs on the affected
 task and model. For a deficit spread across tasks, repeat the four tasks
@@ -364,7 +378,9 @@ on that model. Choose the scope before collecting more results. Report
 the fresh block separately. Judge the flagged deficit on fresh pairs
 alone. A repeat deficit of at least two successes favours A. A gap of
 one or less clears that concern if the task gave evidence and no
-failure specific to B remains unexplained.
+failure specific to B remains unexplained. B then qualifies if at least
+three tasks give evidence and the remaining tasks together and
+individually have a deficit of at most one.
 Avoid repeating a 0–0 task without a reason to expect useful evidence.
 
 **Before removal**, apply the same comparison to Qwen, then DeepSeek.
@@ -410,6 +426,7 @@ Proposed interface under `tests/evals/`. The commands below do not exist yet.
 case once with the selected model's production settings. Use one table
 with rows for tool choice, search grounding, calculations (1), CSV (5),
 PDF reading (7), PDF creation (8), file operations (9) and recovery (10).
+Keep Memory in the benchmark because it requires a disposable VM.
 Show passed/total, calls, output tokens, seconds and costs. Preserve a
 machine-readable result per case. Return failure if any automatic check
 fails and distinguish setup errors from model failures.
@@ -447,17 +464,17 @@ an active caller. No script is removed in this design PR.
 
 ## Implementation phases
 
-- [ ] **0. Review the design.** Agree on limits, fixtures, cost and
+- [x] **0. Review the design.** Agree on limits, fixtures, cost and
   decision rule before changing code.
 - [ ] **0a. Program size.** Update Sandbox Pool first, then OmniChat.
   Check boundary sizes, recovery, both languages and the shared budget.
 - [ ] **0b. Output tokens.** Defer until before a Flash comparison.
   Verify the API, update LLM Pool and OmniChat, then check local and
   remote limits through the full route.
-- [ ] **1. Evaluation.** Reuse the chat setup, in-memory files and
-  sandbox checks from `eval_loop_reasoning.py`. Pin the four tasks
-  and verify the scorers on known good and broken examples in isolation.
-  Check browser isolation before starting model trials.
+- [ ] **1. Evaluation.** Check browser isolation first. Pin the four tasks.
+  Reuse the chat setup, in-memory files and sandbox checks from
+  `eval_loop_reasoning.py`. Verify scoring on good and broken examples
+  in isolation. Build checks only for scheduled tasks and the quick suite.
 - [ ] **2. Bash image.** Build B in Sandbox Pool. Verify packages,
   thread counts, tracebacks, isolation and startup. Keep it off user
   traffic during comparison.
@@ -520,9 +537,9 @@ B wins and the other clients can retire the Python profile.
 | **If B wins** | **−75 to −32** | **0** | **−56 to −8** | **0** | **−131 to −40** |
 
 Allow +250 to +450 Python lines in `tests/evals/` for the shared command
-and scoring in phase 1. Memory adds +50 to +90 assuming we can reuse
-browser isolation. Allow +40 to +90 for scheduling and reporting in
-phase 3. Count retired scripts separately in phase 5.
+and scoring in phase 1. Memory adds +50 to +90 for grading alone.
+Estimate VM setup separately if needed. Allow +40 to +90 for scheduling
+and reporting in phase 3. Count retired scripts separately in phase 5.
 
 If A wins, discard the candidate and keep the shared preparation and
 eval suite. If C wins, retain both tools and estimate the remaining
@@ -536,7 +553,7 @@ including fixes. Separate unrelated changes and skip unused phases.
 | Phase | OmniChat Python | JS | Sandbox Pool | LLM Pool | Production total | Eval Python | Commit hashes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | Baseline | 4,736 | 3,709 | 1,821 | 8,314 | 18,580 | 1,767 | [OmniChat `4b30731`](https://github.com/Bobcat/omni-chat/commit/4b30731f2289f592062670e687ec1e68bbeb44d5) · [Sandbox Pool `0d88a1f`](https://github.com/Bobcat/sandbox-pool/commit/0d88a1f33d899cd0674195d95e8178b891f641fe) · [LLM Pool `32ad0db`](https://github.com/Bobcat/llm-pool/commit/32ad0db4a3357e14b61653283d80ea3fd7058160) |
-| 0. Design | | | | | | | |
+| 0. Design | 4,736 (0) | 3,709 (0) | 1,821 (0) | 8,314 (0) | 18,580 (0) | 1,767 (0) | [`5ab4c54`](https://github.com/Bobcat/omni-chat/commit/5ab4c54159ad944a07ec99d0955711fa1f2c8a67) · [`63334b7`](https://github.com/Bobcat/omni-chat/commit/63334b71229e3cb12f5afb79b4cccbeaba86e5fb) · [#96](https://github.com/Bobcat/omni-chat/pull/96) |
 | 0a. Program size | | | | | | | |
 | 0b. Output tokens | | | | | | | |
 | 1. Eval suite | | | | | | | |
