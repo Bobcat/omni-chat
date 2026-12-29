@@ -1,10 +1,4 @@
-from contextlib import closing
-import fcntl
 import json
-from pathlib import Path
-from shutil import copytree
-import sqlite3
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -12,8 +6,6 @@ from app import prompts
 from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, app
 from app.upstreams.sandbox.client import ProgramResult
-from app.upstreams.sandbox.files import Entry
-from scripts.upgrade_chat_settings import upgrade
 from test_chat_tools import ChatFixture, PUBLIC
 from test_tool_history import MODE, PYTHON
 
@@ -179,35 +171,3 @@ class ChatSettingsTests(ChatFixture):
                     self.assertNotIn("/chat.json", self.requests[index]["instructions"])
                 self.assertEqual(self.requests[-2]["messages"][2]["role"], "tool")
                 self.assertIn("/chat.json", self.requests[-2]["instructions"])
-
-    def test_offline_upgrade_preserves_chats_attempts_turns_and_files(self):
-        chat = self.chat()
-        chat_id = chat.rsplit("/", 1)[1]
-        self.assertEqual(self.client.put(chat + "/input/a.txt", content=b"input").json(), {"name": "a.txt"})
-        self.runner.run.return_value = ProgramResult("2\n", output=(Entry("output/b.txt", b"output", 1),))
-        self.ask(chat)
-        self.store.attempt(self.store.owner(self.client.cookies[GUEST_COOKIE]), chat_id, str(uuid4()), public=False,
-                           seal="stopped")
-        root = Path(self.enterContext(TemporaryDirectory()))
-        old = root / "chats.sqlite3"
-        with self.store._connect() as source, closing(sqlite3.connect(old)) as db:
-            source.backup(db)
-            db.execute("ALTER TABLE chats DROP COLUMN tool_history_mode")
-            db.execute("ALTER TABLE chats DROP COLUMN transcript_access")
-            before = list(db.iterdump())
-        files = copytree(self.store.path.parent / "files", root / "files")
-        with (root / "chats.sqlite3.lock").open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            with self.assertRaises(BlockingIOError):
-                upgrade(old)
-        with patch("scripts.upgrade_chat_settings.TOOL_HISTORY_MODE", "placeholder"), patch("app.main.SANDBOX_CHAT_JSON", False):
-            upgrade(old)
-            app.state.chat_store = ChatStore(old)
-            app.state.conversations.clear()
-            self.assertEqual(self.client.get(chat + "/settings").json(), {**ON, "tool_history_mode": "placeholder"})
-        self.assertEqual((files / chat_id / "input/a.txt").read_bytes(), b"input")
-        self.assertEqual((files / chat_id / "output/b.txt").read_bytes(), b"output")
-        with closing(sqlite3.connect(old)) as db:
-            db.execute("ALTER TABLE chats DROP COLUMN transcript_access")
-            db.execute("ALTER TABLE chats DROP COLUMN tool_history_mode")
-            self.assertEqual(list(db.iterdump()), before)

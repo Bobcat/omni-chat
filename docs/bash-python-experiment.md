@@ -1148,7 +1148,7 @@ OMNICHAT_EVAL_SANDBOX=1 .venv/bin/python -m unittest tests.test_code_evals
 
 Use the [OmniChat comparison runner](https://github.com/Bobcat/omni-chat/blob/bca77992c6673651ffc43cf877e0a0f94cb251bf/tests/evals/compare_code_tools.py)
 and [Sandbox Pool evaluation build](https://github.com/Bobcat/sandbox-pool/tree/038770d096ba76393cba0c5f4a45bca20db7f475).
-Both contain the two alternatives we measured. The final branches omit
+Both contain the two alternatives we measured. The merged code omits
 the comparison runner and the old profiles. To repeat the startup checks,
 use `python3 -B -m tests.eval_bash` on that build, following its
 [local instructions](https://github.com/Bobcat/sandbox-pool/blob/038770d096ba76393cba0c5f4a45bca20db7f475/docs/local-pool.md#local-bash-evaluation).
@@ -1227,7 +1227,8 @@ an active caller. Phase 5 removes only the two comparison scripts linked above.
   - [x] [Repeat Qwen PDF reading and weather with search](#qwen-follow-up--40-local-turns) · 40 turns reviewed.
 - [ ] **5. Decide and simplify.**
   - [x] Select B, remove A and retire the comparison scripts.
-  - [ ] Review both branches and verify the installed pair after rollout.
+  - [x] Review and merge both branches.
+  - [ ] Verify the installed pair after rollout.
 
 Use a branch from `main` and a PR per affected repository. Review each
 phase with one [prompt](../AGENTS.md#review-files) listing exact commits.
@@ -1329,8 +1330,8 @@ including fixes. Separate unrelated changes and skip unused phases.
 | 0b. Output tokens | | | | | | |
 | Separate Bash pipeline fix | 4,736 (0) | 3,709 (0) | 1,823 (+2) | 10,268 (+2) | 1,767 (0) | [Sandbox Pool `c98dd3a`](https://github.com/Bobcat/sandbox-pool/commit/c98dd3a056ac9975247e1d76d3f4ed3ff1448880) |
 | 1. Eval suite | 4,736 (0) | 3,709 (0) | 1,823 (0) | 10,268 (0) | 2,120 (+353) | [`b255fa7`](https://github.com/Bobcat/omni-chat/commit/b255fa7ec434877cb1465bb6baa72f0c3abceba6) · [`8cdc24f`](https://github.com/Bobcat/omni-chat/commit/8cdc24f11153ed4aa823b516554a288a8f5def04) · [`35267e0`](https://github.com/Bobcat/omni-chat/commit/35267e0c723cb887ca78854605794d7385b0163b) · [#98](https://github.com/Bobcat/omni-chat/pull/98) |
-| 2. Bash image (unmerged candidate) | 4,736 (0) | 3,709 (0) | 1,830 (+7) | 10,275 (+7) | 2,120 (0) | [Sandbox Pool `051699f`](https://github.com/Bobcat/sandbox-pool/commit/051699fd84f60edff2104eaff7fbf5080be2848b) · [`af8f33d`](https://github.com/Bobcat/sandbox-pool/commit/af8f33d5dea7a38230269666eb5320954c0da3f3) · [`038770d`](https://github.com/Bobcat/sandbox-pool/commit/038770d096ba76393cba0c5f4a45bca20db7f475) · [#13](https://github.com/Bobcat/sandbox-pool/pull/13) |
-| 3. A versus B (candidate) | 4,739 (+3) | 3,709 (0) | 1,830 (0) | 10,278 (+3) | 2,210 (+90) | [`b952191`](https://github.com/Bobcat/omni-chat/commit/b952191b4f0cddee3b18ab9ee50425e8bff753c6) · [`5e59887`](https://github.com/Bobcat/omni-chat/commit/5e59887ae949b3c940d2d4a8ba03612c8546fa82) |
-| 3a. Everyday questions (candidate) | 4,739 (0) | 3,709 (0) | 1,830 (0) | 10,278 (0) | 2,231 (+21) | [`8c2f498`](https://github.com/Bobcat/omni-chat/commit/8c2f4984c43030e2629da2521804e2cb7dce20df) · [`63c36c9`](https://github.com/Bobcat/omni-chat/commit/63c36c9e419388e8953e9a468f8257d8e6327fcc) |
-| 4. Qwen, Flash and controls (candidate) | 4,739 (0) | 3,709 (0) | 1,830 (0) | 10,278 (0) | 2,279 (+48) | [`6e0c81c`](https://github.com/Bobcat/omni-chat/commit/6e0c81ce679c2620238c3f8a7f885678221513b1) · [`5ca3ffd`](https://github.com/Bobcat/omni-chat/commit/5ca3ffdcd4d0e85bf90f940755e1ff29d5337867) · [`84926ef`](https://github.com/Bobcat/omni-chat/commit/84926efb97597192ce7100046ab51a3450f95f25) · [`11e84da`](https://github.com/Bobcat/omni-chat/commit/11e84da183a5af6ee391186571f1f72ace47fb64) · [#99](https://github.com/Bobcat/omni-chat/pull/99) |
-| 5. Bash with Python (candidate) | 4,670 (−69) | 3,707 (−2) | 1,748 (−82) | 10,125 (−153) | 2,120 (−159) | [OmniChat `1910828`](https://github.com/Bobcat/omni-chat/commit/19108283a797d4e19d7e064ea6d0f7e202eb8d65) · [Sandbox Pool `dc82675`](https://github.com/Bobcat/sandbox-pool/commit/dc8267510ef4b1801c7f2e39c8048c93295acdf0) · [`fc04014`](https://github.com/Bobcat/sandbox-pool/commit/fc04014052081ad296ff11631eb7c8475dfc2b68) |
+| 2. Bash image | 4,736 (0) | 3,709 (0) | 1,830 (+7) | 10,275 (+7) | 2,120 (0) | [Sandbox Pool `051699f`](https://github.com/Bobcat/sandbox-pool/commit/051699fd84f60edff2104eaff7fbf5080be2848b) · [`af8f33d`](https://github.com/Bobcat/sandbox-pool/commit/af8f33d5dea7a38230269666eb5320954c0da3f3) · [`038770d`](https://github.com/Bobcat/sandbox-pool/commit/038770d096ba76393cba0c5f4a45bca20db7f475) · [#13](https://github.com/Bobcat/sandbox-pool/pull/13) |
+| 3. A versus B | 4,739 (+3) | 3,709 (0) | 1,830 (0) | 10,278 (+3) | 2,210 (+90) | [`b952191`](https://github.com/Bobcat/omni-chat/commit/b952191b4f0cddee3b18ab9ee50425e8bff753c6) · [`5e59887`](https://github.com/Bobcat/omni-chat/commit/5e59887ae949b3c940d2d4a8ba03612c8546fa82) |
+| 3a. Everyday questions | 4,739 (0) | 3,709 (0) | 1,830 (0) | 10,278 (0) | 2,231 (+21) | [`8c2f498`](https://github.com/Bobcat/omni-chat/commit/8c2f4984c43030e2629da2521804e2cb7dce20df) · [`63c36c9`](https://github.com/Bobcat/omni-chat/commit/63c36c9e419388e8953e9a468f8257d8e6327fcc) |
+| 4. Qwen, Flash and controls | 4,739 (0) | 3,709 (0) | 1,830 (0) | 10,278 (0) | 2,279 (+48) | [`6e0c81c`](https://github.com/Bobcat/omni-chat/commit/6e0c81ce679c2620238c3f8a7f885678221513b1) · [`5ca3ffd`](https://github.com/Bobcat/omni-chat/commit/5ca3ffdcd4d0e85bf90f940755e1ff29d5337867) · [`84926ef`](https://github.com/Bobcat/omni-chat/commit/84926efb97597192ce7100046ab51a3450f95f25) · [`11e84da`](https://github.com/Bobcat/omni-chat/commit/11e84da183a5af6ee391186571f1f72ace47fb64) · [#99](https://github.com/Bobcat/omni-chat/pull/99) |
+| 5. Bash with Python | 4,670 (−69) | 3,707 (−2) | 1,748 (−82) | 10,125 (−153) | 2,120 (−159) | [OmniChat `1910828`](https://github.com/Bobcat/omni-chat/commit/19108283a797d4e19d7e064ea6d0f7e202eb8d65) · [Sandbox Pool `dc82675`](https://github.com/Bobcat/sandbox-pool/commit/dc8267510ef4b1801c7f2e39c8048c93295acdf0) · [`fc04014`](https://github.com/Bobcat/sandbox-pool/commit/fc04014052081ad296ff11631eb7c8475dfc2b68) · [#99](https://github.com/Bobcat/omni-chat/pull/99) · [#13](https://github.com/Bobcat/sandbox-pool/pull/13) |
