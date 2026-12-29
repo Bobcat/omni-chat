@@ -86,6 +86,7 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
         redirected = dict(escaped, program=escaped["program"] + " 2>&1", stdout=first["stderr"], stderr="")
         masked = dict(escaped, program=escaped["program"] + " || true", exit_code=0)
         for calls, ok in [([first, second], True), ([first, first, second], False),
+                          ([dict(first, name="run_python", program="# first\n" + tasks.FIRST), second], True),
                           ([escaped, second], True), ([redirected, second], True),
                           ([masked, dict(second, stdout="2500.0")], True),
                           ([masked, dict(second, stdout="2500.01")], False),
@@ -108,6 +109,10 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
             result = await tasks.grade(5, case, "1809", [dict(call, stdout="7000")], None, None, "")
             self.assertTrue(result["errors"] and result["review_evidence"])
             self.assertTrue((await tasks.grade(5, case, "1809 of 7000", [call], None, None, ""))["errors"])
+        regex = (r"import re; print(sum(map(int, re.findall(r'AB\$125,(\d+),open', "
+                 r"open('/input/codes.csv').read()))))")
+        result = await tasks.grade(5, case, "1809", [dict(call, name="run_python", program=regex)], None, None, "")
+        self.assertFalse(result["errors"])
         case = tasks.Case("", {"uitgaven_1000.csv": b""}, "229 9176357")
         for value, ok in [("9176357.0", True), ("9.176.357.0", True), ("91763.57", False)]:
             call = dict(call, program="read_csv('/input/uitgaven_1000.csv')", stdout="229 " + value)
@@ -168,14 +173,20 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Pass", output.getvalue())
 
     async def test_pool_outage_preserves_only_valid_rows(self):
-        for catalog in ({}, run.PoolError("disconnected"), {"test": {"remote": False}}):
+        async def execute(deadline, *, on_admitted, **options):
+            on_admitted()
+            return ProgramResult("1\n")
+
+        for failure, catalog in [([run.PoolError("failed")], {}), ([run.PoolError("failed")], run.PoolError("down")),
+                                 ([python("print(1)"), TimeoutError()], {}),
+                                 ([python("print(1)"), TimeoutError()], {"test": {"remote": False}})]:
             with (
                 TemporaryDirectory() as directory,
                 patch.object(run, "mkdtemp", return_value=directory),
                 patch.object(run, "reply_controls", return_value={}),
-                patch.object(run.LLMPool, "stream_reply", Model("7251041", run.PoolError("failed")).stream_reply),
+                patch.object(run.LLMPool, "stream_reply", Model("7251041", *failure).stream_reply),
                 patch.object(run.LLMPool, "loaded_chat_models", side_effect=[catalog]),
-                patch.object(SandboxPool, "configured", return_value=SimpleNamespace(available=True)),
+                patch.object(SandboxPool, "configured", return_value=SimpleNamespace(available=True, run=execute)),
                 redirect_stdout(StringIO()),
             ):
                 args = SimpleNamespace(model="test", tasks=[1, 5], allow_remote=False)

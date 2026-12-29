@@ -213,7 +213,7 @@ async def run(args):
             search_date.today.return_value = grounding.CLOCK.date()
             for group, key, case in suite:
                 row = await evaluate(pool, controls, runner, group, key, case, directory)
-                if row["status"] == "failed":
+                if row["status"] != "completed":
                     await require_loaded_model(pool, args.model, include_remote=args.allow_remote)
                 print(json.dumps(row), file=out, flush=True)
                 rows.append(row)

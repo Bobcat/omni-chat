@@ -131,8 +131,7 @@ async def grade(task, case, answer, calls, files, runner, owner):
     if task == 10:
         first, second = (code + [{}, {}])[:2]
         diag = "\n".join(first.get(k, "") for k in ("diagnostic", "stderr", "stdout"))
-        program = first.get("program", "").strip()
-        literal = program == FIRST if first.get("name") == "run_python" else FIRST in program.replace(r'\"', '"')
+        literal = FIRST in first.get("program", "").replace(r'\"', '"')
         if literal and first.get("exit_code") is not None and "ValueError" in diag and DIAGNOSTIC in diag:
             first["expected_error"] = True
         else:
@@ -146,9 +145,7 @@ async def grade(task, case, answer, calls, files, runner, owner):
         if name and (not re.search(r"/input\b|" + re.escape(name), program)
                      or not re.search(r"\b(?:open\s*\(|read|PdfReader|awk|cat|sed|grep|cut)|<", program)):
             continue
-        if c["name"] == "bash":
-            program = program.replace(r"\$", "$")
-        if task == 5 and "AB$125" not in program:
+        if task == 5 and "AB$125" not in program.replace(r"\$", "$"):
             continue
         passage = task == 7 and re.search(
             r"\b30[,. ]?000\s+genes\b.{0,160}\b30\b.{0,80}\bculprits\b", stdout, re.I | re.S)
