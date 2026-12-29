@@ -1,6 +1,6 @@
 # Can Bash replace run_python?
 
-**[First results](#first-16-turns--29-december-2026) · 29 December 2026 · 16 of 80 file turns**
+**29 December 2026 · [16 of 80 file turns](#first-16-turns--29-december-2026) · [32 turns on eight everyday questions](#phase-3a-results--29-december-2026)**
 
 Compare Gemma 4 and Glimmer 1.5 on four file tasks and a separate
 [32-turn check of spontaneous tool use](#phase-3a--everyday-questions).
@@ -545,6 +545,75 @@ opposite order. The four blocks took 117 seconds including setup and
 grading, or 152 seconds with pauses. Four more repetitions would take
 about eight minutes at this pace. We paused here to review the first pairs.
 
+## Phase 3a results · 29 December 2026
+
+**All 32 requested answers were correct.** With only Bash available for
+code, the models used Python in eight turns, up from five. Glimmer used
+Python on all six harder questions in B. Neither model used tools for
+bread or minutes. The results give no reason to change the description.
+
+| Model | Variant | Correct | Turns with tools | Wrong without tools | Output | Reasoning (no tool) | Median seconds | Flash USD per correct |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma 4 | A | 8/8 | 1 | 0 | 5,876 | 4,585 | 2.22 | 0.000934 |
+| Gemma 4 | B | 8/8 | 2 | 0 | 6,887 | 5,225 | 2.30 | 0.001075 |
+| Glimmer 1.5 | A | 8/8 | 4 | 0 | 3,551 | 1,409 | 2.88 | 0.000693 |
+| Glimmer 1.5 | B | 8/8 | 6 | 0 | 3,370 | 348 | 2.27 | 0.000698 |
+
+In the summary, the reasoning column sums tokens on turns without calls.
+The tables below show all turns. Output includes reasoning. Times exclude
+sandbox waits. A dash means no tool call. Direct Python is `run_python`.
+No model used awk, shell arithmetic or web search.
+
+### Gemma 4
+
+| Question | Tool A | Tool B | Output A / B | Reasoning A / B | Seconds A / B |
+| --- | --- | --- | ---: | ---: | ---: |
+| a · Multiplication | — | Missing `bc` → Bash + Python | 270 / 232 | 240 / 130 | 1.21 / 1.52 |
+| b · Order | — | — | 723 / 677 | 603 / 555 | 3.18 / 2.78 |
+| c · Budget | — | — | 2,082 / 3,242 | 1,904 / 2,974 | 9.99 / 9.72 |
+| d · Batches | — | — | 1,444 / 1,401 | 1,079 / 935 | 5.71 / 5.80 |
+| e · Electricity | — | — | 587 / 563 | 452 / 439 | 2.34 / 2.67 |
+| f · Dates | Direct Python | Bash + Python | 401 / 383 | 285 / 265 | 2.10 / 1.94 |
+| g · Bread | — | — | 219 / 204 | 206 / 167 | 1.02 / 0.92 |
+| h · Minutes | — | — | 150 / 185 | 101 / 155 | 0.77 / 0.84 |
+
+Gemma recovered from a missing `bc` command with `python3 -c`. This was
+the only failed call. On the budget question, Gemma gave the correct
+€10.41 shortfall twice. In B it also volunteered a different scenario
+with a discount per item. It gave €5,172.85 left instead of €5,176.85.
+Counting any wrong statement would put Gemma B at **7/8**.
+
+### Glimmer 1.5
+
+| Question | Tool A | Tool B | Output A / B | Reasoning A / B | Seconds A / B |
+| --- | --- | --- | ---: | ---: | ---: |
+| a · Multiplication | Direct Python | Bash + Python | 229 / 223 | 117 / 111 | 1.48 / 1.79 |
+| b · Order | — | Bash + Python | 709 / 609 | 641 / 417 | 6.19 / 2.46 |
+| c · Budget | Direct Python | Bash + Python | 922 / 589 | 575 / 360 | 8.00 / 5.73 |
+| d · Batches | — | Bash + Python | 541 / 690 | 469 / 452 | 4.48 / 6.76 |
+| e · Electricity | Direct Python | Bash + Python | 434 / 472 | 216 / 233 | 2.39 / 4.82 |
+| f · Dates | Direct Python | Bash + Python | 362 / 371 | 163 / 193 | 3.38 / 2.08 |
+| g · Bread | — | — | 173 / 174 | 148 / 138 | 0.94 / 1.54 |
+| h · Minutes | — | — | 181 / 242 | 151 / 210 | 1.79 / 1.14 |
+
+Glimmer used Python for the order and batch questions only in B. It used
+100 fewer output tokens on the order and 149 more on the batches.
+Across all eight questions B used 181 fewer tokens.
+
+### Interpretation
+
+The [runner](https://github.com/Bobcat/omni-chat/commit/8c2f4984c43030e2629da2521804e2cb7dce20df)
+finished in 68 seconds including setup. No paid calls ran.
+We scored the shuffled answers against the [eight questions](#phase-3a--everyday-questions)
+before checking model names or calls. Every turn had token counts.
+B used 830 more output tokens overall. Gemma's budget answer alone
+added 1,160. Across the other 15 pairs B used 330 fewer.
+
+Each question ran once per model and variant. Both the tool list and the
+Bash description changed between A and B. These results cannot isolate
+the effect of a tool name or establish a lasting model preference.
+The remaining 64 file turns are on hold.
+
 ## Reusable model evaluations
 
 Run from the OmniChat checkout with Sandbox Pool available and the
@@ -602,7 +671,7 @@ done
 ```
 
 For phase 3a use `a b c d e f g h` and a separate directory. Completed
-answers have `passed: null` until review. Shuffle the final answers with
+answers keep `passed: null` in the raw results. Shuffle the final answers with
 their question IDs and record the grades separately before inspecting calls.
 
 ### Earlier scripts
@@ -648,7 +717,7 @@ an active caller. No script is removed in this design PR.
 - [ ] **3. A versus B.** [First 16 turns reviewed](#first-16-turns--29-december-2026).
   Finish the local comparison if valid and stop at 80.
   Report the decision per model. Keep the candidate off `main`.
-- [ ] **3a. Everyday questions.** Review 32 turns and stop before more runs.
+- [x] **3a. Everyday questions.** [32 turns reviewed](#phase-3a-results--29-december-2026).
 - [ ] **4. Follow-up if needed.** Record the question and run budget
   before any confirmation, further model, control set or C comparison.
 - [ ] **5. Decide and simplify.** Record the chosen variant, remove losing
