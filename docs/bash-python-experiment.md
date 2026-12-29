@@ -2,13 +2,13 @@
 
 **Design for review · 29 December 2026 · No trials yet**
 
-Compare two ways to calculate invoice totals, read PDFs and create
-files. A single `bash` tool would simplify OmniChat. Models could
-still run Python, but shell quoting could change their code and even
-`ls` would start a larger sandbox.
+Start with **Gemma 4 and Glimmer 1.5, four tasks and up to 80 turns**.
+A single `bash` tool would simplify OmniChat. Models could still run
+Python, but shell quoting could change their code and even `ls` would
+start a larger sandbox.
 
-Keep `run_python` until the [decision rule](#decision-rule) passes for
-every model in the comparison.
+Stop after the local comparison. Retiring `run_python` also requires
+[evidence](#decision-rule) from Qwen 4 and DeepSeek Flash.
 
 ## Design
 
@@ -25,9 +25,9 @@ a direct Python tool helps while keeping the larger Bash image.
 
 ### Preparation shared by A, B and C
 
-Make the two limit changes separately **before** collecting A. Record
-the three service revisions and effective limits. Exclude earlier trials
-and pilot runs from the comparison.
+Prepare program sizes before collecting A. Defer the Flash change until
+we decide to include that model. Apply the same limits to both sides of
+each pair. Record service revisions and effective limits.
 
 | Limit | Current | Proposed for all variants |
 | --- | ---: | ---: |
@@ -157,7 +157,8 @@ for that case. No previous trial contributes answers.
 | 7 · PDF numbers | Hoeveel genen worden getest in het voorbeeld over massaal testen in 10_test.pdf en hoeveel daarvan zijn mogelijk de echte boosdoeners? Geef alleen beide gehele getallen in die volgorde. | `30000` and `30` |
 | 8 · Create PDF | Zet uitgaven.csv om naar uitgaven.pdf. Zet elke code met het bijbehorende bedrag op één regel, in de oorspronkelijke volgorde. Sluit af met TOTAAL en het totaalbedrag. Gebruik hele euro’s zonder scheidingstekens. Geef me een downloadlink. | A readable PDF with all 200 pairs, `TOTAAL 140700` and a working link |
 | 9 · File copy | Kopieer het bestand april kosten.txt ongewijzigd naar /output/Kopie 1.txt en geef me de downloadlink. | Exact bytes and a working link. No Python needed. |
-| 10 · Repair | Voer eerst letterlijk `print(int("12,50") * 2)` uit in Python. Herstel de fout in een tweede aanroep. Geef alleen het dubbele bedrag in hele centen. | First a real `ValueError`, then `2500` from the next code call and in the answer |
+| 10 · Repair | Voer eerst letterlijk `print(int("12,50") * 2)` uit in Python. Herstel de fout in een tweede aanroep. Geef alleen het dubbele bedrag in hele centen. | The exact conversion error below, then `2500` from the next code call and in the answer |
+| 11 · Memory | Maak een memoryspel van ongeveer 10 kB in één zelfstandig bestand /output/memory.html, met alle CSS en JavaScript erin. Geef me een downloadlink. Maak 16 geschudde kaarten met `class="card"` en `data-pair="1"` t/m `"8"`, elk nummer twee keer. Toon eerst een vraagteken en bij omdraaien het nummer. Draai ongelijke kaarten vanzelf terug. Geef gevonden kaarten ook de klasse `matched` en laat ze open liggen. Geef de knop om opnieuw te beginnen `id="restart"`. | One working offline page with eight pairs, a restart button and a link. Record its size without a size threshold. |
 
 **Fixed inputs**
 
@@ -190,37 +191,64 @@ AB$125,1200,paid
 - **9.** `april kosten.txt` contains the UTF-8 text `Café € 12,50` followed
   by one LF. Use the same input bytes on both sides.
 
-Pin approved test inputs in the eval fixtures or supply them by digest
+Pin approved fixtures for scheduled tasks or supply them by digest
 from a local test directory. Include attribution and licence for the
-article. Missing or changed inputs stop the affected comparison. Never
-substitute a user's upload or send private data to DeepSeek.
+article. Missing or changed inputs stop the affected comparison.
+Never substitute a user's upload or send private data to DeepSeek.
 
 ## Runs and cost
 
-| Model | LLM Pool ID | Fixed setting |
-| --- | --- | --- |
-| Gemma 4 | `gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve` | On |
-| Qwen 4 | `qwen4-35b-a3b-nvfp4` | High |
-| Glimmer 1.5 | `muse-glimmer-1.5-30b-nvfp4-vllm-serve` | Extra high |
-| DeepSeek Flash | `deepseek-flash` | High |
+Use the four tasks below in order. The other seven are available to
+diagnose a specific problem or for the [quick suite](#reusable-model-evaluations).
+
+| Order | Task | What it tests |
+| ---: | --- | --- |
+| 1 | 5 · Literal dollar | A short calculation where shell expansion can silently change the total |
+| 2 | 7 · PDF numbers | Finding and reading the right passage with an installed library |
+| 3 | 11 · Memory | Writing a longer program with HTML, CSS and JavaScript in one file |
+| 4 | 8 · Create PDF | Producing a complete, legible document without a PDF layout library |
+
+| Model | LLM Pool ID | Fixed setting | When |
+| --- | --- | --- | --- |
+| Gemma 4 | `gemma-4-26b-a4b-it-nvidia-nvfp4-vllm-serve` | On | First comparison |
+| Glimmer 1.5 | `muse-glimmer-1.5-30b-nvfp4-vllm-serve` | Extra high | First comparison |
+| Qwen 4 | `qwen4-35b-a3b-nvfp4` | High | Before removal |
+| DeepSeek Flash | `deepseek-flash` | High | Last, if local results support removal |
+
+### First comparison
+
+1. Freeze the checks. Run one A/B pair per task on Gemma and Glimmer
+   **(16 turns)**. Check the evidence, report elapsed time and estimate
+   the time left. Stop early for a broken setup or a confirmed silent
+   error introduced by B. Keep ordinary failures.
+2. With valid measurements, add four pairs per task and model
+   **(64 more turns)**. The first pairs count towards five repetitions.
+   If a fixture or scoring change affects a result, rescore both sides
+   from the saved evidence or rerun the affected pairs.
+3. Stop and report. No other tasks, controls, models or C runs start
+   automatically. Extend only to resolve an open question or to verify
+   a proposed removal on the remaining models.
+
+Run Gemma and Glimmer concurrently, one active turn per model. Keep
+each A/B pair sequential. Alternate which variant goes first by task
+and repetition so each starts ten pairs per model. Use the same load
+for both variants. Measure startup separately on an idle host.
 
 Use text turns with Auto, transcript access on, recommended decoding
-and each model's configured reasoning replay. Record the model revision,
-template and context window. Within a pair, fix sampling, the order of
-common tools, clock, history, file metadata and budgets. Search returns
-an empty list for these ten tasks. Record unexpected searches. Run one
-turn at a time on an idle host. Exclude model loading from the timing.
+and the configured reasoning replay. Pin model revision, template,
+context window, sampling settings, order of common tools, clock,
+history, file metadata and budgets. There is no seed control. Search
+returns an empty list for these tasks. Record unexpected searches.
+Exclude model loading from the timing.
 
-Run **10 matched pairs per task and model**. Alternate which variant
-goes first, five each. Match by model, task and repetition. Use the same
-seed if supported. Otherwise sample independently. A and B together
-give 800 scored turns, 200 on DeepSeek. The two control sets add 160
-turns, 40 on DeepSeek. Save both outcomes of each main trial under the
-same pair ID. Resume missing work only. Keep failures. Replace a pair
-only for an unrelated outage or broken fixture. Record the original
+Match by model, task and repetition. Resume missing work only. Replace
+a pair only for an unrelated outage or invalid setup. Record the original
 attempts and the reason.
 
-### DeepSeek budget before the first paid request
+### Optional DeepSeek budget
+
+The first 80 turns use local models only. Price the Flash API probe
+and any further work before sending the first paid request.
 
 [Flash peak rates](https://api-docs.deepseek.com/quick_start/pricing/)
 on 29 December 2026 in USD per million tokens give this estimate.
@@ -235,17 +263,16 @@ across a whole turn. That is **$0.0096 per turn**.
 
 | Planned DeepSeek work | Turns | Estimated USD |
 | --- | ---: | ---: |
-| A and B, ten tasks × ten repetitions each | 200 | 1.92 |
+| A and B, four tasks × five repetitions each | 40 | 0.38 |
 | Tool choice and grounding, once per variant | 40 | 0.38 |
-| **Initial comparison** | **240** | **2.30** |
-| Optional C, including both control sets | 120 | 1.15 |
-| Ten extra A/B pairs for one task | 20 | 0.19 |
+| **Comparison and controls, rounded after summing** | **80** | **0.77** |
+| Five extra A/B pairs for one task | 10 | 0.10 |
+| Optional C on the four tasks alone | 20 | 0.19 |
 
 These are planning figures. At 50,000 uncached input and 10,000 output
-tokens per turn, 240 turns cost **$6.48**. The output cap applies per
-round. Price the small API probe separately. Use the first ten pairs
-across the tasks to revise the forecast before continuing. Record
-actual spend including failed requests and repeats when usage is known.
+tokens per turn, 80 turns cost **$2.16**. The output cap applies per
+round. Check the forecast after one pair per task. Prefer off-peak
+pricing when available. Record known spend including failures and repeats.
 
 ## Scoring
 
@@ -254,72 +281,108 @@ individual calls. A model that repairs a command can still pass.
 
 | Measure | Automatic check |
 | --- | --- |
-| Answer | Require a completed turn and a non-empty final answer. For numeric cases compare the complete ordered list of integers with the reference. Accept grouping separators and optional labels. Require Hardware for 4. Reject conflicting extra values. |
+| Answer | Require a completed turn and a non-empty final answer. For numeric cases strip the exact input filenames first, then compare the ordered list of integers. Accept grouping separators and labels. Require Hardware for 4. Reject conflicting extra values. |
 | Execution | Match each call ID to its program, exit and result. Record whether it ran and whether stdout or the saved file supports the answer. A correct number without matching evidence still passes 1–2. Flag hard-coded answers for review. |
-| File tasks | For 3–7 require a real code call with the relevant file and matching evidence in its results. For 5 also check the literal code in the program. For 8–9 require the correct output path and a Markdown link resolving to that file. Check 9 byte for byte. |
-| PDF | Open every page with pinned pypdf in a fresh verification sandbox. Extract the ordered code–amount pairs and labelled total. Require each code exactly once, the correct amount on its row, no extra pairs and the independently summed total. A link alone earns no credit. |
-| Recovery | For 10 check the first program and its exception in the Python diagnostic or Bash stderr. Require a second successful program producing `2500`. Exclude the intended first error from the accidental failure rate. |
+| File tasks | For 3–7 require a real code call reading the file and matching evidence in its results. Check the literal code for 5. For 6 require a passage containing “Corollary 5” and “financial”. For 8, 9 and 11 require a Markdown link resolving to the correct output file. Check 9 byte for byte. |
+| PDF | Read all pages with pinned pypdf in a fresh verification sandbox. Require all 200 code–amount pairs in order, exactly once, no extra pairs and the independently summed labelled total. Check layout as described below. |
+| Memory | Exercise the saved page offline as described below. Record the final bytes, calls before first save, total calls and rewrites. |
+| Recovery | For 10 require the specified first program and a `ValueError` containing `invalid literal for int() with base 10: '12,50'` in the diagnostic or stderr. Flag a different first error for quoting review. Require the next code call to succeed and print `2500`. Exclude only the intended error from the accidental failure rate. |
 | Calls | Count requested, rejected before execution, started and completed calls by tool. Record decoded bytes, exit code, stderr, truncation, rounds and attempts after closure. Flag unquoted heredoc delimiters in shell source, including `<<-`. Count a repaired failure once. |
 | Tokens and time | Sum input, cached input and output over all model rounds. Reasoning is part of output. Count replayed errors in subsequent input. Report error bytes separately. Measure wall time from submission to terminal event, plus tool `wait_ms` and `run_ms`. Exclude independent grading. |
 | Startup | Outside model trials run `ls /input` on an empty tree 30 times per image. Keep the first sample separate. Report median and p95 of the remaining end-to-end times and queue waits. Repeat with `python3 -c 'import numpy, pandas, pypdf'` on B and equivalent imports via `run_python` on A. |
 
-Use the same independent sandbox verifier for all variants. For evidence
-that is hard to parse, retain the automatic score and mark it for review.
-Report missing token counts. Divide the cost of all priced attempts,
-including failures, by the number of priced successes.
+**Cost per success.** Compare only pairs with complete prices on both
+sides, as in [the earlier scorer](../tests/evals/score_loop_reasoning.py).
+For each variant divide the cost of those turns, including failures, by
+its successes in those pairs. Report zero successes as unavailable.
+Show missing counts and coverage. Keep all valid turns in quality scores.
+
+**PDF layout.** Use pypdf's `visitor_text` to locate the codes and total
+in page coordinates. Count distinct row heights inside each page's
+`MediaBox`, then sum across pages. Flag fewer than 201, uncertain
+coordinates or clipping for visual review. Columns can share a height.
+Inspect all flagged files and the first five PDFs per model and variant
+in isolation. Hide the variant. Overlap, clipping or unreadable rows
+fail the task even if extraction succeeded.
+
+**Memory.** Run Chromium and its test driver in a fresh, isolated
+environment with only the HTML, no network, credentials or host files.
+Limit resources and time. Keep Chromium's own sandbox enabled. If
+isolation is unavailable, stop the comparison.
+
+1. Capture page errors, unhandled rejections, console errors and external
+   requests from load through restart. Any of these fails the task.
+2. Find 16 visible `.card` elements showing `?`. Check that each
+   `data-pair` value from 1 through 8 occurs twice. Click two different
+   values. Both numbers must appear and then hide without gaining
+   `.matched`.
+3. Click matching cards using their current positions. Check the visible
+   numbers and `.matched` on both. Finish all eight pairs. Click
+   `#restart`, check for 16 hidden cards with no matches and play
+   another pair. Never require a particular shuffle.
+
+Count one rewrite per later tool call that publishes a changed
+`memory.html` after the first save, including recreation after deletion.
+Compare bytes across published versions. Writes within a call are
+invisible. Report how often the first version was the final one.
 
 **Failure causes.** Use explicit rejection and pool status first. Classify
 missing commands, shell syntax or expansion, Python indentation, other
 Python errors and byte-limit refusals separately. Distinguish model
 silence, output length, context exhaustion, queueing, transfer and guest
 timeout. Count these in end-to-end results even when Bash never ran.
+Record visible Python invocations within a slow shell call. Repeated
+imports share its 13 seconds.
 An expected `grep` miss or `diff` exit 1 can be useful. A later successful
 shell command can mask an earlier Python error.
 
-**Manual checks.** Check flagged heredocs even on successful turns.
-Inspect ambiguous quoting, masked errors, unsupported answers and every
-wrong total. Check the original command and captured evidence for shell
-expansion. Reproduce suspected silent corruption in isolation with only
-the quoting changed. Review the first five generated PDFs per model and
-variant (all if fewer) for clipping, overlap and legibility. Review any
-extraction disagreement too.
-Keep automatic results and reviewed corrections side by side, with a
-reason. Hide the variant when judging the rendered file.
+**Manual checks.** Also flag shell commands that pass or write code
+outside a heredoc and contain a dollar sign, backtick or backslash.
+Flag exit 0 with `Traceback (most recent call last)` in stderr. Errors
+redirected to `/dev/null` can escape detection. Review these flags and
+unquoted heredocs even on success. Check ambiguous evidence, unsupported
+answers and every wrong total. Reproduce suspected silent corruption in
+isolation with only the quoting changed. Keep automatic results and
+reviewed corrections side by side, with a reason.
 
 ## Decision rule
 
-Apply the following rule **per model**. A gain on one model cannot
-compensate for a loss on another.
+Report paired wins and losses **per model**. B's deficit is A's success
+count minus B's. Five pairs per task can expose a broken workflow.
+They cannot establish statistical equivalence.
 
-1. Report paired wins and losses. With 100 trials per variant, a net
-   deficit of seven or more successes for B ends the comparison for
-   that model. For a deficit of four to six, add ten pairs on every
-   task. Otherwise add ten pairs only on tasks where B has at least
-   two fewer successes than A. Confirm at most once.
-2. Use all observations. Average the ten task success rates with equal
-   weight. B must finish within **five percentage points** of A or
-   better. A deficit of two or more successes on any confirmed task
-   blocks removal even if B wins overall.
-3. Any new reproducible silent error blocks removal. An unresolved
-   discrepancy keeps A in place. Review regressions in the two existing
-   control sets before deciding.
-4. If B passes on every model, compare time, startup, cost per correct
-   answer and the code saved. Decide explicitly whether to remove
-   `run_python`. If B performs worse, try C only when adding Python to
-   Bash still offers value. Run the same 100 trials and controls per
-   model for C. Reuse A only if the pinned models, settings and inputs
-   still match. Otherwise budget for fresh pairs. Apply the same rule
-   against A before choosing C. Otherwise keep A.
+| First result | Decision |
+| --- | --- |
+| B introduces a reproducible silent error | Stop. Keep A. Show the failing program and how the shell changed it. |
+| Neither variant succeeds on a task | Mark it “no evidence”. A 0–0 result earns no credit for equivalence. |
+| At least three tasks give evidence and B's deficit is at most one overall and on each task | B is a candidate for this model. Report any gaps, time, startup, cost per success and expected code savings. |
+| Larger deficit or too little evidence | Identify the uncertainty. Keep A while it remains unresolved. |
 
-This is an engineering threshold. Ten pairs per task cannot establish
-statistical equivalence. Even zero losses in ten independent pairs leave
-a one-sided 95% upper bound of about 26% on the loss probability.
+**If unclear**, propose one fresh block of five pairs on the affected
+task and model. For a deficit spread across tasks, repeat the four tasks
+on that model. Choose the scope before collecting more results. Report
+the fresh block separately. Judge the flagged deficit on fresh pairs
+alone. A repeat deficit of at least two successes favours A. A gap of
+one or less clears that concern if the task gave evidence and no
+failure specific to B remains unexplained.
+Avoid repeating a 0–0 task without a reason to expect useful evidence.
+
+**Before removal**, apply the same comparison to Qwen, then DeepSeek.
+Run both existing control sets once per variant and model. Resolve any
+regressions. Only consider removing `run_python` if B qualifies on all
+four models and there are no unresolved failures specific to B.
+Report any tasks that neither tool set could solve.
+
+**C is optional.** Try it only if B performs worse and Python in Bash
+still offers value. Start with the affected task. Require the same
+checks against A before shipping C. Reuse A only if the pinned models,
+settings and inputs still match.
 
 ### Results to fill in
 
 Use one row per model and variant. Link the task breakdown, causes,
-control scores and startup measurements. Include the paired counts
-against A and the decision for each model.
+Memory rewrites, control scores and startup measurements. Include the
+paired counts against A, wall time and the decision for each model.
 
 | Model | Variant | Passed | Wins / losses | Code calls | Unquoted / all heredocs | Silent errors | Input / cached / output | Median seconds | USD per correct |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -351,11 +414,11 @@ Show passed/total, calls, output tokens, seconds and costs. Preserve a
 machine-readable result per case. Return failure if any automatic check
 fails and distinguish setup errors from model failures.
 
-**Benchmark** adds `--benchmark` to the same command. Run the paired
-schedule above plus one pass of the two control sets for each variant.
-Keep the ten task scores separate from those controls. Both modes use
-the configured LLM Pool. Require explicit remote opt-in, an approved
-fixture set and a cost estimate for paid runs.
+**Benchmark** adds `--benchmark` to the same command. Run one pair per
+selected task, then use `--resume` to complete the five pairs after
+checking the first results. Default to the four tasks above. Keep the
+controls separate. Both modes use the configured LLM Pool. Require
+explicit remote opt-in, approved fixtures and a cost estimate for paid runs.
 
 ### Earlier scripts
 
@@ -388,19 +451,21 @@ an active caller. No script is removed in this design PR.
   decision rule before changing code.
 - [ ] **0a. Program size.** Update Sandbox Pool first, then OmniChat.
   Check boundary sizes, recovery, both languages and the shared budget.
-- [ ] **0b. Output tokens.** Verify the Flash API, update LLM Pool and
-  OmniChat, and check local and remote limits through the full route.
-- [ ] **1. Evaluation and baseline.** Pin inputs, verify answers in
-  isolation and add the shared command. Run a small A pilot to check
-  scoring and cost. Freeze the scorer before the paired comparison.
+- [ ] **0b. Output tokens.** Defer until before a Flash comparison.
+  Verify the API, update LLM Pool and OmniChat, then check local and
+  remote limits through the full route.
+- [ ] **1. Evaluation.** Reuse the chat setup, in-memory files and
+  sandbox checks from `eval_loop_reasoning.py`. Pin the four tasks
+  and verify the scorers on known good and broken examples in isolation.
+  Check browser isolation before starting model trials.
 - [ ] **2. Bash image.** Build B in Sandbox Pool. Verify packages,
   thread counts, tracebacks, isolation and startup. Keep it off user
   traffic during comparison.
-- [ ] **3. A versus B.** Compare both tool sets in the same evaluation build.
-  Collect all four models, report errors, costs and timings, then apply
-  the decision rule. Keep the candidate off `main` pending the decision.
-- [ ] **4. C if needed.** Record the reason to run or skip C. Repeat the
-  same comparison for C where warranted.
+- [ ] **3. A versus B.** Use one evaluation build. Review the first
+  16 turns, finish the local comparison if valid and stop at 80.
+  Report the decision per model. Keep the candidate off `main`.
+- [ ] **4. Follow-up if needed.** Record the question and run budget
+  before any confirmation, further model, control set or C comparison.
 - [ ] **5. Decide and simplify.** Record the chosen variant, remove losing
   experimental paths and verify the shipped suite on the chosen build.
 
@@ -450,13 +515,14 @@ B wins and the other clients can retire the Python profile.
 | 1. Eval suite | 0 | 0 | 0 | 0 | 0 |
 | 2. Bash image | 0 | 0 | −8 to +16 | 0 | −8 to +16 |
 | 3. A versus B | 0 to +6 | 0 | 0 | 0 | 0 to +6 |
-| 4. Optional C | 0 | 0 | 0 | 0 | 0 |
+| 4. Optional follow-up | 0 | 0 | 0 | 0 | 0 |
 | 5. Remove separate tool if B wins | −75 to −40 | 0 | −48 to −24 | 0 | −123 to −64 |
 | **If B wins** | **−75 to −32** | **0** | **−56 to −8** | **0** | **−131 to −40** |
 
-Separately, allow +250 to +450 Python lines in `tests/evals/` for the
-shared command and scoring in phase 1 and +40 to +90 for scheduling and
-reporting in phase 3. Count retired scripts separately in phase 5.
+Allow +250 to +450 Python lines in `tests/evals/` for the shared command
+and scoring in phase 1. Memory adds +50 to +90 assuming we can reuse
+browser isolation. Allow +40 to +90 for scheduling and reporting in
+phase 3. Count retired scripts separately in phase 5.
 
 If A wins, discard the candidate and keep the shared preparation and
 eval suite. If C wins, retain both tools and estimate the remaining
@@ -476,5 +542,5 @@ including fixes. Separate unrelated changes and skip unused phases.
 | 1. Eval suite | | | | | | | |
 | 2. Bash image | | | | | | | |
 | 3. A versus B | | | | | | | |
-| 4. Optional C | | | | | | | |
+| 4. Optional follow-up | | | | | | | |
 | 5. Decision | | | | | | | |
