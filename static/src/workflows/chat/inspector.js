@@ -323,8 +323,16 @@ export function mountInspector(root, { display, copyButton, showPane, onInspect,
   };
 
   function add(message, chatId) {
-    const button = element("button", "Inspect", "inspect-turn");
+    const button = element("button", "", "inspect-turn");
     button.type = "button";
+    button.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M20.5 8.5V6A2.5 2.5 0 0 0 18 3.5H6A2.5 2.5 0 0 0 3.5 6v8A2.5 2.5 0 0 0 6 16.5h.5v4l3.5-3.2"/>
+      <circle cx="15.8" cy="14.3" r="3.9"/>
+      <path d="m18.7 17.2 2.8 2.8"/>
+    </svg>`;
+    button.title = "Inspect";
+    button.setAttribute("aria-label", "Inspect");
     button.setAttribute("aria-controls", panel.id);
     button.setAttribute("aria-expanded", "false");
     button.onclick = () => onInspect({ button, chatId });

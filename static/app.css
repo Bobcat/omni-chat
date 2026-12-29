@@ -444,12 +444,12 @@ dialog.dialog-card {
   overflow-wrap: anywhere;
 }
 
-.message:has(> .message-copy) {
+.message:has(> .message-copy, > .inspect-turn) {
   --message-copy-size: 1.375rem;
   margin-block-end: 0.4rem;
 }
 
-.message-copy, #delete-last-turn:not([hidden]) {
+.message-copy, .inspect-turn, #delete-last-turn:not([hidden]) {
   position: absolute;
   inset-block-start: 100%;
   inset-inline-start: 0;
@@ -477,7 +477,7 @@ dialog.dialog-card {
   -webkit-tap-highlight-color: transparent;
 }
 
-.message-copy:focus-visible, #delete-last-turn:focus-visible {
+.message-copy:focus-visible, .inspect-turn:focus-visible, #delete-last-turn:focus-visible {
   opacity: 1;
   pointer-events: auto;
 }
@@ -488,17 +488,12 @@ dialog.dialog-card {
     background: var(--hover);
   }
 
-  .message:has(> .message-copy)::before {
+  .message:has(> .message-copy, > .inspect-turn)::before {
     content: "";
     position: absolute;
     inset-inline: 0;
     inset-block-start: 100%;
     block-size: var(--message-copy-size);
-  }
-
-  .inspect-turn:not(:focus-visible) {
-    opacity: 0;
-    pointer-events: none;
   }
 
   .message:hover > :is(.message-copy, .inspect-turn),
@@ -508,24 +503,24 @@ dialog.dialog-card {
     pointer-events: auto;
   }
 
-  .message-copy:hover {
+  .message-copy:hover, .inspect-turn:hover {
     background: var(--hover);
   }
 }
 
 @media (hover: none) and (pointer: coarse) {
-  .message:has(> .message-copy) {
+  .message:has(> .message-copy, > .inspect-turn) {
     --message-copy-size: 2.25rem;
     margin-block-end: calc(var(--message-copy-size) - var(--message-gap));
   }
 
-  .message-copy, #delete-last-turn:not([hidden]) {
+  .message-copy, .inspect-turn, #delete-last-turn:not([hidden]) {
     opacity: 1;
     pointer-events: auto;
   }
 }
 
-.message-copy svg {
+.message-copy svg, .inspect-turn svg {
   width: 0.95rem;
   height: 0.95rem;
 }
