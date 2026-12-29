@@ -272,9 +272,9 @@ No user data, live search or remote model was involved.
 The December 26 archive and its `large.json` contain `run_python` calls.
 Use the [two-tool runner at `bca7799`](https://github.com/Bobcat/omni-chat/blob/bca77992c6673651ffc43cf877e0a0f94cb251bf/tests/evals/eval_compaction.py)
 with the matching two-tool sandbox to replay the commands below.
-For a new Bash-only experiment, generate a fresh archive with the
-[current history runner](../tests/evals/eval_history_modes.py) and start
-the [compaction runner](../tests/evals/eval_compaction.py) in a new output directory.
+A future Bash-only comparison needs a fresh archive and a matching
+runner. The [compaction runner](../tests/evals/eval_compaction.py)
+still expects the original Gemma fixtures and trial layout.
 
 Run one profile at a time with that model already loaded. Reuse the same output directory
 across profiles. It holds the two new recorded results in `large.json`
