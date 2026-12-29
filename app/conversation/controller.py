@@ -436,7 +436,10 @@ class Conversation:
                                 yield tool_event(round_number, tool, "started")
                         if not tasks[call_id].done():
                             await asyncio.wait((tasks[call_id],))
-                        yield finish(tool, handler)
+                        event = finish(tool, handler)
+                        if prepared.file_changes and not self.temporary:
+                            event["file_changes"] = prepared.file_changes
+                        yield event
                 except (asyncio.CancelledError, GeneratorExit, PoolError):
                     # Later calls may already have published files when an earlier result exceeds the limit.
                     for tool, handler, prepared, _ in batch:

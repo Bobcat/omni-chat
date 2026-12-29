@@ -133,11 +133,13 @@ function drawImage(canvas, image, area) {
 
 export function createFileViewer(host, { renderMarkdown } = {}) {
   host.classList.add("file-viewer");
-  let cancel;
+  let cancel, pdf;
 
   function clear() {
     cancel?.();
     cancel = null;
+    pdf?.dispose();
+    pdf = null;
     host.replaceChildren();
     host.scrollTo(0, 0);
   }
@@ -231,7 +233,8 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
     }
   }
 
-  function open(name, blob) {
+  function open(name, blob, { keepPosition = false } = {}) {
+    const position = keepPosition ? pdf?.position() : undefined;
     clear();
     const { size } = blob;
     const truncated = size > textLimit;
@@ -240,7 +243,7 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
     if (/\.pdf$/i.test(name)) {
       const message = notice("Loading PDF…");
       import("./pdf.js").then(({ openPdf }) => {
-        if (host.contains(message)) cancel = openPdf(host, blob, message);
+        if (host.contains(message)) pdf = openPdf(host, blob, message, position);
       }).catch(() => { message.textContent = "Could not load the PDF viewer."; });
       return;
     }

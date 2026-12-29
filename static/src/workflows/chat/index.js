@@ -541,6 +541,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
         if (voiceReply) updateReplyActivity(voiceReply.reply, event);
         break;
       case "tool_call":
+        chatFiles.changed(event.file_changes);
         if (voiceReply) updateReply(() => updateToolCall(voiceReply.reply, event));
         break;
       case "delta":
@@ -806,7 +807,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
       else if (!currentModel()) throw new Error("Select a loaded model.");
       request.signal.throwIfAborted();
       if (uploads.selected) {
-        names = await uploads.send({ id, session }, request.signal).finally(() => void chatFiles.refresh());
+        names = await uploads.send({ id, session }, request.signal, chatFiles.changed).finally(() => void chatFiles.refresh());
       }
       request.signal.throwIfAborted();
       input.value = "";
@@ -825,6 +826,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
         if (event.type === "done") {
           showOutcome(reply, { id: event.turn_id, files: event.files, answer_truncated: event.answer_truncated });
         } else if (event.type === "tool_call") {
+          chatFiles.changed(event.file_changes);
           updateReply(() => updateToolCall(reply, event));
           if (answer && event.sources?.length) renderFrame ??= requestAnimationFrame(renderReply);
         } else if (event.type === "model_round" || event.type === "reasoning_delta") {

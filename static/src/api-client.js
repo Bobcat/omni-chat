@@ -90,7 +90,7 @@ export function fileUrl(id, tree, parts) {
 
 export async function downloadFile(id, tree, path, signal) {
   const response = await request(fileUrl(id, tree, path.split("/")), { signal });
-  return response.blob();
+  return { blob: await response.blob(), opened: Number(response.headers.get("X-File-Snapshot")) };
 }
 
 export async function uploadFile({ id, session }, file, signal, replace = false) {
@@ -101,7 +101,7 @@ export async function uploadFile({ id, session }, file, signal, replace = false)
   if (session && replace) headers["X-Replace-File"] = "true";
   try {
     const response = await request(path, { method: "PUT", body: file, signal, headers });
-    return (await response.json()).name;
+    return await response.json();
   } catch (error) {
     if (error.status) error.message = `“${file.name}” — ${error.message}`;
     throw error;

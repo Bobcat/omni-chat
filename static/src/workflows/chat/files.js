@@ -24,9 +24,11 @@ export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack 
   const download = panel.querySelector(".file-save");
   const preview = panel.querySelector(".file-preview");
   const viewer = createFileViewer(preview, { renderMarkdown: renderDocumentMarkdown });
+  const removed = "This file was removed. You can still download this copy.";
   const downloads = new Map();
   let pending;
   let returnPosition;
+  let current;
 
   function startRequest() {
     pending?.abort();
@@ -37,6 +39,7 @@ export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack 
   function clearPreview() {
     pending?.abort();
     pending = null;
+    current = null;
     returnPosition = null;
     viewer.clear();
     download.onclick = back.onclick = null;
@@ -46,8 +49,31 @@ export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack 
     status.textContent = "";
   }
 
+  function offerReload(text, label) {
+    status.textContent = text + " ";
+    const action = document.createElement("button");
+    action.type = "button";
+    action.textContent = label;
+    action.onclick = current.reload;
+    status.append(action);
+  }
+
+  function changed(change) {
+    const state = current && change?.paths[current.path];
+    if (!state || change.at <= current.seen) return;
+    if (pending) {
+      if (!current.queued || change.at > current.queued.at) current.queued = change;
+      return;
+    }
+    if (download.hidden) return;
+    current.seen = change.at;
+    if (state === "removed") status.textContent = removed;
+    else offerReload("A newer version is available.", "Reload");
+  }
+
   async function showFile(tree, path, position) {
     const signal = startRequest();
+    current ??= { path: `${tree}/${path}`, reload: () => showFile(tree, path, position) };
     const name = path.split("/").at(-1);
     title.textContent = name;
     const directory = document.createElement("small");
@@ -65,25 +91,27 @@ export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack 
     back.focus();
     status.textContent = "Loading file…";
     try {
-      const blob = await downloadFile(chatId(), tree, path, signal);
+      const { blob, opened } = await downloadFile(chatId(), tree, path, signal);
       if (signal.aborted) return;
+      current.seen = opened;
       status.textContent = "";
       download.onclick = () => {
         downloadError.textContent = "";
         saveBlob(blob, name);
       };
+      viewer.open(name, blob, { keepPosition: !download.hidden });
       download.hidden = false;
-      viewer.open(name, blob);
     } catch (error) {
       if (signal.aborted) return;
-      if (error.status === 404) return returnToList("That file is no longer available.");
-      status.textContent = "Could not open this file. ";
-      const retry = document.createElement("button");
-      retry.textContent = "Retry";
-      retry.onclick = () => showFile(tree, path, position);
-      status.append(retry);
+      if (error.status === 404 && download.hidden) return returnToList("That file is no longer available.");
+      if (error.status === 404) status.textContent = removed;
+      else offerReload("Could not open this file.", "Retry");
     } finally {
-      if (!signal.aborted) pending = null;
+      if (!signal.aborted) {
+        pending = null;
+        changed(current.queued);
+        current.queued = null;
+      }
     }
   }
 
@@ -95,7 +123,7 @@ export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack 
     size.textContent = "Downloading…";
     downloadError.textContent = "";
     try {
-      saveBlob(await downloadFile(id, tree, path), path.split("/").at(-1));
+      saveBlob((await downloadFile(id, tree, path)).blob, path.split("/").at(-1));
     } catch (error) {
       if (id !== chatId() || !panel.open) return;
       const missing = error.status === 404;
@@ -196,5 +224,5 @@ export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack 
     navigateBack(!panel.matches(":modal"));
   };
   window.addEventListener("focus", () => refresh());
-  return { button, panel, open, close, reset, refresh };
+  return { button, panel, open, close, reset, refresh, changed };
 }

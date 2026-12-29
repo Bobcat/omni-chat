@@ -49,7 +49,7 @@ function canvasSize({ width, height }) {
   return { w, h, cssWidth, cssHeight, step: css, transform: [w / cssWidth, 0, 0, h / cssHeight, 0, 0] };
 }
 
-export function openPdf(host, blob, message) {
+export function openPdf(host, blob, message, saved) {
   const reader = new FileReader();
   const bar = document.createElement("div");
   bar.className = "pdf-toolbar";
@@ -84,7 +84,7 @@ export function openPdf(host, blob, message) {
   let pages = [];
   let port, worker, task, doc, timer, resolution;
   let painting = 0;
-  let anchor = null;
+  let anchor = saved?.anchor ?? null;
   let placed = 0;
   let closed = false;
   let current = 0;
@@ -292,8 +292,10 @@ export function openPdf(host, blob, message) {
       clearTimeout(timer);
       timer = setTimeout(() => { timer = null; refresh(); }, 120);
     }
-    toolbar(current || 1);
+    const initial = !current;
+    toolbar(current || Math.min(saved?.page || 1, pages.length));
     position();
+    if (initial && saved) scroll.scrollLeft = saved.left;
   }
 
   scroll.onscroll = () => {
@@ -330,7 +332,7 @@ export function openPdf(host, blob, message) {
   function setZoom(nextMode, value) {
     mode = nextMode;
     if (mode === "manual") scale = Math.max(.25, Math.min(4, value));
-    if (mode === "page") anchor = null;
+    if (mode === "page" && current) anchor = null;
     fit.title = mode === "width" ? "Fit page" : "Fit page width";
     fit.setAttribute("aria-label", fit.title);
     fit.firstElementChild.style.transform = mode === "width" ? "" : "rotate(90deg)";
@@ -390,6 +392,7 @@ export function openPdf(host, blob, message) {
       fail(error);
     }
   };
+  if (saved) setZoom(saved.mode, saved.scale);
   reader.readAsArrayBuffer(blob);
-  return dispose;
+  return { dispose, position: () => current ? { page: current, mode, scale, anchor, left: scroll.scrollLeft } : saved };
 }

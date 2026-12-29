@@ -11,7 +11,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from composer_actions import RECORD_CSP_VIOLATIONS
 from inspector_trace import exchange
-from pdf_samples import check_pdf
+from pdf_samples import check_pdf, paragraph_pdf
 from saved_turn import SAVED
 
 
@@ -147,6 +147,89 @@ $$\href{https://example.invalid}{unsafe}$$
     back.click()
     expect(panel.locator(".file-groups bdi")).to_have_count(2)
     assert not attempted
+
+
+def check_reload(page, panel, listing, screenshots):
+    path = "output/report.pdf"
+    original, shorter = paragraph_pdf(3), paragraph_pdf(2)
+    requests = []
+    page.route("**/" + path, lambda route: requests.append(route))
+    listing["output"].append({"path": "report.pdf", "size": len(original)})
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    with page.expect_request("**/" + path):
+        panel.get_by_role("button", name="Open /" + path).click()
+
+    def publish(at, paths):
+        events = [{"type": "tool_call", "name": "bash", "id": "b", "status": "completed",
+                   "file_changes": {"at": at, "paths": paths}},
+                  {"type": "delta", "text": "Done."}, {"type": "done", "turn_id": at, "files": "changed"}]
+        page.route("**/api/conversations/chat/messages", lambda route: route.fulfill(
+            body="".join(json.dumps(event) + "\n" for event in events)), times=1)
+        page.locator("#message").fill("Change the report")
+        page.locator("#composer-action").click()
+        expect(page.locator("#message")).to_be_editable()
+
+    def check_download(data):
+        with page.expect_download() as downloaded:
+            panel.get_by_role("button", name="Download", exact=True).click()
+        assert downloaded.value.path().read_bytes() == data
+
+    status = panel.locator("p[role=status]")
+    reload = status.get_by_role("button", name="Reload")
+    number = panel.get_by_role("textbox", name="Page number")
+    zoom = panel.get_by_role("textbox", name="Zoom percentage")
+    publish(9, {path: "updated"})
+    requests.pop().fulfill(body=original, headers={"X-File-Snapshot": "10"})
+    expect(number).to_have_value("1")
+    publish(11, {"input/report.pdf": "updated", "output/sub/report.pdf": "removed"})
+    expect(status).to_be_empty()
+    zoom.fill("150")
+    zoom.press("Enter")
+    number.fill("3")
+    number.press("Enter")
+    publish(12, {path: "updated"})
+    expect(reload).to_be_visible()
+    expect(number).to_have_value("3")
+    assert not requests
+    check_download(original)
+    if screenshots:
+        panel.screenshot(path=screenshots / "pdf-reload.png")
+    with page.expect_request("**/" + path):
+        reload.click()
+    requests.pop().fulfill(status=503, json={"detail": "Unavailable."})
+    retry = status.get_by_role("button", name="Retry")
+    expect(retry).to_be_visible()
+    check_download(original)
+    with page.expect_request("**/" + path):
+        retry.click()
+    publish(15, {path: "removed"})
+    requests.pop().fulfill(body=shorter, headers={"X-File-Snapshot": "14"})
+    expect(number).to_have_value("2")
+    expect(zoom).to_have_value("150%")
+    expect(status).to_contain_text("This file was removed")
+    expect(reload).to_be_hidden()
+    check_download(shorter)
+    publish(16, {path: "updated"})
+    expect(reload).to_be_visible()
+    listing["output"].pop()
+    panel.locator(".file-back").click()
+    expect(panel.locator(".file-groups bdi")).to_have_count(2)
+    page.unroute("**/" + path)
+
+    panel.get_by_role("button", name="Open /input/chat.json").click()
+    expect(panel.locator(".file-save")).to_be_visible()
+    with page.expect_file_chooser() as picker:
+        page.locator("#add-files").click()
+    picker.value.set_files({"name": "chat.json", "mimeType": "text/plain", "buffer": b"replaced"})
+    page.route("**/input/chat.json", lambda route: route.fulfill(status=409, json={}), times=1)
+    page.route("**/input/chat.json?replace=true", lambda route: route.fulfill(json={
+        "name": "chat.json", "file_changes": {"at": 17, "paths": {"input/chat.json": "updated"}}}), times=1)
+    page.once("dialog", lambda dialog: dialog.accept())
+    publish(18, {path: "removed"})
+    expect(reload).to_be_visible()
+    check_download(b"upload")
+    panel.locator(".file-back").click()
+    expect(panel.locator(".file-groups bdi")).to_have_count(2)
 
 
 def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots=None):
@@ -558,6 +641,8 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         check_images(page, panel, listing, mobile, screenshots)
         check_documents(page, panel, listing, screenshots, mobile)
         check_pdf(page, listing, mobile, screenshots, lambda dx: drag_divider(page, handle, dx))
+        if not mobile:
+            check_reload(page, panel, listing, screenshots)
     if dev and not mobile:
         page.set_viewport_size({"width": 1080, "height": 800})
         expect(page.locator(".chat-log")).to_have_css("width", "400px")
