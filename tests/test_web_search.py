@@ -168,8 +168,44 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             base_url="https://api.deepseek.com",
             transport=httpx.MockTransport(unexpected_request),
         ) as client:
-            with self.assertRaisesRegex(WebSearchError, "invalid"):
+            with self.assertRaisesRegex(WebSearchError, "non-empty string for query"):
                 await WebSearch(client).search(WebSearch.prepare('{"query":" ","language":"en"}'))
+
+    def test_invalid_search_fields_explain_the_allowed_values(self):
+        for fields, hint in [
+            ({"recent_days": 0}, f"1 to {LIMITS.search_days} for recent_days"),
+            ({"recent_days": True}, "integer"),
+            ({"extra": 1}, "only query, language"),
+        ]:
+            with self.subTest(fields=fields), self.assertRaisesRegex(WebSearchError, hint):
+                WebSearch.prepare(json.dumps({"query": "weer", "language": "nl", **fields}))
+
+    async def test_model_can_shorten_a_refused_query(self):
+        searches = []
+
+        def llm_pool(request):
+            messages = json.loads(request.content)["messages"]
+            if messages[-1]["role"] == "user":
+                return stream(("response.completed", {"tool_calls": [search_call("long", "é" * 129)]}))
+            result = json.loads(messages[-1]["content"])
+            if messages[-1]["tool_call_id"] == "long":
+                self.assertEqual(result, {"error": "The query has 129 characters. Use at most 96.",
+                                          "search_calls_remaining": 3})
+                return stream(("response.completed", {"tool_calls": [search_call("short", "weer")]}))
+            self.assertEqual(result["search_calls_remaining"], 2)
+            return stream(("response.output_text.delta", {"delta": "Geen resultaten."}), ("response.completed", {}))
+
+        def search(request):
+            searches.append(json.loads(request.content)["query"])
+            return httpx.Response(200, json={"results": []})
+
+        async with (
+            httpx.AsyncClient(base_url="http://llm-pool", transport=httpx.MockTransport(llm_pool)) as llm,
+            httpx.AsyncClient(base_url="https://search.example", transport=httpx.MockTransport(search)) as client,
+        ):
+            events = await search_reply(Conversation(), LLMPool(llm, "gemma"), "Zoek dit op.", WebSearch(client))
+        self.assertEqual(events[-1], {"type": "done"})
+        self.assertEqual(searches, ["weer lang:nl"])
 
     async def test_incomplete_tool_call_stops_before_search_and_model_followup(self):
         requests = []
@@ -289,6 +325,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[1]["messages"][-2]["tool_calls"], [call])
         tool_result = requests[1]["messages"][-1]
         self.assertEqual(tool_result["tool_call_id"], call["id"])
+        self.assertIn('"nl,en"', events[1]["error"])
         self.assertEqual(json.loads(tool_result["content"]), {"error": events[1]["error"], "search_calls_remaining": 3})
 
     async def test_parallel_searches_and_later_round_keep_model_order(self):
