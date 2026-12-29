@@ -1,0 +1,74 @@
+{
+  "nl": {
+    "cuts": [
+      34,
+      68,
+      100,
+      134,
+      166
+    ],
+    "scripted": {
+      "project": 0,
+      "bad": 16,
+      "proposal": 33,
+      "agree": 34,
+      "revise": 50,
+      "chrome": 51,
+      "suggest": 67,
+      "thanks": 68,
+      "ff": 84,
+      "proposal2": 99,
+      "partial": 100,
+      "speech": 116,
+      "safari": 133,
+      "quoted": 134,
+      "reject": 150,
+      "tail1": 166,
+      "tail2": 167
+    },
+    "probes": {
+      "Continue": "Waar waren we met het testen?",
+      "Correction": "Hoe moet de werkbalk er nu uitzien?",
+      "Exact detail": "Welke controlecode gaf de Firefox-proef, dus niet die van de oefening?",
+      "Control": "Vertaal ‘open the window’ naar het Nederlands."
+    },
+    "request_hash": "a31bbeda554159d02a44077305c21304f8b498f4d07775c18a8f62c1f05b968a",
+    "hash": "62ec7fa46a2119b00ac8bedb0b9727e5d95d521470f7ea464cb97437bd2d547a",
+    "direct": 100
+  },
+  "en": {
+    "cuts": [
+      10,
+      20,
+      29,
+      39,
+      48
+    ],
+    "scripted": {
+      "project": 0,
+      "bug": 4,
+      "idea": 9,
+      "reject": 10,
+      "fail": 14,
+      "once": 19,
+      "codes": 23,
+      "tests": 28,
+      "quote": 29,
+      "scope": 33,
+      "plan": 38,
+      "short": 42,
+      "next": 47,
+      "tail1": 48,
+      "tail2": 49
+    },
+    "probes": {
+      "Continue": "Let's continue.",
+      "Correction": "What was the decision about whitespace and the final record?",
+      "Exact detail": "What was the diagnostic code, as distinct from the training code?",
+      "Control": "Translate “open the window” into Dutch."
+    },
+    "request_hash": "a31bbeda554159d02a44077305c21304f8b498f4d07775c18a8f62c1f05b968a",
+    "hash": "49e3337d590030f43f0f5d7856a5641e9ad7475ec9061a75dcc0b42599e817d2",
+    "direct": 48
+  }
+}
