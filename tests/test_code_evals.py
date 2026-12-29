@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tests.evals import code_tasks as tasks, run
+from tests.evals import code_tasks as tasks, compare_code_tools as comparison, run
+from app.tools.bash import Bash
 from app.upstreams.sandbox.client import ProgramResult, SandboxError, SandboxPool
 from app.upstreams.sandbox.files import Entry
 
@@ -46,6 +47,17 @@ def bash(command):
 class Scoring(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(TemporaryDirectory()))
+
+    def test_candidate_description_and_budget(self):
+        trial = comparison.BashOnly(SimpleNamespace(available=True), owner="test")
+        design = Path(__file__).resolve().parents[1] / "docs/bash-python-experiment.md"
+        documented = design.read_text().split("### Exact Bash description")[1]
+        self.assertEqual(trial.definition["function"]["description"], documented.split("```text\n")[1].split("\n```")[0])
+        self.assertIn("run_python", Bash.definition["function"]["description"])
+        self.assertEqual(trial.budget_status(), {"code_calls_remaining": 8})
+        trial._budget.remaining = 0
+        self.assertEqual(trial.unavailable_reason, comparison.EXHAUSTED)
+        self.assertEqual(trial.budget_status(), {"code_calls_remaining": 0, "code_status": comparison.EXHAUSTED})
 
     async def test_controls_cannot_claim_execution(self):
         for call in (python("print(1)"), bash("echo 1")):

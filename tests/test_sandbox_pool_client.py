@@ -582,7 +582,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
     async def test_bash_sends_only_code_after_admission(self):
         async def respond(reader, writer):
             request = await receive(reader)
-            self.assertEqual(request["profile"], "bash")
+            self.assertEqual(request["profile"], "bash_python" if candidate and not public else "bash")
             self.assertEqual(request["fairness_key"], "owner")
             self.assertEqual(request["access"], "public" if public else "local")
             self.assertLessEqual(request["timeout_ms"], 2000)
@@ -598,8 +598,10 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             writer.write(frame({"run_id": request["run_id"], **program_reply("part", "error", 41)}))
             await writer.drain()
 
-        for public in (False, True):
+        for public, candidate in ((False, False), (True, False), (False, True), (True, True)):
             async with self.listen(respond) as sandbox:
+                if candidate:
+                    sandbox._local_bash_profile = "bash_python"
                 deadline = asyncio.get_running_loop().time() + 2
                 result = await sandbox.run(deadline, code="echo café", profile="bash", fairness_key="owner", public=public)
                 self.assertEqual(result, ProgramResult("part", "error", 41, output=()))

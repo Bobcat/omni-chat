@@ -119,6 +119,8 @@ def _raise_failure(result: dict, name: str) -> None:
 
 
 class SandboxPool:
+    _local_bash_profile = "bash"
+
     def __init__(self, path: Path, service_uid: int):
         self.path = path
         self.service_uid = service_uid
@@ -145,6 +147,8 @@ class SandboxPool:
         if profile not in ("python", "bash"):
             raise ValueError("Expected a code profile")
         name = "Python" if profile == "python" else "Bash"
+        if profile == "bash" and not public:
+            profile = self._local_bash_profile
         source_bytes = encode_program(code)
         if source_bytes is None or len(source_bytes) > MAX_CODE_BYTES:
             raise SandboxError(f"Invalid {name} code for this profile.")

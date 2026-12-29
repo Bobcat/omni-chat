@@ -123,7 +123,7 @@ def calls_for(turn, observed):
         raise ValueError("Unmatched sandbox job")
 
 
-async def evaluate(pool, controls, runner, group, key, case, directory):
+async def evaluate(pool, controls, runner, group, key, case, directory, *, bash_only=None):
     saved = []
     observed = ObservedRunner(runner) if isinstance(key, int) else None
     start = monotonic()
@@ -137,7 +137,10 @@ async def evaluate(pool, controls, runner, group, key, case, directory):
         owner, files = secrets.token_hex(16), fresh_files(case)
         mock = httpx.MockTransport(lambda req: httpx.Response(200, json={"results": []}))
         async with httpx.AsyncClient(base_url="https://search.example", transport=mock) as offline:
-            tools = select_reply_tools(WebSearch(offline), owner=owner, runner=observed, files=files, allow_bash=True)
+            tools = select_reply_tools(WebSearch(offline), owner=owner, runner=None if bash_only else observed,
+                                       files=files, allow_bash=True)
+            if bash_only:
+                tools.append(bash_only(observed, owner=owner, files=files))
             chat = Conversation(model=pool.model, save_turn=saved.append)
             async for event in chat.reply(pool, case.ask, controls=controls, handlers=tools, uploads=list(case.inputs),
                                           settings=ChatSettings(tool_history_mode="auto", transcript_access=True)):
