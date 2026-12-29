@@ -6,16 +6,17 @@ A single `bash` tool would simplify OmniChat. Models could still run
 Python, but shell quoting could change their code and even `ls` would
 start a larger sandbox.
 
-**Bash alone meets the [file task threshold](#decision-rule) on all four
-models.** A offers `bash` and `run_python`. B offers `bash` with Python
-built in. Keep A for now. Qwen 4 missed three [weather controls](#phase-4--controls)
+**Keep both tools for now.** A offers `bash` and `run_python`. B offers
+`bash` with Python built in. B meets the [file task threshold](#decision-rule)
+on Gemma, Glimmer and Flash. On Qwen 4, one [ambiguous PDF answer](#phase-4--qwen-4)
+changes the decision. Qwen also missed three [weather controls](#phase-4--controls)
 with B that it passed with A.
 
 | Model | File tasks A | File tasks B | Correct out of 8 everyday questions A / B | Everyday turns using code A / B |
 | --- | ---: | ---: | ---: | ---: |
 | [Gemma 4](#file-comparison--80-turns) | 9/20 | 12/20 | 8 / 8 | 1 / 2 |
 | [Glimmer 1.5](#file-comparison--80-turns) | 20/20 | 20/20 | 8 / 8 | 4 / 6 |
-| [Qwen 4](#phase-4--qwen-4) | 16/20 | 17/20 | 8 / 8 | 5 / 2 |
+| [Qwen 4](#phase-4--qwen-4) | 16/20 | 17/20 (16 strict) | 8 / 8 | 5 / 2 |
 | [DeepSeek Flash](#phase-4--deepseek-flash) | 19/20 | 18/20 | 8 / 8 | 3 / 3 |
 
 We scored the requested [everyday answers](#phase-3a-results--29-december-2026)
@@ -36,6 +37,7 @@ questions. Each round allowed 8,192 output tokens.
   PDF creation time nearly doubled (21.04 → 40.94 s).
 - Gemma quoted all 29 heredoc openings and repaired two closing errors.
   Its longest measured round used 3,242 tokens. One round ran out of context.
+- Three B commands returned success despite a failed `matplotlib` import.
 - Gemma passed all nine controls with B. A tried seven code calls on a
   weather question after a failed calculation.
 
@@ -53,9 +55,10 @@ questions. Each round allowed 8,192 output tokens.
 
 - With B, Qwen ran code on two everyday questions instead of five.
   It still gave all eight requested answers correctly.
-- PDF creation improved from 2/5 to 4/5. PDF reading fell from 4/5 to
-  3/5. Median creation time fell from 17.71 to 16.65 s. B used **0.8%
-  more output tokens**.
+- PDF creation improved from 2/5 to 4/5. Median creation time fell from
+  17.71 to 16.65 s. B used **0.8% more output tokens** on file tasks.
+- PDF reading fell from 4/5 to 3/5. Rejecting a conditional second
+  answer puts B at 2/5, outside the allowed gap.
 - Qwen quoted all 25 heredocs. Three B commands returned success despite
   a Python traceback. Its longest round used 4,480 tokens.
 - In one weather follow-up, B answered only the previous calculation.
@@ -583,6 +586,11 @@ One other Gemma B call
 returned exit 1 for an empty grep result. A tried `python3` in Bash twice.
 Neither model tried the versioned interpreter in A.
 
+On PDF creation trials 1, 3 and 5, Gemma B tested for `matplotlib`.
+The import failed each time but Bash returned exit 0. Together with
+Qwen's three cases, six B commands hid Python tracebacks behind exit 0.
+We found none in A. No incorrect answer earned credit from these exits.
+
 ### Review notes
 
 We credited eight Glimmer answers after checking both sides of each pair.
@@ -784,9 +792,10 @@ We resumed the [file comparison](#file-comparison--80-turns) after review.
 
 ## Phase 4 · Qwen 4
 
-**B qualifies for [Qwen 4 High](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/tree/7d83fac3c8f038eebf69d6373e332853fb5001a7).**
-B won two pairs on PDF creation and lost one on PDF reading.
-Both variants passed 15 pairs and missed two.
+**[Qwen 4 High](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/tree/7d83fac3c8f038eebf69d6373e332853fb5001a7)
+needs a second PDF reading check.** Under the original review B won two
+pairs on creation and lost one on reading. Both variants passed 15 pairs
+and missed two.
 
 We ran the [eight everyday questions](#phase-3a--everyday-questions)
 once per variant, then five pairs per file task. Use
@@ -819,6 +828,15 @@ these misses. We scored the requested values separately from obedience
 to “give only the numbers”. In three failures Qwen chose the 100,000
 polymorphisms in Box 1 over the 30,000 genes in the passage. One B
 answer mentioned both but explicitly preferred Box 1.
+
+**Why one answer matters.** On trial 5 B answered `30000, 30` and
+correctly attributed those values to the passage. It then offered
+`100000, 10` if the user meant Box 1. We originally credited its first
+answer. Applying “reject conflicting extra values” to the conditional
+answer gives B 2/5 on reading and 16/20 overall. A stays at 4/5 and
+16/20. The two-answer gap on reading alone exceeds the threshold.
+Trial 1 B and trial 4 A explicitly distinguish Box 1 as a different
+example without offering its numbers as an alternative answer.
 
 We checked all ten PDFs in gVisor in random order without variant
 labels. Six had a working link, 200 readable rows in order and the
@@ -873,8 +891,8 @@ Output fell from 2,288 to 1,992 tokens.
 
 The explanations exposed errors that the requested answers alone miss.
 Both budget answers gave the right €10.41 shortfall but overstated
-the extra discount needed. A also invented a breakdown for the bread
-that did not add up. B wrote `240 × 60` to explain why 240 minutes
+the extra discount needed. B also invented a breakdown for the bread
+that did not add up. A wrote `240 × 60` to explain why 240 minutes
 is four hours. Counting these errors would put both variants at 6/8.
 
 ## Phase 4 · DeepSeek Flash
@@ -1008,6 +1026,21 @@ a network request. This can prompt retries. Call counts describe the
 mocked tool loop. No generated program ran. The 18 Flash turns cost an
 estimated **$0.00895** against $0.0864 planned at off-peak rates.
 
+### Proposed Qwen follow-up
+
+Keep the 296 original turns separate. Two questions remain for Qwen 4 High.
+
+- **PDF reading, 10 local turns.** Repeat task 7 in five fresh pairs.
+  Require `30000, 30` and the matching passage. Reject any competing
+  answer, even a conditional one. Allow an explanation that explicitly
+  rules out the other example. Apply the [repeat rule](#decision-rule)
+  to the fresh pairs alone.
+- **Weather with search, 30 local turns.** Repeat the three weather
+  cases in five pairs each with `web_search` and fixed weather results.
+  Require a matching search, the supported weather answer, no code
+  calls and no return to the earlier sum. This tests the usual tool
+  set. It cannot settle the original offline result.
+
 ## Reusable model evaluations
 
 Run from the OmniChat checkout with Sandbox Pool available and the
@@ -1124,7 +1157,7 @@ an active caller. No script is removed in this design PR.
   - [x] [DeepSeek Flash High](#phase-4--deepseek-flash) · 56 turns reviewed.
   - [x] Resolve the Flash PDF result in an isolated reader.
   - [x] Compare the nine controls that offer code tools on all four models.
-  - [ ] Resolve Qwen's three weather misses before removing `run_python`.
+  - [ ] Resolve Qwen's PDF reading and weather results before removing `run_python`.
 - [ ] **5. Decide and simplify.** Record the chosen variant, remove losing
   experimental paths and verify the shipped suite on the chosen build.
 
@@ -1203,7 +1236,7 @@ including fixes. Separate unrelated changes and skip unused phases.
 | Separate Bash pipeline fix | 4,736 (0) | 3,709 (0) | 1,823 (+2) | 10,268 (+2) | 1,767 (0) | [Sandbox Pool `c98dd3a`](https://github.com/Bobcat/sandbox-pool/commit/c98dd3a056ac9975247e1d76d3f4ed3ff1448880) |
 | 1. Eval suite | 4,736 (0) | 3,709 (0) | 1,823 (0) | 10,268 (0) | 2,120 (+353) | [`b255fa7`](https://github.com/Bobcat/omni-chat/commit/b255fa7ec434877cb1465bb6baa72f0c3abceba6) · [`8cdc24f`](https://github.com/Bobcat/omni-chat/commit/8cdc24f11153ed4aa823b516554a288a8f5def04) · [`35267e0`](https://github.com/Bobcat/omni-chat/commit/35267e0c723cb887ca78854605794d7385b0163b) · [#98](https://github.com/Bobcat/omni-chat/pull/98) |
 | 2. Bash image (unmerged candidate) | 4,736 (0) | 3,709 (0) | 1,830 (+7) | 10,275 (+7) | 2,120 (0) | [Sandbox Pool `051699f`](https://github.com/Bobcat/sandbox-pool/commit/051699fd84f60edff2104eaff7fbf5080be2848b) · [`af8f33d`](https://github.com/Bobcat/sandbox-pool/commit/af8f33d5dea7a38230269666eb5320954c0da3f3) · [`038770d`](https://github.com/Bobcat/sandbox-pool/commit/038770d096ba76393cba0c5f4a45bca20db7f475) · [#13](https://github.com/Bobcat/sandbox-pool/pull/13) |
-| 3. A versus B | | | | | | |
-| 3a. Everyday questions | | | | | | |
-| 4. Optional follow-up | | | | | | |
+| 3. A versus B (candidate) | 4,739 (+3) | 3,709 (0) | 1,830 (0) | 10,278 (+3) | 2,210 (+90) | [`b952191`](https://github.com/Bobcat/omni-chat/commit/b952191b4f0cddee3b18ab9ee50425e8bff753c6) · [`5e59887`](https://github.com/Bobcat/omni-chat/commit/5e59887ae949b3c940d2d4a8ba03612c8546fa82) |
+| 3a. Everyday questions (candidate) | 4,739 (0) | 3,709 (0) | 1,830 (0) | 10,278 (0) | 2,231 (+21) | [`8c2f498`](https://github.com/Bobcat/omni-chat/commit/8c2f4984c43030e2629da2521804e2cb7dce20df) · [`63c36c9`](https://github.com/Bobcat/omni-chat/commit/63c36c9e419388e8953e9a468f8257d8e6327fcc) |
+| 4. Qwen, Flash and controls (candidate) | 4,739 (0) | 3,709 (0) | 1,830 (0) | 10,278 (0) | 2,259 (+28) | [`6e0c81c`](https://github.com/Bobcat/omni-chat/commit/6e0c81ce679c2620238c3f8a7f885678221513b1) · [`5ca3ffd`](https://github.com/Bobcat/omni-chat/commit/5ca3ffdcd4d0e85bf90f940755e1ff29d5337867) · [`84926ef`](https://github.com/Bobcat/omni-chat/commit/84926efb97597192ce7100046ab51a3450f95f25) · [#99](https://github.com/Bobcat/omni-chat/pull/99) |
 | 5. Decision | | | | | | |
