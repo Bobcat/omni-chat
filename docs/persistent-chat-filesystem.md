@@ -20,8 +20,7 @@ local model created, and vice versa.
 
 The public profile supports local models only. Public file access is off
 by default. Enable `OMNICHAT_PUBLIC_FILES=1` after updating Sandbox Pool.
-This requires a loopback LLM Pool endpoint and the existing sandbox
-settings (`OMNICHAT_RUN_PYTHON=1`, plus `OMNICHAT_RUN_BASH=1` for Bash).
+This requires a loopback LLM Pool endpoint and `OMNICHAT_BASH_PYTHON=1`.
 The tunnel must connect to the configured loopback listener with the host
 from `OMNICHAT_PUBLIC_ORIGIN` and a single `X-Forwarded-Proto: https` header.
 OmniChat checks the origin on writes and voice connections.

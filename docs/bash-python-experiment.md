@@ -1274,8 +1274,9 @@ from the paired results above. The new launcher still needs live verification.
    `run_python` call in the stored assistant messages and remove their
    files. Preserve chats that only mention the name. This is a one-time
    operation outside the application.
-4. Verify local, public and Temporary Chat permissions, the Inspector,
-   tool activity and follow-ups across a model switch. Run the
+4. Run a public Bash call with a local model. Verify local and
+   Temporary Chat permissions, the Inspector, tool activity and follow-ups
+   across a model switch. Run the
    [quick suite](#reusable-model-evaluations) against the installed pair.
 
 ## Lines of code by phase
@@ -1332,4 +1333,4 @@ including fixes. Separate unrelated changes and skip unused phases.
 | 3. A versus B (candidate) | 4,739 (+3) | 3,709 (0) | 1,830 (0) | 10,278 (+3) | 2,210 (+90) | [`b952191`](https://github.com/Bobcat/omni-chat/commit/b952191b4f0cddee3b18ab9ee50425e8bff753c6) · [`5e59887`](https://github.com/Bobcat/omni-chat/commit/5e59887ae949b3c940d2d4a8ba03612c8546fa82) |
 | 3a. Everyday questions (candidate) | 4,739 (0) | 3,709 (0) | 1,830 (0) | 10,278 (0) | 2,231 (+21) | [`8c2f498`](https://github.com/Bobcat/omni-chat/commit/8c2f4984c43030e2629da2521804e2cb7dce20df) · [`63c36c9`](https://github.com/Bobcat/omni-chat/commit/63c36c9e419388e8953e9a468f8257d8e6327fcc) |
 | 4. Qwen, Flash and controls (candidate) | 4,739 (0) | 3,709 (0) | 1,830 (0) | 10,278 (0) | 2,279 (+48) | [`6e0c81c`](https://github.com/Bobcat/omni-chat/commit/6e0c81ce679c2620238c3f8a7f885678221513b1) · [`5ca3ffd`](https://github.com/Bobcat/omni-chat/commit/5ca3ffdcd4d0e85bf90f940755e1ff29d5337867) · [`84926ef`](https://github.com/Bobcat/omni-chat/commit/84926efb97597192ce7100046ab51a3450f95f25) · [`11e84da`](https://github.com/Bobcat/omni-chat/commit/11e84da183a5af6ee391186571f1f72ace47fb64) · [#99](https://github.com/Bobcat/omni-chat/pull/99) |
-| 5. Bash with Python (candidate) | 4,670 (−69) | 3,707 (−2) | 1,760 (−70) | 10,137 (−141) | 2,120 (−159) | [OmniChat `1910828`](https://github.com/Bobcat/omni-chat/commit/19108283a797d4e19d7e064ea6d0f7e202eb8d65) · [Sandbox Pool `dc82675`](https://github.com/Bobcat/sandbox-pool/commit/dc8267510ef4b1801c7f2e39c8048c93295acdf0) |
+| 5. Bash with Python (candidate) | 4,670 (−69) | 3,707 (−2) | 1,748 (−82) | 10,125 (−153) | 2,120 (−159) | [OmniChat `1910828`](https://github.com/Bobcat/omni-chat/commit/19108283a797d4e19d7e064ea6d0f7e202eb8d65) · [Sandbox Pool `dc82675`](https://github.com/Bobcat/sandbox-pool/commit/dc8267510ef4b1801c7f2e39c8048c93295acdf0) · [`fc04014`](https://github.com/Bobcat/sandbox-pool/commit/fc04014052081ad296ff11631eb7c8475dfc2b68) |
