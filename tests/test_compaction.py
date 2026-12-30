@@ -233,7 +233,7 @@ class AutoRetryTests(ChatFixture):
         traces, final = self.send(response("Compacted"))
         self.assertEqual(len(traces), 1)
         self.assertIn("turns[0].messages[2].content", self.requests[-1]["messages"][2]["content"])
-        self.assertNotIn("[Older history omitted.]", str(self.requests[-1]["messages"]))
+        self.assertNotIn("[Older history omitted.", str(self.requests[-1]["messages"]))
         self.assertNotIn("context_limit_tokens", self.requests[-1])
         self.assertEqual(self.requests[-1]["decoding"]["max_tokens"], 4096)
         saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
@@ -285,8 +285,10 @@ class AutoRetryTests(ChatFixture):
                 self.assertEqual(system["role"], "system")
                 self.assertNotIn("Earlier conversation", system["content"])
                 self.assertEqual(user["role"], "user")
-                notice = "[Older history omitted.]\n" + ("" if linked else "[Full history unavailable.]\n")
-                self.assertEqual(user["content"], notice + "\nQuestion")
+                notice = ("[Older history omitted. Answer self-contained questions directly."
+                          " Read /chat.json only for missing details from earlier turns.]"
+                          if linked else "[Older history omitted.]\n[Full history unavailable.]")
+                self.assertEqual(user["content"], notice + "\n\nQuestion")
                 self.assertEqual("/chat.json" in retry["request"]["instructions"], linked)
                 app.state.conversations.clear()
                 saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
@@ -305,7 +307,7 @@ class AutoRetryTests(ChatFixture):
         first, retry = [trace["exchange"] for trace in traces]
         self.assertIn("turns[0].messages[2]", first["request"]["messages"][2]["content"])
         self.assertEqual(retry["metadata"]["history_messages"], 0)
-        self.assertEqual(retry["request"]["messages"][1]["content"], "[Older history omitted.]\n\nQuestion")
+        self.assertEqual(retry["request"]["messages"][1]["content"], prompts.HISTORY_OMITTED + "Question")
         saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
         self.assertEqual((saved["placeholder_from"], saved["full_from"]), (1, 1))
 
@@ -322,7 +324,7 @@ class AutoRetryTests(ChatFixture):
         self.assertEqual(final["type"], "done")
         first, last = [trace["exchange"] for trace in traces]
         self.assertEqual(traces[1]["reuse"], len(first["request"]["messages"]))
-        self.assertEqual(first["request"]["messages"][1]["content"], "[Older history omitted.]\n\nQuestion")
+        self.assertEqual(first["request"]["messages"][1]["content"], prompts.HISTORY_OMITTED + "Question")
         self.assertEqual(last["metadata"]["transcript"]["state"], "no_eligible_tools")
         self.assertEqual(last["request"]["instructions"], first["request"]["instructions"])
         self.assertIn("/chat.json", last["request"]["instructions"])
@@ -344,7 +346,7 @@ class AutoRetryTests(ChatFixture):
         first = traces[0]["exchange"]
         self.assertEqual(first["metadata"]["history_messages"], 6)
         history = first["request"]["messages"][:6]
-        self.assertEqual(history[0]["content"].count("[Older history omitted.]"), 1)
+        self.assertEqual(history[0]["content"], prompts.HISTORY_OMITTED + prompts.HISTORY_START + "Question")
         self.assertIn("Opening.\n\n[Middle omitted. See /chat.json at turns[0].]", history[1]["content"])
         self.assertTrue(history[1]["content"].endswith("Closing."))
         self.assertEqual(history[2], {"role": "user", "content": prompts.HISTORY_END + "Question"})
