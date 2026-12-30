@@ -15,10 +15,9 @@ earlier turns. The pilot used fixed cuts.
   retry. Hold deployment until verification.
 - [x] **2. Select original exchanges.** [PR #102](https://github.com/Bobcat/omni-chat/pull/102)
   keeps original messages and resumes selection after missed cuts.
-- [ ] **3. Verify before rollout.** Repeat the walk questions, check
-  unrelated requests, test the lookup hint separately and replay a long
-  conversation through Auto. Measure selection time, cuts, rejected
-  requests and unnecessary reads. Review the answers before deployment.
+- [x] **3. Verify before rollout.** [The reader checks](#verification--30-december-2026)
+  cover the walk, unrelated questions, missing details, a long replay
+  and the latest tool result. Deployment needs a separate decision.
 
 ### Selection in Auto
 
@@ -45,7 +44,7 @@ fewest answers, then keeps the most recent history. Never shorten a question.
 
 Keep the original user and assistant roles with Minimal tool outcomes.
 Prefix the next user message with the end marker. The pilot used a
-separate system message. Step 3 tests the format used by Auto.
+separate system message.
 
 Save positions and the shortening boundary once on the turn that moved
 the cut. An empty list records a successful selection too. Reuse the
@@ -59,7 +58,120 @@ On the synthetic walk, Gemma selected all 13 turns in 437 ms of pool
 time. Shortening ten answers kept the first question about locker 73.
 The projected exchanges cost about 3,802 Gemma or 3,633 Glimmer tokens
 including a 12-token allowance per message. These are tokenizer counts.
-The reader still needs to answer the questions in step 3.
+
+### Verification · 30 December 2026
+
+We tested [the merged code](https://github.com/Bobcat/omni-chat/commit/5c1001423d9d88934bed9a9b55991847b6a9cb4f)
+outside the live app. Gemma 4 On and Glimmer 1.5 Extra high used
+recommended decoding, a 32,768-token window and 8,192 output tokens.
+Gemma 4 Off selected positions. Each probe had fresh in-memory files,
+real Bash in Sandbox Pool and an empty simulated search service.
+
+#### Keeping a question and the latest tool result
+
+We repeated the two [walk questions](https://github.com/Bobcat/omni-chat/blob/8784561f8acd5e4c6016b71f0040d52de5225239/tests/evals/history_summary/reader.json)
+with the same fixed cut after 13 exchanges, two recent exchanges and
+access to `/chat.json` off and on. Both readers got both facts right in
+both settings. Keeping the original first question restored the locker
+location. The earlier pilot had dropped the first five exchanges.
+
+| Question | Pilot with selection | Auto with selection |
+| --- | ---: | ---: |
+| Where are the spare cards? Locker 73 at De Vlier. | 1/4 | 4/4 |
+| Where and when does the walk end? Oranjerie at 17.10. | 4/4 | 4/4 |
+
+After 36 other exchanges we added two turns with 40,500 and 9,000
+bytes of Bash output. The first used three calls. The second listed 200
+random codes. Auto shortened the first turn and kept the second in full.
+Both readers returned the exact code for number 117 with access off and
+on. All four answers needed zero additional calls.
+
+#### Long conversation
+
+Replay used the [168 recorded exchanges](https://github.com/Bobcat/omni-chat/blob/8784561f8acd5e4c6016b71f0040d52de5225239/tests/evals/history_summary/nl.jsonl)
+about a digital reading room. We kept the recorded replies and ran Auto
+and the local selector as the history grew. Every ten exchanges, after
+each cut and at the end, we asked a live reader to translate “boek”.
+The probes ran on copies so the next cut saw the same source material.
+
+| Recorded position | New cut | Gemma selecting for Gemma | Gemma selecting for Glimmer |
+| ---: | ---: | ---: | ---: |
+| 78 | 37 | 2.25 s | 1.09 s |
+| 112 | 74 | 1.10 s | 1.11 s |
+| 148 | 108 | 1.10 s | 0.11 s |
+
+The last selection reused 15,232 of 15,326 input tokens. A separate
+catch-up over the first 166 positions used two uncached batches of
+31,000 and 20,428 input tokens. They took 2.65 and 1.55 seconds in the
+pool, 4.22 seconds together including overhead. Neither timed out.
+Queue waits were below 1 ms in that run. A busy pool has less headroom.
+
+Both readers recalled the original filename, the corrected toolbar
+layout and the decision to keep the counter and leave out the clock.
+Of 40 translation probes, 39 returned “book”. Gemma returned a model
+error after two output tokens at position 140. No context rejection
+was reported for that request.
+
+We also started two consecutive live turns after 75, 110 and 145
+recorded exchanges per reader. The second turn used the first turn's
+measured token counts. Auto moved the cut in five of the six pairs.
+All six follow-ups recovered the requested filename, layout or decision
+about the clock. None of the twelve turns hit a context rejection.
+
+#### When to read the snapshot
+
+We compared the standard notice with two alternatives for requests
+that included `/chat.json`. Both variants kept the opening sentence
+“Older history omitted.” The short hint added “If something is missing,
+look it up in /chat.json.” Glimmer still read the file on three of five
+unrelated questions. We then tried a more specific instruction.
+
+> Answer self-contained questions directly. Read /chat.json only for missing details from earlier turns.
+
+The first five questions covered Lisbon, a translation, a unit conversion,
+alphabetical order and a plural. We added five fresh questions on borders,
+spelling, volume, a chemical symbol and past tense. For missing details we
+asked for exact sentences from the omitted middle paragraphs. The first
+pair concerned the bridge and ferry. The fresh pair concerned the listening
+boxes and lunch. A quotation counted only if a tool returned the original
+sentence and the final reply reproduced it.
+
+| Reader and notice | Unrelated answers correct | Unnecessary reads on those questions | Output tokens on those questions | Exact quotations recovered |
+| --- | ---: | ---: | ---: | ---: |
+| Gemma · standard | 10/10 | 0/10 | 2,626 | 0/4 |
+| Gemma · specific | 10/10 | 0/10 | 1,887 | 2/4 |
+| Glimmer · standard | 10/10 | 3/10 | 6,954 | 4/4 |
+| Glimmer · specific | 10/10 | 0/10 | 4,139 | 4/4 |
+
+We counted one read per turn if a command named `chat.json`. All three
+unnecessary reads came from the first five questions. Neither notice
+triggered a read on the five fresh ones. On the two walk questions that
+the selection already answered, Glimmer still read the file once with
+the specific hint and twice with the standard notice. Each combination
+ran once. The sample gives a reason to try the specific hint, with
+limited evidence about how often it will help.
+
+#### A failed lookup can still produce a confident answer
+
+The reading room had two random Firefox codes in the tool result at
+`turns[84]`. Only the tool outcome survived in the selected messages.
+The original user had asked to keep the codes out of the reply. Gemma
+cited that instruction, so we repeated the question with explicit
+permission to show both codes. We tried all three notices.
+
+Glimmer retrieved both codes in order every time. Gemma never received
+the codes in its new tool results and supplied three different invented
+pairs. In the standard run, a recursive directory listing and broad
+searches filled the context. The retry succeeded but the answer was
+still wrong. Across 168 live probes and 250 reader requests this was
+the only context rejection. The final answers need separate scoring
+even when the reply completes.
+
+**Decision.** Keep selection. When Auto omits whole exchanges and
+provides `/chat.json`, include the specific hint in the omission notice.
+Auto estimates 33 tokens for that notice, up from 8. Keep the prefix
+when file tools close during the reply. Shortening tool results alone
+adds no hint. A waiting indicator can come later.
 
 ## Original experiment plan · superseded
 

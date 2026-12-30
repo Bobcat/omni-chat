@@ -78,7 +78,7 @@ def _saving(old: ChatTurn, current: ChatTurn, position: int | None) -> int:
 
 
 def history_notice(linked: bool) -> str:
-    return prompts.HISTORY_OMITTED + ("" if linked else prompts.HISTORY_UNAVAILABLE) + "\n"
+    return prompts.HISTORY_OMITTED if linked else prompts.HISTORY_UNAVAILABLE
 
 
 def _exchange(turns, i, shorten, linked):
