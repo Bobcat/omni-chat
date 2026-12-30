@@ -73,7 +73,7 @@ async def lifespan(app: FastAPI):
     settings = load_settings()
     app.state.new_chat_models = settings["llm_pool"]["new_chat_models"]
     locked_model = settings["llm_pool"]["locked_model"]
-    temporary = TemporaryChatOptions.model_validate(settings["temporary_chat"])
+    temporary_options = TemporaryChatOptions.model_validate(settings["temporary_chat"])
     asr_settings = settings["asr_pool"]
     tts_settings = settings["tts_pool"]
     headers = {"Authorization": f"Bearer {asr_settings['token']}"} if asr_settings["token"] else {}
@@ -89,7 +89,7 @@ async def lifespan(app: FastAPI):
         )
         app.state.llm_pool = LLMPool(
             client, locked_model,
-            temporary_models=temporary.verified_models,
+            temporary_models=temporary_options.verified_models,
             remote_chat_models=settings["llm_pool"]["remote_chat_models"],
             reasoning_defaults=settings["llm_pool"]["reasoning_defaults"],
             use_recommended_decoding=settings["llm_pool"]["use_recommended_decoding"],
@@ -141,10 +141,10 @@ async def lifespan(app: FastAPI):
         await expire_saved_chats(app.state)
         app.state.temporary = None
         temporary_task = None
-        if temporary.enabled and client.base_url.host not in {"127.0.0.1", "::1"}:
+        if temporary_options.enabled and client.base_url.host not in {"127.0.0.1", "::1"}:
             logger.error("Temporary Chat requires a loopback LLM Pool endpoint.")
-        elif temporary.enabled:
-            app.state.temporary = TemporaryChats(temporary)
+        elif temporary_options.enabled:
+            app.state.temporary = TemporaryChats(temporary_options)
             temporary_task = asyncio.create_task(app.state.temporary.run())
         stopping = asyncio.Event()
         sweep = asyncio.create_task(sweep_saved_chats(app.state, stopping))
