@@ -89,7 +89,7 @@ DEFAULT_WEB_SEARCH_RECENT_DAYS_DESCRIPTION = (
     "Publication window counted back from today. Use a short window for fast-changing facts."
 )
 
-DEFAULT_BASH_DESCRIPTION = """Run Bash offline with awk, basename, cat, cmp, cp, cut, date, diff, dirname, du, find, grep, head, jq, ls, mkdir, mv, paste, realpath, rm, rmdir, sed, sleep, sort, stat, tail, tee, touch, tr, uniq, wc and xargs.
+DEFAULT_BASH_DESCRIPTION = """Run Bash without network access. Available commands include awk, basename, cat, cmp, cp, cut, date, diff, dirname, du, find, grep, head, jq, ls, mkdir, mv, paste, python3, realpath, rm, rmdir, sed, sleep, sort, stat, tail, tee, touch, tr, uniq, wc and xargs.
 Python 3.12 includes the standard library, NumPy, pandas and pypdf. No additional packages can be installed.
 Use a quoted heredoc to keep Python code literal.
 python3 <<'PY'
