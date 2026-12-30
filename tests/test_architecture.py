@@ -45,8 +45,11 @@ def forbidden(source, target):
             return target != "app.agent.tools.contract"
         if target == "app.agent.temporary":
             return True
-    if within(source, "app.agent.tools") and target == "app.agent.tools.available":
-        return True
+    if within(source, "app.agent.tools"):
+        if within(target, "app.chats"):
+            return target != "app.chats.files"
+        if target == "app.agent.tools.available":
+            return True
     for package in ("app.agent.tools", "app.agent.history"):
         if within(source, package) and within(target, "app.agent"):
             return not (within(target, package) or target == "app.agent.prompts")
@@ -89,6 +92,9 @@ class ArchitectureTests(unittest.TestCase):
             ("app.agent.tool_loop", "from . import temporary", True),
             ("app.agent.temporary", "from .tool_loop import Conversation", False),
             ("app.agent.tools.bash", "from . import available", True),
+            ("app.agent.tools.bash", "from app.chats.files import ChatFiles", False),
+            ("app.agent.tools.web_search", "from app.chats.store import ChatStore", True),
+            ("app.agent.tools.contract", "from ...chats import turns", True),
             ("app.agent.tools.available", "from . import bash", False),
             ("app.agent.history.render", "from .. import prompts", False),
             ("app.agent.history.render", "from ..tools.contract import ReplyTool", True),

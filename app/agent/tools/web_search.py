@@ -1,4 +1,4 @@
-"""Validate search requests and number the sources returned to the chat."""
+"""Search the web and number the sources returned to the chat."""
 
 import asyncio
 from dataclasses import asdict, dataclass

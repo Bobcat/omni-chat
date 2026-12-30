@@ -139,7 +139,7 @@ Keep the check for unknown packages and the ban on importing `sandbox_pool`.
 - Within `agent/`, `temporary.py` may import the loop. Forbid the
   reverse import. The loop can import only `contract.py` from `tools/`.
   Keep history and tools independent of each other, the loop and
-  temporary sessions.
+  temporary sessions. Tools may import only `files.py` from `chats/`.
 - `chats/store.py` can use turns and files. Neither imports the store.
   Pool clients import only other upstream modules and configuration
   from the application.
