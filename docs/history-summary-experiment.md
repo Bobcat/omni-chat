@@ -2,22 +2,111 @@
 
 ## Decision · 30 December 2026
 
-Gemma once turned a proposal into an accepted decision. We stopped the
-[writer trials](https://github.com/Bobcat/omni-chat/blob/8784561f8acd5e4c6016b71f0040d52de5225239/docs/history-summary-writer-results.md)
-and tried keeping original exchanges. In the
-[reader pilot](https://github.com/Bobcat/omni-chat/blob/8784561f8acd5e4c6016b71f0040d52de5225239/docs/history-summary-reader-results.md),
+Auto keeps selected exchanges in the speaker's own words. Gemma 4
+chooses which ones to keep. The model answering the user reads them
+alongside the recent conversation. The full record stays in the chat.
+
+We first asked Gemma to write a summary. In the
+[catalogue trial](https://github.com/Bobcat/omni-chat/blob/8784561f8acd5e4c6016b71f0040d52de5225239/docs/history-summary-writer-results.md#ten-paired-updates)
+the assistant proposed sorting records alphabetically. Gemma wrote
+“Accepted plan” before the user had replied. The next message rejected
+sorting. We stopped rewriting and asked Gemma for positions only.
+
+In the [reader pilot](https://github.com/Bobcat/omni-chat/blob/8784561f8acd5e4c6016b71f0040d52de5225239/docs/history-summary-reader-results.md),
 Gemma and Glimmer answered 31/40 questions correctly with selected
 exchanges and 9/40 with the notice alone. All questions depended on
-earlier turns. The pilot used fixed cuts.
+earlier turns. The pilot used fixed cuts. See the
+[80 answers side by side](https://github.com/Bobcat/omni-chat/blob/8784561f8acd5e4c6016b71f0040d52de5225239/tests/evals/history_summary/answers.md).
 
 - [x] **1. Remove the index.** [PR #101](https://github.com/Bobcat/omni-chat/pull/101)
   keeps the short omission notice, 70% trigger, 40% target and single
   retry. Hold deployment until verification.
 - [x] **2. Select original exchanges.** [PR #102](https://github.com/Bobcat/omni-chat/pull/102)
   keeps original messages and resumes selection after missed cuts.
-- [x] **3. Verify before rollout.** [The reader checks](#verification--30-december-2026)
+- [x] **3. Verify before rollout.** [PR #103](https://github.com/Bobcat/omni-chat/pull/103)
+  records the [reader checks](#verification--30-december-2026). They
   cover the walk, unrelated questions, missing details, a long replay
   and the latest tool result. Deployment needs a separate decision.
+
+### Worked example · What did “Akkoord” mean?
+
+In this [168-turn test chat](https://github.com/Bobcat/omni-chat/blob/8784561f8acd5e4c6016b71f0040d52de5225239/tests/evals/history_summary/nl.jsonl),
+the user is designing a digital reading room. We replayed the recorded
+messages and asked Glimmer 1.5 follow-up questions. Gemma 4 selected
+earlier exchanges with thinking off. Each position covers one question
+and its reply. Positions start at zero, as in `/chat.json`.
+
+| Position | User | Assistant |
+| ---: | --- | --- |
+| 33 | Waar zou jij de bediening van de lezer plaatsen? | Mijn voorstel is om de werkbalk links te plaatsen en de zoomknoppen in het midden. |
+| 34 | Akkoord. | Ik neem die indeling over. |
+| 50 | Toch de zoomknoppen naar rechts. De rest blijft zoals afgesproken. | Ik pas alleen de plaats van de zoomknoppen aan in het ontwerp. |
+
+#### First cut · Keep the proposal and its acceptance
+
+At position 78, Auto needs room for the next reply. The window holds
+32,768 tokens. Auto normally starts compacting at 70% and aims for
+40% after compaction. Up to 4,096 tokens **within** that target can
+go to selected exchanges.
+
+Auto first tries to shorten large tool results. Here it also needs to
+remove whole exchanges. Gemma returns `{"positions": [0, 33, 34]}`.
+Position 0 names the original file. Positions 33 and 34 explain what
+the user approved. A general explanation of the golden ratio at 35
+drops out of the request. The user can still scroll back to it.
+
+```text
+Before     0 ─────────────────── 36 │ 37 ───────────── 77 │ 78
+After      0       33 34            │ 37 ───────────── 77 │ 78
+           selected exchanges         recent history        new question
+```
+
+The ranges skip failed turns, here position 16. The change at 50
+is still in recent history. Auto saves the selected
+positions with turn 78 and reuses them until the next cut in this run.
+
+#### Later cuts · Keep the correction too
+
+Each time the boundary moves, Gemma sees the new candidates with one
+preceding exchange for context when it fits. Auto carries earlier picks
+forward. These were the positions it kept in the Glimmer replay.
+
+| New question | Selected from older history | Recent history |
+| ---: | --- | --- |
+| 78 | 0, 33, 34 | 37–77 |
+| 112 | 0, 33, 34, **50**, 51, 67 | 74–111 |
+| 148 | 0, 33, 34, **50**, 51, 67, 84, 99, 100 | 108–147 |
+
+At 112, position 50 has left recent history. The selection now keeps
+it alongside the proposal and “Akkoord.” Glimmer receives all three
+as ordinary user and assistant messages, in order. OmniChat stores
+the list of positions separately.
+
+Gemma also suggested 84 at this cut. Auto kept it in recent history
+and avoided a duplicate. At 148, position 84 entered the selection.
+
+After all 168 turns we asked “Hoe moet de werkbalk er nu uitzien?”
+Glimmer answered without a tool call.
+
+> De werkbalk staat links en de zoomknoppen staan rechts. De rest blijft zoals afgesproken.
+
+#### When the reader still needs the file
+
+At 84 the user requested two Firefox codes and wanted them left out
+of the reply. Once Auto selected that exchange, Glimmer saw the
+original question and this assistant message.
+
+```text
+[Tools used: bash (succeeded)]
+
+De codes zijn aangemaakt. De browserproef met Firefox is geslaagd.
+```
+
+The codes themselves were in the Bash output. With file access on,
+Glimmer could read the original result in `/chat.json` at `turns[84]`.
+With access off, the selected exchange alone cannot supply the codes.
+[The lookup test](#a-failed-lookup-can-still-produce-a-confident-answer)
+shows how Glimmer and Gemma handled that gap.
 
 ### Selection in Auto
 
@@ -93,6 +182,8 @@ about a digital reading room. We kept the recorded replies and ran Auto
 and the local selector as the history grew. Every ten exchanges, after
 each cut and at the end, we asked a live reader to translate “boek”.
 The probes ran on copies so the next cut saw the same source material.
+Only one exchange contained tool output and none contained code blocks.
+This replay tells us little about long programming sessions.
 
 | Recorded position | New cut | Gemma selecting for Gemma | Gemma selecting for Glimmer |
 | ---: | ---: | ---: | ---: |
@@ -115,8 +206,10 @@ was reported for that request.
 We also started two consecutive live turns after 75, 110 and 145
 recorded exchanges per reader. The second turn used the first turn's
 measured token counts. Auto moved the cut in five of the six pairs.
-All six follow-ups recovered the requested filename, layout or decision
-about the clock. None of the twelve turns hit a context rejection.
+Five follow-ups matched the source. At position 110, Gemma correctly
+placed the zoom controls on the right but invented a top toolbar.
+The source placed the toolbar on the left. None of the twelve turns
+hit a context rejection.
 
 #### When to read the snapshot
 
@@ -145,11 +238,15 @@ sentence and the final reply reproduced it.
 
 We counted one read per turn if a command named `chat.json`. All three
 unnecessary reads came from the first five questions. Neither notice
-triggered a read on the five fresh ones. On the two walk questions that
-the selection already answered, Glimmer still read the file once with
-the specific hint and twice with the standard notice. Each combination
-ran once. The sample gives a reason to try the specific hint, with
-limited evidence about how often it will help.
+triggered a read on the five fresh ones. Glimmer's token savings also
+came from the first five. On the fresh five it used 2,444 output tokens
+with the standard notice and 2,511 with the specific hint. One past-tense
+question accounted for most of Gemma's savings.
+
+On the two walk questions that the selection already answered, Glimmer
+still read the file once with the specific hint and twice with the
+standard notice. We tried each combination once, so we cannot tell
+how often the hint will help.
 
 #### A failed lookup can still produce a confident answer
 
@@ -815,9 +912,9 @@ reviewed commits and separate unrelated changes.
 | 0. Design | 4,670 (0) | 3,707 (0) | 8,377 (0) | 2,120 (0) | [`71f2e3c`](https://github.com/Bobcat/omni-chat/commit/71f2e3c052d35690fc625a9f97bdcf3f1aa93f45) · [`b70445c`](https://github.com/Bobcat/omni-chat/commit/b70445c3175e3858f31552ea84213b5a84bab49d) · [#100](https://github.com/Bobcat/omni-chat/pull/100) |
 | 1. Remove the index | 4,626 (−44) | 3,707 (0) | 8,333 (−44) | 2,120 (0) | [`2f27332`](https://github.com/Bobcat/omni-chat/commit/2f273323523b0f56d582e54de452333e526c830d) · [`cdfe4f2`](https://github.com/Bobcat/omni-chat/commit/cdfe4f2011a986759ed22a491f84c66476ee7595) · [#101](https://github.com/Bobcat/omni-chat/pull/101) |
 | 2. Select exchanges | 4,840 (+214) | 3,708 (+1) | 8,548 (+215) | 2,120 (0) | [`1c05691`](https://github.com/Bobcat/omni-chat/commit/1c05691471d7ca86d1e1522e3c45012d412d9347) · [`6e76896`](https://github.com/Bobcat/omni-chat/commit/6e76896d01752c0df0cf36b7fb1bd9b743d2f720) · [`eb43318`](https://github.com/Bobcat/omni-chat/commit/eb433188d20c78da3cb1e48f25ff875ac8088193) · [#102](https://github.com/Bobcat/omni-chat/pull/102) |
-| 3. Verify and decide | | | | | |
+| 3. Verify and decide | 4,843 (+3) | 3,708 (0) | 8,551 (+3) | 2,120 (0) | [`fe53972`](https://github.com/Bobcat/omni-chat/commit/fe5397252a52386e828e36b09fdd0351929a3750) · [#103](https://github.com/Bobcat/omni-chat/pull/103) |
 
-Steps 1 and 2 add 171 production lines together. The original upper
+The three steps add 174 production lines together. The original upper
 estimate was 157 for a written summary. Keeping original exchanges
 requires comparing cuts, shortening answers and recovering earlier
 selections. The separate [Bash wording change](https://github.com/Bobcat/omni-chat/commit/d95c5f9f5235cfcf50d70b10949d5756752ffc95)
