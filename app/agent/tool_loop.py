@@ -68,6 +68,7 @@ class _ReplyContext:
         self.reasoning = TurnReasoning()
 
     def set_instructions(self, handlers, spoken):
+        # The base instructions, tool definitions and Auto budgets last for the whole reply.
         interrupted = any(turn.status == "interrupted" for turn in self.chat.turns)
         self.base = reply_instructions(spoken=spoken, interrupted=interrupted, handlers=handlers)
         self.options["tools"] = [handler.definition for handler in handlers.values()]
@@ -91,6 +92,7 @@ class _ReplyContext:
                     turn.selection = self.selection
             self.omitted = bool(turn.full_from)
 
+        # Refresh the snapshot and retry eligibility for this round, even if the history prefix is unchanged.
         self.chat_json = None
         if self.blocked:
             transcript = {"state": self.blocked}
