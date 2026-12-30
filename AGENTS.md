@@ -20,6 +20,8 @@ OmniChat host as a fallback.
 - `app/voice/session.py` handles speech and playback. Text and voice share
   `app/agent/tool_loop.py`, which uses the `ReplyTool` contract.
   `app/agent/tools/available.py` assembles the handlers for a reply.
+  `app/agent/tool_batch.py` runs calls concurrently, records results in
+  request order and cancels outstanding calls on Stop.
 - `app/chats/turns.py` holds stored chat types. In `app/agent/history/`,
   `render.py` builds model messages from earlier turns. `compaction.py`
   budgets history using the same renderer and the estimates in `tokens.py`.

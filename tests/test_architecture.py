@@ -40,10 +40,10 @@ def forbidden(source, target):
         return True
     if source in ("app.chats.turns", "app.chats.files") and target == "app.chats.store":
         return True
-    if source == "app.agent.tool_loop":
+    if source in ("app.agent.tool_loop", "app.agent.tool_batch"):
         if within(target, "app.agent.tools"):
             return target != "app.agent.tools.contract"
-        if target == "app.agent.temporary":
+        if target in ("app.agent.temporary", "app.agent.tool_loop"):
             return True
     if within(source, "app.agent.tools"):
         if within(target, "app.chats"):
@@ -90,6 +90,11 @@ class ArchitectureTests(unittest.TestCase):
             ("app.agent.tool_loop", "from .tools import available", True),
             ("app.agent.tool_loop", "from .tools.contract import ReplyTool", False),
             ("app.agent.tool_loop", "from . import temporary", True),
+            ("app.agent.tool_loop", "from .tool_batch import run_batch", False),
+            ("app.agent.tool_batch", "from .tools.contract import PreparedCall", False),
+            ("app.agent.tool_batch", "from .tools import bash", True),
+            ("app.agent.tool_batch", "from . import tool_loop", True),
+            ("app.agent.tool_batch", "from . import temporary", True),
             ("app.agent.temporary", "from .tool_loop import Conversation", False),
             ("app.agent.tools.bash", "from . import available", True),
             ("app.agent.tools.bash", "from app.chats.files import ChatFiles", False),

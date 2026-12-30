@@ -31,6 +31,7 @@ app/
 │   └── turn_taking.py       Silence and interruptions
 ├── agent/
 │   ├── tool_loop.py         Conversation, model rounds, tools and Stop
+│   ├── tool_batch.py        Validate calls, run a batch and collect results in order
 │   ├── prompts.py           Instructions, tool descriptions and text templates
 │   ├── temporary.py         In-memory sessions, accounting and expiry
 │   ├── history/
@@ -73,7 +74,7 @@ determines which spoken text becomes part of the chat.
 | What the model sees during a tool loop | `agent/tool_loop.py` | `agent/prompts.py` for the wording |
 | Why a guest can use Bash | `api/access.py` | `api/replies.py` passes the permitted resources to `agent/tools/available.py` |
 | How to add a tool | `agent/tools/contract.py` | Implement the handler and register it in `available.py` |
-| What survives Stop | `agent/tool_loop.py` handles partial text and finished calls | `api/replies.py` records the attempt via `chats/store.py`. Temporary Chat uses `agent/temporary.py`. Voice uses playback progress from `voice/session.py`. |
+| What survives Stop | `agent/tool_loop.py` keeps partial text and `agent/tool_batch.py` collects finished calls | `api/replies.py` records the attempt via `chats/store.py`. Temporary Chat uses `agent/temporary.py`. Voice uses playback progress from `voice/session.py`. |
 | How the app detects the end of speech | `voice/turn_taking.py` | `voice/session.py` starts the reply |
 | Which model can be unloaded | `api/models.py` | `upstreams/llm/client.py` sends the pool request |
 | Where an uploaded file goes | `api/files.py` | `chats/files.py` owns the chat's file tree |
@@ -137,8 +138,9 @@ Keep the check for unknown packages and the ban on importing `sandbox_pool`.
   `config` nor `agent/prompts.py` imports application code.
 - Within `api/`, shared access checks never import routes. The model
   routes never import the temporary routes.
-- Within `agent/`, `temporary.py` may import the loop. Forbid the
-  reverse import. The loop can import only `contract.py` from `tools/`.
+- Within `agent/`, `temporary.py` may import `tool_loop.py`, which may
+  import `tool_batch.py`. Forbid the reverse imports. Both the loop
+  and the batch can import only `contract.py` from `tools/`.
   Keep history and tools independent of each other, the loop and
   temporary sessions. Tools may import only `files.py` from `chats/`.
 - `chats/store.py` can use turns and files. Neither imports the store.
@@ -210,8 +212,13 @@ design documents as historical records.
   tool refusal, duplicate IDs, Stop while queued or running, a later
   call finishing first, memory limits and interrupted playback. Check
   that a disconnect releases the sandbox slot and the chat lock.
-  If a loop helper moves to its own module, apply the same restriction
-  on tool imports to that module.
+  Apply the same restriction on tool imports to `tool_batch.py`.
+- [ ] **5. Clean up the local checkout.** After merging phase 4, check
+  `app/` for cached Python bytecode whose source file no longer exists.
+  Remove only ignored, stale `.pyc` files and the directories they leave
+  empty, including `attachments/`, `conversation/` and `tools/`.
+  Verify that tracked files are unchanged. This local step needs no PR
+  and adds no source lines.
 
 For each PR, ask the reviewer to follow a reply using the lookup table.
 Record regressions separately from architecture suggestions and possible
@@ -257,6 +264,7 @@ package markers.
 | `conversation/live_voice.py` | `voice/session.py` | 398 | 398 | 399 | 399 | |
 | `conversation/realtime_turn_engine.py` | `voice/turn_taking.py` | 30 | 30 | 31 | 31 | |
 | `conversation/controller.py` | `agent/tool_loop.py` | 501 | 509 | 509 | 509 | |
+| — | `agent/tool_batch.py` | — | — | — | — | |
 | `conversation/instructions.py` | — | 11 | — | — | — | |
 | `prompts.py` | `agent/prompts.py` | 101 | 101 | 101 | 101 | |
 | `conversation/temporary.py` | `agent/temporary.py` | 166 | 166 | 166 | 166 | |
