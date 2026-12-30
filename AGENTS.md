@@ -15,7 +15,9 @@ OmniChat host as a fallback.
   authenticated Unix socket. Do not import the service package into OmniChat.
 - `app/main.py` wires routes and services. Keep origin and ownership checks
   at the API boundary.
-- `app/conversation/model.py` holds stored chat types. The controller runs
+- `app/conversation/model.py` holds stored chat types. `render.py` builds
+  model messages from earlier turns. `compaction.py` budgets history using
+  the same renderer and the estimates in `tokens.py`. The controller runs
   the turn with the `ReplyTool` contract. `tool_selection.py` assembles the
   handlers available to text and voice turns.
 - `app/upstreams/` handles transport and upstream protocol details.

@@ -10,6 +10,7 @@ from app import prompts
 from app.config import LIMITS
 from app.conversation.controller import Conversation
 from app.conversation.model import ChatTurn
+from app.conversation.render import model_history
 from app.conversation.tool_selection import select_reply_tools
 from app.tools.web_search import WebSearch, WebSearchError
 from app.upstreams.llm.client import LLMPool
@@ -156,7 +157,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                 "content": f"Current server date and time at the start of this turn: {clock_text}.",
             })
             self.assertEqual(reply["messages"][len(history) + 1], {"role": "user", "content": "Zoek dit op."})
-        self.assertEqual(conversation._model_history("none")[:len(history)], history)
+        self.assertEqual(model_history(conversation.turns, "none")[:len(history)], history)
         self.assertEqual(len(conversation.turns), 2)
         self.assertEqual(conversation.turns[-1].user, "Zoek dit op.")
 
@@ -493,7 +494,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(events[-1]["type"], "error")
                     self.assertEqual(chat.turns[-1].status, "failed")
                     self.assertEqual(chat.turns[-1].assistant, "")
-                    self.assertEqual(chat._model_history("full"), [])
+                    self.assertEqual(model_history(chat.turns, "full"), [])
 
     async def test_duplicate_tool_ids_reject_batch_before_search(self):
         def llm_pool(request):
@@ -518,7 +519,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             {"type": "error", "message": "llm-pool repeated a tool call ID."},
         ])
         self.assertEqual(conversation.turns[-1].status, "failed")
-        self.assertEqual(conversation._model_history("full"), [])
+        self.assertEqual(model_history(conversation.turns, "full"), [])
 
     async def test_direct_answer_with_and_without_search(self):
         for search in (None, WebSearch(None)):

@@ -10,6 +10,7 @@ from app import prompts
 from app.conversation import controller
 from app.conversation.controller import Conversation
 from app.conversation.model import ChatJSON, ChatTurn, TurnReasoning
+from app.conversation.render import model_history
 from app.conversation.store import ChatStore
 from app.conversation.temporary import Session
 from app.conversation.tool_selection import select_reply_tools
@@ -70,8 +71,8 @@ class ChatJSONTests(unittest.TestCase):
         self.assertEqual(ChatStore(path).turns("other", "chat"), [])
         for history in (ChatStore(path).turns(owner, "chat"), temp.chat.turns):
             for mode in ("none", "minimal", "placeholder", "full", "auto"):
-                with self.subTest(mode=mode), patch(MODE, mode):
-                    Conversation(history)._model_history(mode)
+                with self.subTest(mode=mode):
+                    model_history(history, mode)
                     self.assertEqual(ChatJSON(history).render(), original)
             for i, turn in enumerate(history):
                 item = json.loads(original)["turns"][i]
@@ -370,10 +371,9 @@ class ChatJSONTrialTests(unittest.IsolatedAsyncioTestCase):
     def test_draws_are_absent_from_none_and_present_in_full(self):
         for i in range(len(CASES)):
             history, question, codes = fixture(i, "local")
-            chat = Conversation(history)
             for value in codes:
-                self.assertNotIn(value, question + json.dumps(chat._model_history("none")))
-                self.assertIn(value, json.dumps(chat._model_history("full")))
+                self.assertNotIn(value, question + json.dumps(model_history(history, "none")))
+                self.assertIn(value, json.dumps(model_history(history, "full")))
         self.assertEqual(len(history), 50)
 
     async def test_control_changes_only_the_visible_answer_and_hint_only_the_instructions(self):

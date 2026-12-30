@@ -20,6 +20,7 @@ import httpx
 from app import files, prompts
 from app.config import LIMITS
 from app.conversation.controller import Conversation
+from app.conversation.render import turn_history
 from app.conversation.store import GUEST_AGE_S, ChatStore
 from app.conversation.tool_selection import select_reply_tools
 from app.main import DownloadResponse, GUEST_COOKIE, app, expire_saved_chats
@@ -1068,7 +1069,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((tool["call_id"], tool["outcome"], tool["files"]),
                                      (PYTHON["id"], "cancelled", "unknown"))
                     self.assertEqual(turn.messages[-1]["tool_calls"], [PYTHON])
-                    self.assertNotIn("tool_calls", turn.history("full")[-1])
+                    self.assertNotIn("tool_calls", turn_history(turn, "full")[-1])
                     self.assertCountEqual(await self.access.load(), NEW)
                     await self.access.save(NEW, ())
 

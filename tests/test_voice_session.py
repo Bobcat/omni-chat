@@ -8,6 +8,7 @@ import grpc
 
 from app.conversation.controller import Conversation
 from app.conversation.live_voice import VoiceSession
+from app.conversation.render import model_history
 from app.conversation.tool_selection import select_reply_tools
 from app.files import TemporaryFiles
 from app.tools.web_search import WebSearch
@@ -160,7 +161,7 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error["text"], "Eerst dit. ")
         [turn] = chat.turns
         self.assertEqual((turn.status, turn.assistant), ("failed", "Eerst dit. "))
-        self.assertEqual(chat._model_history("none"), [])
+        self.assertEqual(model_history(chat.turns, "none"), [])
         self.assertIsNone(chat.playback)
         self.assertIsNone(chat.finish_playback("reply", interrupted=True))
         self.assertEqual(chat.turns, [turn])

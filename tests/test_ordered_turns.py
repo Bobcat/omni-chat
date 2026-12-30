@@ -10,6 +10,7 @@ import httpx
 
 from app.config import LIMITS
 from app.conversation.controller import Conversation
+from app.conversation.render import turn_history
 from app.conversation.store import ChatStore
 from app.files import UploadLimit
 from app.main import GUEST_COOKIE, INSTANCE_ID, app
@@ -49,7 +50,7 @@ class OrderedTurnTests(ChatFixture):
         self.assertEqual(turn.messages, [{"role": "user", "content": "Question"}])
         self.assertEqual(turn.rounds, [{"number": 1, "status": "timeout", "transcript": {"state": "server"}}])
         self.assertEqual(terminal["turn_status"], "failed")
-        self.assertEqual(turn.history("full"), [])
+        self.assertEqual(turn_history(turn, "full"), [])
 
     def test_read_timeout_with_text_can_be_continued_after_reopen(self):
         class Partial(httpx.AsyncByteStream):
@@ -100,7 +101,7 @@ class OrderedTurnTests(ChatFixture):
                     event = self.send()
                 self.assertEqual((event["turn_status"], event["code"]), ("interrupted", "timeout"))
                 turn = self.store.turns(self.owner, self.chat_id)[-1]
-                self.assertEqual(turn.history("full")[2]["tool_call_id"], "p")
+                self.assertEqual(turn_history(turn, "full")[2]["tool_call_id"], "p")
                 self.assertEqual(turn.rounds[-1]["status"], "timeout")
 
     def test_voice_timeout_counts_only_acknowledged_speech(self):
@@ -120,7 +121,7 @@ class OrderedTurnTests(ChatFixture):
             expected = "interrupted" if played else "failed"
             self.assertEqual((turn.status, events[-1]["turn_status"]), (expected, expected))
             self.assertEqual(turn.assistant, "Heard." if played else "")
-            self.assertEqual(bool(turn.history("full")), bool(played))
+            self.assertEqual(bool(turn_history(turn, "full")), bool(played))
 
         for played in (0, 1):
             asyncio.run(exercise(played))
@@ -167,7 +168,7 @@ class OrderedTurnTests(ChatFixture):
         self.assertEqual(record.rounds[0]["reasoning"]["head"], "private reasoning")
         self.assertNotIn("secret", repr(record))
         for mode in ("none", "minimal", "placeholder", "full"):
-            self.assertEqual(record.history(mode), [])
+            self.assertEqual(turn_history(record, mode), [])
         self.assertIn("already complete", self.send()["message"])
         self.body["request_id"] = str(uuid4())
         self.replies.append(response("Done."))
@@ -442,8 +443,8 @@ class OrderedTurnTests(ChatFixture):
         self.assertNotIn("activity", repr(record))
         self.assertNotIn("status", tool)
         self.assertEqual([row["status"] for row in turn.tool_activity], ["completed"])
-        self.assertEqual(turn.history("full"), record["messages"])
-        self.assertEqual(turn.history("none")[1]["content"], "Checking.\n\nDone.")
+        self.assertEqual(turn_history(turn, "full"), record["messages"])
+        self.assertEqual(turn_history(turn, "none")[1]["content"], "Checking.\n\nDone.")
         self.assertNotRegex(self.client.post(self.status).text, "stdout|print|tool_calls|arguments")
 
     def test_playback_failure_uses_only_acknowledged_words_once(self):

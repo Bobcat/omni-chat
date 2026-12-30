@@ -2,30 +2,12 @@
 
 from bisect import bisect_left
 from dataclasses import dataclass, field
-import json
-import re
 
 from app import prompts
 from app.config import LIMITS
 from app.conversation.model import ChatTurn
-
-
-def tokens(text: str) -> int:
-    units = len(re.findall(r"\d|[^\w \t]{1,2}", text))
-    return (len(text.encode()) + 4 * units + 4) // 5
-
-
-def encoded(value) -> int:
-    return tokens(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
-
-
-def message_tokens(messages, estimate=tokens) -> int:
-    return sum(estimate(m["content"]) + encoded({**m, "content": ""}) for m in messages)
-
-
-def prose_tokens(text: str) -> int:
-    # Long prose with few digits and punctuation can cost more than the mixed tool/text estimate.
-    return max(tokens(text), (len(text.encode()) + 3) // 4)
+from app.conversation.render import history_notice, selected_exchange, selected_history, turn_history
+from app.conversation.tokens import message_tokens, prose_tokens, tokens
 
 
 def _previous_size(previous: ChatTurn, header: int) -> int | None:
@@ -54,7 +36,7 @@ def _saving(old: ChatTurn, current: ChatTurn, position: int | None) -> int:
     bodies = {m["tool_call_id"]: m["content"] for m in old.messages if m["role"] == "tool"}
     if not bodies:
         return 0
-    short = {m["tool_call_id"]: m["content"] for m in old.history("auto", position) if m["role"] == "tool"}
+    short = {m["tool_call_id"]: m["content"] for m in turn_history(old, "auto", position) if m["role"] == "tool"}
     saved = 0
     for i, step in enumerate(old.rounds):
         keys = [t["call_id"] for t in step.get("tools", ()) if t["call_id"] in short]
@@ -77,44 +59,14 @@ def _saving(old: ChatTurn, current: ChatTurn, position: int | None) -> int:
     return saved
 
 
-def history_notice(linked: bool) -> str:
-    return prompts.HISTORY_OMITTED if linked else prompts.HISTORY_UNAVAILABLE
-
-
-def _exchange(turns, i, shorten, linked):
-    turn = turns[i]
-    question, answer = turn.history("minimal")
-    if shorten:
-        # Keep the tool outcomes and interruption marker outside the text we shorten.
-        text = turn.assistant.strip()
-        first, _, rest = text.partition("\n\n")
-        middle, _, last = rest.rpartition("\n\n")
-        if middle:
-            address = prompts.ANSWER_ADDRESS.format(turn=i) if linked else ""
-            marker = prompts.ANSWER_OMITTED.format(address=address)
-            shorter = answer["content"].replace(text, f"{first}\n\n{marker}\n\n{last}", 1)
-            if prose_tokens(shorter) < prose_tokens(answer["content"]):
-                answer["content"] = shorter
-    return question, answer
-
-
-def selected_history(turns, selection, linked):
-    if not selection or not selection["positions"]:
-        return []
-    messages = [m for i in selection["positions"]
-                for m in _exchange(turns, i, i < selection["shortened_before"], linked)]
-    messages[0] = {**messages[0], "content": prompts.HISTORY_START + messages[0]["content"]}
-    return messages
-
-
 def fit_selection(turns, positions, rooms):
     # Prefix costs include possible file pointers. Only positions before a cut count against it.
     stop = max(rooms)
     ids = sorted(i for i in positions if i < stop)
     full, short, saved = [0], [0], [0]
     for i in ids:
-        full.append(full[-1] + message_tokens(_exchange(turns, i, False, True), prose_tokens))
-        short.append(short[-1] + message_tokens(_exchange(turns, i, True, True), prose_tokens))
+        full.append(full[-1] + message_tokens(selected_exchange(turns, i, False, True), prose_tokens))
+        short.append(short[-1] + message_tokens(selected_exchange(turns, i, True, True), prose_tokens))
         saved.append(full[-1] - short[-1])
     labels = prose_tokens(prompts.HISTORY_START) + prose_tokens(prompts.HISTORY_END) + 2
 
@@ -173,7 +125,7 @@ def compact(turns: list[ChatTurn], turn: ChatTurn, active: list[dict], header: i
     notice = tokens(history_notice(linked))
 
     def cost(i):
-        return message_tokens(turns[i].history("auto" if i < full else "full", i if linked else None))
+        return message_tokens(turn_history(turns[i], "auto" if i < full else "full", i if linked else None))
 
     kept = message_tokens(selected_history(turns, original.selection, linked), prose_tokens)
     if kept:

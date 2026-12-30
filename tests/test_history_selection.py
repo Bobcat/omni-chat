@@ -7,10 +7,11 @@ from unittest.mock import AsyncMock, call, patch
 import httpx
 
 from app import prompts
-from app.conversation.compaction import Plan, compact, fit_selection, message_tokens, prose_tokens, selected_history
-from app.conversation.controller import Conversation
+from app.conversation.compaction import Plan, compact, fit_selection
 from app.conversation.model import ChatJSON, ChatTurn
+from app.conversation.render import model_history, selected_history
 from app.conversation.selection import _batches, select_history
+from app.conversation.tokens import message_tokens, prose_tokens
 from app.upstreams.llm.client import LLMPool, PoolError
 from test_chat_json import records
 from test_compaction import batch, exchange, question
@@ -23,7 +24,7 @@ class SelectionTests(unittest.TestCase):
             turns = [exchange(i, 180) for i in range(30)] + [batch(size), batch(size)]
             plan = compact(turns, active, active.messages, 800, 8192, True)
             self.assertEqual(plan.bounds, (0, 32))
-            history = Conversation(turns)._model_history("auto", 32, True)
+            history = model_history(turns, "auto", 32, True)
             self.assertEqual([m["content"] for m in history if m["role"] == "user"], [t.user for t in turns])
             self.assertIn("turns[31].messages[3]", str(history))
             self.assertFalse(plan.rooms)
@@ -37,7 +38,7 @@ class SelectionTests(unittest.TestCase):
             cut, full = plan.bounds
             self.assertEqual(full, 37)
             self.assertGreater(max(plan.rooms.values()), 0)
-            history = Conversation(turns)._model_history("auto", full, linked, cut)
+            history = model_history(turns, "auto", full, linked, cut)
             self.assertNotIn(turns[-2].messages[3], history)
             self.assertIn(turns[-1].messages[3], history)
 

@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from app import prompts
 from app.config import CONFIG_DIR, LIMITS, Limits, TemporaryChatOptions
+from app.conversation.render import model_history, turn_history
 from app.conversation.store import ChatStore
 from app.conversation.temporary import TemporaryChats
 from app.tools.web_search import SearchResult, WebSearch
@@ -348,7 +349,7 @@ class TemporaryChatTests(ChatFixture):
 
         session = self.registry.sessions[self.key]
         asyncio.run(stop(""))
-        self.assertEqual(session.chat._model_history("none"), [])
+        self.assertEqual(model_history(session.chat.turns, "none"), [])
         asyncio.run(stop("partial answer"))
         self.assertEqual(len(session.chat.turns), 1)
         asyncio.run(stop("late answer", close=True))
@@ -623,7 +624,7 @@ class TemporaryChatTests(ChatFixture):
         self.assertEqual([tool["function"]["name"] for tool in self.requests[0]["tools"]], ["bash"])
         owner = self.registry.sessions[self.key].owner
         self.assertEqual([call.kwargs["fairness_key"] for call in self.runner.run.await_args_list], [owner, owner])
-        self.assertEqual(self.registry.sessions[self.key].chat._model_history("none"), [
+        self.assertEqual(model_history(self.registry.sessions[self.key].chat.turns, "none"), [
             {"role": "user", "content": "secret"},
             {"role": "assistant", "content": "Result."},
         ])
@@ -685,7 +686,7 @@ class TemporaryChatTests(ChatFixture):
         self.assertEqual(session.used, len((reserve + turn.to_json()).encode()))
         self.assertEqual([step["reasoning"]["head"] for step in turn.rounds], ["é", "回答"])
         self.assertNotIn("回答", repr(session.outcome(key)))
-        self.assertEqual(turn.history("full")[1:3], [
+        self.assertEqual(turn_history(turn, "full")[1:3], [
             {"role": "assistant", "content": "", "tool_calls": [call]},
             {"role": "tool", "tool_call_id": "p", "content": '{"stdout": "2\\n", "stderr": "", "exit_code": 0}'},
         ])

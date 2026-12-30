@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from app.conversation.controller import Conversation
 from app.conversation.model import ChatTurn, TurnReasoning
+from app.conversation.render import turn_history
 from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, app
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
@@ -127,7 +128,7 @@ class RoundRecordTests(ChatFixture):
         self.assertEqual(turn.rounds[0]["reasoning"]["head"], "No room left.")
         self.assertEqual(turn.rounds[0]["finish_reason"], "length")
         self.assertNotIn("answer_truncated", turn.for_browser())
-        self.assertFalse(turn.history("full"))
+        self.assertFalse(turn_history(turn, "full"))
 
     def test_output_limit_after_text_is_recorded_without_changing_the_answer(self):
         key = str(uuid4())
@@ -145,7 +146,7 @@ class RoundRecordTests(ChatFixture):
         self.assertEqual(turn.status, "completed")
         self.assertEqual(turn.rounds[0]["finish_reason"], "length")
         self.assertEqual(turn.assistant, "Part of an answer.")
-        self.assertNotIn("finish_reason", repr([turn.for_browser(), turn.history("full")]))
+        self.assertNotIn("finish_reason", repr([turn.for_browser(), turn_history(turn, "full")]))
         self.assertNotIn("answer_truncated", turn.to_json())
         self.replies.append(response("Rest of the answer.", finish_reason="stop"))
         follow_up = self.client.post(self.path + "/messages", json={"text": "Continue."})
@@ -261,4 +262,4 @@ class RoundRecordTests(ChatFixture):
         self.assertEqual(error["status"], "completed")
         self.assertNotIn("detail", repr(turn.for_browser()))
         self.assertIn("ValueError: detail", json.loads(turn.messages[3]["content"])["stderr"])
-        self.assertEqual(turn.history("full"), turn.messages)
+        self.assertEqual(turn_history(turn, "full"), turn.messages)
