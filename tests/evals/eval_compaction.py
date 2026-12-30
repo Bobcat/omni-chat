@@ -16,10 +16,10 @@ from app.agent import prompts, tool_loop
 from app.agent.history import compaction
 from app.agent.tools.available import select_reply_tools
 from app.agent.tools.web_search import WebSearch
+from app.api.models import reply_controls
 from app.chats.files import TemporaryFiles
 from app.chats.turns import ChatTurn
 from app.config import ChatSettings, load_settings
-from app.main import reply_controls
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import SandboxPool
 from app.upstreams.sandbox.files import Entry

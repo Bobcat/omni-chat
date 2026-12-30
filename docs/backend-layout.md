@@ -2,8 +2,9 @@
 
 Under `app/`, open `agent/tool_loop.py` to follow a reply, `voice/` for
 speech and playback, and `chats/` for turn records, storage and files.
-Model switching lives in `api/models.py`. Until phase 3, `main.py` still
-handles access checks, 24 HTTP API routes and the voice WebSocket.
+The routers in `api/` handle 24 HTTP operations and the voice WebSocket.
+They share access checks in `api/access.py`. Open `main.py` for service
+startup, router registration, the home page and static assets.
 
 This refactor keeps the browser API, model requests, saved data and
 access rules unchanged. It covers the OmniChat backend only. Skills,
@@ -194,7 +195,7 @@ design documents as historical records.
   `tool_selection.py` to `available.py`. Move `model_switch.py` to
   `api/models.py`. Routes stay in `main.py` until phase 3. Add a short
   purpose line where missing. Check both allowed and forbidden imports.
-- [ ] **3. Split the routes.** Start with access checks and shared
+- [x] **3. Split the routes.** Start with access checks and shared
   reply code. Add the routes to their target modules.
   - Compare `app.openapi()` before and after for the 24 HTTP routes
     under `/api/`. Check the voice WebSocket, home page and assets separately.
@@ -244,41 +245,41 @@ package markers.
 
 | Original file | Target file | Baseline | 1 | 2 | 3 | 4 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `main.py` | same | 1,019 | 1,019 | 1,020 | | |
-| `config.py` | same | 124 | 124 | 125 | | |
-| — | `api/access.py` | — | — | — | | |
-| — | `api/chats.py` | — | — | — | | |
-| — | `api/files.py` | — | — | — | | |
-| `conversation/model_switch.py` | `api/models.py` | 81 | 81 | 82 | | |
-| — | `api/replies.py` | — | — | — | | |
-| — | `api/temporary.py` | — | — | — | | |
-| — | `api/voice.py` | — | — | — | | |
-| `conversation/live_voice.py` | `voice/session.py` | 398 | 398 | 399 | | |
-| `conversation/realtime_turn_engine.py` | `voice/turn_taking.py` | 30 | 30 | 31 | | |
-| `conversation/controller.py` | `agent/tool_loop.py` | 501 | 509 | 509 | | |
-| `conversation/instructions.py` | — | 11 | — | — | | |
-| `prompts.py` | `agent/prompts.py` | 101 | 101 | 101 | | |
-| `conversation/temporary.py` | `agent/temporary.py` | 166 | 166 | 166 | | |
-| `conversation/compaction.py` | `agent/history/compaction.py` | 185 | 153 | 153 | | |
-| `conversation/selection.py` | `agent/history/selection.py` | 72 | 73 | 73 | | |
-| — | `agent/history/render.py` | — | 69 | 69 | | |
-| — | `agent/history/tokens.py` | — | 12 | 12 | | |
-| `conversation/tool_selection.py` | `agent/tools/available.py` | 16 | 16 | 17 | | |
-| `tools/contract.py` | `agent/tools/contract.py` | 47 | 47 | 48 | | |
-| `tools/bash.py` | `agent/tools/bash.py` | 129 | 129 | 130 | | |
-| `tools/web_search.py` | `agent/tools/web_search.py` | 161 | 161 | 162 | | |
-| `conversation/model.py` | `chats/turns.py` | 200 | 164 | 164 | | |
-| `conversation/store.py` | `chats/store.py` | 287 | 287 | 288 | | |
-| `files.py` | `chats/files.py` | 420 | 420 | 420 | | |
-| `upstreams/llm/client.py` | same | 320 | 320 | 321 | | |
-| `upstreams/llm/tool_text.py` | same | 54 | 54 | 55 | | |
-| `upstreams/llm/trace.py` | same | 91 | 91 | 92 | | |
-| `upstreams/sandbox/client.py` | same | 171 | 171 | 171 | | |
-| `upstreams/sandbox/files.py` | same | 75 | 75 | 75 | | |
-| `upstreams/sandbox/ipc.py` | same | 60 | 60 | 60 | | |
-| `upstreams/asr/pool.py` | same | 83 | 83 | 84 | | |
-| `upstreams/tts/client.py` | same | 41 | 41 | 42 | | |
-| **Total** | | **4,843** | **4,854** | **4,869** | | |
+| `main.py` | same | 1,019 | 1,019 | 1,020 | 201 | |
+| `config.py` | same | 124 | 124 | 125 | 125 | |
+| — | `api/access.py` | — | — | — | 79 | |
+| — | `api/chats.py` | — | — | — | 116 | |
+| — | `api/files.py` | — | — | — | 124 | |
+| `conversation/model_switch.py` | `api/models.py` | 81 | 81 | 82 | 199 | |
+| — | `api/replies.py` | — | — | — | 199 | |
+| — | `api/temporary.py` | — | — | — | 210 | |
+| — | `api/voice.py` | — | — | — | 89 | |
+| `conversation/live_voice.py` | `voice/session.py` | 398 | 398 | 399 | 399 | |
+| `conversation/realtime_turn_engine.py` | `voice/turn_taking.py` | 30 | 30 | 31 | 31 | |
+| `conversation/controller.py` | `agent/tool_loop.py` | 501 | 509 | 509 | 509 | |
+| `conversation/instructions.py` | — | 11 | — | — | — | |
+| `prompts.py` | `agent/prompts.py` | 101 | 101 | 101 | 101 | |
+| `conversation/temporary.py` | `agent/temporary.py` | 166 | 166 | 166 | 166 | |
+| `conversation/compaction.py` | `agent/history/compaction.py` | 185 | 153 | 153 | 153 | |
+| `conversation/selection.py` | `agent/history/selection.py` | 72 | 73 | 73 | 73 | |
+| — | `agent/history/render.py` | — | 69 | 69 | 69 | |
+| — | `agent/history/tokens.py` | — | 12 | 12 | 12 | |
+| `conversation/tool_selection.py` | `agent/tools/available.py` | 16 | 16 | 17 | 17 | |
+| `tools/contract.py` | `agent/tools/contract.py` | 47 | 47 | 48 | 48 | |
+| `tools/bash.py` | `agent/tools/bash.py` | 129 | 129 | 130 | 130 | |
+| `tools/web_search.py` | `agent/tools/web_search.py` | 161 | 161 | 162 | 162 | |
+| `conversation/model.py` | `chats/turns.py` | 200 | 164 | 164 | 164 | |
+| `conversation/store.py` | `chats/store.py` | 287 | 287 | 288 | 288 | |
+| `files.py` | `chats/files.py` | 420 | 420 | 420 | 420 | |
+| `upstreams/llm/client.py` | same | 320 | 320 | 321 | 321 | |
+| `upstreams/llm/tool_text.py` | same | 54 | 54 | 55 | 55 | |
+| `upstreams/llm/trace.py` | same | 91 | 91 | 92 | 92 | |
+| `upstreams/sandbox/client.py` | same | 171 | 171 | 171 | 171 | |
+| `upstreams/sandbox/files.py` | same | 75 | 75 | 75 | 75 | |
+| `upstreams/sandbox/ipc.py` | same | 60 | 60 | 60 | 60 | |
+| `upstreams/asr/pool.py` | same | 83 | 83 | 84 | 84 | |
+| `upstreams/tts/client.py` | same | 41 | 41 | 42 | 42 | |
+| **Total** | | **4,843** | **4,854** | **4,869** | **4,984** | |
 
 ### Measured totals
 
@@ -294,5 +295,5 @@ using Python's `ast` line numbers. Exclude decorators.
 | Baseline · 30 Dec 2026 | 4,843 | `main.py` 1,192 | `Conversation.reply` 412 | 412 | 276 | [`05d30cb`](https://github.com/Bobcat/omni-chat/commit/05d30cb5dc7955eb51ddd3a38195c7c11dce72d4) |
 | 1. History rendering | 4,854 (+11) | `main.py` 1,192 | `Conversation.reply` 412 | 412 | 276 | [`9fd3370`](https://github.com/Bobcat/omni-chat/commit/9fd337047fa0911d55dac9f7893ad1db99e4d8e0) |
 | 2. Module moves | 4,869 (+15) | `main.py` 1,194 | `Conversation.reply` 412 | 412 | 276 | [`dad4a05`](https://github.com/Bobcat/omni-chat/commit/dad4a0575776666de0d881c3c6aa25c5b07455df) |
-| 3. API routes | | | | | | |
+| 3. API routes | 4,984 (+115) | `agent/tool_loop.py` 550 | `Conversation.reply` 412 | 412 | 276 | [`ff86686`](https://github.com/Bobcat/omni-chat/commit/ff86686a76edf4c61e74840760b26d305b459741) |
 | 4. Tool loop | | | | | | |

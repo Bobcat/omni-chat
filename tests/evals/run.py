@@ -18,8 +18,8 @@ import httpx
 from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
 from app.agent.tools.web_search import WebSearch
+from app.api.models import reply_controls, require_loaded_model
 from app.config import ChatSettings, LIMITS, load_settings
-from app.main import reply_controls, require_loaded_model
 from app.upstreams.llm.client import LLMPool, PoolError
 from app.upstreams.sandbox.client import SandboxError, SandboxPool
 from . import eval_python_tool_choice as choice, eval_search_grounding as grounding

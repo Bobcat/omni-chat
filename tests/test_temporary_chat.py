@@ -17,9 +17,11 @@ from app.agent import prompts
 from app.agent.history.render import model_history, turn_history
 from app.agent.temporary import TemporaryChats
 from app.agent.tools.web_search import SearchResult, WebSearch
+from app.api.access import GUEST_COOKIE
+from app.api.temporary import TemporaryDownload
 from app.chats.store import ChatStore
 from app.config import CONFIG_DIR, LIMITS, Limits, TemporaryChatOptions
-from app.main import GUEST_COOKIE, TemporaryDownload, app
+from app.main import app
 from app.upstreams.sandbox.client import ProgramResult
 from app.upstreams.sandbox.files import Entry
 from test_chat_tools import ChatFixture, LOCAL, PUBLIC
@@ -554,7 +556,7 @@ class TemporaryChatTests(ChatFixture):
         headers = self.enable_public()
         origin = "http://127.0.0.1:9707"
         path = "/api/temporary/start"
-        with patch("app.main.LOOPBACK_PORT", 9707), closing(TestClient(
+        with patch("app.api.access.LOOPBACK_PORT", 9707), closing(TestClient(
             app, base_url=origin, headers={"Origin": origin}, client=("127.0.0.1", 52002),
         )) as client:
             self.assertEqual(self.client.post(path).status_code, 404)

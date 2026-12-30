@@ -6,10 +6,11 @@ from uuid import UUID, uuid4
 import httpx
 
 from app.agent.tools.web_search import SearchResult, WebSearch
+from app.api.access import GUEST_COOKIE
 from app.chats.store import ChatStore
 from app.chats.turns import ChatTurn
 from app.config import LIMITS
-from app.main import GUEST_COOKIE, app
+from app.main import app
 from app.upstreams.sandbox.client import ProgramResult
 from app.upstreams.sandbox.files import Entry
 from test_chat_tools import ChatFixture, LOCAL, PUBLIC
@@ -219,7 +220,7 @@ class DeleteTurnTests(ChatFixture):
 
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=LOCAL,
                                          headers=self.client.headers) as client:
-                with patch("app.main.reply_controls", controls):
+                with patch("app.api.replies.reply_controls", controls):
                     pending = asyncio.create_task(client.post(self.path + "/messages", json={
                         "text": "Next", "request_id": str(uuid4()),
                     }))

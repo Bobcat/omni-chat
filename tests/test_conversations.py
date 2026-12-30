@@ -19,10 +19,13 @@ from app.agent.history.render import model_history
 from app.agent.prompts import INTERRUPTED_MARKER
 from app.agent.tool_loop import Conversation
 from app.agent.tools.web_search import SearchResult, WebSearch
+from app.api.access import GUEST_COOKIE
+from app.api.chats import CONVERSATION_IDLE_S
+from app.api.replies import MAX_MESSAGE_CHARS
 from app.chats.store import ChatStore
 from app.chats.turns import ChatJSON, ChatTurn
 from app.config import CONFIG_DIR, load_public_origin
-from app.main import CONVERSATION_IDLE_S, GUEST_COOKIE, MAX_MESSAGE_CHARS, app
+from app.main import app
 from app.upstreams.llm.client import LLMPool, PoolError
 from app.upstreams.llm.trace import PoolTrace
 from app.upstreams.sandbox.client import ProgramResult
@@ -175,7 +178,7 @@ class ConversationRoutesTests(unittest.TestCase):
             self.assertEqual(public.get(path).status_code, 200)
             self.assertEqual(public.post(f"{path}/messages", json={"text": "Hello."}).status_code, 409)
             self.assertEqual(local.post(f"{path}/messages", headers=forwarded, json={"text": "Hello."}).status_code, 409)
-            with patch("app.main.VoiceSession.run", new=run_voice):
+            with patch("app.api.voice.VoiceSession.run", new=run_voice):
                 with local.websocket_connect(f"ws://127.0.0.1:8016{path}/voice") as socket:
                     self.assertEqual(socket.receive_json()["type"], "voice_ready")
 
@@ -243,7 +246,7 @@ class ConversationRoutesTests(unittest.TestCase):
         with (
             patch.dict(app.state._state, {"public_origin": public, "sandbox_pool": runner}),
             patch.object(self.pool, "stream_reply", reply),
-            patch("app.main.VoiceSession.run", new=run_voice),
+            patch("app.api.voice.VoiceSession.run", new=run_voice),
         ):
             for headers in (
                 {"Origin": "http://chat.example.com"},
@@ -551,7 +554,7 @@ class ConversationRoutesTests(unittest.TestCase):
             await session.socket.send_json({"type": "voice_ready"})
             await session.socket.receive()
 
-        with patch("app.main.VoiceSession.run", new=run):
+        with patch("app.api.voice.VoiceSession.run", new=run):
             with self.client.websocket_connect(f"{VOICE_ORIGIN}/api/conversations/{active}/voice") as socket:
                 self.assertEqual(socket.receive_json()["type"], "voice_ready")
                 new = self.new_chat()
@@ -770,7 +773,7 @@ class ConversationRoutesTests(unittest.TestCase):
         async def run(session):
             await session._reply("Een gesproken vraag.", "voice-test")
 
-        with patch("app.main.VoiceSession.run", new=run):
+        with patch("app.api.voice.VoiceSession.run", new=run):
             with self.client.websocket_connect(f"{VOICE_ORIGIN}{path}?thinking=disabled") as socket:
                 self.assertEqual(socket.receive_json()["type"], "spoken_turn")
                 self.assertEqual(socket.receive_json(), {"type": "model_round", "round": 1})
@@ -791,7 +794,7 @@ class ConversationRoutesTests(unittest.TestCase):
             session.conversation.finish_playback("voice-test", interrupted=True)
             await session.socket.send_json({"type": "voice_ready"})
 
-        with patch("app.main.VoiceSession.run", new=run):
+        with patch("app.api.voice.VoiceSession.run", new=run):
             with self.client.websocket_connect(f"{VOICE_ORIGIN}{path}/voice") as socket:
                 self.assertEqual(socket.receive_json()["type"], "voice_ready")
 
@@ -874,7 +877,7 @@ class ConversationRoutesTests(unittest.TestCase):
             await asyncio.wait_for(delta_sent.wait(), timeout=1)
             await session._interrupt()
 
-        with patch("app.main.VoiceSession.run", new=run):
+        with patch("app.api.voice.VoiceSession.run", new=run):
             with self.client.websocket_connect(f"{VOICE_ORIGIN}{path}/voice") as socket:
                 self.assertFalse(socket.receive_json()["audio"])
                 self.assertEqual(socket.receive_json(), {"type": "model_round", "round": 1})

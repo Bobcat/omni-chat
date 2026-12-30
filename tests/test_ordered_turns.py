@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime
 import json
+import re
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -10,10 +11,11 @@ import httpx
 
 from app.agent.history.render import turn_history
 from app.agent.tool_loop import Conversation
+from app.api.access import GUEST_COOKIE
 from app.chats.files import UploadLimit
 from app.chats.store import ChatStore
 from app.config import LIMITS
-from app.main import GUEST_COOKIE, INSTANCE_ID, app
+from app.main import app
 from app.upstreams.llm.client import PoolError
 from app.upstreams.sandbox.client import ProgramResult
 from app.upstreams.sandbox.files import Entry
@@ -177,6 +179,8 @@ class OrderedTurnTests(ChatFixture):
         self.runner.run.assert_awaited_once()
 
     def test_missing_id_is_sealed_before_a_late_post_finishes_validation(self):
+        instance = re.search(r'data-instance="([^"]+)"', self.client.get("/").text).group(1)
+
         async def exercise():
             started, release = asyncio.Event(), asyncio.Event()
 
@@ -186,12 +190,12 @@ class OrderedTurnTests(ChatFixture):
                 return {}
 
             headers = dict(self.client.headers)
-            with patch("app.main.reply_controls", validate):
+            with patch("app.api.replies.reply_controls", validate):
                 async with httpx.AsyncClient(base_url=LOCAL, headers=headers,
                                              transport=httpx.ASGITransport(app=app)) as client:
                     post = asyncio.create_task(client.post(f"{self.path}/messages", json=self.body))
                     await asyncio.wait_for(started.wait(), 2)
-                    result = await client.post(self.status, headers={"X-Chat-Instance": INSTANCE_ID})
+                    result = await client.post(self.status, headers={"X-Chat-Instance": instance})
                     release.set()
                     self.assertEqual(result.json()["state"], "unstarted")
                     self.assertIn("already complete", (await post).text)
@@ -257,7 +261,7 @@ class OrderedTurnTests(ChatFixture):
                 yield "Done."
 
             limits = LIMITS.model_copy(update={"reply_settle_s": 0.02})
-            with patch.object(app.state.llm_pool, "stream_reply", stream), patch("app.main.LIMITS", limits):
+            with patch.object(app.state.llm_pool, "stream_reply", stream), patch("app.api.replies.LIMITS", limits):
                 async with httpx.AsyncClient(base_url=LOCAL, headers=dict(self.client.headers),
                                              transport=httpx.ASGITransport(app=app)) as client:
                     post = asyncio.create_task(client.post(f"{self.path}/messages", json=self.body))
@@ -277,7 +281,7 @@ class OrderedTurnTests(ChatFixture):
         self.runner.run.return_value = ProgramResult("", output=(Entry("output/x", b"report", 1),))
         self.replies.extend([response(tool_calls=[PYTHON]), response("Done.")])
         with patch.object(self.store, "save_turn", side_effect=sqlite3.OperationalError("disk full")), \
-                self.assertLogs("app.main", level="ERROR"):
+                self.assertLogs("app.api.replies", level="ERROR"):
             self.assertEqual(self.send()["files"], "changed")
         app.state.chat_store = ChatStore(self.store.path)
         self.assertEqual(self.client.post(self.status).json(), {"state": "unsaved", "files": "changed", "turns": []})
@@ -315,7 +319,7 @@ class OrderedTurnTests(ChatFixture):
                             await post
 
         with patch.object(self.store, "save_turn", side_effect=sqlite3.OperationalError("locked")), \
-                patch.object(self.store, "end_attempt", fail_first_update), self.assertLogs("app.main", level="ERROR"):
+                patch.object(self.store, "end_attempt", fail_first_update), self.assertLogs("app.api.replies", level="ERROR"):
             asyncio.run(exercise())
         self.assertEqual(self.client.post(self.status).json(), {"state": "unsaved", "files": "changed", "turns": []})
         self.assertIn("already complete", self.send()["message"])
@@ -325,7 +329,7 @@ class OrderedTurnTests(ChatFixture):
         self.replies.append(response("Done."))
         with patch.object(self.store, "save_turn", side_effect=sqlite3.OperationalError("disk full")), \
                 patch.object(self.store, "end_attempt", side_effect=sqlite3.OperationalError("disk full")), \
-                self.assertLogs("app.main", level="ERROR"):
+                self.assertLogs("app.api.replies", level="ERROR"):
             self.assertTrue(self.send()["unsaved"])
         self.assertEqual(self.client.post(self.status).json()["state"], "unconfirmed")
         self.assertIn("already complete", self.send()["message"])
@@ -333,7 +337,7 @@ class OrderedTurnTests(ChatFixture):
     def test_unsaved_terminal_state_and_expiry(self):
         self.replies.append(response("Done."))
         with patch.object(self.store, "save_turn", side_effect=sqlite3.OperationalError("disk full")), \
-                self.assertLogs("app.main", level="ERROR"):
+                self.assertLogs("app.api.replies", level="ERROR"):
             terminal = self.send()
         self.assertTrue(terminal["unsaved"])
         self.assertEqual(terminal["files"], "unchanged")
