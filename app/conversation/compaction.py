@@ -188,15 +188,16 @@ def compact(turns: list[ChatTurn], turn: ChatTurn, active: list[dict], header: i
     remaining = size + (0 if full else lookup)
     protected = eligible[-2] if len(eligible) >= 2 else eligible[0]
     # Protect recent results only if the pair leaves room for earlier decisions.
-    crowded = retry or size > ceiling
-    if not crowded:
-        older = kept + sum(cost(i) for i in eligible if start <= i < protected)
-        crowded = older and remaining - older > target - window // 8
+    older = kept + sum(cost(i) for i in eligible if start <= i < protected)
+    pair = remaining - older
+    limit = target - window // 8 if older and window else ceiling
     for i in eligible:
-        if remaining <= target or (i >= protected and not crowded):
+        if remaining <= target or (i >= protected and not retry and pair <= limit):
             break
         if i >= full and (saving := _saving(turns[i], turn, i if linked else None)) > 0:
             remaining -= saving
+            if i >= protected:
+                pair -= saving
             full = i + 1
     since = start
     rooms = {}

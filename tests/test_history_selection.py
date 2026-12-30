@@ -28,6 +28,19 @@ class SelectionTests(unittest.TestCase):
             self.assertIn("turns[31].messages[3]", str(history))
             self.assertFalse(plan.rooms)
 
+    def test_keep_latest_result_when_shortening_its_predecessor_makes_room(self):
+        turns = [exchange(i, 330) for i in range(36)] + [batch(40000), batch(9000)]
+        active = question(32768)
+        active.messages[0]["content"] = "Maak daar een grafiek van"
+        for linked in (False, True):
+            plan = compact(turns, active, active.messages, 800, 8192, linked)
+            cut, full = plan.bounds
+            self.assertEqual(full, 37)
+            self.assertGreater(max(plan.rooms.values()), 0)
+            history = Conversation(turns)._model_history("auto", full, linked, cut)
+            self.assertNotIn(turns[-2].messages[3], history)
+            self.assertIn(turns[-1].messages[3], history)
+
     def test_oldest_first_keep_users_then_drop_pairs_and_restore_pointers(self):
         turns = [exchange(i, 20) for i in range(4)]
         for t in turns:
