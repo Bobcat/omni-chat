@@ -6,16 +6,15 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from app import prompts
-from app.conversation import controller
-from app.conversation.controller import Conversation
-from app.conversation.model import ChatJSON, ChatTurn, TurnReasoning
-from app.conversation.render import model_history
-from app.conversation.store import ChatStore
-from app.conversation.temporary import Session
-from app.conversation.tool_selection import select_reply_tools
-from app.files import TemporaryFiles
-from app.tools.web_search import WebSearch
+from app.agent import prompts, tool_loop
+from app.agent.history.render import model_history
+from app.agent.temporary import Session
+from app.agent.tool_loop import Conversation
+from app.agent.tools.available import select_reply_tools
+from app.agent.tools.web_search import WebSearch
+from app.chats.files import TemporaryFiles
+from app.chats.store import ChatStore
+from app.chats.turns import ChatJSON, ChatTurn, TurnReasoning
 from app.upstreams.sandbox.client import MAX_CHAT_BYTES, ProgramResult, SandboxError
 from app.upstreams.sandbox.files import Entry
 from evals.eval_chat_json import CASES, HINT, NOTICE, PATH, fixture, trial
@@ -141,8 +140,8 @@ class ChatJSONTests(unittest.TestCase):
 
 class ChatMountTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.enterContext(patch.object(controller, "SANDBOX_CHAT_JSON", True))
-        self.enterContext(patch.object(controller, "TOOL_HISTORY_MODE", "none"))
+        self.enterContext(patch.object(tool_loop, "SANDBOX_CHAT_JSON", True))
+        self.enterContext(patch.object(tool_loop, "TOOL_HISTORY_MODE", "none"))
         self.files = TemporaryFiles({}, lambda: True)
         self.received = []
         self.requests = []
@@ -177,7 +176,7 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
                 self.requests.clear()
                 turns = records()
                 with (
-                    patch.object(controller, "TOOL_HISTORY_MODE", mode),
+                    patch.object(tool_loop, "TOOL_HISTORY_MODE", mode),
                     patch.object(ChatJSON, "render", autospec=True, side_effect=ChatJSON.render) as render,
                     patch.object(turns[0], "record", wraps=turns[0].record) as encode,
                 ):
@@ -197,7 +196,7 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(b'"status": "failed"', first[0])
                 self.assertNotIn("model_error", self.requests[0][2])
 
-    @patch.object(controller, "TOOL_HISTORY_MODE", "auto")
+    @patch.object(tool_loop, "TOOL_HISTORY_MODE", "auto")
     async def test_temporary_auto_uses_the_same_omission_test_without_preferences(self):
         for size in (500, 5000):
             self.requests.clear()
@@ -216,8 +215,8 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
         failed.status = "failed"
         plain = ChatTurn([{"role": "user", "content": "hello"}], "local")
         for mode in ("none", "minimal", "placeholder", "full", "auto"):
-            with patch.object(controller, "TOOL_HISTORY_MODE", mode), patch.object(
-                controller, "ChatJSON", side_effect=AssertionError("unexpected snapshot")
+            with patch.object(tool_loop, "TOOL_HISTORY_MODE", mode), patch.object(
+                tool_loop, "ChatJSON", side_effect=AssertionError("unexpected snapshot")
             ):
                 for history in ([], [failed, plain], records() if mode in ("auto", "full") else [failed]):
                     self.requests.clear()
@@ -226,7 +225,7 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(all("/chat.json" not in p for p, _, _ in self.requests))
         self.assertTrue(all(data is None for data, _ in self.received))
 
-    @patch.object(controller, "TOOL_HISTORY_MODE", "placeholder")
+    @patch.object(tool_loop, "TOOL_HISTORY_MODE", "placeholder")
     async def test_exact_limit_then_round_crosses_it_and_one_byte_over(self):
         history = records()[:1]
         active = ChatTurn([{"role": "user", "content": "next"}], "local", mode="placeholder", transcript_access=True)
@@ -249,8 +248,8 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
     async def test_no_serialization_without_permission_or_when_disabled(self):
         for enabled, access in ((False, True), (True, False)):
             self.requests.clear()
-            with patch.object(controller, "SANDBOX_CHAT_JSON", enabled), patch.object(
-                controller, "ChatJSON", side_effect=AssertionError("unexpected snapshot")
+            with patch.object(tool_loop, "SANDBOX_CHAT_JSON", enabled), patch.object(
+                tool_loop, "ChatJSON", side_effect=AssertionError("unexpected snapshot")
             ):
                 current = await self.ask(records(), access=access)
             expected = "no_eligible_tools" if enabled else "server"

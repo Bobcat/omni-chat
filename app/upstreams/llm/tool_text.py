@@ -1,3 +1,5 @@
+"""Filter tool protocol text from streamed answers."""
+
 class _ToolTextFilter:
     """Keep unparsed tool protocol frames out of answer text."""
 

@@ -7,10 +7,10 @@ import json
 from secrets import token_urlsafe
 from time import monotonic, time
 
+from app.agent.tool_loop import Conversation
+from app.agent.tools.contract import ReplyTool
+from app.chats.turns import ChatTurn
 from app.config import LIMITS, TemporaryChatOptions
-from app.conversation.controller import Conversation
-from app.conversation.model import ChatTurn
-from app.tools.contract import ReplyTool
 from app.upstreams.llm.client import LLMPool, PoolError
 from app.upstreams.sandbox.files import Entry
 

@@ -6,12 +6,12 @@ from unittest.mock import AsyncMock, call, patch
 
 import httpx
 
-from app import prompts
-from app.conversation.compaction import Plan, compact, fit_selection
-from app.conversation.model import ChatJSON, ChatTurn
-from app.conversation.render import model_history, selected_history
-from app.conversation.selection import _batches, select_history
-from app.conversation.tokens import message_tokens, prose_tokens
+from app.agent import prompts
+from app.agent.history.compaction import Plan, compact, fit_selection
+from app.agent.history.render import model_history, selected_history
+from app.agent.history.selection import _batches, select_history
+from app.agent.history.tokens import message_tokens, prose_tokens
+from app.chats.turns import ChatJSON, ChatTurn
 from app.upstreams.llm.client import LLMPool, PoolError
 from test_chat_json import records
 from test_compaction import batch, exchange, question
@@ -193,7 +193,7 @@ class LocalSelectionTests(unittest.IsolatedAsyncioTestCase):
         turns = self.turns * 24
         plan = Plan((140, 140), rooms={140: 4000})
         with patch.object(self.pool, "select_positions", side_effect=[[0], [139]]), \
-                patch("app.conversation.selection.asyncio.timeout", wraps=asyncio.timeout) as deadline:
+                patch("app.agent.history.selection.asyncio.timeout", wraps=asyncio.timeout) as deadline:
             kept = await select_history(self.pool, turns, plan, False)
         self.assertEqual(kept["positions"], [0, 139])
         self.assertEqual(deadline.call_args_list, [call(3), call(3)])

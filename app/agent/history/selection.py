@@ -3,10 +3,10 @@
 import asyncio
 import json
 
-from app import prompts
-from app.conversation.compaction import Plan, fit_selection
-from app.conversation.model import ChatTurn
-from app.conversation.tokens import prose_tokens
+from app.agent import prompts
+from app.agent.history.compaction import Plan, fit_selection
+from app.agent.history.tokens import prose_tokens
+from app.chats.turns import ChatTurn
 from app.upstreams.llm.client import LLMPool, PoolError
 
 # Allow for the template, schema, instructions and 900 output tokens.

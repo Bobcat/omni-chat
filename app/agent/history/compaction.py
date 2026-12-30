@@ -3,11 +3,11 @@
 from bisect import bisect_left
 from dataclasses import dataclass, field
 
-from app import prompts
+from app.agent import prompts
+from app.agent.history.render import history_notice, selected_exchange, selected_history, turn_history
+from app.agent.history.tokens import message_tokens, prose_tokens, tokens
+from app.chats.turns import ChatTurn
 from app.config import LIMITS
-from app.conversation.model import ChatTurn
-from app.conversation.render import history_notice, selected_exchange, selected_history, turn_history
-from app.conversation.tokens import message_tokens, prose_tokens, tokens
 
 
 def _previous_size(previous: ChatTurn, header: int) -> int | None:

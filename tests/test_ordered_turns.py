@@ -8,11 +8,11 @@ from uuid import uuid4
 
 import httpx
 
+from app.agent.history.render import turn_history
+from app.agent.tool_loop import Conversation
+from app.chats.files import UploadLimit
+from app.chats.store import ChatStore
 from app.config import LIMITS
-from app.conversation.controller import Conversation
-from app.conversation.render import turn_history
-from app.conversation.store import ChatStore
-from app.files import UploadLimit
 from app.main import GUEST_COOKIE, INSTANCE_ID, app
 from app.upstreams.llm.client import PoolError
 from app.upstreams.sandbox.client import ProgramResult
@@ -35,7 +35,7 @@ class OrderedTurnTests(ChatFixture):
         reply = self.client.post(f"{self.path}/messages", json=self.body, **kwargs)
         return [json.loads(line) for line in reply.text.splitlines()][-1]
 
-    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", False)
+    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", False)
     def test_timeout_before_first_word_saves_only_question_and_failed_round(self):
         self.set_settings(self.path, "none")
 
@@ -348,7 +348,7 @@ class OrderedTurnTests(ChatFixture):
         headers = {"Host": "chat.example.test", "X-Forwarded-Proto": "https", "Origin": PUBLIC}
         self.replies.append(response(reasoning_text="é" * 600, finish_reason="length"))
         limits = LIMITS.model_copy(update={"public_guest_turn_bytes": 1100})
-        with patch("app.conversation.store.LIMITS", limits):
+        with patch("app.chats.store.LIMITS", limits):
             failed = self.send(headers=headers)
         self.assertIn("storage is full", failed["message"])
         self.assertTrue(failed["unsaved"])
@@ -382,7 +382,7 @@ class OrderedTurnTests(ChatFixture):
         headers = {"Host": "chat.example.test", "X-Forwarded-Proto": "https", "Origin": PUBLIC}
         self.body["text"] = "é" * 200
         self.replies.append('event: response.failed\ndata: {}\n')
-        with patch("app.conversation.store.LIMITS", LIMITS.model_copy(update={"public_guest_turn_bytes": 1100})):
+        with patch("app.chats.store.LIMITS", LIMITS.model_copy(update={"public_guest_turn_bytes": 1100})):
             self.assertEqual(self.send(headers=headers)["type"], "error")
             self.assertEqual(self.client.post(self.status).json()["state"], "saved")
             other = self.chat()
@@ -409,7 +409,7 @@ class OrderedTurnTests(ChatFixture):
         self.body["request_id"] = str(uuid4())
         self.runner.run.return_value = ProgramResult("", output=saved)
         self.replies.extend([response(tool_calls=[PYTHON]), 'event: response.failed\ndata: {}\n'])
-        with patch("app.files.ChatFiles.save", side_effect=UploadLimit()):
+        with patch("app.chats.files.ChatFiles.save", side_effect=UploadLimit()):
             self.assertIsNone(self.send()["files"])
         turns = self.store.turns(self.owner, self.chat_id)
         self.assertEqual(turns[-1].tool_outcomes[0]["files"], "discarded")

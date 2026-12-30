@@ -4,10 +4,10 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from app.conversation.controller import Conversation
-from app.conversation.model import ChatTurn, TurnReasoning
-from app.conversation.render import turn_history
-from app.conversation.store import ChatStore
+from app.agent.history.render import turn_history
+from app.agent.tool_loop import Conversation
+from app.chats.store import ChatStore
+from app.chats.turns import ChatTurn, TurnReasoning
 from app.main import GUEST_COOKIE, app
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
 from app.upstreams.sandbox.files import Entry
@@ -103,7 +103,7 @@ class RoundRecordTests(ChatFixture):
         self.assertEqual(self.requests[-1]["messages"][:-2], turn.messages)
         self.assertNotIn("reasoning", repr(turn.messages))
 
-    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", False)
+    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", False)
     def test_failed_final_stream_keeps_partial_reasoning_without_an_assistant_message(self):
         self.set_settings(self.path, "none")
         self.replies.extend([
@@ -222,10 +222,10 @@ class RoundRecordTests(ChatFixture):
 
         self.runner.run.side_effect = run
         self.offer_calls(PYTHON)
-        with (patch("app.tools.contract.monotonic", lambda: now),
-              patch("app.tools.bash.monotonic", lambda: now),
-              patch("app.files.ChatFiles.load", side_effect=load),
-              patch("app.files.ChatFiles.save", side_effect=save)):
+        with (patch("app.agent.tools.contract.monotonic", lambda: now),
+              patch("app.agent.tools.bash.monotonic", lambda: now),
+              patch("app.chats.files.ChatFiles.load", side_effect=load),
+              patch("app.chats.files.ChatFiles.save", side_effect=save)):
             self.client.post(self.path + "/messages", json={"text": "Question"})
         [tool] = self.restored().tool_outcomes
         self.assertEqual((tool["wait_ms"], tool["run_ms"], tool["files"]), (142, 823, "changed"))
@@ -233,7 +233,7 @@ class RoundRecordTests(ChatFixture):
     def test_refusal_before_admission_records_only_wait_time(self):
         self.runner.run.side_effect = SandboxError("Queue full.")
         self.offer_calls(PYTHON)
-        with patch("app.tools.contract.monotonic", side_effect=[100, 100.25]):
+        with patch("app.agent.tools.contract.monotonic", side_effect=[100, 100.25]):
             self.client.post(self.path + "/messages", json={"text": "Question"})
         turn = self.restored()
         [tool] = turn.tool_outcomes

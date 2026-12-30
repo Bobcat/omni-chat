@@ -13,16 +13,16 @@ from uuid import uuid4
 
 from starlette.requests import Request
 
+from app.agent.history.render import model_history
+from app.agent.tool_loop import Conversation
+from app.agent.tools.bash import Bash
+from app.agent.tools.contract import MalformedToolArguments, ToolError
+from app.chats.files import TemporaryFiles
+from app.chats.store import ChatStore
 from app.config import LIMITS
-from app.conversation.controller import Conversation
-from app.conversation.render import model_history
-from app.conversation.store import ChatStore
-from app.files import TemporaryFiles
 from app.main import GUEST_COOKIE, app, is_direct_local_request
-from app.tools.bash import Bash
-from app.tools.contract import MalformedToolArguments, ToolError
-from app.upstreams.sandbox.client import ProgramResult, SandboxError, SandboxPool
 from app.upstreams.sandbox import files
+from app.upstreams.sandbox.client import ProgramResult, SandboxError, SandboxPool
 from app.upstreams.sandbox.files import Entry
 from test_chat_json import records
 
@@ -177,7 +177,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(override=override):
                 self.assertFalse(is_direct_local_request(Request({**scope, **override})))
 
-    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
+    @patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "none")
     async def test_bash_results_reach_model_in_call_order_without_exposing_code_in_activity(self):
         requested = []
         calls = [bash_call("echo 111"), bash_call("echo 222", "next")]
@@ -245,7 +245,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved[0].assistant, "I'll calculate both.\n\nThe results are 111 and 222.")
         self.assertEqual(model_history(saved[:1], "none"), history)
 
-    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
+    @patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "none")
     async def test_bash_error_reaches_only_the_active_turn(self):
         runner = SimpleNamespace(available=True, run=AsyncMock(side_effect=SandboxError("Bash timed out.")))
         requests = []
@@ -318,7 +318,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         runner = SimpleNamespace(available=True, run=run)
         pool = SimpleNamespace(stream_reply=stream_reply)
         limits = LIMITS.model_copy(update={"code_timeout_s": 0.05})
-        with patch("app.tools.bash.LIMITS", limits):
+        with patch("app.agent.tools.bash.LIMITS", limits):
             for spoken in (False, True):
                 chat = Conversation()
                 async with asyncio.timeout(2):
@@ -603,8 +603,8 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(error.exception.reason, reason)
                     self.assertFalse(admitted.is_set())
 
-    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", True)
-    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
+    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", True)
+    @patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "none")
     async def test_expiry_during_admission_sends_no_program_files_or_chat(self):
         access = TemporaryFiles({"input/test": Entry("input/test", b"private", 0)}, lambda: True)
 

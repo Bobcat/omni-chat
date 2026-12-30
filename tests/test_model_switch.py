@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import httpx
 
-from app.conversation.model_switch import ModelSwitch, ModelSwitchError
+from app.api.models import ModelSwitch, ModelSwitchError
 from app.main import app
 from app.upstreams.llm.client import LLMPool
 

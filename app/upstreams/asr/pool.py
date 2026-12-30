@@ -1,3 +1,5 @@
+"""Send audio to ASR Pool and decode recognition results."""
+
 import asyncio
 from contextlib import suppress
 from io import BytesIO

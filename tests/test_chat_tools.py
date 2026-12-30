@@ -10,11 +10,11 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi.testclient import TestClient
 
-from app import prompts
+from app.agent import prompts
+from app.agent.tools.web_search import SearchResult, WebSearch
+from app.chats.store import GUEST_AGE_S, ChatStore
 from app.config import LIMITS
-from app.conversation.store import GUEST_AGE_S, ChatStore
 from app.main import GUEST_COOKIE, app
-from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import ProgramResult
 
@@ -149,7 +149,7 @@ class ChatToolTests(ChatFixture):
         headers = {"Host": "chat.example.test", "X-Forwarded-Proto": "https", "Origin": PUBLIC}
         self.offer_calls({"id": "p", "type": "function",
                           "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}})
-        with patch("app.conversation.store.time", return_value=1000):
+        with patch("app.chats.store.time", return_value=1000):
             with self.store._connect() as db:
                 db.execute("UPDATE guests SET expires_at = 1100")
             sync = chat + "/voice/cookie"
@@ -159,7 +159,7 @@ class ChatToolTests(ChatFixture):
             self.assertIsInstance(event["turn_id"], int)
             self.assertTrue(self.runner.run.await_args.kwargs["public"])
             self.assertFalse(self.requests[0]["allow_remote"])
-            with patch("app.conversation.store.time", return_value=1005):
+            with patch("app.chats.store.time", return_value=1005):
                 self.assertIn(f"Max-Age={GUEST_AGE_S - 5}", self.client.post(sync).headers["set-cookie"])
 
     def test_public_and_forwarded_voice_reject_sandbox_calls(self):
@@ -178,7 +178,7 @@ class ChatToolTests(ChatFixture):
                     self.assertNotIn(prompts.CHAT_FILE_INSTRUCTIONS, self.requests[-1]["instructions"])
         self.runner.run.assert_not_awaited()
 
-    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
+    @patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "none")
     def test_next_turn_sees_only_text_with_or_without_search_live_and_after_restore(self):
         search = WebSearch(None)
         search.search = AsyncMock(return_value=[SearchResult("A source", "https://example.test/", "Answer")])
@@ -268,7 +268,7 @@ class ChatToolTests(ChatFixture):
             self.assertNotIn("attachment", json.dumps([request["tools"], request["messages"]]))
         self.assertNotRegex(json.dumps(self.requests), r"/input\.csv|transcrib|create_csv")
 
-    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "minimal")
+    @patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "minimal")
     def test_bash_and_python_share_the_runner_and_stay_local(self):
         chat = self.chat()
         command = "echo 2"

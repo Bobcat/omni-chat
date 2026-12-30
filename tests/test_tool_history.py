@@ -6,15 +6,16 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from app import config, prompts
-from app.conversation.controller import Conversation
-from app.conversation.render import model_history, turn_history
-from app.conversation.store import ChatStore
-from app.conversation.temporary import Session
-from app.conversation.tool_selection import select_reply_tools
+from app import config
+from app.agent import prompts
+from app.agent.history.render import model_history, turn_history
+from app.agent.temporary import Session
+from app.agent.tool_loop import Conversation
+from app.agent.tools.available import select_reply_tools
+from app.agent.tools.contract import ToolError
+from app.agent.tools.web_search import SearchResult, WebSearch
+from app.chats.store import ChatStore
 from app.main import app
-from app.tools.contract import ToolError
-from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
 from test_chat_tools import ChatFixture
 
@@ -35,7 +36,7 @@ def response(text="", **completed):
 PYTHON = call("p", "bash", command="python3 -c 'print(100 * 10)'")
 BASH = call("b", "bash", command="echo private")
 SEARCH = call("s", "web_search", query="private", language="en")
-MODE = "app.conversation.controller.TOOL_HISTORY_MODE"
+MODE = "app.agent.tool_loop.TOOL_HISTORY_MODE"
 
 
 class ToolHistoryTests(ChatFixture):
@@ -70,7 +71,7 @@ class ToolHistoryTests(ChatFixture):
                     with self.assertRaisesRegex(ValueError, "sandbox_chat_json"):
                         config._process_settings()
 
-    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", False)
+    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", False)
     def test_exact_history_and_storage_across_modes_and_model_switches(self):
         for mode in ("none", "minimal", "placeholder", "full"):
             with self.subTest(mode=mode), patch(MODE, mode):
@@ -143,7 +144,7 @@ class ToolHistoryTests(ChatFixture):
     def test_model_policy_controls_only_prior_reasoning_in_open_and_closed_requests(self):
         second = {**PYTHON, "id": "p2"}
         for policy in ("always", "except_when_closed", "never"):
-            with self.subTest(policy=policy), patch("app.tools.bash.LIMITS", budget(2)):
+            with self.subTest(policy=policy), patch("app.agent.tools.bash.LIMITS", budget(2)):
                 self.tool_loop_reasoning = policy
                 chat = self.chat()
                 self.set_settings(chat, "auto", False)
@@ -182,7 +183,7 @@ class ToolHistoryTests(ChatFixture):
             "reasoning": response(reasoning_text="Still thinking.", finish_reason="stop"),
         }
         for kind, closing in closed_responses.items():
-            with self.subTest(kind=kind), patch("app.tools.bash.LIMITS", budget(1)):
+            with self.subTest(kind=kind), patch("app.agent.tools.bash.LIMITS", budget(1)):
                 chat = self.chat()
                 if kind == "structured":
                     self.assertEqual(self.client.put(chat + "/model", json={"model": "remote"}).status_code, 204)
@@ -211,7 +212,7 @@ class ToolHistoryTests(ChatFixture):
 
     def test_closed_retry_is_bounded_even_after_a_visible_preamble(self):
         for last in (response(finish_reason="stop"), response(tool_calls=[{**PYTHON, "id": "again"}])):
-            with self.subTest(last=last), patch("app.tools.bash.LIMITS", budget(1)):
+            with self.subTest(last=last), patch("app.agent.tools.bash.LIMITS", budget(1)):
                 self.requests.clear()
                 self.runner.run.reset_mock()
                 self.replies[:] = [response("Checking.", tool_calls=[PYTHON]),
@@ -223,7 +224,7 @@ class ToolHistoryTests(ChatFixture):
 
     def test_unsuccessful_finish_on_closure_does_not_retry(self):
         for reason in ("length", "cancelled", "content_filter"):
-            with self.subTest(reason=reason), patch("app.tools.bash.LIMITS", budget(1)):
+            with self.subTest(reason=reason), patch("app.agent.tools.bash.LIMITS", budget(1)):
                 self.requests.clear()
                 self.replies.extend([response(tool_calls=[PYTHON]), response(reasoning_text="Wait.", finish_reason=reason)])
                 stream = self.client.post(self.chat() + "/messages", json={"text": "Calculate."})
@@ -237,7 +238,7 @@ class ToolHistoryTests(ChatFixture):
         search = app.state.web_search = WebSearch(None)
         search.search = AsyncMock()
         self.replies.extend(response(tool_calls=[{**PYTHON, "id": str(i)}]) for i in range(3))
-        with patch("app.tools.bash.LIMITS", budget(1)):
+        with patch("app.agent.tools.bash.LIMITS", budget(1)):
             self.ask(chat, "Calculate.", "Done.")
         self.assertEqual([r.get("tool_choice") for r in self.requests], [None, None, None, "none"])
         self.runner.run.assert_awaited_once()
@@ -251,7 +252,7 @@ class ToolHistoryTests(ChatFixture):
             response(tool_calls=[call("b", "bash", command="x" * 20_481)]),
             response(tool_calls=[call("retry", "bash", command=retry)]),
         ])
-        with patch("app.tools.bash.LIMITS", budget(3)):
+        with patch("app.agent.tools.bash.LIMITS", budget(3)):
             messages = self.ask(chat, "Calculate.", "Done.")
         self.runner.run.assert_awaited_once()
         self.assertEqual(self.runner.run.await_args.kwargs["code"], retry)
@@ -267,7 +268,7 @@ class ToolHistoryTests(ChatFixture):
         saved = self.client.get(chat).json()["turns"][-1]
         self.assertEqual([row["status"] for row in saved["tool_activity"]], ["failed", "failed", "completed"])
 
-    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", False)
+    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", False)
     def test_multiple_rounds_replay_exact_pairs_without_reasoning_and_respect_mode_changes(self):
         chat = self.chat()
         self.runner.run.side_effect = [

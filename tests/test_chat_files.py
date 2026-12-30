@@ -17,14 +17,15 @@ from uuid import UUID, uuid4
 
 import httpx
 
-from app import files, prompts
+from app.agent import prompts
+from app.agent.history.render import turn_history
+from app.agent.tool_loop import Conversation
+from app.agent.tools.available import select_reply_tools
+from app.agent.tools.contract import ToolError
+from app.chats import files
+from app.chats.store import GUEST_AGE_S, ChatStore
 from app.config import LIMITS
-from app.conversation.controller import Conversation
-from app.conversation.render import turn_history
-from app.conversation.store import GUEST_AGE_S, ChatStore
-from app.conversation.tool_selection import select_reply_tools
 from app.main import DownloadResponse, GUEST_COOKIE, app, expire_saved_chats
-from app.tools.contract import ToolError
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
 from app.upstreams.sandbox.files import Entry
 from test_chat_tools import ChatFixture, LOCAL, PUBLIC
@@ -45,7 +46,7 @@ def crash_at_exchange(database, owner, chat, after):
             exchange(fd)
         os._exit(73)
 
-    with patch("app.files._exchange", interrupt):
+    with patch("app.chats.files._exchange", interrupt):
         access._save(access._load(), NEW)
 
 
@@ -182,7 +183,7 @@ class PublicFileTests(ChatFixture):
 
     def test_only_successful_regular_actions_renew_the_guest_and_cookie(self):
         second = self.chat()
-        with patch("app.conversation.store.time", return_value=1000) as now:
+        with patch("app.chats.store.time", return_value=1000) as now:
             for action in (lambda: self.client.put(self.url + "/input/a", content=b"abc"),
                            lambda: self.send(second, b"result"), lambda: self.client.get(second + "/output/x")):
                 now.return_value += 10
@@ -211,7 +212,7 @@ class PublicFileTests(ChatFixture):
         with self.store._connect() as db:
             db.execute("UPDATE guests SET expires_at = 0 WHERE id = ?", (self.owner,))
         self.assertFalse(self.store.renew(self.owner))
-        with patch("app.conversation.store.remove_chat_files", side_effect=OSError), self.assertLogs("app.main"):
+        with patch("app.chats.store.remove_chat_files", side_effect=OSError), self.assertLogs("app.main"):
             asyncio.run(expire_saved_chats(app.state))
         self.assertEqual(self.store.list_chats(self.owner), [])
         self.assertEqual(set(app.state.conversations), {UUID(other.rsplit("/", 1)[1])})
@@ -225,7 +226,7 @@ class PublicFileTests(ChatFixture):
         self.assertFalse(self.directory.exists())
         self.assertEqual(self.client.get(other + "/output/x").content, b"kept")
 
-    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", True)
+    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", True)
     def test_each_guest_gets_only_their_own_snapshot_after_reload(self):
         for i in range(2):
             if i:
@@ -301,7 +302,7 @@ class StoredChatTests(ChatFixture):
             self.assertIn('"type": "done"', stream.text)
             self.assertNotIn("file_changes", stream.text)
 
-    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
+    @patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "none")
     def test_batch_exit_one_exception_restore_and_remote_model_switch(self):
         self.assertFalse(self.path.exists())
         self.runner.run.side_effect = [
@@ -363,7 +364,7 @@ class StoredChatTests(ChatFixture):
         self.assertEqual(failure["stderr"], "ValueError")
         self.assertEqual(failure["files"], "discarded: invalid_tree")
         self.runner.run.return_value = ProgramResult("changed", "warning", 1, output=NEW)
-        with patch("app.files._write_tree", side_effect=OSError("private error")):
+        with patch("app.chats.files._write_tree", side_effect=OSError("private error")):
             [uncertain] = self.ask(BASH)
         self.assertEqual(uncertain, {"stdout": "changed", "stderr": "warning", "exit_code": 1,
                                      "files": "unknown", "code_calls_remaining": 7})
@@ -387,9 +388,9 @@ class StoredChatTests(ChatFixture):
         self.ask(BASH)
         unrelated = self.path.parent / str(uuid4())
         unrelated.mkdir()
-        with patch("app.conversation.store.remove_chat_files", side_effect=OSError("busy")):
+        with patch("app.chats.store.remove_chat_files", side_effect=OSError("busy")):
             self.assertEqual(self.client.delete(self.url).status_code, 503)
-            with self.assertLogs("app.conversation.store", level="WARNING") as logs:
+            with self.assertLogs("app.chats.store", level="WARNING") as logs:
                 pending = ChatStore(self.store.path)
             self.assertNotIn(self.path.name, str(logs.output))
             self.assertNotIn("busy", str(logs.output))
@@ -425,7 +426,7 @@ class UploadTests(ChatFixture):
     def put(self, name, data, **kwargs):
         return self.client.put(self.inputs + quote(name, safe=""), content=data, **kwargs)
 
-    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "full")
+    @patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "full")
     def test_notice_for_two_uploads_stays_in_the_loop_and_out_of_history(self):
         data = {"januari.csv": b"product,n\nA,20\n", "februari.csv": b"product,n\nA,22\n"}
         for name, body in data.items():
@@ -520,7 +521,7 @@ class UploadTests(ChatFixture):
         self.assertFalse(self.requests)
 
     def test_input_and_output_share_both_limits_including_replacements(self):
-        with patch("app.files.MAX_BYTES", 5), patch("app.files.MAX_ENTRIES", 3):
+        with patch("app.chats.files.MAX_BYTES", 5), patch("app.chats.files.MAX_ENTRIES", 3):
             self.assertEqual(self.put("first", b"12345").status_code, 200)
             self.assertEqual(self.put("second", b"1").status_code, 413)
             self.assertEqual(self.put("first", b"12", params={"replace": "true"}).status_code, 200)
@@ -576,7 +577,7 @@ class DownloadTests(ChatFixture):
     def test_full_listing_never_loads_bytes(self):
         self.save(*(Entry(f"output/{i:03}", b"", 0) for i in reversed(range(files.MAX_ENTRIES))))
         os.truncate(self.directory / "output/000", files.MAX_BYTES)
-        with patch("app.files.os.fdopen", side_effect=AssertionError), patch("app.files.os.read", side_effect=AssertionError):
+        with patch("app.chats.files.os.fdopen", side_effect=AssertionError), patch("app.chats.files.os.read", side_effect=AssertionError):
             rows = self.client.get(self.chat_url + "/files").json()["output"]
         self.assertEqual(len(rows), files.MAX_ENTRIES)
         self.assertEqual(rows[0], {"path": "000", "size": files.MAX_BYTES})
@@ -842,7 +843,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             yield b"34"
             self.fail("read beyond the first oversized chunk")
 
-        with patch("app.files.MAX_BYTES", 3), self.assertRaises(files.UploadLimit):
+        with patch("app.chats.files.MAX_BYTES", 3), self.assertRaises(files.UploadLimit):
             await self.access.upload("big", oversized(), replace=False)
         self.assertEqual(list(self.directory.iterdir()), [])
         for delete in (False, True):
@@ -1015,7 +1016,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error.exception.files, "discarded: memory_limit")
         self.assertEqual(await self.access.load(), OLD)
 
-    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "full")
+    @patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "full")
     async def test_stop_reports_unknown_only_after_the_save_has_started(self):
         async def stream_reply(messages, **kwargs):
             yield [PYTHON]
@@ -1047,7 +1048,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                         pass
 
                 self.runner.run.side_effect = run
-                with self.subTest(voice=voice, saving=saving), patch("app.files._write_tree", pause):
+                with self.subTest(voice=voice, saving=saving), patch("app.chats.files._write_tree", pause):
                     task = asyncio.create_task(consume())
                     try:
                         self.assertTrue(await asyncio.to_thread(started.wait, 2))
@@ -1103,7 +1104,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                 raise TimeoutError("test did not release save")
             write(*args)
 
-        with patch("app.files._write_tree", pause):
+        with patch("app.chats.files._write_tree", pause):
             first = asyncio.create_task(self.call(bash=True))
             try:
                 self.assertTrue(await asyncio.to_thread(started.wait, 2))
@@ -1124,7 +1125,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_program_gets_its_full_deadline_after_the_chat_lock(self):
         limits = LIMITS.model_copy(update={"code_timeout_s": 0.2})
-        with patch("app.tools.bash.LIMITS", limits):
+        with patch("app.agent.tools.bash.LIMITS", limits):
             async with self.access.lock:
                 program = asyncio.create_task(self.call(bash=True))
                 await asyncio.sleep(0.25)
@@ -1222,8 +1223,8 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             events.append("cleanup")
             remove(fd, name)
 
-        with (patch("app.files.os.fsync", record), patch("app.files._exchange", swap),
-              patch("app.files._remove", cleanup)):
+        with (patch("app.chats.files.os.fsync", record), patch("app.chats.files._exchange", swap),
+              patch("app.chats.files._remove", cleanup)):
             await self.access.save((), OLD)
         self.assertEqual(events, [
             ".", self.directory.parent, self.root, ".new/é + 1/binary", ".new/é + 1", ".new", ".",
@@ -1239,7 +1240,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                     raise OSError("disk full")
                 sync(fd)
 
-            with self.subTest(path=path), patch("app.files.os.fsync", fail_sync), patch("app.files._exchange") as swap:
+            with self.subTest(path=path), patch("app.chats.files.os.fsync", fail_sync), patch("app.chats.files._exchange") as swap:
                 with self.assertRaises(OSError):
                     await self.access.save(OLD, NEW)
                 swap.assert_not_called()
@@ -1249,7 +1250,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             ctypes.set_errno(errno.EOPNOTSUPP)
             return -1
 
-        with patch.object(files._LIBC, "renameat2", unsupported), patch("app.files.os.rename") as rename:
+        with patch.object(files._LIBC, "renameat2", unsupported), patch("app.chats.files.os.rename") as rename:
             with self.assertRaises(OSError) as exc:
                 await self.access.save(OLD, NEW)
             self.assertEqual(exc.exception.errno, errno.EOPNOTSUPP)
@@ -1276,7 +1277,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                 raise OSError("disk error")
             sync(fd)
 
-        with patch("app.files.os.fsync", fail_after_swap):
+        with patch("app.chats.files.os.fsync", fail_after_swap):
             self.assertEqual((await self.call()).files_error, "unknown")
             with self.assertRaises(OSError):
                 await self.access.load()
@@ -1288,7 +1289,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
     async def test_cleanup_failure_after_commit_does_not_change_success(self):
         await self.call()
         self.runner.run.return_value = ProgramResult("", output=NEW)
-        with patch("app.files._remove", side_effect=OSError("private")), self.assertLogs("app.files") as logs:
+        with patch("app.chats.files._remove", side_effect=OSError("private")), self.assertLogs("app.chats.files") as logs:
             self.assertIsNone((await self.call()).files_error)
             ChatStore(self.store.path)
         self.assertNotIn("private", str(logs.output))
@@ -1302,7 +1303,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         await self.call()
         output = self.directory / "output"
         stage = output.rename(self.directory / ".new")
-        with self.assertLogs("app.files"):
+        with self.assertLogs("app.chats.files"):
             ChatStore(self.store.path)
         with self.assertRaises(FileNotFoundError):
             await self.access.load()
@@ -1320,12 +1321,12 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         link = str(uuid4())
         self.store.create_chat(self.owner, link, "example")
         (self.directory.parent / link).symlink_to(other)
-        with self.assertLogs("app.files"):
+        with self.assertLogs("app.chats.files"):
             ChatStore(self.store.path)
         self.assertFalse(stage.exists())
         self.assertTrue((other / ".new").is_dir())
         stage.symlink_to(other)
-        with self.assertLogs("app.files"):
+        with self.assertLogs("app.chats.files"):
             ChatStore(self.store.path)
         self.assertTrue(stage.is_symlink())
         with self.assertRaises(OSError):
@@ -1334,7 +1335,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_deletion_stays_pending_until_the_parent_sync_succeeds(self):
         await self.call()
-        with patch("app.files.os.fsync", side_effect=OSError("disk error")), self.assertRaises(OSError):
+        with patch("app.chats.files.os.fsync", side_effect=OSError("disk error")), self.assertRaises(OSError):
             self.store.delete_chat(self.owner, self.chat)
         self.assertFalse(self.directory.exists())
         with self.store._connect() as db:

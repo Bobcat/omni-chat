@@ -5,11 +5,11 @@ from uuid import UUID, uuid4
 
 import httpx
 
+from app.agent.tools.web_search import SearchResult, WebSearch
+from app.chats.store import ChatStore
+from app.chats.turns import ChatTurn
 from app.config import LIMITS
-from app.conversation.model import ChatTurn
-from app.conversation.store import ChatStore
 from app.main import GUEST_COOKIE, app
-from app.tools.web_search import SearchResult, WebSearch
 from app.upstreams.sandbox.client import ProgramResult
 from app.upstreams.sandbox.files import Entry
 from test_chat_tools import ChatFixture, LOCAL, PUBLIC
@@ -51,7 +51,7 @@ class DeleteTurnTests(ChatFixture):
                     self.store.expire_guests()
                 self.assertEqual(self.store.path.read_bytes().count(marker.encode()), 0)
 
-    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", True)
+    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", True)
     def test_delete_keeps_files_and_request_id_but_no_content_in_history_or_snapshot(self):
         self.set_settings(self.path, "full")
         upload = self.path + "/input/report.pdf"
@@ -100,7 +100,7 @@ class DeleteTurnTests(ChatFixture):
         key = str(uuid4())
         self.offer_calls(PYTHON)
         self.runner.run.return_value = ProgramResult("ok", output=())
-        with patch("app.files.ChatFiles.save", side_effect=OSError):
+        with patch("app.chats.files.ChatFiles.save", side_effect=OSError):
             event = self.send(request_id=key)
         self.assertEqual((event["type"], event["files"]), ("done", "unknown"))
         [turn] = self.client.post(f"{self.path}/replies/{key}/status").json()["turns"]
@@ -124,7 +124,7 @@ class DeleteTurnTests(ChatFixture):
         app.state.chat_store = ChatStore(self.store.path)
         self.assertEqual(self.client.get(self.path).json()["turns"], [])
         headers = {"Host": "chat.example.test", "X-Forwarded-Proto": "https", "Origin": PUBLIC}
-        with patch("app.conversation.store.LIMITS", LIMITS.model_copy(update={"public_guest_turn_bytes": 383})):
+        with patch("app.chats.store.LIMITS", LIMITS.model_copy(update={"public_guest_turn_bytes": 383})):
             result = self.client.post(self.path + "/messages", headers=headers,
                                       json={"text": "Test", "request_id": str(uuid4())})
             self.assertIn("storage is full", result.text)

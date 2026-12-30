@@ -5,7 +5,7 @@ import json
 from statistics import median
 from time import perf_counter
 
-from app.conversation.model import ChatJSON, ChatTurn
+from app.chats.turns import ChatJSON, ChatTurn
 
 
 LIMIT = 8 << 20

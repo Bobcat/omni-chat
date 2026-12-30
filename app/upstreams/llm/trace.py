@@ -1,3 +1,5 @@
+"""Collect bounded request and response data for the Inspector."""
+
 import json
 
 

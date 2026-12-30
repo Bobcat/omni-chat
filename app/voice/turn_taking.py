@@ -1,3 +1,5 @@
+"""Track speech and silence to detect turn endings and interruptions."""
+
 class RealtimeTurnEngine:
     """Close one user turn after a configurable interval of observed silence."""
 

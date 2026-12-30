@@ -1,9 +1,9 @@
 from types import SimpleNamespace
 import unittest
 
-from app.conversation.controller import Conversation
-from app.conversation.live_voice import VoiceSession
-from app.prompts import DEFAULT_INTERRUPTION_INSTRUCTIONS, INTERRUPTED_MARKER
+from app.agent.prompts import DEFAULT_INTERRUPTION_INSTRUCTIONS, INTERRUPTED_MARKER
+from app.agent.tool_loop import Conversation
+from app.voice.session import VoiceSession
 
 
 class TestPool:

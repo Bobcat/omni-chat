@@ -7,8 +7,8 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LAYERS = ("app.main", "app.api", "app.conversation", "app.tools", "app.files", "app.upstreams")
-APP_GROUPS = (*LAYERS, "app.config", "app.prompts")
+LAYERS = ("app.main", "app.api", "app.voice", "app.agent", "app.chats", "app.upstreams")
+APP_GROUPS = (*LAYERS, "app.config")
 
 
 def within(name, package):
@@ -30,17 +30,29 @@ def forbidden(source, target):
         return False
     if not known_app_module(source) or not known_app_module(target):
         return True
-    if source in ("app", "app.config", "app.prompts"):
+    if source in ("app", "app.config", "app.agent.prompts"):
         return True
     if within(source, "app.upstreams"):
         return not any(within(target, allowed) for allowed in ("app.upstreams", "app.config"))
-    if source == "app.conversation.store" and target == "app.conversation.controller":
+    if source == "app.api.access" and within(target, "app.api"):
         return True
-    if source == "app.conversation.controller":
-        if within(target, "app.tools"):
-            return target != "app.tools.contract"
-        if target == "app.conversation.tool_selection":
+    if source == "app.api.models" and target == "app.api.temporary":
+        return True
+    if source in ("app.chats.turns", "app.chats.files") and target == "app.chats.store":
+        return True
+    if source == "app.agent.tool_loop":
+        if within(target, "app.agent.tools"):
+            return target != "app.agent.tools.contract"
+        if target == "app.agent.temporary":
             return True
+    if within(source, "app.agent.tools"):
+        if within(target, "app.chats"):
+            return target != "app.chats.files"
+        if target == "app.agent.tools.available":
+            return True
+    for package in ("app.agent.tools", "app.agent.history"):
+        if within(source, package) and within(target, "app.agent"):
+            return not (within(target, package) or target == "app.agent.prompts")
     origin, destination = layer(source), layer(target)
     return origin is not None and destination is not None and destination < origin
 
@@ -58,46 +70,64 @@ def imports(code, package, modules):
 
 
 class ArchitectureTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.modules = {}
+        for path in (ROOT / "app").rglob("*.py"):
+            name = ".".join(path.relative_to(ROOT).with_suffix("").parts)
+            cls.modules[name.removesuffix(".__init__")] = path
+
     def test_examples(self):
         cases = [
-            ("app.upstreams.llm.client", "from app import prompts", True),
+            ("app.main", "from app.api.models import ModelSwitch", False),
+            ("app.api.models", "from app.main import app", True),
+            ("app.api.models", "from .temporary import temporary_session", True),
+            ("app.api.models", "from .access import public_request", False),
+            ("app.api.access", "from . import models", True),
+            ("app.voice.session", "from app.agent.tool_loop import Conversation", False),
+            ("app.agent.tool_loop", "from app.voice import session", True),
+            ("app.agent.tool_loop", "from .tools import web_search", True),
+            ("app.agent.tool_loop", "from .tools import available", True),
+            ("app.agent.tool_loop", "from .tools.contract import ReplyTool", False),
+            ("app.agent.tool_loop", "from . import temporary", True),
+            ("app.agent.temporary", "from .tool_loop import Conversation", False),
+            ("app.agent.tools.bash", "from . import available", True),
+            ("app.agent.tools.bash", "from app.chats.files import ChatFiles", False),
+            ("app.agent.tools.web_search", "from app.chats.store import ChatStore", True),
+            ("app.agent.tools.contract", "from ...chats import turns", True),
+            ("app.agent.tools.available", "from . import bash", False),
+            ("app.agent.history.render", "from .. import prompts", False),
+            ("app.agent.history.render", "from ..tools.contract import ReplyTool", True),
+            ("app.agent.tools.bash", "from ..history import tokens", True),
+            ("app.chats.store", "from ..agent.tool_loop import Conversation", True),
+            ("app.chats.store", "from .turns import ChatTurn", False),
+            ("app.chats.turns", "from ..agent import prompts", True),
+            ("app.chats.turns", "from .store import ChatStore", True),
+            ("app.chats.files", "from .store import ChatStore", True),
+            ("app.chats.files", "from app.upstreams.sandbox.files import Entry", False),
+            ("app.upstreams.llm.client", "from app.agent import prompts", True),
             ("app.upstreams.asr.pool", "from app.config import SAMPLE_RATE_HZ", False),
-            ("app.upstreams.sandbox.client", "from ...tools.contract import ToolError", True),
-            ("app.conversation.store", "from .controller import ChatTurn", True),
-            ("app.conversation.controller", "from ..tools import web_search", True),
-            ("app.conversation.controller", "from . import tool_selection", True),
-            ("app.conversation.controller", "from ..tools.contract import ReplyTool", False),
-            ("app.tools.bash", "from app.conversation import tool_selection", True),
-            ("app.files", "from app.conversation.store import ChatStore", True),
-            ("app.files", "from app.upstreams.sandbox.files import Entry", False),
-            ("app.config", "from app.conversation import controller", True),
-            ("app.prompts", "from app.tools import web_search", True),
-            ("app.newpkg.x", "from app.tools import bash", True),
-            ("app.tools.bash", "from app.newpkg import x", True),
+            ("app.upstreams.sandbox.client", "from ...agent.tools.contract import ToolError", True),
+            ("app.config", "from app.agent import tool_loop", True),
+            ("app.agent.prompts", "from app.config import LIMITS", True),
+            ("app.newpkg.x", "from app.agent.tools import bash", True),
+            ("app.agent.tools.bash", "from app.newpkg import x", True),
             ("app.upstreams.sandbox.client", "from sandbox_pool import ipc", True),
         ]
-        modules = {
-            "app.prompts", "app.main", "app.conversation.controller", "app.conversation.live_voice",
-            "app.conversation.realtime_turn_engine", "app.conversation.store", "app.conversation.tool_selection",
-            "app.tools.bash", "app.tools.web_search", "app.newpkg.x",
-        }
+        for source in ("app.agent.tools.bash", "app.agent.history.render"):
+            cases.extend([(source, "from .. import tool_loop", True), (source, "from .. import temporary", True)])
         for source, code, rejected in cases:
             with self.subTest(source=source, code=code):
-                (_, target), = imports(code, source.rpartition(".")[0], modules)
+                (_, target), = imports(code, source.rpartition(".")[0], self.modules)
                 self.assertEqual(forbidden(source, target), rejected)
 
     def test_repository_imports(self):
-        modules = {}
-        for path in (ROOT / "app").rglob("*.py"):
-            name = ".".join(path.relative_to(ROOT).with_suffix("").parts)
-            modules[name.removesuffix(".__init__")] = path
-
         violations = []
-        for source, path in sorted(modules.items()):
+        for source, path in sorted(self.modules.items()):
             if within(source, "app") and not known_app_module(source):
                 violations.append(f"{path.relative_to(ROOT)}: {source} has no declared dependency rules")
             package = source if path.name == "__init__.py" else source.rpartition(".")[0]
-            for line, target in imports(path.read_text(encoding="utf-8"), package, modules):
+            for line, target in imports(path.read_text(encoding="utf-8"), package, self.modules):
                 if forbidden(source, target):
                     violations.append(f"{path.relative_to(ROOT)}:{line}: {source} imports {target}")
         self.assertFalse(violations, "\n".join(violations))

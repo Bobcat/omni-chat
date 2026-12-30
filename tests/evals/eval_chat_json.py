@@ -15,12 +15,11 @@ from unittest.mock import patch
 
 import httpx
 
-from app import prompts
+from app.agent import prompts, tool_loop
+from app.agent.tools.available import select_reply_tools
+from app.chats.files import TemporaryFiles
+from app.chats.turns import ChatTurn
 from app.config import load_settings
-from app.conversation import controller
-from app.conversation.model import ChatTurn
-from app.conversation.tool_selection import select_reply_tools
-from app.files import TemporaryFiles
 from app.main import reply_controls
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import SandboxPool
@@ -84,14 +83,14 @@ async def trial(pool, runner, controls, index, condition, *, hint=False):
         question += f" Raadpleeg hiervoor /{PATH}."
     files = TemporaryFiles({}, lambda: True)
     handlers = select_reply_tools(None, owner=secrets.token_hex(16), runner=runner, files=files)
-    chat = controller.Conversation(history, model=pool.model)
+    chat = tool_loop.Conversation(history, model=pool.model)
     active = ChatTurn([{"role": "user", "content": question}], pool.model, mode=mode, created_at=CLOCK,
                       thinking=controls.get("reasoning_effort") or controls.get("thinking"))
     start = perf_counter()
     with (
-        patch.object(controller, "TOOL_HISTORY_MODE", mode),
-        patch.object(controller, "ChatTurn", return_value=active),
-        patch.object(controller, "SANDBOX_CHAT_JSON", with_file),
+        patch.object(tool_loop, "TOOL_HISTORY_MODE", mode),
+        patch.object(tool_loop, "ChatTurn", return_value=active),
+        patch.object(tool_loop, "SANDBOX_CHAT_JSON", with_file),
         patch.object(prompts, "CHAT_JSON_INSTRUCTIONS", NOTICE + (HINT if hint else "")),
     ):
         async with aclosing(chat.reply(pool, question, controls=controls, handlers=handlers)) as stream:

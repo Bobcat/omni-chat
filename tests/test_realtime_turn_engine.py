@@ -1,6 +1,6 @@
 import unittest
 
-from app.conversation.realtime_turn_engine import RealtimeTurnEngine
+from app.voice.turn_taking import RealtimeTurnEngine
 
 
 class RealtimeTurnEngineTests(unittest.TestCase):

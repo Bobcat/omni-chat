@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.evals import code_tasks as tasks, run
-from app.tools.bash import Bash
+from app.agent.tools.bash import Bash
 from app.upstreams.sandbox.client import ProgramResult, SandboxError, SandboxPool
 from app.upstreams.sandbox.files import Entry
 

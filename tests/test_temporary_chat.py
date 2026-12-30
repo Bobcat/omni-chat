@@ -13,15 +13,15 @@ import httpx
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from app import prompts
+from app.agent import prompts
+from app.agent.history.render import model_history, turn_history
+from app.agent.temporary import TemporaryChats
+from app.agent.tools.web_search import SearchResult, WebSearch
+from app.chats.store import ChatStore
 from app.config import CONFIG_DIR, LIMITS, Limits, TemporaryChatOptions
-from app.conversation.render import model_history, turn_history
-from app.conversation.store import ChatStore
-from app.conversation.temporary import TemporaryChats
-from app.tools.web_search import SearchResult, WebSearch
+from app.main import GUEST_COOKIE, TemporaryDownload, app
 from app.upstreams.sandbox.client import ProgramResult
 from app.upstreams.sandbox.files import Entry
-from app.main import GUEST_COOKIE, TemporaryDownload, app
 from test_chat_tools import ChatFixture, LOCAL, PUBLIC
 
 
@@ -149,7 +149,7 @@ class TemporaryChatTests(ChatFixture):
         session = self.registry.sessions[self.key]
         session.files["output/file"] = Entry("output/file", b"xx", 123)
         replace = {"X-Replace-File": "true"}
-        with patch("app.files.MAX_BYTES", 5), patch("app.files.MAX_ENTRIES", 2):
+        with patch("app.chats.files.MAX_BYTES", 5), patch("app.chats.files.MAX_ENTRIES", 2):
             self.assertEqual(self.upload("x", b"abc").status_code, 200)
             self.assertEqual(self.upload("x", b"123", **replace).status_code, 200)
             self.assertEqual(self.upload("x", b"abcd", **replace).status_code, 413)
@@ -504,7 +504,7 @@ class TemporaryChatTests(ChatFixture):
         headers = self.enable_public()
         path = "/api/temporary/start"
         limit = LIMITS.model_copy(update={"temporary_sessions_total": 4, "temporary_public_sessions_total": 2})
-        with patch("app.conversation.temporary.LIMITS", limit), closing(TestClient(
+        with patch("app.agent.temporary.LIMITS", limit), closing(TestClient(
             app, base_url=LOCAL, headers=headers, client=("127.0.0.1", 52002),
         )) as anonymous:
             for _ in range(2):
@@ -525,7 +525,7 @@ class TemporaryChatTests(ChatFixture):
                 self.registry.sweep()
                 yield "OK "
 
-        with patch("app.conversation.temporary.monotonic", return_value=0) as clock, \
+        with patch("app.agent.temporary.monotonic", return_value=0) as clock, \
                 patch.object(app.state.llm_pool, "stream_reply", slow_reply):
             self.assertIn('"type": "done"', self.send().text)
             self.assertEqual(self.registry.sessions[self.key].expires, clock.return_value + LIMITS.temporary_idle_s)
@@ -540,7 +540,7 @@ class TemporaryChatTests(ChatFixture):
         expired.expires = 0
 
         async def sweep_once():
-            with patch("app.conversation.temporary.asyncio.sleep", side_effect=[None, asyncio.CancelledError]) as sleep:
+            with patch("app.agent.temporary.asyncio.sleep", side_effect=[None, asyncio.CancelledError]) as sleep:
                 with self.assertRaises(asyncio.CancelledError):
                     await self.registry.run()
                 sleep.assert_called_with(LIMITS.temporary_sweep_s)
@@ -632,7 +632,7 @@ class TemporaryChatTests(ChatFixture):
         self.assertNotIn("tool_outcomes", turn)
         self.assertEqual(turn["assistant"], "Result.")
         self.replies.append('event: response.output_text.delta\ndata: {"delta": "OK"}\nevent: response.completed\ndata: {}\n')
-        with patch("app.conversation.controller.TOOL_HISTORY_MODE", "minimal"):
+        with patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "minimal"):
             self.assertIn('"type": "done"', self.send(text="Explain.").text)
             self.assertFalse(self.requests[-1]["allow_remote"])
             self.assertEqual(self.requests[-1]["messages"][1], {
@@ -643,12 +643,12 @@ class TemporaryChatTests(ChatFixture):
             self.assertFalse(session.chat.turns or session.turns)
         self.assert_empty_store()
 
-    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", False)
+    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", False)
     def test_structured_history_stays_in_temporary_session_and_is_removed_on_close(self):
         self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
         call = {"id": "p", "type": "function", "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}}
         for mode, result in (("placeholder", "[Tool succeeded. Result omitted.]"), ("full", '{"stdout": "2\\n", "stderr": "", "exit_code": 0}')):
-            with self.subTest(mode=mode), patch("app.conversation.controller.TOOL_HISTORY_MODE", mode):
+            with self.subTest(mode=mode), patch("app.agent.tool_loop.TOOL_HISTORY_MODE", mode):
                 session = self.registry.sessions[self.key]
                 request_id = str(uuid4())
                 self.offer_calls(call)
@@ -679,7 +679,7 @@ class TemporaryChatTests(ChatFixture):
             'event: response.output_text.delta\ndata: {"delta":"OK"}\n'
             'event: response.completed\ndata: {"reasoning_text":"回答"}\n',
         ])
-        with patch("app.conversation.controller.TOOL_HISTORY_MODE", "none"):
+        with patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "none"):
             self.assertIn('"type": "done"', self.send(request_id=key).text)
         [turn] = session.chat.turns
         reserve = json.dumps({"request_id": key, "state": "unconfirmed", "files": "unknown"}, separators=(",", ":"))
@@ -716,7 +716,7 @@ class TemporaryChatTests(ChatFixture):
         self.offer_calls({"id": "p", "type": "function",
                           "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}})
         limits = LIMITS.model_copy(update={"temporary_content_bytes": 1024})
-        with patch("app.conversation.temporary.LIMITS", limits):
+        with patch("app.agent.temporary.LIMITS", limits):
             event = json.loads(self.send(request_id=request_id).text.splitlines()[-1])
         self.assertEqual((event["code"], event["files"]), ("temporary_limit", "changed"))
         status = self.post("status", headers={"X-Reply-Id": request_id}).json()
@@ -745,7 +745,7 @@ class TemporaryChatTests(ChatFixture):
             {"id": "p", "type": "function", "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}},
         )
         limits = LIMITS.model_copy(update={"temporary_content_bytes": 1024})
-        with patch("app.conversation.temporary.LIMITS", limits):
+        with patch("app.agent.temporary.LIMITS", limits):
             event = json.loads(self.send(request_id=request_id).text.splitlines()[-1])
         self.assertEqual(session.files["output/x"].data, b"report")
         self.assertEqual((event["code"], event["files"]), ("temporary_limit", "changed"))
@@ -782,7 +782,7 @@ class TemporaryChatTests(ChatFixture):
         limits = LIMITS.model_copy(update={"temporary_content_bytes": 200})
         self.replies.append('event: response.output_text.delta\ndata: {"delta": "' + "é" * 100 +
                             '"}\nevent: response.completed\ndata: {}\n')
-        with patch("app.conversation.temporary.LIMITS", limits):
+        with patch("app.agent.temporary.LIMITS", limits):
             request_id = str(uuid4())
             events = [json.loads(line) for line in self.send(request_id=request_id).text.splitlines()]
         self.assertEqual(events[-1]["code"], "temporary_limit")

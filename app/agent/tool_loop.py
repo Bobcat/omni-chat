@@ -9,14 +9,14 @@ from time import monotonic
 from traceback import clear_frames
 from typing import Any
 
-from app import prompts
+from app.agent import prompts
+from app.agent.history.compaction import compact
+from app.agent.history.render import history_notice, model_history, selected_history
+from app.agent.history.selection import select_history
+from app.agent.history.tokens import encoded, tokens
+from app.agent.tools.contract import MalformedToolArguments, ReplyTool, ToolError
+from app.chats.turns import ChatJSON, ChatTurn, TurnReasoning, tool_event
 from app.config import SANDBOX_CHAT_JSON, TOOL_HISTORY_MODE, ChatSettings
-from app.conversation.compaction import compact
-from app.conversation.model import ChatJSON, ChatTurn, TurnReasoning, tool_event
-from app.conversation.render import history_notice, model_history, selected_history
-from app.conversation.selection import select_history
-from app.conversation.tokens import encoded, tokens
-from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
 from app.upstreams.llm.client import ContextLimitExceeded, LLMPool, PoolError, output_budget
 from app.upstreams.llm.trace import PoolTrace
 from app.upstreams.sandbox.client import MAX_CHAT_BYTES

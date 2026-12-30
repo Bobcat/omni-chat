@@ -14,18 +14,18 @@ import httpx
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app import prompts
+from app.agent import prompts
+from app.agent.history.render import model_history
+from app.agent.prompts import INTERRUPTED_MARKER
+from app.agent.tool_loop import Conversation
+from app.agent.tools.web_search import SearchResult, WebSearch
+from app.chats.store import ChatStore
+from app.chats.turns import ChatJSON, ChatTurn
 from app.config import CONFIG_DIR, load_public_origin
-from app.conversation.controller import Conversation
-from app.conversation.model import ChatJSON, ChatTurn
-from app.conversation.render import model_history
-from app.conversation.store import ChatStore
 from app.main import CONVERSATION_IDLE_S, GUEST_COOKIE, MAX_MESSAGE_CHARS, app
-from app.prompts import INTERRUPTED_MARKER
-from app.tools.web_search import SearchResult, WebSearch
-from app.upstreams.sandbox.client import ProgramResult
 from app.upstreams.llm.client import LLMPool, PoolError
 from app.upstreams.llm.trace import PoolTrace
+from app.upstreams.sandbox.client import ProgramResult
 
 
 ORIGIN = "https://127.0.0.1:8016"
@@ -105,7 +105,7 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         return UUID(response.json()["id"])
 
-    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
+    @patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "none")
     def test_api_model_uses_same_chat_and_local_tools(self):
         local_origin = "http://127.0.0.1:8016"
         public_origin = "https://chat.example.com"
@@ -613,7 +613,7 @@ class ConversationRoutesTests(unittest.TestCase):
             self.client.get(f"/api/conversations/{other_chat}/turns/{turn_id}"),
             self.client.get(path + "/turns/0"), self.client.get(f"{path}/turns/{2**63}"),
         ]
-        with patch("app.conversation.store.time", return_value=2**40):
+        with patch("app.chats.store.time", return_value=2**40):
             denied.append(self.client.get(url))
         self.client.delete(path)
         denied.append(self.client.get(url))
@@ -661,7 +661,7 @@ class ConversationRoutesTests(unittest.TestCase):
             with self.client.websocket_connect(f"{VOICE_ORIGIN}{path}/voice", headers=headers):
                 self.fail("A foreign origin got a voice connection.")
 
-    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
+    @patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "none")
     def test_restart_reopens_history_and_sources_and_allows_continuation(self):
         path = f"/api/conversations/{self.new_chat()}"
         reply = self.client.post(f"{path}/messages", json={"text": "Zoek dit op."})
@@ -709,7 +709,7 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertIsNone(self.client.get("/api/models").json()["default_model"])
         self.assertEqual(self.client.post("/api/conversations").status_code, 409)
 
-    @patch("app.conversation.controller.TOOL_HISTORY_MODE", "minimal")
+    @patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "minimal")
     def test_select_model_for_new_and_existing_chat_and_restore_it(self):
         self.assertEqual(self.client.get("/api/models").json(), {
             "default_model": "test-gemma", "models": ["test-gemma", "test-qwen"],

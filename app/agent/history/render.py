@@ -2,9 +2,9 @@
 
 from typing import Any
 
-from app import prompts
-from app.conversation.model import ChatTurn
-from app.conversation.tokens import prose_tokens
+from app.agent import prompts
+from app.agent.history.tokens import prose_tokens
+from app.chats.turns import ChatTurn
 
 
 def turn_history(turn: ChatTurn, mode: str, position: int | None = None) -> list[dict[str, Any]]:
