@@ -6,9 +6,10 @@ from uuid import uuid4
 
 from app.agent.history.render import turn_history
 from app.agent.tool_loop import Conversation
+from app.api.access import GUEST_COOKIE
 from app.chats.store import ChatStore
 from app.chats.turns import ChatTurn, TurnReasoning
-from app.main import GUEST_COOKIE, app
+from app.main import app
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
 from app.upstreams.sandbox.files import Entry
 from test_chat_tools import ChatFixture
@@ -171,7 +172,7 @@ class RoundRecordTests(ChatFixture):
         ])
         controls = {"reasoning_default": "xhigh", "reasoning_efforts": ["none", "xhigh"], "thinking_modes": [],
                     "max_output_tokens": 8192, "ordered_system_messages": True, "tool_loop_reasoning": "always"}
-        with patch("app.main.require_loaded_model", return_value=controls):
+        with patch("app.api.models.require_loaded_model", return_value=controls):
             stream = self.client.post(self.path + "/messages", json={"text": "Check"})
         turn = self.restored()
         self.assertEqual([request["reasoning_effort"] for request in self.requests], ["xhigh", "xhigh"])

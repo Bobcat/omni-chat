@@ -22,10 +22,12 @@ from app.agent.history.render import turn_history
 from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
 from app.agent.tools.contract import ToolError
+from app.api.access import GUEST_COOKIE
+from app.api.files import DownloadResponse
 from app.chats import files
 from app.chats.store import GUEST_AGE_S, ChatStore
 from app.config import LIMITS
-from app.main import DownloadResponse, GUEST_COOKIE, app, expire_saved_chats
+from app.main import app, expire_saved_chats
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
 from app.upstreams.sandbox.files import Entry
 from test_chat_tools import ChatFixture, LOCAL, PUBLIC
@@ -910,7 +912,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                 blocked.set()
                 await asyncio.Event().wait()
 
-        with patch("app.main.LIMITS", SimpleNamespace(download_timeout_s=.15)):
+        with patch("app.api.files.LIMITS", SimpleNamespace(download_timeout_s=.15)):
             with self.assertRaises(TimeoutError):
                 await response({"type": "http", "asgi": {"spec_version": "2.4"}}, AsyncMock(), send)
         self.assertTrue(blocked.is_set())

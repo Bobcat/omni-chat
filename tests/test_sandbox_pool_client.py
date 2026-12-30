@@ -17,10 +17,11 @@ from app.agent.history.render import model_history
 from app.agent.tool_loop import Conversation
 from app.agent.tools.bash import Bash
 from app.agent.tools.contract import MalformedToolArguments, ToolError
+from app.api.access import GUEST_COOKIE, is_direct_local_request
 from app.chats.files import TemporaryFiles
 from app.chats.store import ChatStore
 from app.config import LIMITS
-from app.main import GUEST_COOKIE, app, is_direct_local_request
+from app.main import app
 from app.upstreams.sandbox import files
 from app.upstreams.sandbox.client import ProgramResult, SandboxError, SandboxPool
 from app.upstreams.sandbox.files import Entry

@@ -3,8 +3,9 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from app.agent import prompts
+from app.api.access import GUEST_COOKIE
 from app.chats.store import ChatStore
-from app.main import GUEST_COOKIE, app
+from app.main import app
 from app.upstreams.sandbox.client import ProgramResult
 from test_chat_tools import ChatFixture, PUBLIC
 from test_tool_history import MODE, PYTHON
@@ -18,7 +19,7 @@ class ChatSettingsTests(ChatFixture):
     def setUp(self):
         super().setUp()
         self.enterContext(patch(MODE, "none"))
-        self.enterContext(patch("app.main.SANDBOX_CHAT_JSON", True))
+        self.enterContext(patch("app.api.models.SANDBOX_CHAT_JSON", True))
         self.enterContext(patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", True))
 
     def ask(self, chat):
@@ -28,7 +29,7 @@ class ChatSettingsTests(ChatFixture):
         return self.requests[-2]["messages"][:-2]
 
     def test_defaults_are_copied_once_even_while_blocked(self):
-        with patch("app.main.SANDBOX_CHAT_JSON", False), patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", False):
+        with patch("app.api.models.SANDBOX_CHAT_JSON", False), patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", False):
             models = self.client.get("/api/models").json()
             self.assertEqual(models["chat_defaults"], ON)
             self.assertEqual(models["transcript_blocked"], "server")

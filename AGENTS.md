@@ -13,8 +13,10 @@ OmniChat host as a fallback.
 - `app/` runs FastAPI. Sandbox Pool is a separately installed service.
   OmniChat talks to it through `app/upstreams/sandbox/` over an
   authenticated Unix socket. Do not import the service package into OmniChat.
-- `app/main.py` wires routes and services. Keep origin and ownership checks
-  at the API boundary. Model switching lives in `app/api/models.py`.
+- `app/main.py` starts services and registers the routers in `app/api/`.
+  Use `app/api/access.py` for shared origin, guest and ownership checks.
+  Keep those checks at the API boundary, including after awaits where
+  ownership can change. Model switching lives in `app/api/models.py`.
 - `app/voice/session.py` handles speech and playback. Text and voice share
   `app/agent/tool_loop.py`, which uses the `ReplyTool` contract.
   `app/agent/tools/available.py` assembles the handlers for a reply.

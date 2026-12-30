@@ -12,9 +12,10 @@ from fastapi.testclient import TestClient
 
 from app.agent import prompts
 from app.agent.tools.web_search import SearchResult, WebSearch
+from app.api.access import GUEST_COOKIE
 from app.chats.store import GUEST_AGE_S, ChatStore
 from app.config import LIMITS
-from app.main import GUEST_COOKIE, app
+from app.main import app
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import ProgramResult
 
@@ -85,7 +86,7 @@ class ChatFixture(unittest.TestCase):
             runner=SimpleNamespace(vad=SimpleNamespace(enabled=True, venv="test")),
         )
         url = origin.replace("http", "ws", 1) + chat + "/voice"
-        with patch("app.main.VoiceSession.run", run):
+        with patch("app.api.voice.VoiceSession.run", run):
             with self.client.websocket_connect(url, headers={"Origin": origin, **(headers or {})}) as socket:
                 for _ in range(turns):
                     while (event := socket.receive_json())["type"] not in ("done", "error"):
