@@ -19,7 +19,7 @@ from app.upstreams.sandbox.files import Entry
 from test_chat_json import records
 from test_chat_tools import ChatFixture
 from test_round_records import event
-from test_tool_history import PYTHON, response
+from test_tool_history import PYTHON, budget, response
 
 
 def compact(*args, **kwargs):
@@ -388,6 +388,21 @@ class AutoRetryTests(ChatFixture):
         saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
         self.assertEqual([r["status"] for r in saved["rounds"]], ["context_limit_exceeded", "completed"] * 2)
         self.assertEqual(saved["full_from"], 2)
+        self.runner.run.assert_awaited_once()
+
+    def test_context_retry_preserves_final_answer_retry_without_repeating_the_tool(self):
+        self.seed()
+        with patch("app.agent.tools.bash.LIMITS", budget(1)):
+            traces, final = self.send(response(tool_calls=[PYTHON]), response(finish_reason="stop"),
+                                      REFUSED, response("Recovered"))
+        self.assertEqual(final["type"], "done")
+        saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
+        self.assertEqual([r["status"] for r in saved["rounds"]],
+                         ["completed", "failed", "context_limit_exceeded", "completed"])
+        self.assertEqual([t["round"] for t in traces], [1, 2, 3, 4])
+        for request in self.requests[-2:]:
+            self.assertEqual(request["tool_choice"], "none")
+            self.assertIn(prompts.FINAL_RETRY, request["messages"][-1]["content"])
         self.runner.run.assert_awaited_once()
 
     def test_later_rejection_preserves_live_reasoning_and_published_output(self):
