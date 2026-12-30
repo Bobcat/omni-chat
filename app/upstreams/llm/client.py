@@ -1,3 +1,5 @@
+"""List and load models and stream replies through LLM Pool."""
+
 from collections.abc import AsyncGenerator, Iterable
 import json
 from math import isfinite

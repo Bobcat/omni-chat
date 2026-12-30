@@ -1,3 +1,5 @@
+"""Set up FastAPI, serve the browser app and handle HTTP and voice requests."""
+
 import asyncio
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 import fcntl
@@ -25,25 +27,25 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect, HTTPConnection
 from starlette.types import Receive, Scope, Send
 
+from app.agent.temporary import Session, SessionFull, TemporaryChats
+from app.agent.tool_loop import Conversation, default_chat_settings
+from app.agent.tools.available import select_reply_tools
+from app.agent.tools.contract import ReplyTool
+from app.agent.tools.web_search import WebSearch
+from app.api.models import ModelSwitch, ModelSwitchError, loadable_models
+from app.chats.files import ChatFiles, InvalidUploadName, TemporaryFiles, UploadLimit
+from app.chats.store import GUEST_AGE_S, ChatLimit, ChatStore
+from app.chats.turns import ChatTurn
 from app.config import (
     LIMITS, LOOPBACK_PORT, SANDBOX_CHAT_JSON, ChatSettings, TemporaryChatOptions, VoiceSettings, load_deepseek_key,
     load_public_origin, load_settings,
 )
-from app.conversation.controller import Conversation, default_chat_settings
-from app.conversation.live_voice import VOICE_LANGUAGE_PATTERN, VoiceSession
-from app.conversation.model import ChatTurn
-from app.conversation.model_switch import ModelSwitch, ModelSwitchError, loadable_models
-from app.conversation.store import GUEST_AGE_S, ChatLimit, ChatStore
-from app.conversation.temporary import Session, SessionFull, TemporaryChats
-from app.conversation.tool_selection import select_reply_tools
-from app.files import ChatFiles, InvalidUploadName, TemporaryFiles, UploadLimit
-from app.tools.contract import ReplyTool
-from app.tools.web_search import WebSearch
 from app.upstreams.asr.pool import ASRPool, ASRPoolError
 from app.upstreams.llm.client import LLMPool, PoolError
 from app.upstreams.sandbox.client import SandboxPool
 from app.upstreams.sandbox.files import MAX_ENTRIES
 from app.upstreams.tts.client import TTSPool
+from app.voice.session import VOICE_LANGUAGE_PATTERN, VoiceSession
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 CHAT_CONTENT_SECURITY_POLICY = (

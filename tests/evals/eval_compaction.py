@@ -12,14 +12,14 @@ from unittest.mock import patch
 
 import httpx
 
-from app import prompts
+from app.agent import prompts, tool_loop
+from app.agent.history import compaction
+from app.agent.tools.available import select_reply_tools
+from app.agent.tools.web_search import WebSearch
+from app.chats.files import TemporaryFiles
+from app.chats.turns import ChatTurn
 from app.config import ChatSettings, load_settings
-from app.conversation import compaction, controller
-from app.conversation.model import ChatTurn
-from app.conversation.tool_selection import select_reply_tools
-from app.files import TemporaryFiles
 from app.main import reply_controls
-from app.tools.web_search import WebSearch
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import SandboxPool
 from app.upstreams.sandbox.files import Entry
@@ -81,8 +81,8 @@ async def large_samples(path, runner, filler):
                 tools = select_reply_tools(WebSearch(client), owner=secrets.token_hex(16), runner=runner,
                                            files=TemporaryFiles({}, lambda: True))
                 turn = ChatTurn([{"role": "user", "content": ask}], "synthetic", created_at=filler[0]["created_at"])
-                chat = controller.Conversation(model=turn.model)
-                with patch.object(controller, "ChatTurn", return_value=turn):
+                chat = tool_loop.Conversation(model=turn.model)
+                with patch.object(tool_loop, "ChatTurn", return_value=turn):
                     async for event in chat.reply(Record(), ask, handlers=tools):
                         pass
                 assert event["type"] == "done" and turn.tool_outcomes[0]["outcome"] == "succeeded"
@@ -133,7 +133,7 @@ async def trial(pool, runner, controls, sample, condition, trigger):
     tools = select_reply_tools(None, owner=secrets.token_hex(16), runner=runner,
                                files=TemporaryFiles(entries, lambda: True))
     history = [ChatTurn(**deepcopy(v)) for v in records]
-    chat = controller.Conversation(history, model=pool.model)
+    chat = tool_loop.Conversation(history, model=pool.model)
     turn = ChatTurn([{"role": "user", "content": ask}], pool.model, mode=mode, created_at=records[0]["created_at"],
                     thinking=controls.get("thinking") or controls.get("reasoning_effort"))
     requests = []
@@ -152,7 +152,7 @@ async def trial(pool, runner, controls, sample, condition, trigger):
     pool.client.event_hooks["request"].append(record)
     start = monotonic()
     try:
-        with patch.object(controller, "ChatTurn", return_value=turn), patch.object(
+        with patch.object(tool_loop, "ChatTurn", return_value=turn), patch.object(
             compaction, "LIMITS", compaction.LIMITS.model_copy(update={"compaction_trigger_pct": trigger})
         ):
             async for event in chat.reply(pool, ask, controls=controls, settings=settings, handlers=tools):
@@ -189,7 +189,7 @@ async def run(archive, output, profile):
     baseline = json.loads((archive / (("gemma035/" if thinking else "") + profile + ".json")).read_text())
     assert digest([cases, fillers[180 if profile == "gemmaOff" else 290]]) == baseline["fixtures"]
     runner = SandboxPool.configured()
-    if not runner or not runner.available or not controller.SANDBOX_CHAT_JSON:
+    if not runner or not runner.available or not tool_loop.SANDBOX_CHAT_JSON:
         raise RuntimeError("The installed Sandbox Pool and chat.json must be available")
     output.mkdir(exist_ok=True, parents=True)
     async with httpx.AsyncClient(base_url="http://127.0.0.1:8011", trust_env=False, timeout=100) as client:

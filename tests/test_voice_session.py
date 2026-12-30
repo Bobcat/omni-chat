@@ -6,15 +6,15 @@ from unittest.mock import patch
 
 import grpc
 
-from app.conversation.controller import Conversation
-from app.conversation.live_voice import VoiceSession
-from app.conversation.render import model_history
-from app.conversation.tool_selection import select_reply_tools
-from app.files import TemporaryFiles
-from app.tools.web_search import WebSearch
+from app.agent.history.render import model_history
+from app.agent.tool_loop import Conversation
+from app.agent.tools.available import select_reply_tools
+from app.agent.tools.web_search import WebSearch
+from app.chats.files import TemporaryFiles
 from app.upstreams.llm.client import PoolError
 from app.upstreams.sandbox.client import ProgramResult
 from app.upstreams.sandbox.files import Entry
+from app.voice.session import VoiceSession
 from test_tool_history import PYTHON, SEARCH
 from app.upstreams.tts.proto import tts_pb2
 
@@ -99,7 +99,7 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         session = VoiceSession(socket, chat, None, pool, settings, FailingSpeech())
         session.response_id = "reply"
         session.reply = asyncio.create_task(session._reply("Leg het uit.", "reply"))
-        self.enterContext(patch("app.conversation.live_voice.SileroVadGate"))
+        self.enterContext(patch("app.voice.session.SileroVadGate"))
         run = asyncio.create_task(session.run())
 
         async def disconnect():
@@ -107,7 +107,7 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(run, timeout=2)
 
         self.addAsyncCleanup(disconnect)
-        with self.assertLogs("app.conversation.live_voice", level="ERROR"):
+        with self.assertLogs("app.voice.session", level="ERROR"):
             await socket.wait_for("audio_error")
         return socket, pool, chat
 

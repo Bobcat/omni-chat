@@ -13,9 +13,9 @@ from unittest.mock import Mock
 
 import httpx
 
-from app.conversation.controller import Conversation
-from app.conversation.model import ChatTurn
-from app.conversation.tool_selection import select_reply_tools
+from app.agent.tool_loop import Conversation
+from app.agent.tools.available import select_reply_tools
+from app.chats.turns import ChatTurn
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import ProgramResult, SandboxPool
 

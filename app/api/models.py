@@ -1,3 +1,5 @@
+"""Choose which local model to unload and restore it if loading fails."""
+
 import asyncio
 import logging
 

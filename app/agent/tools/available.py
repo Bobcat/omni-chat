@@ -1,7 +1,9 @@
-from app.files import ChatFiles, TemporaryFiles
-from app.tools.bash import Bash
-from app.tools.contract import ReplyTool
-from app.tools.web_search import SearchTurn, WebSearch
+"""Choose the reply tools for the current chat and its file permissions."""
+
+from app.agent.tools.bash import Bash
+from app.agent.tools.contract import ReplyTool
+from app.agent.tools.web_search import SearchTurn, WebSearch
+from app.chats.files import ChatFiles, TemporaryFiles
 from app.upstreams.sandbox.client import SandboxPool
 
 

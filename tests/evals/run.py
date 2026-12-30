@@ -15,11 +15,11 @@ from unittest.mock import patch
 from fastapi import HTTPException
 import httpx
 
+from app.agent.tool_loop import Conversation
+from app.agent.tools.available import select_reply_tools
+from app.agent.tools.web_search import WebSearch
 from app.config import ChatSettings, LIMITS, load_settings
-from app.conversation.controller import Conversation
-from app.conversation.tool_selection import select_reply_tools
 from app.main import reply_controls, require_loaded_model
-from app.tools.web_search import WebSearch
 from app.upstreams.llm.client import LLMPool, PoolError
 from app.upstreams.sandbox.client import SandboxError, SandboxPool
 from . import eval_python_tool_choice as choice, eval_search_grounding as grounding
@@ -210,8 +210,8 @@ async def run(args):
         print(f"{args.model} · {directory}", flush=True)
         rows = []
         with ((directory / "results.jsonl").open("x") as out,
-              patch("app.conversation.model.datetime") as clock,
-              patch("app.tools.web_search.date", wraps=grounding.date) as search_date):
+              patch("app.chats.turns.datetime") as clock,
+              patch("app.agent.tools.web_search.date", wraps=grounding.date) as search_date):
             clock.now.return_value.astimezone.return_value = grounding.CLOCK
             search_date.today.return_value = grounding.CLOCK.date()
             for group, key, case in suite:

@@ -1,3 +1,5 @@
+"""Stream synthesized speech from TTS Pool over gRPC."""
+
 from collections.abc import AsyncGenerator
 import json
 from pathlib import Path

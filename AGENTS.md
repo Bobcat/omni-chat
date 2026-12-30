@@ -14,15 +14,16 @@ OmniChat host as a fallback.
   OmniChat talks to it through `app/upstreams/sandbox/` over an
   authenticated Unix socket. Do not import the service package into OmniChat.
 - `app/main.py` wires routes and services. Keep origin and ownership checks
-  at the API boundary.
-- `app/conversation/model.py` holds stored chat types. `render.py` builds
-  model messages from earlier turns. `compaction.py` budgets history using
-  the same renderer and the estimates in `tokens.py`. The controller runs
-  the turn with the `ReplyTool` contract. `tool_selection.py` assembles the
-  handlers available to text and voice turns.
+  at the API boundary. Model switching lives in `app/api/models.py`.
+- `app/voice/session.py` handles speech and playback. Text and voice share
+  `app/agent/tool_loop.py`, which uses the `ReplyTool` contract.
+  `app/agent/tools/available.py` assembles the handlers for a reply.
+- `app/chats/turns.py` holds stored chat types. In `app/agent/history/`,
+  `render.py` builds model messages from earlier turns. `compaction.py`
+  budgets history using the same renderer and the estimates in `tokens.py`.
 - `app/upstreams/` handles transport and upstream protocol details.
-  Compose model instructions in the conversation layer and keep the prompt
-  text in `app/prompts.py`.
+  Compose model instructions in the tool loop and keep the prompt
+  text in `app/agent/prompts.py`.
 - Allow Python and Bash on the direct local listener and, when explicitly
   enabled, through the configured HTTPS tunnel with local models. Each call starts
   in a fresh sandbox with read-only `/input/`, writable `/output/` and

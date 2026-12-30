@@ -1,3 +1,5 @@
+"""Define how the reply loop prepares, runs and reports tool calls."""
+
 from asyncio import Future
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field

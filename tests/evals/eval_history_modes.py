@@ -14,13 +14,12 @@ from unittest.mock import patch
 
 import httpx
 
-from app import prompts
+from app.agent import prompts, tool_loop
+from app.agent.history.render import model_history, turn_history
+from app.agent.tools.available import select_reply_tools
+from app.chats.files import TemporaryFiles
+from app.chats.turns import ChatTurn
 from app.config import ChatSettings, load_settings
-from app.conversation import controller
-from app.conversation.model import ChatTurn
-from app.conversation.render import model_history, turn_history
-from app.conversation.tool_selection import select_reply_tools
-from app.files import TemporaryFiles
 from app.main import reply_controls
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import SandboxPool
@@ -107,8 +106,8 @@ async def recorded(runner, ask, code, answer, key, csv=""):
 
     turn = ChatTurn([{"role": "user", "content": ask}], "synthetic", created_at=CLOCK,
                     uploads=["orders.csv"] if csv else [])
-    chat = controller.Conversation(model=turn.model)
-    with patch.object(controller, "ChatTurn", return_value=turn):
+    chat = tool_loop.Conversation(model=turn.model)
+    with patch.object(tool_loop, "ChatTurn", return_value=turn):
         async for _ in chat.reply(Scripted(), ask, settings=ChatSettings(tool_history_mode="none", transcript_access=False),
                                   handlers=handlers(runner, csv)):
             pass
@@ -228,7 +227,7 @@ async def trial(pool, runner, controls, data, i, kind, condition, capture=None):
     history, ask, target, alternatives, csv, position = fixture(data, i, kind)
     mode, state = condition.split("-")
     settings = ChatSettings(tool_history_mode=mode, transcript_access=state == "on")
-    chat = controller.Conversation(history, model=pool.model)
+    chat = tool_loop.Conversation(history, model=pool.model)
     turn = ChatTurn([{"role": "user", "content": ask}], pool.model, mode=mode,
                     created_at=CLOCK, thinking=controls["reasoning_effort"])
     payloads = []
@@ -245,7 +244,7 @@ async def trial(pool, runner, controls, data, i, kind, condition, capture=None):
         pool.client.event_hooks["request"].append(record)
     started = monotonic()
     try:
-        with patch.object(controller, "ChatTurn", return_value=turn):
+        with patch.object(tool_loop, "ChatTurn", return_value=turn):
             async with aclosing(chat.reply(pool, ask, controls=controls, settings=settings, trace_pool=bool(capture),
                                            handlers=handlers(runner, csv))) as stream:
                 async for event in stream:
@@ -327,7 +326,7 @@ async def check(data, runner):
 
     for access in (False, True):
         for mode in ("none", "minimal", "placeholder", "full"):
-            chat = controller.Conversation([ChatTurn(**data[0][0]["a"])], model="test")
+            chat = tool_loop.Conversation([ChatTurn(**data[0][0]["a"])], model="test")
             settings = ChatSettings(tool_history_mode=mode, transcript_access=access)
             async for event in chat.reply(CheckPool(), "Check", handlers=handlers(runner, ""), settings=settings):
                 pass
@@ -432,5 +431,5 @@ if __name__ == "__main__":
     sandbox = SandboxPool.configured()
     if not sandbox or not sandbox.available:
         raise RuntimeError("Sandbox Pool required")
-    with patch.object(controller, "SANDBOX_CHAT_JSON", True):
+    with patch.object(tool_loop, "SANDBOX_CHAT_JSON", True):
         asyncio.run(run(args, sandbox))

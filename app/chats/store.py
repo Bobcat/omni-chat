@@ -1,3 +1,5 @@
+"""Store chats in SQLite and manage guest ownership, expiry and recovery."""
+
 import asyncio
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -11,9 +13,9 @@ from time import time
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+from app.chats.files import ChatFiles, FileQuota, recover_files, remove_chat_files
+from app.chats.turns import ChatTurn
 from app.config import LIMITS, TOOL_HISTORY_MODE, ChatSettings
-from app.conversation.model import ChatTurn
-from app.files import ChatFiles, FileQuota, recover_files, remove_chat_files
 
 
 GUEST_AGE_S = LIMITS.guest_days * 86400

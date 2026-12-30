@@ -1,3 +1,5 @@
+"""Coordinate speech recognition, model replies and audio playback."""
+
 import asyncio
 from collections.abc import Callable
 from contextlib import aclosing
@@ -14,13 +16,13 @@ from realtime_asr_engine import ASRResult, ASRWorkItem, AudioFormat, LiveASRRunn
 from realtime_asr_engine.runner import DispatchDecision
 from realtime_asr_engine.vad_silero import SileroVadGate
 
+from app.agent.tool_loop import Conversation, default_chat_settings
+from app.agent.tools.contract import ReplyTool
 from app.config import LIMITS, PCM_BYTES_PER_MS, SAMPLE_RATE_HZ, ChatSettings, VoiceSettings
-from app.conversation.controller import Conversation, default_chat_settings
-from app.conversation.realtime_turn_engine import RealtimeTurnEngine
-from app.tools.contract import ReplyTool
 from app.upstreams.asr.pool import ASRPool, ASRPoolError
 from app.upstreams.llm.client import LLMPool, PoolError
 from app.upstreams.tts.client import TTSPool
+from app.voice.turn_taking import RealtimeTurnEngine
 
 
 _vad_lock = Lock()

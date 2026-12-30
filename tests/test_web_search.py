@@ -6,13 +6,13 @@ from unittest.mock import patch
 
 import httpx
 
-from app import prompts
+from app.agent import prompts
+from app.agent.history.render import model_history
+from app.agent.tool_loop import Conversation
+from app.agent.tools.available import select_reply_tools
+from app.agent.tools.web_search import WebSearch, WebSearchError
+from app.chats.turns import ChatTurn
 from app.config import LIMITS
-from app.conversation.controller import Conversation
-from app.conversation.model import ChatTurn
-from app.conversation.render import model_history
-from app.conversation.tool_selection import select_reply_tools
-from app.tools.web_search import WebSearch, WebSearchError
 from app.upstreams.llm.client import LLMPool
 
 
@@ -92,7 +92,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         ):
             conversation = Conversation([ChatTurn(history[:2], "gemma")])
             search = WebSearch(search_client)
-            with patch("app.conversation.model.datetime") as clock:
+            with patch("app.chats.turns.datetime") as clock:
                 clock.now.return_value = fixed_clock
                 events = await search_reply(conversation, LLMPool(llm_client, "gemma"), "Zoek dit op.", search, spoken=spoken)
             clock.now.assert_called_once_with()
@@ -371,7 +371,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         ):
             conversation = Conversation()
             pool = LLMPool(llm_client, "gemma")
-            with patch("app.tools.contract.monotonic", lambda: now):
+            with patch("app.agent.tools.contract.monotonic", lambda: now):
                 events = await search_reply(conversation, pool, "Zoek beide op.", WebSearch(search_client))
 
         first, second, _ = conversation.turns[-1].tool_outcomes
@@ -428,7 +428,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
             pool = LLMPool(llm_client, "gemma")
             conversation = Conversation()
             limits = LIMITS.model_copy(update={"search_calls_per_reply": 2, "search_timeout_s": 0.02})
-            with patch("app.tools.web_search.LIMITS", limits):
+            with patch("app.agent.tools.web_search.LIMITS", limits):
                 events = await search_reply(conversation, pool, "Zoek dit op.", WebSearch(search_client))
 
         self.assertCountEqual(searches, ["slow", "fast"])

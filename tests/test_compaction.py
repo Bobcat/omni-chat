@@ -7,12 +7,12 @@ from unittest.mock import patch
 
 import httpx
 
-from app import prompts
+from app.agent import prompts
+from app.agent.history.compaction import compact as plan_history, _previous_size, _saving
+from app.agent.history.render import history_notice, model_history, turn_history
+from app.agent.history.tokens import message_tokens, tokens
+from app.chats.turns import ChatJSON, ChatTurn
 from app.config import LIMITS, Limits
-from app.conversation.compaction import compact as plan_history, _previous_size, _saving
-from app.conversation.model import ChatJSON, ChatTurn
-from app.conversation.render import history_notice, model_history, turn_history
-from app.conversation.tokens import message_tokens, tokens
 from app.main import app
 from app.upstreams.sandbox.client import ProgramResult
 from app.upstreams.sandbox.files import Entry
@@ -201,7 +201,7 @@ REFUSED = event("failed", error={"code": "context_limit_exceeded"})
 class AutoRetryTests(ChatFixture):
     def setUp(self):
         super().setUp()
-        self.enterContext(patch("app.conversation.controller.SANDBOX_CHAT_JSON", True))
+        self.enterContext(patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", True))
         self.path = self.chat()
         self.set_settings(self.path, "auto")
 
@@ -271,7 +271,7 @@ class AutoRetryTests(ChatFixture):
     def test_retry_shows_only_a_notice_and_preserves_original_turns(self):
         for state in ("available", "off", "too_large"):
             linked = state == "available"
-            with self.subTest(state=state), patch("app.conversation.controller.MAX_CHAT_BYTES",
+            with self.subTest(state=state), patch("app.agent.tool_loop.MAX_CHAT_BYTES",
                                                  1 if state == "too_large" else 8192):
                 self.path = self.chat()
                 self.set_settings(self.path, "auto", state != "off")

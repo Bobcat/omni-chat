@@ -1,3 +1,5 @@
+"""Validate search requests and number the sources returned to the chat."""
+
 import asyncio
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
@@ -7,9 +9,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from app import prompts
+from app.agent import prompts
+from app.agent.tools.contract import Completed, MalformedToolArguments, PreparedCall, ToolError
 from app.config import LIMITS
-from app.tools.contract import Completed, MalformedToolArguments, PreparedCall, ToolError
 
 
 WEB_SEARCH_TOOL = {

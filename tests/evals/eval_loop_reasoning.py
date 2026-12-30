@@ -14,14 +14,13 @@ from unittest.mock import patch
 
 import httpx
 
-from app import prompts
+from app.agent import prompts, tool_loop
+from app.agent.tools.available import select_reply_tools
+from app.agent.tools.web_search import WebSearch
+from app.chats.files import TemporaryFiles
+from app.chats.turns import ChatTurn
 from app.config import ChatSettings, LIMITS, load_settings
-from app.conversation import controller
-from app.conversation.model import ChatTurn
-from app.conversation.tool_selection import select_reply_tools
-from app.files import TemporaryFiles
 from app.main import reply_controls
-from app.tools.web_search import WebSearch
 from app.upstreams.llm.client import LLMPool, PoolError
 from app.upstreams.sandbox.client import SandboxPool
 from app.upstreams.sandbox.files import Entry
@@ -144,15 +143,15 @@ print(all(f'POST{n:03d}' in text for n in range(1, 201)))"""
 async def trial(pool, controls, runner, search, key, case, i, arm):
     owner = secrets.token_hex(16)
     files = fresh_files(case)
-    with patch("app.tools.bash.LIMITS", LIMITS.model_copy(update={"code_calls_per_reply": case.budget})):
+    with patch("app.agent.tools.bash.LIMITS", LIMITS.model_copy(update={"code_calls_per_reply": case.budget})):
         tools = select_reply_tools(search if case.search else None, owner=owner, runner=runner, files=files)
-    chat = controller.Conversation(model=pool.model)
+    chat = tool_loop.Conversation(model=pool.model)
     turn = ChatTurn([{"role": "user", "content": case.ask}], pool.model, mode="full",
                     created_at=f"2026-12-27T09:{i:02d}:00+01:00", uploads=list(case.inputs),
                     thinking=controls.get("thinking") or controls.get("reasoning_effort"))
     probe = Probe(pool, arm)
     start = monotonic()
-    with patch.object(controller, "ChatTurn", return_value=turn):
+    with patch.object(tool_loop, "ChatTurn", return_value=turn):
         async for event in chat.reply(probe, case.ask, controls=controls, handlers=tools, uploads=list(case.inputs),
                                       settings=ChatSettings(tool_history_mode="full", transcript_access=False)):
             pass

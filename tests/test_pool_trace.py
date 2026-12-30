@@ -4,11 +4,11 @@ import asyncio
 import json
 from unittest.mock import patch
 
-from app import prompts
-from app.conversation.controller import Conversation
-from app.conversation.store import ChatLimit
+from app.agent import prompts
+from app.agent.tool_loop import Conversation
+from app.agent.tools.bash import Bash
+from app.chats.store import ChatLimit
 from app.main import app
-from app.tools.bash import Bash
 from app.upstreams.llm.trace import MAX_EXCHANGE_BYTES, PoolTrace
 from test_chat_tools import ChatFixture, PUBLIC
 from test_round_records import event
@@ -35,8 +35,8 @@ class TraceTests(ChatFixture):
         ):
             with (self.subTest(state=expected, server=allow, profile=public_files),
                   patch.dict(app.state._state, {"public_files": public_files, "sandbox_pool": runner}),
-                  patch("app.conversation.controller.SANDBOX_CHAT_JSON", allow),
-                  patch("app.conversation.controller.ChatJSON", side_effect=AssertionError("encoded"))):
+                  patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", allow),
+                  patch("app.agent.tool_loop.ChatJSON", side_effect=AssertionError("encoded"))):
                 self.client.headers.update(public)
                 self.set_settings(path, "none", enabled)
                 [trace], final = self.send(path, response("Done"))
@@ -52,7 +52,7 @@ class TraceTests(ChatFixture):
                     self.assertIn(prompts.CHAT_FILE_INSTRUCTIONS, self.requests[-1]["instructions"])
                     self.assertEqual(self.requests[-1]["tools"][0]["function"]["name"], "bash")
 
-    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", True)
+    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", True)
     def test_snapshot_metadata_follows_actual_round_even_when_tools_close(self):
         path = self.chat()
         self.set_settings(path, "none")
@@ -76,7 +76,7 @@ class TraceTests(ChatFixture):
         self.assertEqual(second["tool_choice"], "none")
         self.assertNotIn("transcript_access", json.dumps(self.requests))
 
-    @patch("app.conversation.controller.SANDBOX_CHAT_JSON", True)
+    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", True)
     def test_available_without_a_tool_call_and_too_large_are_distinct(self):
         path = self.chat()
         self.set_settings(path, "none")
@@ -84,7 +84,7 @@ class TraceTests(ChatFixture):
         self.assertEqual(first[0]["exchange"]["metadata"]["transcript"], {"state": "nothing_omitted"})
         self.runner.run.reset_mock()
         for limit, state in ((8 << 20, "available"), (1, "too_large")):
-            with patch("app.conversation.controller.MAX_CHAT_BYTES", limit):
+            with patch("app.agent.tool_loop.MAX_CHAT_BYTES", limit):
                 [trace], final = self.send(path, response("Done"))
                 status = trace["exchange"]["metadata"]["transcript"]
                 self.assertEqual(status["state"], state)
@@ -197,7 +197,7 @@ class TraceTests(ChatFixture):
                 controls={"ordered_system_messages": False, "reasoning_effort": "low", "can_request_prompt": True},
             )]
 
-        with patch("app.conversation.model.datetime") as clock:
+        with patch("app.chats.turns.datetime") as clock:
             clock.now.return_value.astimezone.return_value.isoformat.return_value = "2026-01-01"
             ordinary, inspected = asyncio.run(send(False)), asyncio.run(send(True))
         self.assertEqual({**self.requests[0], "return_prompt_text": True}, self.requests[1])

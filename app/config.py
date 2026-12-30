@@ -1,3 +1,5 @@
+"""Load OmniChat settings and validate limits and chat options."""
+
 import json
 import os
 from pathlib import Path

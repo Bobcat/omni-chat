@@ -23,10 +23,10 @@ from unittest.mock import Mock, patch
 
 import httpx
 
-from app.conversation.controller import Conversation
-from app.conversation.model import ChatTurn
-from app.conversation.tool_selection import select_reply_tools
-from app.tools.web_search import WebSearch
+from app.agent.tool_loop import Conversation
+from app.agent.tools.available import select_reply_tools
+from app.agent.tools.web_search import WebSearch
+from app.chats.turns import ChatTurn
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import SandboxError, SandboxPool
 
@@ -83,8 +83,8 @@ async def evaluate(pool, case, controls=None, *, save_turn=None):
             runner.run.side_effect = SandboxError(message)
         handlers = select_reply_tools(WebSearch(search_client), owner="eval", runner=runner)
         with (
-            patch("app.conversation.model.datetime") as clock,
-            patch("app.tools.web_search.date", wraps=date) as search_date,
+            patch("app.chats.turns.datetime") as clock,
+            patch("app.agent.tools.web_search.date", wraps=date) as search_date,
         ):
             clock.now.return_value.astimezone.return_value = CLOCK
             search_date.today.return_value = CLOCK.date()

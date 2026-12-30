@@ -5,10 +5,9 @@ import json
 import secrets
 from unittest.mock import patch
 
-from app import prompts
-from app.conversation import controller
-from app.conversation.tool_selection import select_reply_tools
-from app.files import TemporaryFiles
+from app.agent import prompts, tool_loop
+from app.agent.tools.available import select_reply_tools
+from app.chats.files import TemporaryFiles
 from app.upstreams.sandbox.client import SandboxPool
 from eval_chat_json import fixture
 
@@ -25,7 +24,7 @@ class TwoBatches:
         if number == 3:
             yield "OK"
             return
-        if number == 1 and controller.TOOL_HISTORY_MODE == "none":
+        if number == 1 and tool_loop.TOOL_HISTORY_MODE == "none":
             assert "a6fd38c2" not in str(messages)
         yield {"type": "reasoning_delta", "text": "synthetic note"}
         yield [
@@ -57,9 +56,9 @@ async def check(pool, mode, *, pressure=False):
 
     tools = select_reply_tools(None, owner=secrets.token_hex(16), runner=pool,
                                files=TemporaryFiles({}, lambda: True))
-    chat = controller.Conversation(history, model="test")
-    with (patch.object(controller, "TOOL_HISTORY_MODE", mode),
-          patch.object(controller, "SANDBOX_CHAT_JSON", True), patch.object(pool, "run", compare)):
+    chat = tool_loop.Conversation(history, model="test")
+    with (patch.object(tool_loop, "TOOL_HISTORY_MODE", mode),
+          patch.object(tool_loop, "SANDBOX_CHAT_JSON", True), patch.object(pool, "run", compare)):
         controls = {"context_limit_tokens": 4096 if pressure else 32768, "max_output_tokens": 8192}
         async for event in chat.reply(TwoBatches(mounted), question, controls=controls, handlers=tools):
             pass

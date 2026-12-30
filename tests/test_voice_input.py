@@ -3,10 +3,10 @@ import unittest
 
 import httpx
 
+from app.agent.tool_loop import Conversation
 from app.config import CONFIG_DIR, PCM_BYTES_PER_MS, VoiceSettings
-from app.conversation.controller import Conversation
-from app.conversation.live_voice import VoiceSession
 from app.upstreams.asr.pool import ASRPool, ASRPoolError
+from app.voice.session import VoiceSession
 
 
 class SpeechDetector:
@@ -100,7 +100,7 @@ class VoiceInputTests(unittest.IsolatedAsyncioTestCase):
         self.fail_next_decode = True
         await self.receive_audio(speech=True)
         await self.receive_audio(speech=True)
-        with self.assertLogs("app.conversation.live_voice", level="WARNING"):
+        with self.assertLogs("app.voice.session", level="WARNING"):
             failed = await self.session.work
         self.assertFalse(failed.ok)
         runner = self.session.runner
