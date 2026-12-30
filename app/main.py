@@ -186,6 +186,7 @@ async def lifespan(app: FastAPI):
         )
         app.state.llm_pool = LLMPool(
             client, locked_model,
+            temporary_models=temporary.verified_models,
             remote_chat_models=settings["llm_pool"]["remote_chat_models"],
             reasoning_defaults=settings["llm_pool"]["reasoning_defaults"],
             use_recommended_decoding=settings["llm_pool"]["use_recommended_decoding"],

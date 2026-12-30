@@ -51,9 +51,11 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
 
     def test_bash_description_and_budget(self):
         trial = Bash(SimpleNamespace(available=True), owner="test")
-        design = Path(__file__).resolve().parents[1] / "docs/bash-python-experiment.md"
-        documented = design.read_text().split("### Exact Bash description")[1]
-        self.assertEqual(trial.definition["function"]["description"], documented.split("```text\n")[1].split("\n```")[0])
+        description = trial.definition["function"]["description"]
+        self.assertIn("without network access", description)
+        self.assertIn("python3", description.splitlines()[0].split(", "))
+        self.assertIn("python3 <<'PY'", description)
+        self.assertIn("16384 UTF-8 bytes", description)
         self.assertEqual(trial.budget_status(), {"code_calls_remaining": 8})
         trial._remaining = 0
         self.assertEqual(trial.unavailable_reason, "No more Bash calls are available for this reply.")

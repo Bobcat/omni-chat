@@ -40,6 +40,7 @@ class ChatTurn:
     placeholder_from: int = 0
     full_from: int | None = None
     context_window: int | None = None
+    selection: dict | None = None
 
     def record(self) -> dict[str, Any]:
         record = {"created_at": self.created_at, "uploads": self.uploads,
@@ -50,6 +51,8 @@ class ChatTurn:
             record.update(placeholder_from=self.placeholder_from, full_from=self.full_from)
             if self.context_window:
                 record["context_window"] = self.context_window
+            if self.selection is not None:
+                record["selection"] = self.selection
         if self.transcript_access is not None:
             record["transcript_access"] = self.transcript_access
         if self.thinking is not None:

@@ -7,8 +7,9 @@ from unittest.mock import patch
 
 import httpx
 
+from app import prompts
 from app.config import LIMITS, Limits
-from app.conversation.compaction import compact, history_notice, message_tokens, tokens, _previous_size, _saving
+from app.conversation.compaction import compact as plan_history, history_notice, message_tokens, tokens, _previous_size, _saving
 from app.conversation.controller import Conversation
 from app.conversation.model import ChatJSON, ChatTurn
 from app.main import app
@@ -18,6 +19,10 @@ from test_chat_json import records
 from test_chat_tools import ChatFixture
 from test_round_records import event
 from test_tool_history import PYTHON, response
+
+
+def compact(*args, **kwargs):
+    return plan_history(*args, **kwargs).bounds
 
 
 def question(window=10000, model="first"):
@@ -138,7 +143,7 @@ class AutoHistoryTests(unittest.TestCase):
             ([old, plain], 10000, 7500, 2500, 0),
             ([old, plain], 10000, 6500, 3501, 1),
             ([old, plain], None, 100000, 0, 0),
-            ([plain, old, old, plain], 10000, 9000, 0, 2),
+            ([plain, old, old, plain], 10000, 9000, 0, 3),
         ]:
             current = question(window)
             active = current.messages
@@ -325,6 +330,53 @@ class AutoRetryTests(ChatFixture):
         snapshot = json.loads(self.runner.run.await_args.kwargs["chat_json"])
         self.assertEqual(snapshot["turns"][0]["messages"][1]["content"], "7" * 5500)
         self.assertEqual(snapshot["turns"][1]["messages"][0]["content"], "Question")
+
+    @patch("app.upstreams.llm.client.LLMPool.selector_window", return_value=32768)
+    @patch("app.upstreams.llm.client.LLMPool.select_positions", return_value=[0])
+    def test_select_once_and_reuse_after_reopen_and_access_change(self, select, window):
+        long_answer = "Opening.\n\n" + "7" * 23500 + "\n\nClosing."
+        _, original = self.send(response(long_answer))
+        self.send(response("Second"))
+        self.send(response("Third"))
+        select.assert_not_awaited()
+        traces, final = self.send(response(tool_calls=[PYTHON]), response("Done"))
+        self.assertEqual(final["type"], "done")
+        first = traces[0]["exchange"]
+        self.assertEqual(first["metadata"]["history_messages"], 6)
+        history = first["request"]["messages"][:6]
+        self.assertEqual(history[0]["content"].count("[Older history omitted.]"), 1)
+        self.assertIn("Opening.\n\n[Middle omitted. See /chat.json at turns[0].]", history[1]["content"])
+        self.assertTrue(history[1]["content"].endswith("Closing."))
+        self.assertEqual(history[2], {"role": "user", "content": prompts.HISTORY_END + "Question"})
+        self.assertEqual([m["content"] for m in history[3::2]], ["Second", "Third"])
+        self.assertEqual(traces[1]["reuse"], 8)
+        snapshot = json.loads(self.runner.run.await_args.kwargs["chat_json"])
+        self.assertEqual(snapshot["turns"][0]["messages"][1]["content"], long_answer)
+        def saved(turn):
+            return self.client.get(f"{self.path}/turns/{turn['turn_id']}").json()
+        self.assertEqual(saved(final)["selection"], {"positions": [0], "shortened_before": 1})
+        self.assertNotIn("selection", saved(original))
+        app.state.conversations.clear()
+        _, follow = self.send(response("Again"))
+        self.assertEqual(self.requests[-1]["messages"][:6], history)
+        self.assertNotIn("selection", saved(follow))
+        self.set_settings(self.path, "auto", False)
+        app.state.conversations.clear()
+        self.send(response("Private"))
+        self.assertIn("[Middle omitted.]", self.requests[-1]["messages"][1]["content"])
+        self.assertNotIn("/chat.json", str(self.requests[-1]))
+        window.assert_awaited_once()
+        select.assert_awaited_once()
+        self.assertEqual(len(json.loads(select.await_args.args[1].split("\n\n")[0])), 1)
+
+        # A rejection that moves the cut again cannot reuse the narrower selection.
+        traces, final = self.send(REFUSED, response("Recovered"))
+        self.assertEqual(final["type"], "done")
+        self.assertIn(prompts.HISTORY_START, traces[0]["exchange"]["request"]["messages"][0]["content"])
+        self.assertNotIn(prompts.HISTORY_START, self.requests[-1]["messages"][0]["content"])
+        self.assertNotIn("selection", saved(final))
+        self.assertGreater(saved(final)["placeholder_from"], 1)
+        select.assert_awaited_once()
 
     def test_each_call_can_retry_once_in_the_same_turn(self):
         self.seed(1800)

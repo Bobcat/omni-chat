@@ -77,10 +77,12 @@ def output_budget(max_output_tokens: int, level: str | None) -> int:
 class LLMPool:
     def __init__(
         self, client: httpx.AsyncClient, model: str, *, remote_chat_models: Iterable[str] = (),
+        temporary_models: list[str] | None = None,
         reasoning_defaults: dict[str, str] | None = None, use_recommended_decoding: bool = True,
     ):
         self.client = client
         self.model = model
+        self.temporary_models = temporary_models
         self.remote_chat_models = frozenset(remote_chat_models)
         self.reasoning_defaults = reasoning_defaults or {}
         self.use_recommended_decoding = use_recommended_decoding
@@ -138,6 +140,43 @@ class LLMPool:
             }
         except (KeyError, TypeError) as exc:
             raise PoolError("The loaded model list is unavailable.") from exc
+
+    async def selector_window(self, temporary: bool) -> int:
+        """Only the already resident, local model may see earlier exchanges."""
+        if temporary and self.temporary_models is not None and self.model not in self.temporary_models:
+            return 0
+        if self.model and not self.is_remote_chat_model(self.model):
+            entry = (await self.chat_models()).get(self.model)
+            if entry and entry["is_loaded"] is True and entry["resolved_backend"] == "vllm_serve":
+                caps = entry["capabilities"]
+                if "disabled" in caps.get("thinking_modes", ()) and "json_schema" in caps.get("response_formats", ()):
+                    return _context_limit(entry).get("context_limit_tokens", 0)
+        return 0
+
+    async def select_positions(self, instructions: str, text: str) -> list[int]:
+        schema = {"type": "object", "required": ["positions"], "additionalProperties": False,
+                  "properties": {"positions": {"type": "array", "items": {"type": "integer"}}}}
+        try:
+            response = await self.client.post("/v1/responses", json={
+                "model": self.model, "allow_remote": False, "stream": False, "thinking": "disabled",
+                "instructions": instructions, "input": text, "fairness_key": "omni-chat",
+                "decoding": {"temperature": 0.1, "max_tokens": 900},
+                "response_format": {"type": "json_schema", "json_schema": {
+                    "name": "selection", "strict": True, "schema": schema}},
+            })
+            data = response.raise_for_status().json()
+            metrics = data["metrics"]
+            if (data["model"] != self.model or metrics["engine_finish_reason"] != "stop"
+                    or data.get("reasoning_text") or metrics.get("engine_reasoning_tokens")):
+                raise ValueError
+            result = json.loads(data["output_text"])
+            ids = result["positions"]
+            if (len(result) != 1 or not isinstance(ids, list) or not all(type(i) is int for i in ids)
+                    or len(ids) != len(set(ids))):
+                raise ValueError
+            return ids
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, RecursionError) as exc:
+            raise PoolError("History selection failed.") from exc
 
     async def set_model_loaded(self, model: str, *, loaded: bool, overrides: dict | None = None) -> str:
         operation = "load" if loaded else "unload"

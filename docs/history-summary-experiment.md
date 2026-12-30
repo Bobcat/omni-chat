@@ -1,4 +1,70 @@
-# Summaries for Auto history compaction
+# Keeping earlier exchanges in Auto
+
+## Decision · 30 December 2026
+
+Gemma once turned a proposal into an accepted decision. We stopped the
+[writer trials](https://github.com/Bobcat/omni-chat/blob/8784561f8acd5e4c6016b71f0040d52de5225239/docs/history-summary-writer-results.md)
+and tried keeping original exchanges. In the
+[reader pilot](https://github.com/Bobcat/omni-chat/blob/8784561f8acd5e4c6016b71f0040d52de5225239/docs/history-summary-reader-results.md),
+Gemma and Glimmer answered 31/40 questions correctly with selected
+exchanges and 9/40 with the notice alone. All questions depended on
+earlier turns. The pilot used fixed cuts.
+
+- [x] **1. Remove the index.** [PR #101](https://github.com/Bobcat/omni-chat/pull/101)
+  keeps the short omission notice, 70% trigger, 40% target and single
+  retry. Hold deployment until verification.
+- [x] **2. Select original exchanges.** [PR #102](https://github.com/Bobcat/omni-chat/pull/102)
+  keeps original messages and resumes selection after missed cuts.
+- [ ] **3. Verify before rollout.** Repeat the walk questions, check
+  unrelated requests, test the lookup hint separately and replay a long
+  conversation through Auto. Measure selection time, cuts, rejected
+  requests and unnecessary reads. Review the answers before deployment.
+
+### Selection in Auto
+
+After the trigger, try shortening large tool results in the last two
+turns if the prompt exceeds the input ceiling or those turns crowd out
+earlier decisions. Stop as soon as the pair leaves enough room. This
+keeps the newest result visible when shortening its predecessor suffices.
+Preserve the active tool loop. The other four history modes stay unchanged.
+
+When Auto needs to omit whole turns, the configured local
+`llm_pool.locked_model` (Gemma 4 here) selects positions with thinking
+off. It sees questions, final answers, filenames, tool outcomes and
+interruption or truncation flags. It gets no tools. Each batch has three
+seconds, including queue time. Include one preceding exchange for context
+when it fits. Skip failed turns and individual exchanges too large for
+the selector. Keep the original numbering.
+
+The selection gets up to **one eighth of the window inside the 40%
+target**. For each possible cut, count only the picks before it. Shorten
+older answers first, keeping the first and last paragraphs and a pointer
+when the snapshot is available. Drop whole exchanges oldest first if
+necessary. Prefer the cut that drops the fewest picks, then shortens the
+fewest answers, then keeps the most recent history. Never shorten a question.
+
+Keep the original user and assistant roles with Minimal tool outcomes.
+Prefix the next user message with the end marker. The pilot used a
+separate system message. Step 3 tests the format used by Auto.
+
+Save positions and the shortening boundary once on the turn that moved
+the cut. An empty list records a successful selection too. Reuse the
+selection while the cut, model and window stay the same. A missing or
+ineligible model, invalid batch, timeout or retry moving the cut leaves
+only the notice for that prefix. At the next cut, carry forward the last
+successful picks and cover any gap since then, even after a model switch.
+No model is loaded for selection. No server switch is needed.
+
+On the synthetic walk, Gemma selected all 13 turns in 437 ms of pool
+time. Shortening ten answers kept the first question about locker 73.
+The projected exchanges cost about 3,802 Gemma or 3,633 Glimmer tokens
+including a 12-token allowance per message. These are tokenizer counts.
+The reader still needs to answer the questions in step 3.
+
+## Original experiment plan · superseded
+
+The sections below preserve the original hypotheses and estimates.
+The decision above replaces the writing, comparison and rollout plan.
 
 **Design · 29 December 2026**
 
@@ -564,7 +630,7 @@ real reader request. Verify the original messages and file bytes stay
 unchanged. No new settings UI, general memory, background jobs, tool,
 Sandbox Pool change or LLM Pool API is planned.
 
-## Phases and reviews
+## Original phases and reviews
 
 Use a branch from `main` and a PR per phase. Prepare a local
 [review prompt](../AGENTS.md#review-files) with exact commits. Review
@@ -635,8 +701,12 @@ reviewed commits and separate unrelated changes.
 | --- | ---: | ---: | ---: | ---: | --- |
 | Baseline | 4,670 | 3,707 | 8,377 | 2,120 | [`e340e6e`](https://github.com/Bobcat/omni-chat/commit/e340e6e1c9140a0ee71a3f409236bfceea0ff841) |
 | 0. Design | 4,670 (0) | 3,707 (0) | 8,377 (0) | 2,120 (0) | [`71f2e3c`](https://github.com/Bobcat/omni-chat/commit/71f2e3c052d35690fc625a9f97bdcf3f1aa93f45) · [`b70445c`](https://github.com/Bobcat/omni-chat/commit/b70445c3175e3858f31552ea84213b5a84bab49d) · [#100](https://github.com/Bobcat/omni-chat/pull/100) |
-| 1. Writer | | | | | |
-| 2. Reader pilot | | | | | |
-| 3. Confirmation | | | | | |
-| 4. Auto integration | | | | | |
-| 5. Verification and decision | | | | | |
+| 1. Remove the index | 4,626 (−44) | 3,707 (0) | 8,333 (−44) | 2,120 (0) | [`2f27332`](https://github.com/Bobcat/omni-chat/commit/2f273323523b0f56d582e54de452333e526c830d) · [`cdfe4f2`](https://github.com/Bobcat/omni-chat/commit/cdfe4f2011a986759ed22a491f84c66476ee7595) · [#101](https://github.com/Bobcat/omni-chat/pull/101) |
+| 2. Select exchanges | 4,840 (+214) | 3,708 (+1) | 8,548 (+215) | 2,120 (0) | [`1c05691`](https://github.com/Bobcat/omni-chat/commit/1c05691471d7ca86d1e1522e3c45012d412d9347) · [`6e76896`](https://github.com/Bobcat/omni-chat/commit/6e76896d01752c0df0cf36b7fb1bd9b743d2f720) · [`eb43318`](https://github.com/Bobcat/omni-chat/commit/eb433188d20c78da3cb1e48f25ff875ac8088193) · [#102](https://github.com/Bobcat/omni-chat/pull/102) |
+| 3. Verify and decide | | | | | |
+
+Steps 1 and 2 add 171 production lines together. The original upper
+estimate was 157 for a written summary. Keeping original exchanges
+requires comparing cuts, shortening answers and recovering earlier
+selections. The separate [Bash wording change](https://github.com/Bobcat/omni-chat/commit/d95c5f9f5235cfcf50d70b10949d5756752ffc95)
+in #102 has zero net production lines.
