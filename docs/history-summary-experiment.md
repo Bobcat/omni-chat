@@ -88,7 +88,7 @@ and avoided a duplicate. At 148, position 84 entered the selection.
 After all 168 turns we asked “Hoe moet de werkbalk er nu uitzien?”
 Glimmer answered without a tool call.
 
-> De werkbalk staat links en de zoomknoppen staan rechts. De rest blijft zoals afgesproken.
+> De werkbalk staat links en de zoomknoppen staan rechts.
 
 #### When the reader still needs the file
 
@@ -240,8 +240,9 @@ We counted one read per turn if a command named `chat.json`. All three
 unnecessary reads came from the first five questions. Neither notice
 triggered a read on the five fresh ones. Glimmer's token savings also
 came from the first five. On the fresh five it used 2,444 output tokens
-with the standard notice and 2,511 with the specific hint. One past-tense
-question accounted for most of Gemma's savings.
+with the standard notice and 2,511 with the specific hint. Gemma used
+940 fewer tokens on one past-tense question and 201 more across the
+other nine questions combined.
 
 On the two walk questions that the selection already answered, Glimmer
 still read the file once with the specific hint and twice with the
