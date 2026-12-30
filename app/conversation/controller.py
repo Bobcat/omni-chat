@@ -1,3 +1,5 @@
+"""Run model rounds and tools for text and voice replies."""
+
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Iterable
 from contextlib import aclosing
@@ -9,14 +11,26 @@ from typing import Any
 
 from app import prompts
 from app.config import SANDBOX_CHAT_JSON, TOOL_HISTORY_MODE, ChatSettings
-from app.conversation.compaction import compact, encoded, history_notice, selected_history, tokens
-from app.conversation.instructions import reply_instructions
+from app.conversation.compaction import compact
 from app.conversation.model import ChatJSON, ChatTurn, TurnReasoning, tool_event
+from app.conversation.render import history_notice, model_history, selected_history
 from app.conversation.selection import select_history
+from app.conversation.tokens import encoded, tokens
 from app.tools.contract import MalformedToolArguments, ReplyTool, ToolError
 from app.upstreams.llm.client import ContextLimitExceeded, LLMPool, PoolError, output_budget
 from app.upstreams.llm.trace import PoolTrace
 from app.upstreams.sandbox.client import MAX_CHAT_BYTES
+
+
+def reply_instructions(*, spoken: bool, interrupted: bool, handlers: dict[str, ReplyTool]) -> str:
+    file_access = any(handler.file_access for handler in handlers.values())
+    return (
+        prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
+        + (prompts.WEB_SEARCH_INSTRUCTIONS if "web_search" in handlers else "")
+        + (prompts.CHAT_FILE_INSTRUCTIONS if file_access else "")
+        + (prompts.DEFAULT_INTERRUPTION_INSTRUCTIONS if interrupted else "")
+        + (prompts.DEFAULT_VOICE_INSTRUCTIONS if spoken else "")
+    )
 
 
 def _with_status(message: dict, **fields) -> dict:
@@ -65,10 +79,6 @@ class Conversation:
     def next_source(self) -> int:
         numbers = (s["number"] for turn in self.turns for event in turn.tool_activity for s in event.get("sources", ()))
         return max(numbers, default=0) + 1
-
-    def _model_history(self, mode: str, full_from=0, linked=False, placeholder_from=0) -> list[dict[str, Any]]:
-        return [m for i, t in enumerate(self.turns) if i >= placeholder_from
-                for m in t.history("full" if mode == "auto" and i >= full_from else mode, i if linked else None)]
 
     def _commit(self, turn: ChatTurn) -> bool:
         if turn.status == "interrupted" or turn.error_code == "timeout":
@@ -221,7 +231,7 @@ class Conversation:
                 key = (turn.full_from, linked, turn.placeholder_from)
                 if key != projection:
                     kept = selected_history(self.turns, selection, linked)
-                    history = kept + self._model_history(mode, *key)
+                    history = kept + model_history(self.turns, mode, *key)
                     projection = key
                     if trace:
                         trace.history = len(history)

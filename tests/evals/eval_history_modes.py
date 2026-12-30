@@ -18,6 +18,7 @@ from app import prompts
 from app.config import ChatSettings, load_settings
 from app.conversation import controller
 from app.conversation.model import ChatTurn
+from app.conversation.render import model_history, turn_history
 from app.conversation.tool_selection import select_reply_tools
 from app.files import TemporaryFiles
 from app.main import reply_controls
@@ -291,7 +292,7 @@ async def check(data, runner):
             if kind.startswith("B"):
                 assert len(set([target, *other])) == 4 and target not in csv
             for mode in ("full", "minimal", "placeholder", "none"):
-                messages = controller.Conversation(turns)._model_history(mode)
+                messages = model_history(turns, mode)
                 calls = [c for m in messages for c in m.get("tool_calls", ())]
                 results = [m for m in messages if m["role"] == "tool"]
                 assert len(calls) == len(results)
@@ -308,7 +309,9 @@ async def check(data, runner):
                 if kind == "C2":
                     assert target in str(messages)
                 count += 1
-        assert fixture(data, i, "DY")[0][0].history("none") == fixture(data, i, "DN")[0][0].history("none")
+        with_tool = fixture(data, i, "DY")[0][0]
+        without_tool = fixture(data, i, "DN")[0][0]
+        assert turn_history(with_tool, "none") == turn_history(without_tool, "none")
 
     class CheckPool:
         async def stream_reply(self, messages, *, instructions, **kwargs):

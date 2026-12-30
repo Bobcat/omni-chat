@@ -15,6 +15,7 @@ from starlette.requests import Request
 
 from app.config import LIMITS
 from app.conversation.controller import Conversation
+from app.conversation.render import model_history
 from app.conversation.store import ChatStore
 from app.files import TemporaryFiles
 from app.main import GUEST_COOKIE, app, is_direct_local_request
@@ -230,7 +231,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
             events = [event async for event in conversation.reply(
                 SimpleNamespace(stream_reply=stream_reply), "Calculate both.", handlers=[Bash(runner, owner="guest")],
             )]
-            self.assertEqual(conversation._model_history("none"), history)
+            self.assertEqual(model_history(conversation.turns, "none"), history)
             follow_up_events = [event async for event in conversation.reply(
                 SimpleNamespace(stream_reply=follow_up), "An unrelated question.", handlers=[Bash(runner, owner="guest")],
             )]
@@ -242,8 +243,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all("arguments" not in event and "stdout" not in event for event in activity))
         self.assertFalse(any(event["type"] == "tool_call" for event in follow_up_events))
         self.assertEqual(saved[0].assistant, "I'll calculate both.\n\nThe results are 111 and 222.")
-        restored = Conversation(saved[:1])
-        self.assertEqual(restored._model_history("none"), history)
+        self.assertEqual(model_history(saved[:1], "none"), history)
 
     @patch("app.conversation.controller.TOOL_HISTORY_MODE", "none")
     async def test_bash_error_reaches_only_the_active_turn(self):
@@ -291,7 +291,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
         pool = SimpleNamespace(stream_reply=stream_reply)
         events = [event async for event in conversation.reply(pool, "Run a calculation.", handlers=[Bash(runner, owner="guest")])]
         self.assertEqual(events[-1], {"type": "done"})
-        self.assertEqual(conversation._model_history("none"), [
+        self.assertEqual(model_history(conversation.turns, "none"), [
             {"role": "user", "content": "Run a calculation."},
             {"role": "assistant", "content": "Python was unavailable."},
         ])

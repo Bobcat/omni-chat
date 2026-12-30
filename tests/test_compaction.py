@@ -9,9 +9,10 @@ import httpx
 
 from app import prompts
 from app.config import LIMITS, Limits
-from app.conversation.compaction import compact as plan_history, history_notice, message_tokens, tokens, _previous_size, _saving
-from app.conversation.controller import Conversation
+from app.conversation.compaction import compact as plan_history, _previous_size, _saving
 from app.conversation.model import ChatJSON, ChatTurn
+from app.conversation.render import history_notice, model_history, turn_history
+from app.conversation.tokens import message_tokens, tokens
 from app.main import app
 from app.upstreams.sandbox.client import ProgramResult
 from app.upstreams.sandbox.files import Entry
@@ -51,7 +52,7 @@ class HistoryBoundaryTests(unittest.TestCase):
             a, b = compact(turns, current, current.messages, 50, 4000, True)
             self.assertTrue(0 < a <= b <= 38)
             self.assertEqual(a < b, tools)
-            projected = Conversation(turns)._model_history("auto", b, True, a)
+            projected = model_history(turns, "auto", b, True, a)
             self.assertEqual(projected[-4:], turns[38].messages + turns[39].messages)
             self.assertEqual("turns[36].messages[3]" in str(projected), tools)
             current.placeholder_from, current.full_from = a, b
@@ -74,7 +75,7 @@ class HistoryBoundaryTests(unittest.TestCase):
         last.placeholder_from = last.full_from = 40
         turns[-1] = ChatTurn(**json.loads(last.to_json()))
         current = question()
-        plain = message_tokens(Conversation(turns[40:])._model_history("full") + current.messages)
+        plain = message_tokens(model_history(turns[40:], "full") + current.messages)
         header = 7000 - plain - tokens(history_notice(False))
         self.assertEqual(compact(turns, current, current.messages, header, 1024, False), (40, 40))
         self.assertEqual(compact(turns, current, current.messages, header + 1, 1024, False), (41, 41))
@@ -82,7 +83,7 @@ class HistoryBoundaryTests(unittest.TestCase):
     def test_first_omission_includes_notice_when_choosing_where_to_stop(self):
         turns = [exchange(0, 4000), exchange(1, 800), exchange(2), exchange(3)]
         current = question()
-        kept = message_tokens(Conversation(turns[1:])._model_history("full") + current.messages)
+        kept = message_tokens(model_history(turns[1:], "full") + current.messages)
         header = 4000 - kept - tokens(history_notice(False))
         self.assertEqual(compact(turns, current, current.messages, header, 1024, False), (1, 1))
         self.assertEqual(compact(turns, current, current.messages, header + 1, 1024, False), (2, 2))
@@ -109,9 +110,8 @@ class AutoHistoryTests(unittest.TestCase):
         turns[-1].messages[2:4] = reversed(turns[-1].messages[2:4])
         original = ChatJSON(turns).render()
         saved = json.loads(original)["turns"]
-        chat = Conversation(turns)
         for mode, count in (("auto", 3), ("placeholder", 10)):
-            projected = chat._model_history(mode, len(turns), True)
+            projected = model_history(turns, mode, len(turns), True)
             results = [m for m in projected if m["role"] == "tool"]
             self.assertEqual(len(results), 10)
             references = 0
@@ -127,7 +127,7 @@ class AutoHistoryTests(unittest.TestCase):
                 self.assertEqual(saved[i]["messages"][j], source)
                 references += 1
             self.assertEqual(references, count)
-            self.assertNotIn("/chat.json", str(chat._model_history(mode, len(turns))))
+            self.assertNotIn("/chat.json", str(model_history(turns, mode, len(turns))))
             self.assertEqual(ChatJSON(turns).render(), original)
 
     def test_thresholds_protection_output_reservation_and_unknown_window(self):
@@ -147,7 +147,7 @@ class AutoHistoryTests(unittest.TestCase):
         ]:
             current = question(window)
             active = current.messages
-            header = size - message_tokens(Conversation(history)._model_history("full") + active)
+            header = size - message_tokens(model_history(history, "full") + active)
             self.assertGreaterEqual(header, 0)
             self.assertEqual(compact(history, current, active, header, reserve, False)[1], expected)
 
@@ -162,7 +162,7 @@ class AutoHistoryTests(unittest.TestCase):
         self.assertEqual(_previous_size(old, 115), 5250 + 400 - 250 - 10 + 15)
         a["reasoning"]["original_bytes"] = 17
         self.assertEqual(_previous_size(old, 100), 5250 + 400 - 5 - 10)
-        retained = sum(tokens(m["content"]) for m in old.history("auto", 0) if m["role"] == "tool")
+        retained = sum(tokens(m["content"]) for m in turn_history(old, "auto", 0) if m["role"] == "tool")
         self.assertEqual(_saving(old, question(), 0), 1000 - retained)
         fallback = sum(tokens(m["content"]) for m in old.messages if m["role"] == "tool") - retained
         self.assertEqual(_saving(old, question(model="other"), 0), fallback)

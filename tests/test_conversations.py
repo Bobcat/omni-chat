@@ -18,6 +18,7 @@ from app import prompts
 from app.config import CONFIG_DIR, load_public_origin
 from app.conversation.controller import Conversation
 from app.conversation.model import ChatJSON, ChatTurn
+from app.conversation.render import model_history
 from app.conversation.store import ChatStore
 from app.main import CONVERSATION_IDLE_S, GUEST_COOKIE, MAX_MESSAGE_CHARS, app
 from app.prompts import INTERRUPTED_MARKER
@@ -912,7 +913,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
                     pool, user["content"], controls={"ordered_system_messages": ordered},
                 )]
                 self.assertEqual(events[-1], {"type": "done"})
-                self.assertEqual(conversation._model_history("none")[:3], [*history, user])
+                self.assertEqual(model_history(conversation.turns, "none")[:3], [*history, user])
 
         ordered, leading = requests
         self.assertEqual(ordered["messages"][:-2], history)

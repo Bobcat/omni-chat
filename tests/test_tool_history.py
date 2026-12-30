@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from app import config, prompts
 from app.conversation.controller import Conversation
+from app.conversation.render import model_history, turn_history
 from app.conversation.store import ChatStore
 from app.conversation.temporary import Session
 from app.conversation.tool_selection import select_reply_tools
@@ -528,7 +529,7 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(turn.messages[-1]["tool_calls"], [PYTHON])
         self.assertEqual(turn.tool_activity[0]["status"], "interrupted")
         for mode in ("full", "placeholder", "minimal", "none"):
-            self.assertEqual(turn.history(mode)[1:], [
+            self.assertEqual(turn_history(turn, mode)[1:], [
                 {"role": "assistant", "content": "Checking.\n\n[Reply interrupted]"},
             ])
 
@@ -547,15 +548,15 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.runner.run.assert_awaited_once()
         [turn] = self.store.turns(self.owner, "chat")
         self.assertEqual(turn.status, "failed")
-        self.assertFalse(turn.history("full"))
+        self.assertFalse(turn_history(turn, "full"))
 
     async def test_stop_with_later_results_and_first_call_still_waiting(self):
         with patch(MODE, "full"):
             await self.stop_mixed_batch()
         stored = self.store.turns(self.owner, "chat")
-        for chat in (self.chat, Conversation(stored)):
+        for turns in (self.chat.turns, stored):
             for mode in ("full", "placeholder"):
-                history = chat._model_history(mode)
+                history = model_history(turns, mode)
                 self.assertEqual(history[1], {"role": "assistant", "content": "", "tool_calls": [PYTHON, BASH]})
                 self.assertEqual([msg["tool_call_id"] for msg in history[2:4]], ["p", "b"])
                 self.assertEqual([msg["content"] for msg in history[2:4]], (
@@ -596,7 +597,7 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["status"] for row in turn.tool_activity], ["interrupted", "completed", "cancelled"])
         self.assertEqual(turn.tool_activity[-1]["error"], "Bash was cancelled.")
         self.assertEqual([m["tool_call_id"] for m in turn.messages[2:]], ["p", "b"])
-        self.assertEqual(self.chat._model_history("none")[1]["content"], prompts.INTERRUPTED_MARKER)
+        self.assertEqual(model_history(self.chat.turns, "none")[1]["content"], prompts.INTERRUPTED_MARKER)
 
     async def test_temporary_limit_during_stop_preserves_cancellation_and_generator_close(self):
         async def stream_reply(*args, **kwargs):
@@ -675,8 +676,8 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.chat.finish_playback("voice", interrupted=True)
         stored = self.store.turns(self.owner, "chat")
         self.assertNotIn("Unplayed", repr(stored))
-        for chat in (self.chat, Conversation(stored)):
-            self.assertEqual(chat._model_history("full")[1:], [
+        for turns in (self.chat.turns, stored):
+            self.assertEqual(model_history(turns, "full")[1:], [
                 {"role": "assistant", "content": "Checking.", "tool_calls": [PYTHON]},
                 {"role": "tool", "tool_call_id": "p", "content": '{"stdout": "private", "stderr": "", "exit_code": 0}'},
                 {"role": "assistant", "content": "[Reply interrupted]"},
@@ -698,7 +699,7 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(turn.id, events[-1]["turn_id"])
         self.assertEqual(turn.tool_outcomes[0]["outcome"], "succeeded")
         for mode in ("none", "minimal", "placeholder", "full"):
-            history = Conversation([turn])._model_history(mode)
+            history = model_history([turn], mode)
             self.assertEqual(history[0]["content"], "Start.")
             self.assertTrue(history[-1]["content"].endswith(prompts.INTERRUPTED_MARKER))
             self.assertEqual(len(history), 4 if mode in ("full", "placeholder") else 2)

@@ -1,9 +1,9 @@
+"""Record chat turns and encode them for storage, the browser and chat.json."""
+
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
 from typing import Any, Literal
-
-from app import prompts
 
 
 def tool_event(number: int, tool: dict, status: str | None = None, *, payload=None, **details) -> dict:
@@ -115,43 +115,6 @@ class ChatTurn:
             "tool_activity": self.tool_activity, "status": self.status, "error_code": self.error_code,
             "id": self.id, "request_id": self.request_id, "files": self.files, **self.answer_notice(),
         }
-
-    def history(self, mode: str, position: int | None = None) -> list[dict[str, Any]]:
-        if self.status == "failed":
-            return []
-        history = [self.messages[0]]
-        if mode in ("full", "placeholder", "auto"):
-            outcomes = {o["call_id"]: o["outcome"] for o in self.tool_outcomes}
-            bodies = {m["tool_call_id"]: (j, m["content"]) for j, m in enumerate(self.messages) if m["role"] == "tool"}
-            pending = []
-            for message in self.messages[1:]:
-                if message["role"] != "assistant":
-                    continue
-                if message["content"].strip():
-                    pending.append(message["content"])
-                calls = [c for c in message.get("tool_calls", ()) if c["id"] in outcomes and c["id"] in bodies]
-                if not calls:
-                    continue
-                history.append({"role": "assistant", "content": "\n\n".join(pending), "tool_calls": calls})
-                pending.clear()
-                for call in calls:
-                    key = call["id"]
-                    j, content = bodies[key]
-                    if mode == "placeholder" or (mode == "auto" and len(content.encode()) > 500):
-                        address = "" if position is None else prompts.RESULT_ADDRESS.format(turn=position, message=j)
-                        content = prompts.TOOL_PLACEHOLDER.format(status=outcomes[key], address=address)
-                    history.append({"role": "tool", "tool_call_id": key, "content": content})
-            text = "\n\n".join(pending)
-        else:
-            text = self.assistant
-        if self.status == "interrupted":
-            text = f"{text.rstrip()}\n\n{prompts.INTERRUPTED_MARKER}".strip()
-        if mode == "minimal" and self.tool_outcomes:
-            summary = ", ".join(f"{'unknown_tool' if o.get('unknown') else o['name']} ({o['outcome']})"
-                                for o in self.tool_outcomes)
-            text = f"[Tools used: {summary}]\n\n{text}"
-        history.append({"role": "assistant", "content": text})
-        return history
 
 
 class ChatJSON:
