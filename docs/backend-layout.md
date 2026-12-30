@@ -7,7 +7,7 @@ can take a search across both.
 
 The proposed layout gives each question a starting point under `app/`.
 Open `api/` for browser requests, `agent/tool_loop.py` to follow a reply
-and `chats/` to see what survives a restart.
+and `chats/` for turn records, storage and files.
 
 This refactor keeps the browser API, model requests, saved data and
 access rules unchanged. It covers the OmniChat backend only. Skills,
@@ -23,10 +23,10 @@ app/
 ├── config.py                Settings and limits
 ├── api/
 │   ├── access.py            Origins, profiles, guest cookies and ownership
-│   ├── chats.py             Saved chats, messages, reply status and deletion
+│   ├── chats.py             Saved chats, settings, turn records and deletion
 │   ├── files.py             File routes and shared transfer code
 │   ├── models.py            Catalogue, defaults, reply controls and ModelSwitch
-│   ├── replies.py           Live chats, tool access and streaming to the browser
+│   ├── replies.py           Start, stream, stop and recover a reply
 │   ├── temporary.py         Temporary Chat routes and session credentials
 │   └── voice.py             Voice cookie and WebSocket endpoint
 ├── voice/
@@ -49,7 +49,7 @@ app/
 ├── chats/
 │   ├── turns.py             ChatTurn, chat.json, reasoning and browser records
 │   ├── store.py             SQLite, ownership, expiry and recovery
-│   └── files.py             Chat files, locks, quotas and publication
+│   └── files.py             Saved and in-memory files, locks, quotas and publication
 └── upstreams/               Pool clients and protocol details
     ├── llm/
     ├── sandbox/
@@ -60,7 +60,7 @@ app/
 ### Follow a reply
 
 ```text
-api/chats.py ────────────────────────────┐
+api/replies.py ──────────────────────────┐
 api/temporary.py → agent/temporary.py ───┼─→ agent/tool_loop.py
 api/voice.py     → voice/session.py ─────┘   Conversation.reply()
 ```
@@ -76,7 +76,7 @@ determines which spoken text becomes part of the chat.
 | What the model sees during a tool loop | `agent/tool_loop.py` | `agent/prompts.py` for the wording |
 | Why a guest can use Bash | `api/access.py` | `api/replies.py` passes the permitted resources to `agent/tools/available.py` |
 | How to add a tool | `agent/tools/contract.py` | Implement the handler and register it in `available.py` |
-| What happens on Stop | `api/replies.py` or `voice/session.py` | `agent/tool_loop.py` cancels work and records completed results |
+| What survives Stop | `agent/tool_loop.py` handles partial text and finished calls | `api/replies.py` records the attempt via `chats/store.py`. Temporary Chat uses `agent/temporary.py`. Voice uses playback progress from `voice/session.py`. |
 | How the app detects the end of speech | `voice/turn_taking.py` | `voice/session.py` starts the reply |
 | Which model can be unloaded | `api/models.py` | `upstreams/llm/client.py` sends the pool request |
 | Where an uploaded file goes | `api/files.py` | `chats/files.py` owns the chat's file tree |
@@ -116,10 +116,10 @@ by function identity to set `Cache-Control: no-store` on errors.
   OmniChat decides which idle model to unload and when to restore it.
   The pool client handles the protocol. Keep model loading local and
   exclude remote models from public and temporary chats.
-- `replies.py` holds `ChatMessage`, `live_chat()`, `reply_tools()` and
-  `ReplyResponse`. Define `INSTANCE_ID` here once for both the home page
-  and reply recovery. A disconnect must cancel the stream even while
-  a tool waits.
+- `replies.py` keeps `send_message()` and `reply_status()` with
+  `ChatMessage`, `live_chat()`, `reply_tools()` and `ReplyResponse`.
+  Define `INSTANCE_ID` here once for both the home page and reply
+  recovery. A disconnect must cancel the stream even while a tool waits.
 - `temporary.py` keeps its own request limits and credential checks.
   Reuse upload and download helpers from `api/files.py`. Preserve the
   distinction between a session in memory and a saved chat on disk.
@@ -177,8 +177,10 @@ count. Review the flow beside the original, including every early exit.
 
 Review this design first. Use a fresh branch from `main` and one PR per
 phase. Stop after each for review. Run the Python suite with isolated
-fixtures. Update test imports, patch targets and tracked evals in the
-phase that moves each symbol. Remove obsolete paths without re-exports.
+fixtures. Update test imports, patch targets, logger names and tracked
+evals in the phase that moves each symbol. Check offline that every
+`app` import under `tests/` resolves, including scripts the suite never
+loads. Remove obsolete paths without re-exports.
 Keep the [working agreements](../AGENTS.md) current. Leave earlier
 design documents as historical records.
 
@@ -197,11 +199,15 @@ design documents as historical records.
   `api/models.py`. Routes stay in `main.py` until phase 3. Add a short
   purpose line where missing. Check both allowed and forbidden imports.
 - [ ] **3. Split the routes.** Start with access checks and shared
-  reply code. Add the routes to their target modules. Compare methods,
-  paths and status codes for the 24 HTTP routes under `/api/` and the
-  voice WebSocket. Test local and public access, temporary credentials,
-  cookie renewal, model switching, file transfers, error headers and
-  recovery across a restart. Check the home page and assets too.
+  reply code. Add the routes to their target modules.
+  - Compare `app.openapi()` before and after for the 24 HTTP routes
+    under `/api/`. Check the voice WebSocket, home page and assets separately.
+  - Compare the AST of each moved function and class with the original.
+    Allow only the decorator change from `@app` to `@router`. This one-off
+    check catches lost ownership and session checks after an await.
+  - Read `data-instance` from the home page in the recovery test. Check
+    recovery across a restart, local and public access, temporary credentials,
+    cookie renewal, model switching, file transfers and error headers.
 - [ ] **4. Shorten the tool loop.** Compare event order, pool requests
   and saved turns using identical scripted streams. Cover both retries,
   tool refusal, duplicate IDs, Stop while queued or running, a later
@@ -211,7 +217,7 @@ design documents as historical records.
 For each PR, ask the reviewer to follow a reply using the lookup table.
 Record regressions separately from architecture suggestions and possible
 LOC savings. After approval, tick the phase, enter the measured row and
-verify it against the merge.
+update the file counts. Verify them against the merge.
 
 ## Lines of code by phase
 
@@ -220,16 +226,61 @@ verify it against the merge.
 Use the [existing Python counting rules](chat-inspector.md#lines-of-code-by-phase).
 Count tracked `app/**/*.py` excluding generated `tts_pb2.py`, blanks
 and comment-only lines. Tests, docs and configuration do not count.
-Keep these ranges fixed after design approval. Aim for fewer than 100
-extra production lines overall. Discuss the cause near an upper bound.
+Keep the estimates for comparison. Splitting routes duplicates imports.
+The main question is how much code a reader needs to follow in each file.
 
 | Phase | Python Δ | Main source of change |
 | --- | ---: | --- |
 | 1. History rendering | −10 to +20 | Shared renderer and token estimates |
 | 2. Module moves | +10 to +30 | Imports and module descriptions |
-| 3. API routes | +40 to +100 | Routers and imports |
+| 3. API routes | +90 to +130 | Routers and imports |
 | 4. Tool loop | −30 to +60 | Extracted functions and cleanup |
-| **Total** | **+10 to +210** | |
+| **Total** | **+60 to +240** | |
+
+### Production LOC per file
+
+Paths are relative to `app/`. Follow a renamed file across the same row.
+In phase 1, `render.py` and `tokens.py` start in `conversation/`. A dash
+means the file does not exist. Leave future phases blank. Omit empty
+package markers.
+
+| Original file | Target file | Baseline | 1 | 2 | 3 | 4 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `main.py` | same | 1,019 | | | | |
+| `config.py` | same | 124 | | | | |
+| — | `api/access.py` | — | | | | |
+| — | `api/chats.py` | — | | | | |
+| — | `api/files.py` | — | | | | |
+| `conversation/model_switch.py` | `api/models.py` | 81 | | | | |
+| — | `api/replies.py` | — | | | | |
+| — | `api/temporary.py` | — | | | | |
+| — | `api/voice.py` | — | | | | |
+| `conversation/live_voice.py` | `voice/session.py` | 398 | | | | |
+| `conversation/realtime_turn_engine.py` | `voice/turn_taking.py` | 30 | | | | |
+| `conversation/controller.py` | `agent/tool_loop.py` | 501 | | | | |
+| `conversation/instructions.py` | — | 11 | | | | |
+| `prompts.py` | `agent/prompts.py` | 101 | | | | |
+| `conversation/temporary.py` | `agent/temporary.py` | 166 | | | | |
+| `conversation/compaction.py` | `agent/history/compaction.py` | 185 | | | | |
+| `conversation/selection.py` | `agent/history/selection.py` | 72 | | | | |
+| — | `agent/history/render.py` | — | | | | |
+| — | `agent/history/tokens.py` | — | | | | |
+| `conversation/tool_selection.py` | `agent/tools/available.py` | 16 | | | | |
+| `tools/contract.py` | `agent/tools/contract.py` | 47 | | | | |
+| `tools/bash.py` | `agent/tools/bash.py` | 129 | | | | |
+| `tools/web_search.py` | `agent/tools/web_search.py` | 161 | | | | |
+| `conversation/model.py` | `chats/turns.py` | 200 | | | | |
+| `conversation/store.py` | `chats/store.py` | 287 | | | | |
+| `files.py` | `chats/files.py` | 420 | | | | |
+| `upstreams/llm/client.py` | same | 320 | | | | |
+| `upstreams/llm/tool_text.py` | same | 54 | | | | |
+| `upstreams/llm/trace.py` | same | 91 | | | | |
+| `upstreams/sandbox/client.py` | same | 171 | | | | |
+| `upstreams/sandbox/files.py` | same | 75 | | | | |
+| `upstreams/sandbox/ipc.py` | same | 60 | | | | |
+| `upstreams/asr/pool.py` | same | 83 | | | | |
+| `upstreams/tts/client.py` | same | 41 | | | | |
+| **Total** | | **4,843** | | | | |
 
 ### Measured totals
 
