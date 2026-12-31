@@ -124,6 +124,10 @@ can keep the existing viewer unchanged.
 - Follow [Files navigation](file-viewer.md#from-the-list-to-a-file-and-back)
   wherever Preview is available. Source and Preview add no history entries.
   A document can add its own entries, for example with a fragment link.
+  In `srcdoc`, an ordinary `href="#part"` can try to reload the wrapper
+  and leave a blocked page. Run a fixed click handler inside the opaque
+  document to set `location.hash` for unhandled fragment links. Preserve
+  the doctype, page state and the page's own click handlers.
   Dispose of the frame before [pane navigation](../static/src/workflows/chat/panes.js)
   calls `history.go`. Check that Close still works after in-frame navigation
   and that browser Back can return to the previous panel or chat.
@@ -166,20 +170,23 @@ An inline calculator cannot run directly under that policy. Never add
    When Preview is enabled, tell the model to avoid `eval`, `new Function`,
    storage, network access and modal dialogs.
 
-**Phase 0.** The [Foundation test](https://github.com/Bobcat/spa-foundation/tree/1cbc39c7cc08182978aaa8bd10566b519077cf0a/tests/preview-isolation)
+**Phase 0.** The [Foundation test](https://github.com/Bobcat/spa-foundation/tree/b93898202b40de4f152ac339ce6813454efa4c20/tests/preview-isolation)
 ran in Chrome for Testing 159.0.8154.112 in a disposable VM without
 a network adapter. A fixed app on `127.0.0.1:8700` embedded a wrapper
 on `preview.localhost:8701` over HTTP. With CSP alone the guest still
 observed DNS prefetch, preconnect and WebRTC traffic. With CSP and
-`Connection-Allowlist: ()` it observed none of the tested traffic,
-including in a nested frame. The counter and fragment link worked.
+`Connection-Allowlist: ()` it observed none of the tested document
+traffic, including in a nested frame. The counter worked. With the
+handler above, a normal fragment link kept the counter and standards mode.
 
 Before accepting the fixture, the wrapper runs a trusted WebRTC check
 in a blank sandboxed document. It waits for a `ReportingObserver`
 record with type `connection-allowlist`, connection `webrtc`, disposition
 `enforce` and an empty allowlist. Missing and report-only headers both
-kept it closed. Use only a controlled loopback endpoint for this check
-in the app. The VM used a synthetic address inside the guest.
+kept it closed. This signal covers WebRTC alone. DNS prefetch and
+preconnect need independent observation on each browser build we support.
+Even a loopback STUN address can cause mDNS on the LAN when enforcement
+is missing. Never start the check on an unverified browser.
 
 **Two release conditions.** Verify both with the actual wrapper and
 headers in a disposable network. Run only controlled fixtures until then.
@@ -187,18 +194,24 @@ headers in a disposable network. Run only controlled fixtures until then.
 1. The document cannot read or control OmniChat, its storage or the
    wrapper. Check forged messages, nested frames, navigation and reload.
 2. The document causes no outbound traffic, including to loopback or
-   LAN destinations. Observe DNS, prefetch, preconnect, redirects,
+   LAN destinations. Observe DNS, mDNS, prefetch, preconnect, redirects,
    navigation and WebRTC outside the browser. Include a positive
    control so the observer detects a request when one occurs.
 
 [`connect-src` alone misses channels such as WebRTC](https://github.com/w3c/connection-allowlists).
-Repeat the tests with the deployed wrapper before signalling readiness
-to users. The fixture knew the expected document in advance. The
-deployed wrapper must accept one authorized transfer without knowing
-the document or interpolating it into the wrapper.
-A version string or a successful counter demo is insufficient. If the
-check is unreliable, leave Preview off. Firefox, Safari and mobile
-browsers also keep Source and Download until each passes both checks.
+Start with desktop Chromium 159 on Linux. Require a verified browser
+version and the enforcement signal. Repeat both release checks in a
+normal browser window with the actual wrapper and headers before
+enabling a version. A DNS-only regression can escape the WebRTC check.
+Unknown versions, Firefox, Safari and mobile keep Source and Download
+without running the preflight. If the signal times out, return to Source
+with an explanation and never send the document.
+
+The fixture knew the expected document in advance. Test the real wrapper
+with one unknown document, including closing script tags, comments, a
+CSP meta tag, a base URL and a full 256 KiB file. Check that a second
+message, a stale window and a different origin cannot load content.
+Verify that an unrelated site cannot embed the wrapper.
 
 Test keyboard focus, fragment history, browser Back, Close and a bounded
 busy loop. A script can stall the tab and even its close controls.
@@ -229,17 +242,20 @@ Check peer credentials at both ends. No public listener. Try one disposable
 worker per connection with systemd socket activation (`Accept=yes`).
 Verify which identity each peer sees and enforce a connection limit.
 Reject unexpected peers before exchanging data. A small versioned
-JSON header carries `url`, `mode` (`text` or `bytes`), a fresh random
-`request_id` and a server-controlled `log_destination` flag. Prefix each
+JSON header carries `url`, `mode` (`text` or `bytes`) and a fresh random
+`fetch_id` generated by OmniChat for this one fetch. Prefix each
 header with a four-byte network-order length, maximum 8 KiB. Reply with
-the same ID, status, media type, byte count and optional title and truncation flag,
-then exactly that many bytes. Reject bad versions, oversize lengths,
-short reads and malformed replies. No filenames or client headers.
+the same ID, status, media type, byte count, a bounded list of hops
+and optional title and truncation flag, then exactly that many bytes.
+Reject bad versions, oversize lengths, short reads and malformed
+replies. No filenames or client headers.
 
 Run the service as a dedicated systemd user in a restricted filesystem
 and network namespace. Expose only its runtime, CA roots, designated
-resolver and socket. No home directories, other service sockets,
-application secrets, proxy environment or persistent response cache.
+resolver and inherited socket. Use `RestrictAddressFamilies=AF_INET`
+so the worker cannot create new Unix sockets. No home directories,
+other service sockets, application secrets, proxy environment or
+persistent response cache.
 Bound CPU, tasks, memory, lifetime and simultaneous connections. Disable
 core dumps. Close the socket on Stop. A disconnected job must release
 its slot within a tested bound, including during DNS.
@@ -249,22 +265,27 @@ and UID 0. The worker saw the connecting user's UID. Check the socket
 path and permissions as well as these identities. The worker ran with
 64 MiB, eight tasks, no effective capabilities and no new privileges.
 One busy worker filled the test limit. A second connection closed
-without a reply. Handle that as a service failure. After disconnect,
-the worker exited in 51 ms during DNS and 26 ms during a stalled read.
-Fresh workers were admitted after both. These are single guest timings.
+without a reply. Handle that as a service failure. During stalled DNS
+and HTTP reads we observed worker exit within about 55 ms of disconnect.
+The fully emulated VM polled every 25 ms. A fresh worker was admitted
+after each cancellation.
 
 ### Protecting the host and the LAN
 
-Enforce outbound rules outside the worker. The worker cannot change them.
+Give the router a separate network namespace with no services. Never
+use the host's network namespace as that router. The worker cannot
+change its rules. Reject unapproved traffic before Linux looks up
+local destinations, even when the packet filter disappears.
 
 - Use a dedicated IPv4 route. Give the namespace no IPv6 addresses
   or routes. A LAN device can have a public IPv6 address.
-- Allow only the designated public DNS resolver and TCP 80 and 443
-  to public destinations. The resolver must have no internal zone or
-  search suffix. Use DNS alone in the client's private NSS configuration
+- Allow DNS over UDP and TCP 53 only to the designated public resolver.
+  Allow TCP 80 and 443 to public destinations. The resolver must have no
+  internal zone or search suffix. Use DNS alone in the client's private NSS configuration
   and `options no-aaaa` in its private glibc resolver configuration.
   AntiSSRF tries the first address only. The dual-stack fixture worked
-  over IPv4 with no AAAA query. No alternate lookup on refusal or failure.
+  over IPv4 with no AAAA query. A truncated UDP reply triggered a TCP
+  query to the same resolver. Never switch resolvers on refusal or failure.
 - Deny local, special-use, private, link-local, multicast and metadata
   destinations, internal and VPN routes, host interfaces and our own
   public addresses. Check ingress aliases and the effective route after
@@ -311,17 +332,19 @@ can read a redirect body to prepare the next request even with
 
 | OWASP guidance and local requirements | Proposed control | Phase 0 evidence |
 | --- | --- | --- |
-| Constrain protocols and destinations | HTTP on 80 or HTTPS on 443. No userinfo, IP literals or caller headers | Rejected an unsupported scheme, explicit port, userinfo and IP literal before transport |
+| Constrain protocols and destinations | HTTP on 80 or HTTPS on 443. No userinfo, IP literals or caller headers | The fixture rejected an unsupported scheme and userinfo. Its `.test` restriction rejected the explicit port and IP literal |
 | Validate every resolved address | Reject mixed answers. Pin a checked IPv4 address and verify the hostname | Private, mixed and own addresses refused. Changed DNS answer refused on the second request. Wrong-name certificate rejected |
 | Control redirects | Recheck every hop, at most three. No HTTPS downgrade | Second site worked without a cookie. Private target, downgrade and loop refused |
-| Restrict network routes | Independent filter, including host and LAN addresses | Raw TCP lost access when the filter disappeared. Adding one allowed site to the own-address set blocked it and left the other reachable |
-| Limit untrusted data and work | Bound headers, body, time, memory and concurrency | Refused non-identity encoding, more than 1 KiB and a slow response. Tested cancellation separately |
+| Restrict network routes | Independent filter, including host and LAN addresses | Removing the filter cut off both sites. Both router addresses stayed unreachable with a test listener. Adding one site to the own-address set blocked only that site |
+| Limit untrusted data and work | Bound headers, body, time, memory and concurrency | Refused non-identity encoding and more than 1 KiB. A silent server hit a one-second read timeout. Tested cancellation separately |
 
-The [offline tests](https://github.com/Bobcat/web-fetch/tree/7d68020e2f372a4563d57e1f5e3ba5dbfd96cdc7/tests/isolated)
+The [offline tests](https://github.com/Bobcat/web-fetch/tree/2cb83f087705ac4446940ba764e1fee80b1367c2/tests/isolated)
 used fixed destinations, an HTML snippet and synthetic PDF and JPEG
 signatures. The VM had no uplink. Never probe real LAN devices or cloud
-metadata. Phase 3 must verify the combined service, header bounds,
-actual peers, isolation of the resolver and public address discovery.
+metadata. Phase 3 must verify general URL validation, header limits,
+actual peers, resolver isolation and public address discovery in the
+combined service. Test the 10 s total deadline with a response that
+keeps sending small amounts of data before each read timeout expires.
 The test router permits only two sites. It cannot certify deployment
 rules for arbitrary public sites.
 
@@ -387,14 +410,20 @@ Source 3 · TI-57 front keypad** using the effective query already stored
 with that search. There is no trusted-site exception for model guesses.
 Record a refusal before DNS in OmniChat alone.
 
-Use the random request ID to match the Inspector to the service journal.
-For each hop, log the ID, hop number, GET, status or refusal code, bytes
-and elapsed time. Only a server setting for regular local chats may opt
-into logging the normalized host and connected IP when available.
-Subdomains can contain secrets. Default to off and always omit both for
-Temporary Chat. Never put chat or owner IDs, URLs, paths, query strings,
-search terms, headers, bodies, credentials or raw exceptions in this log.
-Test redaction on redirects, errors and cancellation too.
+Return the normalized host and, if connected, the peer IP for each hop.
+Keep this diagnostic data with the chat's tool activity for the Inspector.
+Exclude it from model messages and both saved and active `/chat.json`
+snapshots in [turns.py](../app/chats/turns.py). Delete it with the chat.
+Keep Temporary Chat activity in memory only.
+
+Correlate the Inspector and service journal by `fetch_id`. Never reuse
+the browser's `request_id`. Log only this new ID, hop number, GET, status
+or refusal code, bytes and elapsed time. No destinations, chat or owner
+IDs, URLs, queries, headers, bodies or credentials. Use firewall counters
+without packet logging. Catch exceptions at the worker boundary and emit
+only a fixed code. Even stderr can reach the journal. Test redirects,
+Stop and a forced failure with a secret in the query. Verify that neither
+the secret nor the destination appears in service or kernel logs.
 
 ### A link from search
 
@@ -574,7 +603,7 @@ A blocked capability can stay disabled while independent phases proceed.
   URLs, quotas, parallel calls and deletion. Reject partial URLs,
   page-supplied links and stale source numbers before DNS. Verify
   that no fetch uses a search provider's content or image proxy.
-  Check both Inspector source references and the service request ID.
+  Check both Inspector source references and the service `fetch_id`.
 - [ ] **5. LLM Pool.** Add the narrow tool-image contract and capability.
   Update README and admin API docs. On Glimmer and Gemma compare the
   same card as user input and tool output. Check emitted tokens, the
