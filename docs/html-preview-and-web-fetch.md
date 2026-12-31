@@ -4,9 +4,10 @@ Ask a local model to read a public web page or save a file from a URL.
 It can inspect an image and build an interactive page. Try each revision
 alongside the conversation. The reference and the page survive compaction.
 
-**Design for review · 31 December 2026.** The first acceptance test is
-a TI-57 calculator. The new features are local only. Limits below are
-proposals unless marked as existing.
+**Phase 0 · 31 December 2026.** Interactive preview remains blocked.
+Browser history navigation failed the [network check](#browser-isolation).
+The first acceptance test is a TI-57 calculator. The new features are
+local only. Limits below are proposals unless marked as existing.
 
 ## Who can use it
 
@@ -124,6 +125,11 @@ can keep the existing viewer unchanged.
 - Follow [Files navigation](file-viewer.md#from-the-list-to-a-file-and-back)
   wherever Preview is available. Source and Preview add no history entries.
   A document can add its own entries, for example with a fragment link.
+  In `srcdoc`, an ordinary `href="#part"` can try to reload the wrapper
+  and leave a blocked page. Run a fixed click handler inside the opaque
+  document to replace the current fragment without adding a history
+  entry. Preserve standards mode, page state and the page's own click
+  handlers. Test uppercase doctypes and leading comments too.
   Dispose of the frame before [pane navigation](../static/src/workflows/chat/panes.js)
   calls `history.go`. Check that Close still works after in-frame navigation
   and that browser Back can return to the previous panel or chat.
@@ -135,7 +141,13 @@ Use the existing authorized Blob request in
 no-store and nosniff headers. Keep HTML inert in messages, Markdown,
 the Inspector and all other previews. Temporary Chat has no Files panel.
 
-### Browser isolation to prove in phase 0
+### Browser isolation
+
+**Release blocked.** In a separate VM test with Chrome 159 and both
+headers, the reviewer observed a DNS lookup or a TCP connection on
+browser Back. No HTTP request was needed to contact a destination.
+This fails condition 2 below. Keep generated and uploaded HTML inert,
+including on the local profile. Use only fixed fixtures in isolation.
 
 The [OmniChat policy](../app/main.py) blocks inline scripts.
 [`srcdoc` inherits its parent's policies](https://www.w3.org/TR/CSP3/#security-inherit-csp).
@@ -146,8 +158,9 @@ An inline calculator cannot run directly under that policy. Never add
    separate from OmniChat even for cookies. A different port alone
    is insufficient. No credentials, uploads, analytics or API. Restrict
    `frame-ancestors` to the exact local app origin. Only the enabled
-   local app adds this frame origin to its policy. Keep the existing
-   worker policy. Sandbox the wrapper with `allow-scripts allow-same-origin`.
+   local `home()` response adds this frame origin. Leave the policy
+   for assets and workers unchanged. Sandbox the wrapper with
+   `allow-scripts allow-same-origin`.
 2. The wrapper and Files check the sender's origin and window. Transfer
    the selected document once to the exact wrapper origin after a ready
    signal. Bind it to the current open operation. Discard stale messages.
@@ -165,13 +178,24 @@ An inline calculator cannot run directly under that policy. Never add
    When Preview is enabled, tell the model to avoid `eval`, `new Function`,
    storage, network access and modal dialogs.
 
-**Observed so far.** A local Foundation fixture used a fixed script
-approved by hash. Chromium and Firefox ran its counter and blocked
-parent access, cookies, local storage, parent navigation, fetch and an
-image request. A separate page under `frame-src 'self'` could navigate
-within its frame. With `srcdoc` and `frame-src 'none'`, the target
-received no request. The fixture did not exercise the proposed wrapper
-or arbitrary programs. WebKit's process sandbox could not start here.
+**Phase 0.** The [Foundation test](https://github.com/Bobcat/spa-foundation/tree/b93898202b40de4f152ac339ce6813454efa4c20/tests/preview-isolation)
+ran in Chrome for Testing 159.0.8154.112 in a disposable VM without
+a network adapter. A fixed app on `127.0.0.1:8700` embedded a wrapper
+on `preview.localhost:8701` over HTTP. With CSP alone the guest still
+observed DNS prefetch, preconnect and WebRTC traffic. With CSP and
+`Connection-Allowlist: ()` it observed none of the tested document
+traffic during the scripted checks, including in a nested frame. The
+fixture did not exercise browser history traversal. Its fragment handler
+worked with the exact lowercase doctype used in the test.
+
+Before accepting the fixture, the wrapper runs a trusted WebRTC check
+in a blank sandboxed document. It waits for a `ReportingObserver`
+record with type `connection-allowlist`, connection `webrtc`, disposition
+`enforce` and an empty allowlist. Missing and report-only headers both
+kept it closed. This signal covers WebRTC alone. DNS prefetch and
+preconnect need independent observation on each browser build we support.
+Even a loopback STUN address can cause mDNS on the LAN when enforcement
+is missing. Never start the check on an unverified browser.
 
 **Two release conditions.** Verify both with the actual wrapper and
 headers in a disposable network. Run only controlled fixtures until then.
@@ -179,18 +203,34 @@ headers in a disposable network. Run only controlled fixtures until then.
 1. The document cannot read or control OmniChat, its storage or the
    wrapper. Check forged messages, nested frames, navigation and reload.
 2. The document causes no outbound traffic, including to loopback or
-   LAN destinations. Observe DNS, prefetch, preconnect, redirects,
+   LAN destinations. Observe DNS, mDNS, prefetch, preconnect, redirects,
    navigation and WebRTC outside the browser. Include a positive
-   control so the observer detects a request when one occurs.
+   control so the observer detects a request when one occurs. Cover
+   browser Back and Forward and the app's `history.back()`. Reject
+   unexpected DNS names even when they differ from the fixture names.
+   Account separately for verified browser background traffic.
+
+Start phase 1 with the history test. Use a fresh document frame with
+`srcdoc` set before insertion. Discard the preflight frame. Removing
+the entire preview before app navigation helped in the VM, but the
+user can press Back directly. A check of `history.length` alone misses
+changes at the history limit and when a forward entry is replaced.
+Test both cases. Never rely on a user disabling browser preloading.
 
 [`connect-src` alone misses channels such as WebRTC](https://github.com/w3c/connection-allowlists).
-Start with [Chrome 152](https://developer.chrome.com/release-notes/152)
-and an empty `Connection-Allowlist` on the wrapper. Prove that the
-restriction applies inside `srcdoc`, including nested documents.
-Verify that the wrapper can detect enforcement before signalling ready.
-A version string or a successful counter demo is insufficient. If the
-check is unreliable, leave Preview off. Firefox, Safari and mobile
-browsers also keep Source and Download until each passes both checks.
+Keep one list of verified browser versions, initially empty. Require a
+listed version and the enforcement signal. Repeat both release checks in a
+normal browser window with the actual wrapper and headers before
+enabling a version. A DNS-only regression can escape the WebRTC check.
+Unknown versions, Firefox, Safari and mobile keep Source and Download
+without running the preflight. If the signal times out, return to Source
+with an explanation and never send the document.
+
+The fixture knew the expected document in advance. Test the real wrapper
+with one unknown document, including closing script tags, comments, a
+CSP meta tag, a base URL and a full 256 KiB file. Check that a second
+message, a stale window and a different origin cannot load content.
+Verify that an unrelated site cannot embed the wrapper.
 
 Test keyboard focus, fragment history, browser Back, Close and a bounded
 busy loop. A script can stall the tab and even its close controls.
@@ -200,7 +240,7 @@ An iframe provides no hard CPU limit.
 
 ### The standalone service
 
-Create `web-fetch` after design approval. It returns bounded text or
+The planned [web-fetch](https://github.com/Bobcat/web-fetch) service returns bounded text or
 bytes for a public web URL. OmniChat controls authorization, file paths,
 publication and citations. Only OmniChat holds the search API key.
 
@@ -221,30 +261,51 @@ Check peer credentials at both ends. No public listener. Try one disposable
 worker per connection with systemd socket activation (`Accept=yes`).
 Verify which identity each peer sees and enforce a connection limit.
 Reject unexpected peers before exchanging data. A small versioned
-JSON header carries `url` and `mode` (`text` or `bytes`). Prefix each
+JSON header carries `url`, `mode` (`text` or `bytes`) and a fresh random
+`fetch_id` generated by OmniChat for this one fetch. Prefix each
 header with a four-byte network-order length, maximum 8 KiB. Reply with
-status, media type, byte count and optional title and truncation flag,
-then exactly that many bytes. Reject bad versions, oversize lengths,
-short reads and malformed replies. No filenames or client headers.
+the same ID, status, media type, byte count, a bounded list of hops
+and optional title and truncation flag, then exactly that many bytes.
+Reject bad versions, oversize lengths, short reads and malformed
+replies. No filenames or client headers.
 
 Run the service as a dedicated systemd user in a restricted filesystem
 and network namespace. Expose only its runtime, CA roots, designated
-resolver and socket. No home directories, other service sockets,
-application secrets, proxy environment or persistent response cache.
+resolver and inherited socket. Combine `RestrictAddressFamilies=AF_INET`
+with `SystemCallArchitectures=native` to prevent new Unix sockets
+through a second system call ABI. No home directories,
+other service sockets, application secrets, proxy environment or
+persistent response cache.
 Bound CPU, tasks, memory, lifetime and simultaneous connections. Disable
-core dumps. Log only request ID, status, size and timing. Close the
-socket on Stop. A disconnected job must release its slot within a
-tested bound, including during DNS.
+core dumps. Close the socket on Stop. A disconnected job must release
+its slot within a tested bound, including during DNS.
+
+**Phase 0.** With systemd 255 and `Accept=yes` the client saw PID 1
+and UID 0. The worker saw the connecting user's UID. Check the socket
+path and permissions as well as these identities. The worker ran with
+64 MiB, eight tasks, no effective capabilities and no new privileges.
+One busy worker filled the test limit. A second connection closed
+without a reply. Handle that as a service failure. During stalled DNS
+and HTTP reads we observed worker exit within about 55 ms of disconnect.
+The fully emulated VM polled every 25 ms. A fresh worker was admitted
+after each cancellation.
 
 ### Protecting the host and the LAN
 
-Enforce outbound rules outside the worker. The worker cannot change them.
+Give the router a separate network namespace with no services. Never
+use the host's network namespace as that router. The worker cannot
+change its rules. Reject unapproved traffic before Linux looks up
+local destinations, even when the packet filter disappears.
 
 - Use a dedicated IPv4 route. Give the namespace no IPv6 addresses
   or routes. A LAN device can have a public IPv6 address.
-- Allow only the designated public DNS resolver and TCP 80 and 443
-  to public destinations. The resolver must have no internal zone or
-  search suffix. No alternate lookup on a refused or empty answer.
+- Allow DNS over UDP and TCP 53 only to the designated public resolver.
+  Allow TCP 80 and 443 to public destinations. The resolver must have no
+  internal zone or search suffix. Use DNS alone in the client's private NSS configuration
+  and `options no-aaaa` in its private glibc resolver configuration.
+  AntiSSRF tries the first address only. The dual-stack fixture worked
+  over IPv4 with no AAAA query. A truncated UDP reply triggered a TCP
+  query to the same resolver. Never switch resolvers on refusal or failure.
 - Deny local, special-use, private, link-local, multicast and metadata
   destinations, internal and VPN routes, host interfaces and our own
   public addresses. Check ingress aliases and the effective route after
@@ -253,8 +314,9 @@ Enforce outbound rules outside the worker. The worker cannot change them.
   the route closed if that set is unknown, stale or changing. Forward
   only packets explicitly allowed by the active filter. Losing the
   filter must remove connectivity. Test startup, reboot, a changed
-  public IP, firewall reload and VPN changes. If the deployment cannot
-  enforce this, keep fetch off.
+  public IP, firewall reload and VPN changes in a disposable VM with
+  its own rules. Never change the firewall or VPN of dc1 or dc2 to test
+  these cases. If the deployment cannot enforce this, keep fetch off.
 
 The destination sees the outbound IP even when the app sits behind an
 inbound tunnel. A public rollout would need a separate decision about
@@ -272,11 +334,10 @@ Separate transport validation from operating-system enforcement.
 
 Measured with pip 25.0.1 on Linux x86-64, Python 3.12.12. Used
 `--dry-run --ignore-installed --only-binary=:all:` and summed the
-selected PyPI wheel sizes. These are download sizes. Neither package
-has been installed or security-tested for this design.
+selected PyPI wheel sizes. These are download sizes.
 
-Test only Microsoft AntiSSRF. Stop if it fails a required check.
-[safehttpx 0.2.3](https://github.com/gradio-app/safehttpx/blob/87bd5f0539aba050aa77fa6f57f5cc1c0d9b7b5d/safehttpx/__init__.py)
+The offline tests used Microsoft AntiSSRF only.
+[safehttpx 0.2.3](https://github.com/gradio-app/safehttpx/blob/d36367740b46c98c08137399e85c4e7fa36079fd/safehttpx/__init__.py)
 can accept mixed address sets and retry resolution through Google DNS.
 Both conflict with this policy.
 
@@ -285,22 +346,27 @@ automatic redirects. Apply `add_denied_addresses` to our own addresses.
 Enable `allow_plain_text_http` only for HTTP on port 80. Request
 `Accept-Encoding: identity`. Reject other content encodings before
 reading the body. Stream bytes with automatic decompression disabled.
+Use the mounted AntiSSRF adapter for one hop at a time. Requests 2.34.2
+can read a redirect body to prepare the next request even with
+`allow_redirects=False`. Close each redirect response without reading it.
 
 | OWASP guidance and local requirements | Proposed control | Phase 0 evidence |
 | --- | --- | --- |
-| Constrain protocols and destinations | HTTP on 80 or HTTPS on 443. No userinfo, IP literals or caller headers | Invalid requests produce no outbound connection |
-| Validate every resolved address | Reject mixed public/private answers. Connect only to a checked IPv4 address and retain hostname verification | Controlled A/AAAA answers, DNS changes and wrong-name certificates. Verify the actual peer |
-| Control redirects | Disable automatic redirects. Recheck each hop, at most three. No HTTPS downgrade | Public redirect works. Internal target, downgrade and loop stop before a forbidden connection |
-| Restrict network routes | Independent filter, including host and LAN addresses | Use a controlled test client in the same isolation with no library policy. All forbidden test endpoints remain unreachable |
-| Limit untrusted data and work | Bound headers, body, time, memory and concurrency | Reject compressed or oversized replies. Verify slot release on Stop during DNS and slow reads |
+| Constrain protocols and destinations | HTTP on 80 or HTTPS on 443. No userinfo, IP literals or caller headers | The fixture rejected an unsupported scheme and userinfo. Its `.test` restriction rejected the explicit port and IP literal |
+| Validate every resolved address | Reject mixed answers. Pin a checked IPv4 address and verify the hostname | Private, mixed and own addresses refused. Changed DNS answer refused on the second request. Wrong-name certificate rejected |
+| Control redirects | Recheck every hop, at most three. No HTTPS downgrade | Second site worked without a cookie. Private target, downgrade and loop refused |
+| Restrict network routes | Independent filter, including host and LAN addresses | Removing the filter cut off both sites. Both router addresses stayed unreachable with a test listener. Adding one site to the own-address set blocked only that site |
+| Limit untrusted data and work | Bound headers, body, time, memory and concurrency | Refused non-identity encoding and more than 1 KiB. A silent server hit a one-second read timeout. Tested cancellation separately |
 
-Test the client and the network filter independently in a disposable
-network with no external route. Simulate public addresses inside it.
-Never probe real LAN devices or cloud metadata. Include an article,
-a manual and a photo as positive controls. Document the network policy,
-threat model, deployment diagram, example request, limitations and this
-control-to-test mapping in the new repository's README. Report what
-was actually verified.
+The [offline tests](https://github.com/Bobcat/web-fetch/tree/2cb83f087705ac4446940ba764e1fee80b1367c2/tests/isolated)
+used fixed destinations, an HTML snippet and synthetic PDF and JPEG
+signatures. The VM had no uplink. Never probe real LAN devices or cloud
+metadata. Phase 3 must verify general URL validation, header limits,
+actual peers, resolver isolation and public address discovery in the
+combined service. Test the 10 s total deadline with a response that
+keeps sending small amounts of data before each read timeout expires.
+The test router permits only two sites. It cannot certify deployment
+rules for arbitrary public sites.
 
 ## What the model can request
 
@@ -354,10 +420,37 @@ arguments can persist in history after a failed request.
   errors without internal addresses, raw exceptions, upstream headers
   or error bodies.
 
+### Tracing a fetch
+
+OmniChat records the verified origin with the tool call. For a literal
+URL, reference the latest eligible user turn containing it. For a search
+result, reference the source number and the search call that produced
+it. The Inspector can show **User message · Turn 12** or **Web search ·
+Source 3 · TI-57 front keypad** using the effective query already stored
+with that search. There is no trusted-site exception for model guesses.
+Record a refusal before DNS in OmniChat alone.
+
+Return the normalized host and, if connected, the peer IP for each hop.
+Keep this diagnostic data with the chat's tool activity for the Inspector.
+Exclude it from model messages. Filter saved and active turns in
+[`ChatJSON`](../app/chats/turns.py) when building `/chat.json`.
+Storage and the Inspector still need the full record. Delete it with the chat.
+Keep Temporary Chat activity in memory only.
+
+Correlate the Inspector and service journal by `fetch_id`. Never reuse
+the browser's `request_id`. Log only this new ID, hop number, GET, status
+or refusal code, bytes and elapsed time. No destinations, chat or owner
+IDs, URLs, queries, headers, bodies or credentials. Use firewall counters
+without packet logging. Catch exceptions at the worker boundary and emit
+only a fixed code. Even stderr can reach the journal. Test redirects,
+Stop and a forced failure with a secret in the query. Verify that neither
+the secret nor the destination appears in service or kernel logs.
+
 ### A link from search
 
 Keep text search as the default. For local image search add `type="image"` to
-[`web_search`](../app/agent/tools/web_search.py). Map it to
+[`web_search`](../app/agent/tools/web_search.py). Reject the `type` field
+in `prepare()` whenever image search is unavailable. Map image search to
 [DeepSeek's `text_to_image`](https://api-docs.deepseek.com/guides/search/).
 Keep the existing result count. Leave `need_content` off. DeepSeek
 receives the search query and search options. Our own service handles
@@ -444,7 +537,12 @@ The vLLM route still needs an end-to-end test.
    width, height and packed 8-bit RGB pixels with no metadata.
 4. Treat even the decoder's output as untrusted. In OmniChat require
    integer dimensions from 1 to 1,536 and exactly `width × height × 3`
-   bytes, at most 6.75 MiB. Bound the transfer before allocation.
+   bytes, at most 6.75 MiB. Pass an image-specific output limit through
+   [`SandboxPool.run`](../app/upstreams/sandbox/client.py) to
+   [`read_output`](../app/upstreams/sandbox/files.py). Check the declared
+   length against the pixel limit plus bounded framing **before**
+   [`read_exact`](../app/upstreams/sandbox/ipc.py) allocates the buffer.
+   The ordinary 64 MiB limit is too high here.
    Encode a fresh RGB PNG from the pixels with fixed headers and no
    optional chunks. Limit it to 8 MiB before base64 encoding. Measure
    peak memory including transport copies. vLLM runs under the service
@@ -502,13 +600,12 @@ the measured row after approval and verify the installed combination
 before enabling it. Check off the phase when its acceptance tests pass.
 A blocked capability can stay disabled while independent phases proceed.
 
-- [ ] **0. Prove the boundaries.** In SPA Foundation, record the exact
-  loopback origins, headers and browser checks. Start with desktop
-  Chromium. Record other platforms as unverified until tested. In the
-  new service repository, test AntiSSRF, DNS cancellation, socket
-  identity, worker limits and independent network rules. Publish the
-  evidence. Keep unverified paths closed.
-- [ ] **1. Foundation viewer.** Add Source, Preview, Restart and
+- [x] **0. Test the boundaries.** Published the offline
+  [browser checks](https://github.com/Bobcat/spa-foundation/pull/7)
+  and [network and worker checks](https://github.com/Bobcat/web-fetch/pull/1).
+  Browser history failed the network check. No production paths enabled.
+- [ ] **1. Foundation viewer.** First verify browser history isolation.
+  If it fails, keep Preview disabled. Add Source, Preview, Restart and
   disposal in `file-viewer/`. Exercise a self-contained calculator,
   unsupported content, resize and replacement in the feature demo.
   Verify that apps without a configured preview site remain inert.
@@ -519,13 +616,15 @@ A blocked capability can stay disabled while independent phases proceed.
 - [ ] **3. Web Fetch service.** Deliver the socket service, isolation,
   deployment rules, bounded text and byte modes, tests and standalone
   README. Verify startup refusal, peer rejection, resource recovery,
-  cancellation and independent network enforcement after restart.
+  cancellation, journal redaction and independent network enforcement
+  after restart, filter reload, VPN changes and public address changes.
 - [ ] **4. Web tools.** Integrate direct links, saving, image search
   and citations. Test a user URL without search, a public redirect,
   missing content, a CSV used by Bash, missing or broken original image
   URLs, quotas, parallel calls and deletion. Reject partial URLs,
   page-supplied links and stale source numbers before DNS. Verify
   that no fetch uses a search provider's content or image proxy.
+  Check both Inspector source references and the service `fetch_id`.
 - [ ] **5. LLM Pool.** Add the narrow tool-image contract and capability.
   Update README and admin API docs. On Glimmer and Gemma compare the
   same card as user input and tool output. Check emitted tokens, the
@@ -609,7 +708,7 @@ Record totals, phase deltas and reviewed implementation commits.
 | Phase | OmniChat Python | OmniChat UI | Foundation | web-fetch | LLM Pool | Sandbox Pool | Total (Δ) | Commits |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | Baseline | 5,039 | 6,058 | 861 | 0 | 8,314 | 1,748 | 22,020 | [OmniChat](https://github.com/Bobcat/omni-chat/commit/da0a2ee5a3ff9ac7cf0dfc23fe8f7e1e0e10df87) · [Foundation](https://github.com/Bobcat/spa-foundation/commit/4b0431db0f79b830926659f5b2541d24de2de778) · [LLM Pool](https://github.com/Bobcat/llm-pool/commit/32ad0db4a3357e14b61653283d80ea3fd7058160) · [Sandbox Pool](https://github.com/Bobcat/sandbox-pool/commit/0f74355aa1c0fab544dd2b59a8e379a74b9a0e2c) |
-| 0. Evidence | | | | | | | | |
+| 0. Evidence | 5,039 | 6,058 | 861 | 0 | 8,314 | 1,748 | 22,020 (0) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/a95f6b04cfbead5bdd4f04909d4583d0d52e3adb) · [Foundation](https://github.com/Bobcat/spa-foundation/commit/b93898202b40de4f152ac339ce6813454efa4c20) · [web-fetch](https://github.com/Bobcat/web-fetch/commit/2cb83f087705ac4446940ba764e1fee80b1367c2) |
 | 1. Foundation | | | | | | | | |
 | 2. Files | | | | | | | | |
 | 3. Service | | | | | | | | |
