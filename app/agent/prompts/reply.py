@@ -50,5 +50,5 @@ TOOL_CUT_OFF = (
     " Nothing from that request ran or was saved. Continue with smaller calls."
 )
 SPLIT_COMMAND = (
-    " For long files, write to /output/ in parts. Use cat > for the first part and cat >> for the rest."
+    " For long files, write one part per response to /output/. Use cat > for the first part and cat >> for the rest."
 )

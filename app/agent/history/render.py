@@ -37,6 +37,8 @@ def turn_history(turn: ChatTurn, mode: str, position: int | None = None) -> list
         text = turn.assistant
     if turn.status == "interrupted":
         text = f"{text.rstrip()}\n\n{prompts.INTERRUPTED_MARKER}".strip()
+    elif turn.answer_notice().get("tool_truncated"):
+        text = f"{text.rstrip()}\n\n{prompts.TOOL_CUT_OFF_MARKER}".strip()
     if mode == "minimal" and turn.tool_outcomes:
         summary = ", ".join(f"{'unknown_tool' if o.get('unknown') else o['name']} ({o['outcome']})"
                             for o in turn.tool_outcomes)

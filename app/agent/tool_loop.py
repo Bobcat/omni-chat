@@ -173,7 +173,10 @@ class _ReplyContext:
         messages = self.history + self.active
         if tools_closed:
             notice = reply_prompts.FINAL_RETRY if final_retry else reply_prompts.TOOLS_CLOSED
-            messages[-1] = _with_status(messages[-1], tool_status=notice)
+            if messages[-1]["role"] == "tool":
+                messages[-1] = _with_status(messages[-1], tool_status=notice)
+            else:
+                messages[-1] = {"role": "user", "content": notice}
         if self.turn.placeholder_from:
             first = 0 if self.history else 1  # The active question follows the clock.
             messages[first] = {**messages[first], "content": history_notice(self.linked) + messages[first]["content"]}
@@ -195,15 +198,15 @@ class _ReplyContext:
         self.active.append({"role": "user", "content": hint})
 
     def drop_retry_reasoning(self):
-        if len(self.turn.rounds) < 2 or "discarded_tool" not in self.turn.rounds[-2]:
-            return False
-        # The assistant plan immediately precedes the retry instruction.
-        plan = self.active[-2]
-        if not plan.pop("reasoning_content", None):
-            return False
-        if not plan["content"]:
-            self.active.pop(-2)
-        return True
+        # Only recovery plans can carry reasoning without an executed call.
+        dropped = False
+        for i in reversed(range(len(self.active))):
+            message = self.active[i]
+            if not message.get("tool_calls") and message.pop("reasoning_content", None):
+                dropped = True
+                if not message["content"]:
+                    self.active.pop(i)
+        return dropped
 
     def add_results(self, step, reasoning, batch):
         assistant, *results = self.turn.messages[step["assistant_message"]:]
@@ -438,7 +441,8 @@ class Conversation:
                     continue
 
                 if not output.calls:
-                    answer = output.text if tools_closed or recoveries else turn.assistant
+                    needs_answer = tools_closed or context.active[-1]["role"] == "user"
+                    answer = output.text if needs_answer else turn.assistant
                     if answer and answer.strip():
                         step["status"] = "completed"
                         break
