@@ -32,7 +32,8 @@ MORE = [
 STORED = {**SAVED, "mode": "auto", "placeholder_from": 3, "full_from": 3, "transcript_access": True,
           "selection": {"positions": [0, 2], "shortened_before": 1}, "rounds": [
     {**SAVED["rounds"][0], "transcript": AVAILABLE},
-    *[{**SAVED["rounds"][1], "number": i, "transcript": CLOSED} for i in range(2, 6)],
+    *[{**SAVED["rounds"][1], "number": i, "transcript": CLOSED,
+       "image": {"call_id": "c1", "token_bound": 576}} for i in range(2, 6)],
 ]}
 
 
@@ -169,6 +170,8 @@ def exercise(browser, url, public, screenshots):
                                              exchange(5, BASE + MORE)), 1):
                     stream.append({"type": "model_round", "round": n})
                     if capture:
+                        if n > 1:
+                            capture["exchange"]["metadata"]["image"] = STORED["rounds"][n - 1]["image"]
                         if n in (1, 2):
                             capture["exchange"]["prompt_text"] = PROMPT if n == 2 else FIRST_PROMPT
                         stream.append(capture)
@@ -223,6 +226,7 @@ def exercise(browser, url, public, screenshots):
     expect(panel.locator("pre").filter(has_text="invalid.example")).to_be_visible()
     btn("Next round").click()
     expect(panel.get_by_text("Prompt 2", exact=True)).to_be_visible()
+    expect(panel).to_contain_text("Image · c1 · up to 576 tokens")
     expect(panel).to_contain_text(closed)
     expect(panel.get_by_text("Tools (0)", exact=True)).to_be_visible()
     expect(panel.get_by_text("[]", exact=True)).to_be_visible()
@@ -300,6 +304,7 @@ def exercise(browser, url, public, screenshots):
     assert records[1]["request"]["messages"] == BASE + MORE
     assert records[0]["metadata"]["transcript"] == AVAILABLE
     assert records[1]["metadata"]["transcript"] == CLOSED
+    assert records[1]["metadata"]["image"] == {"call_id": "c1", "token_bound": 576}
     assert [r.get("prompt_text") for r in records] == [FIRST_PROMPT, PROMPT, None, None, None]
     assert downloaded.value.path().read_bytes().count(b'"prompt_text"') == 2
     assert [r["metadata"]["state"] for r in records] == ["completed", "completed", "gap", "gap", "completed"]
@@ -312,6 +317,7 @@ def exercise(browser, url, public, screenshots):
     expect(panel).to_contain_text("Full from turns[3]")
     expect(panel.locator("[data-round='1']")).to_contain_text(available)
     expect(panel.locator("[data-round='5']")).to_contain_text(closed)
+    expect(panel.locator("[data-round='5']")).to_contain_text("Image · c1 · up to 576 tokens")
     btn("Response").click()
     expect(panel).to_contain_text("Round 5/5")
     expect(panel).to_contain_text("Output 5")

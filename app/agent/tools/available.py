@@ -2,6 +2,7 @@
 
 from app.agent.tools.bash import Bash
 from app.agent.tools.contract import ReplyTool
+from app.agent.tools.view_image import ViewImage
 from app.agent.tools.web_fetch import FetchTurn
 from app.agent.tools.web_search import SearchTurn, Sources, WebSearch
 from app.chats.files import ChatFiles, TemporaryFiles
@@ -13,6 +14,7 @@ def select_reply_tools(
     search: WebSearch | None, *, owner: str, runner: SandboxPool | None = None,
     files: ChatFiles | TemporaryFiles | None = None, public: bool = False,
     first_source: int = 1, fetch: FetchClient | None = None,
+    view_image: bool = False,
 ) -> list[ReplyTool]:
     handlers: list[ReplyTool] = []
     sources = Sources(first_source)
@@ -24,4 +26,6 @@ def select_reply_tools(
         handlers.append(FetchTurn(fetch, sources, owner, files, search is not None))
     if runner is not None:
         handlers.append(Bash(runner, owner=owner, files=files, public=public))
+        if view_image and not public and files is not None and runner.available:
+            handlers.append(ViewImage(runner, owner, files))
     return handlers

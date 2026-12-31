@@ -7,7 +7,7 @@ a reference photo, examines it and builds a calculator you can try in chat.
 | --- | --- |
 | [HTML Preview](#html-in-files) | Available to the owner on the direct local connection |
 | [Web Fetch](#fetching-public-content) | Installed on dc2 and enabled for direct local access |
-| [Image input](#letting-the-model-see-an-image) | [LLM Pool verified](#phase-5-verification) with Gemma 4 and Glimmer 1.5. OmniChat gains `view_image` in phase 6. |
+| [Image input](#letting-the-model-see-an-image) | [Tested in two steps](#phase-6-verification) with Gemma 4 and Glimmer 1.5. `view_image` defaults to off. |
 
 ## Who can use it
 
@@ -566,8 +566,38 @@ uses at most 55 × 55 groups of 28 × 28 pixels under the 1,536-pixel limit.
 
 The pool's 289 tests passed. They cover call order, malformed inputs,
 size limits and refusal before dispatch to remote, text-only and
-unverified vision models. The pool checks the PNG envelope. Phase 6
-must still isolate source decoding and encode fresh pixels.
+unverified vision models. The pool checks the PNG envelope.
+
+### Phase 6 verification
+
+Install the matching Sandbox Pool launcher and Python archive together.
+Pillow 13.0.0 adds 19.6 MiB to the archive. Run the pool’s live checks
+before updating OmniChat. With `"view_image": true` in `config/local.json`,
+OmniChat sends a one-pixel image through the decoder at startup. A failed
+check leaves the tool unavailable. The local listener, chat file access
+and model capability checks still apply to every reply.
+
+In an offline VM, the [decoder](../app/upstreams/sandbox/image.py) ran
+under gVisor on fifteen fixtures. It handled orientation, transparency,
+static WebP and resizing, including a 4,000 × 4,000 JPEG. It read the
+primary frame of a synthetic phone JPEG with a second image and scaled
+16-bit grayscale PNGs to 8 bits. It refused animation, malformed input
+and 4,000 × 4,001 PNG and WebP files. After installation, run
+[`python -m tests.live_view_image`](../tests/live_view_image.py) from
+OmniChat to check the decoder through the pool socket.
+
+In a separate test, OmniChat used the RGB bytes from that VM for the
+six-key card. Gemma 4 On and Glimmer 1.5 Low each called `view_image`
+once, read all six keys and identified STO as orange. The Inspector
+showed the call ID and token bound. The trace and saved turn contained
+only text and metadata.
+
+An 8 MiB input and 1,536 × 1,536 random RGB pixels raised peak resident
+memory by about 53 MiB in a single OmniChat test process. This includes
+PNG encoding, base64 and HTTP request serialization with tracing enabled.
+The test used a mock HTTP transport and excludes both pool processes.
+The final check through the installed Sandbox Pool and both live models
+remains part of rollout.
 
 ### Local Preview checks
 
@@ -674,5 +704,5 @@ against an estimate of 162–275.
 | 4. Web tools | 5,370 | 6,091 | 1,062 | 346 | 8,314 | 1,748 | 22,931 (+303) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/ef16c0846b72c07afad66599fbb945ab5c39670b) |
 | Simplified relay | 5,355 | 6,091 | 1,062 | 193 | 8,314 | 1,748 | 22,763 (-168) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/d110fd75f2ed639407c58fab62e1ce281afee0f0) · [web-fetch](https://github.com/Bobcat/web-fetch/commit/5563b5c450056d983cfc364d1dcda0e8917c862a) |
 | 5. Tool images | 5,355 | 6,091 | 1,062 | 193 | 8,388 | 1,748 | 22,837 (+74) | [LLM Pool](https://github.com/Bobcat/llm-pool/commit/98129ce477e9de87f18e1a220505a6be539a8614) |
-| 6. View image | | | | | | | | |
+| 6. View image | 5,579 | 6,097 | 1,062 | 193 | 8,388 | 1,748 | 23,067 (+230) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/91a4999564a6c2c36da57cb8e75a6d2dd95e3103) · [Sandbox Pool](https://github.com/Bobcat/sandbox-pool/commit/ffa592d01d0707d55847bbc7870b7922065ae274) |
 | 7. Acceptance | | | | | | | | |

@@ -55,7 +55,14 @@ class ToolBatch:
 
 def prepare_batch(calls, tools, handlers, unavailable, *, refused: bool, users) -> ToolBatch:
     batch = []
+    viewing = False
     for (_, name, arguments), tool in zip(calls, tools, strict=True):
+        if name == "view_image" and name in handlers:
+            if viewing:
+                batch.append((tool, handlers[name], None, ToolError("View only one image per round.")))
+                continue
+            viewing = True
+            handlers[name].image = None
         if refused:
             if name not in handlers:
                 tool["unknown"] = True

@@ -194,8 +194,9 @@ async def reply_controls(
         "max_output_tokens": controls["max_output_tokens"],
         "tool_loop_reasoning": controls["tool_loop_reasoning"],
     }
-    if "context_limit_tokens" in controls:
-        options["context_limit_tokens"] = controls["context_limit_tokens"]
+    for key in ("context_limit_tokens", "tool_image_tokens"):
+        if key in controls:
+            options[key] = controls[key]
     if controls.get("remote"):
         options["allow_remote"] = True
     elif controls.get("can_request_prompt"):

@@ -14,6 +14,8 @@ def _previous_size(previous: ChatTurn, header: int) -> int | None:
     if previous.status != "completed" or not previous.rounds:
         return None
     last = previous.rounds[-1]
+    if "image" in last:
+        return None  # The image bound is not a measured token count.
     measured = last.get("metrics", {})
     if not measured.get("engine_prompt_tokens") or "engine_output_tokens" not in measured:
         return None
@@ -48,6 +50,7 @@ def _saving(old: ChatTurn, current: ChatTurn, position: int | None) -> int:
         next_size = following.get("metrics", {}).get("engine_prompt_tokens")
         before = None
         if (old.model == current.model and next_size and not following.get("prior_reasoning_omitted")
+                and step.get("image") == following.get("image")
                 and usage.get("engine_prompt_tokens")
                 and "engine_output_tokens" in usage and step["status"] == "completed"
                 and "header_tokens" in step and step["header_tokens"] == following.get("header_tokens")

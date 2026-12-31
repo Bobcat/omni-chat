@@ -13,13 +13,17 @@ WEB_SEARCH_INSTRUCTIONS = _CITATIONS.format(sources="web_search results")
 WEB_SOURCE_INSTRUCTIONS = _CITATIONS.format(sources="web sources")
 WEB_FETCH_DESCRIPTION = (
     "Download a public page or file to a new path under /output/. Use the exact URL from a user message."
-    " After the download succeeds, use bash in a later round to inspect the file."
+    " Inspect the file in a later round after the download succeeds."
 )
 WEB_FETCH_SOURCE = (
     " Instead of url, pass a web_search result number from this reply as source."
     " Image results download the original image."
 )
 IMAGE_SEARCH_TYPE = "Use image to find pictures. Omit for text search."
+VIEW_IMAGE_DESCRIPTION = (
+    "Look at a static JPEG, PNG or WebP under /input/ or /output/ (up to 8 MiB and 16 megapixels)."
+    " View one image per round. Each view replaces the previous image for this reply."
+)
 CHAT_FILE_INSTRUCTIONS = (
     "\n\n/input/   Read-only uploads for this chat."
     "\n/output/  Read and write files here to keep them across calls and turns."
@@ -104,7 +108,7 @@ DEFAULT_WEB_SEARCH_RECENT_DAYS_DESCRIPTION = (
 )
 
 DEFAULT_BASH_DESCRIPTION = """Run Bash without network access. Available commands include awk, basename, cat, cmp, cp, cut, date, diff, dirname, du, find, grep, head, jq, ls, mkdir, mv, paste, python3, realpath, rm, rmdir, sed, sleep, sort, stat, tail, tee, touch, tr, uniq, wc and xargs.
-Python 3.12 includes the standard library, NumPy, pandas and pypdf. No additional packages can be installed.
+Python 3.12 includes the standard library, NumPy, pandas, pypdf and Pillow. No additional packages can be installed.
 Use a quoted heredoc to keep Python code literal.
 python3 <<'PY'
 print(sum(range(10)))

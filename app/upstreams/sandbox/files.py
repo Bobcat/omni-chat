@@ -63,10 +63,15 @@ def request_parts(entries: tuple[Entry, ...]) -> list[bytes]:
 
 async def read_output(
     read: Callable[[int], Awaitable[bytes]], length: int, previous: tuple[Entry, ...],
+    output_limit: int | None = None,
 ) -> tuple[Entry, ...]:
     # Read each file once. A temporary session can already hold a full tree.
     inputs = [entry for entry in previous if entry.path.startswith("input/")]
     remaining = MAX_BYTES - sum(len(entry.data or b"") for entry in inputs)
+    if output_limit is not None:
+        remaining = min(remaining, output_limit)
+        if length > remaining + HEADER.size + MAX_PATH:
+            raise ValueError("Sandbox output exceeds the single-file limit")
     seen = {"output": True}
     entries = []
     while length:

@@ -624,7 +624,7 @@ class SandboxPoolTests(unittest.IsolatedAsyncioTestCase):
                 yield CALL
             else:
                 error = json.loads(messages[-1]["content"])["error"]
-                self.assertEqual(error, "Sandbox Pool did not return a valid Bash result.")
+                self.assertEqual(error, "Sandbox Pool did not return a valid result.")
                 yield "OK"
 
         async with self.listen(respond) as runner:
