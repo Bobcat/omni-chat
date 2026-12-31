@@ -109,6 +109,8 @@ async def lifespan(app: FastAPI):
         app.state.sandbox_pool = SandboxPool.configured() if os.environ.get("OMNICHAT_BASH_PYTHON") == "1" else None
         app.state.view_image = (settings.get("view_image") is True and client.base_url.host in {"127.0.0.1", "::1"}
                                 and await decoder_ready(app.state.sandbox_pool))
+        if settings.get("view_image") is True and not app.state.view_image:
+            logger.warning("view_image disabled. Check the local LLM Pool endpoint and Sandbox Pool image decoder.")
         app.state.public_files = (os.environ.get("OMNICHAT_PUBLIC_FILES") == "1"
                                   and client.base_url.host in {"127.0.0.1", "::1"})
         if search_key := load_deepseek_key(settings["web_search"]["env_file"]):

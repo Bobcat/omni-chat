@@ -29,19 +29,19 @@ _FAIRNESS_KEY = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 _REFUSALS = {
     "queue_full": "The sandbox queue is full. Try again after another job finishes.",
     "queue_timeout": "The sandbox was busy for too long. Try again.",
-    "expired": "Bash did not start before its deadline.",
+    "expired": "The sandbox job did not start before its deadline.",
     "restart": "Sandbox Pool restarted. Try again.",
     "input_capacity": "There is not enough space for this sandbox call.",
-    "duplicate": "Bash could not start because its job ID was already in use.",
-    "invalid": "Bash could not start because Sandbox Pool rejected the request.",
+    "duplicate": "The sandbox job ID was already in use.",
+    "invalid": "Sandbox Pool rejected the request.",
 }
 _FAILURES = {
     "restart": _REFUSALS["restart"],
-    "runtime_failed": "The isolated Bash runtime could not complete its setup.",
-    "killed": "The isolated Bash runtime stopped unexpectedly.",
-    "memory_limit": "Bash exceeded its sandbox memory limit.",
-    "deadline": "Bash timed out.",
-    "output_limit": "Bash exceeded its output limit.",
+    "runtime_failed": "The sandbox could not complete its setup.",
+    "killed": "The sandbox stopped unexpectedly.",
+    "memory_limit": "The sandbox job exceeded its memory limit.",
+    "deadline": "The sandbox job timed out.",
+    "output_limit": "The sandbox job exceeded its output limit.",
 }
 
 
@@ -187,7 +187,7 @@ class SandboxPool:
             message = "Sandbox Pool disconnected." if admitted else "Sandbox Pool is unavailable."
             raise SandboxError(f"{message} Try again.", reason="disconnect") from None
         except (OSError, ValueError, RecursionError):
-            raise SandboxError("Sandbox Pool did not return a valid Bash result.") from None
+            raise SandboxError("Sandbox Pool did not return a valid result.") from None
 
     @staticmethod
     async def _receive(peer, run_id: str) -> dict:

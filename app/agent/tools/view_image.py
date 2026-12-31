@@ -58,8 +58,11 @@ class ViewImage:
             try:
                 async with self.files.lock:
                     data = await self.files.read_file(path[1:], MAX_IMAGE_BYTES + 1)
-                if len(data) > MAX_IMAGE_BYTES:
-                    raise ToolError("Choose an image up to 8 MiB.")
+            except (OSError, ValueError):
+                raise ToolError("Cannot read that chat file.") from None
+            if len(data) > MAX_IMAGE_BYTES:
+                raise ToolError("Choose an image up to 8 MiB.")
+            try:
                 w, h, png = await decode_image(self.runner, self.owner, data, admitted)
                 self.files.require_owner()
             except SandboxError as exc:

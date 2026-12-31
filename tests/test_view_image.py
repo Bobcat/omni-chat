@@ -239,6 +239,15 @@ class ImageBoundaryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ToolError, "valid static"):
             await self.prepare().run()
 
+    async def test_file_and_job_errors_are_distinct_from_format_errors(self):
+        with patch.object(self.files, "read_file", side_effect=ValueError("Expected a file")):
+            with self.assertRaisesRegex(ToolError, "Cannot read that chat file"):
+                await self.prepare("/output/folder").run()
+        self.runner.run.assert_not_called()
+        self.runner.run.return_value = ProgramResult("", exit_code=None, stop_reason="deadline")
+        with self.assertRaisesRegex(ToolError, "Image decoding stopped .*deadline"):
+            await self.prepare().run()
+
     async def test_ownership_on_admission_and_after_decode(self):
         for before in (True, False):
             self.owned = True

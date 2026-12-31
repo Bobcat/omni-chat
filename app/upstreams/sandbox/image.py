@@ -19,9 +19,12 @@ from PIL import Image, ImageOps
 # Pillow raises above twice this threshold, including before WebP canvas allocation.
 Image.MAX_IMAGE_PIXELS = 8_000_000
 with Image.open('/input/image', formats=('JPEG', 'PNG', 'WEBP')) as source:
-    if getattr(source, 'n_frames', 1) != 1:
+    # Phone JPEGs can carry an auxiliary image. Read only the primary frame.
+    if source.format != 'MPO' and getattr(source, 'n_frames', 1) != 1:
         raise ValueError('Animated image')
     image = ImageOps.exif_transpose(source)
+    if image.mode == 'I;16':
+        image = image.convert('I').point(lambda value: value * (1 / 256))
     if image.has_transparency_data:
         rgba = image.convert('RGBA')
         image = Image.new('RGB', image.size, 'white')
@@ -59,7 +62,9 @@ async def decode_image(runner, owner, data, admitted=None):
         asyncio.get_running_loop().time() + LIMITS.code_timeout_s, fairness_key=owner, code=_DECODER,
         files=(Entry("input/image", data, 0),), on_admitted=admitted, output_limit=RGB_LIMIT,
     )
-    if (result.exit_code != 0 or result.stop_reason or result.files_error or not result.output
+    if result.stop_reason:
+        raise SandboxError(f"Image decoding stopped ({result.stop_reason}).")
+    if (result.exit_code != 0 or result.files_error or not result.output
             or len(result.output) != 1 or result.output[0].path != "output/rgb"):
         raise ValueError
     return await asyncio.to_thread(_png, result.output[0].data)
