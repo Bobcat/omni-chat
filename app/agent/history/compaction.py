@@ -44,7 +44,7 @@ def _saving(old: ChatTurn, current: ChatTurn, position: int | None) -> int:
     short = {m["tool_call_id"]: m["content"] for m in turn_history(old, "auto", position) if m["role"] == "tool"}
     saved = 0
     for i, step in enumerate(old.rounds):
-        keys = [t["call_id"] for t in step.get("tools", ()) if t["call_id"] in short]
+        keys = [t["call_id"] for t in step.get("tools", ()) if "outcome" in t and t["call_id"] in short]
         if not any(short[k] != bodies[k] for k in keys):
             continue
         # The prompt difference spans the entire batch, including any small results.

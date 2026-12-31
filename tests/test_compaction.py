@@ -179,6 +179,16 @@ class AutoHistoryTests(unittest.TestCase):
         b["header_tokens"] += 1
         self.assertEqual(_saving(old, question(), 0), fallback)
 
+    def test_rejected_duplicate_id_cannot_save_the_same_tokens_twice(self):
+        old = batch(2500)
+        saving = _saving(old, question(), 0)
+        self.assertGreater(saving, 0)
+        old.status = "interrupted"
+        old.messages[-1] = {"role": "assistant", "content": "", "tool_calls": [PYTHON]}
+        old.rounds[-1] = {"number": 2, "assistant_message": 4, "status": "failed",
+                          "tools": [{"call_id": PYTHON["id"], "name": "bash"}]}
+        self.assertEqual(_saving(old, question(), 0), saving)
+
     def test_temporary_chat_reuses_measured_prompt_after_compaction(self):
         previous = batch(1500)
         previous.mode, previous.context_window, previous.full_from = "auto", 10000, 1
