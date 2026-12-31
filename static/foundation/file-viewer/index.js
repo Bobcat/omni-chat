@@ -131,13 +131,15 @@ function drawImage(canvas, image, area) {
   canvas.getContext("2d").drawImage(source, 0, 0, w, h);
 }
 
-export function createFileViewer(host, { renderMarkdown } = {}) {
+export function createFileViewer(host, { renderMarkdown, htmlPreviewOrigin } = {}) {
   host.classList.add("file-viewer");
-  let cancel, pdf;
+  let cancel, pdf, html;
 
   function clear() {
     cancel?.();
     cancel = null;
+    html?.stop();
+    html = null;
     pdf?.dispose();
     pdf = null;
     host.replaceChildren();
@@ -161,7 +163,7 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
       button.textContent = name;
       button.setAttribute("aria-pressed", String(name === first));
       button.onclick = () => {
-        for (const item of modes.children) item.setAttribute("aria-pressed", String(item === button));
+        for (const item of modes.querySelectorAll("[aria-pressed]")) item.setAttribute("aria-pressed", String(item === button));
         select(name === first);
       };
       modes.append(button);
@@ -276,6 +278,16 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
           return show("Table", tablePreview(text, delimiter, truncated, notice), text);
         }
         if (!truncated && /\.json$/i.test(name)) return show("Formatted", formattedJson(text), text);
+        if (!truncated && htmlPreviewOrigin && /\.html?$/i.test(name)) {
+          const raw = source(text);
+          host.append(raw);
+          import("./html.js").then(async ({ supportsPreview, htmlControls }) => {
+            if (await supportsPreview() && host.contains(raw)) {
+              html = htmlControls(host, raw, controls, htmlPreviewOrigin);
+            }
+          }).catch(() => {}); // Keep the source available if browser checks fail.
+          return;
+        }
         if (!truncated && renderMarkdown && /\.(md|markdown)$/i.test(name)) {
           return show("Preview", renderMarkdown(text), text);
         }
@@ -287,5 +299,6 @@ export function createFileViewer(host, { renderMarkdown } = {}) {
     reader.readAsArrayBuffer(blob.slice(0, textLimit));
   }
 
-  return { open, clear };
+  // The host handles history when it leaves the viewer.
+  return { open, clear, stopPreview: () => html?.stop("", false) };
 }

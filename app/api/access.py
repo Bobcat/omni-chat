@@ -43,9 +43,9 @@ def on_loopback_listener(request: HTTPConnection) -> bool:
             and request.client is not None and request.client.host == "127.0.0.1")
 
 
-def is_direct_local_request(request: HTTPConnection) -> bool:
+def is_direct_local_request(request: HTTPConnection, *, hostname: str = "127.0.0.1") -> bool:
     scheme = "ws" if request.scope["type"] == "websocket" else "http"
-    host = "127.0.0.1" if LOOPBACK_PORT == 80 else f"127.0.0.1:{LOOPBACK_PORT}"
+    host = hostname if LOOPBACK_PORT == 80 else f"{hostname}:{LOOPBACK_PORT}"
     return (on_loopback_listener(request)
             and request.url.scheme == scheme and request.headers.getlist("host") == [host]
             and not any(key in {"forwarded", "via", "x-real-ip"} or key.startswith(("x-forwarded-", "cf-"))

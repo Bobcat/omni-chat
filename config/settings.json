@@ -1,5 +1,6 @@
 {
   "loopback_port": 8016,
+  "html_preview": false,
   "tool_history_mode": "auto",
   "sandbox_chat_json": false,
   "limits": {

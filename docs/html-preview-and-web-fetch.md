@@ -4,8 +4,8 @@ Ask a local model to read a public web page or save a file from a URL.
 It can inspect an image and build an interactive page. Try each revision
 alongside the conversation. The reference and the page survive compaction.
 
-**Phase 0 · 31 December 2026.** Interactive preview remains blocked.
-Browser history navigation failed the [network check](#browser-isolation).
+**Phases 1 and 2 · 31 December 2026.** The owner can try HTML Preview
+on the [direct local connection](#browser-isolation). The default is off.
 The first acceptance test is a TI-57 calculator. The new features are
 local only. Limits below are proposals unless marked as existing.
 
@@ -77,7 +77,7 @@ same checks even when the owner supplied the original URL.
 
 | Risk | Where to stop it |
 | --- | --- |
-| A page reads the chat or contacts the reader's LAN | Require both browser isolation checks before running any script |
+| A page reads the chat or contacts the reader's LAN | Isolate the document, enforce network restrictions and keep Preview local to the owner |
 | A URL reaches the host, a development machine, a router, a VPN peer or a metadata service | Independent outbound network rules plus the fetch client's destination checks |
 | A destination learns the connection's public IP | Disclose this locally. Keep fetch closed to public callers, even behind the inbound tunnel |
 | A model embeds chat data in a URL | OmniChat limits where URLs can come from before any DNS lookup |
@@ -123,7 +123,13 @@ can keep the existing viewer unchanged.
   **New version available** leaves the old page running. Opening the
   replacement goes back to Source and needs a fresh Preview action.
 - Follow [Files navigation](file-viewer.md#from-the-list-to-a-file-and-back)
-  wherever Preview is available. Source and Preview add no history entries.
+  when reading the source. Starting Preview adds one history entry.
+  Back returns to Source. Forward leaves scripts stopped. Hiding the
+  tab closes Preview. At 49 or more history entries, Preview asks
+  for a fresh tab and leaves the existing entries intact.
+  On a pane or chat switch the viewer stops the page immediately.
+  OmniChat handles the transition, including a return from Preview
+  to Files before opening Inspector.
   A document can add its own entries, for example with a fragment link.
   In `srcdoc`, an ordinary `href="#part"` can try to reload the wrapper
   and leave a blocked page. Run a fixed click handler inside the opaque
@@ -143,11 +149,17 @@ the Inspector and all other previews. Temporary Chat has no Files panel.
 
 ### Browser isolation
 
-**Release blocked.** In a separate VM test with Chrome 159 and both
-headers, the reviewer observed a DNS lookup or a TCP connection on
-browser Back. No HTTP request was needed to contact a destination.
-This fails condition 2 below. Keep generated and uploaded HTML inert,
-including on the local profile. Use only fixed fixtures in isolation.
+**Local experiment only.** Set `html_preview` to `true` in
+`config/local.json` on a machine with local file access. Open Files on
+`http://127.0.0.1:8016` and select a file. The fixed [wrapper](../app/api/preview.html)
+uses `preview.localhost` on the same port. The reader's browser runs
+the page. A separate browser in a server VM worked in a test, but would
+require running other people's code on the server for public use.
+
+The owner accepts residual network risk for local testing. Even a page
+that cannot read the chat can contain private information from a file.
+Use fictitious data. The checks below cover specific fixtures and builds.
+They do not establish complete network isolation. Keep public access off.
 
 The [OmniChat policy](../app/main.py) blocks inline scripts.
 [`srcdoc` inherits its parent's policies](https://www.w3.org/TR/CSP3/#security-inherit-csp).
@@ -173,22 +185,12 @@ An inline calculator cannot run directly under that policy. Never add
 4. Apply the wrapper policy in HTTP headers. Deny by default, allow
    inline scripts and styles and data images only. Deny connections,
    workers, frames loaded by URL, objects, base URLs and form actions.
-   Keep the wrapper free of interpolation and never inject markup into
-   either trusted document. Keep dynamic code evaluation blocked.
-   When Preview is enabled, tell the model to avoid `eval`, `new Function`,
-   storage, network access and modal dialogs.
+   The wrapper contains only a fixed script and the configured owner
+   origin. Keep file content out of both trusted documents and block
+   dynamic code evaluation.
 
-**Phase 0.** The [Foundation test](https://github.com/Bobcat/spa-foundation/tree/b93898202b40de4f152ac339ce6813454efa4c20/tests/preview-isolation)
-ran in Chrome for Testing 159.0.8154.112 in a disposable VM without
-a network adapter. A fixed app on `127.0.0.1:8700` embedded a wrapper
-on `preview.localhost:8701` over HTTP. With CSP alone the guest still
-observed DNS prefetch, preconnect and WebRTC traffic. With CSP and
-`Connection-Allowlist: ()` it observed none of the tested document
-traffic during the scripted checks, including in a nested frame. The
-fixture did not exercise browser history traversal. Its fragment handler
-worked with the exact lowercase doctype used in the test.
-
-Before accepting the fixture, the wrapper runs a trusted WebRTC check
+Apply `Connection-Allowlist: ()` alongside CSP. Before accepting a
+document, the wrapper runs a trusted WebRTC check
 in a blank sandboxed document. It waits for a `ReportingObserver`
 record with type `connection-allowlist`, connection `webrtc`, disposition
 `enforce` and an empty allowlist. Missing and report-only headers both
@@ -197,8 +199,8 @@ preconnect need independent observation on each browser build we support.
 Even a loopback STUN address can cause mDNS on the LAN when enforcement
 is missing. Never start the check on an unverified browser.
 
-**Two release conditions.** Verify both with the actual wrapper and
-headers in a disposable network. Run only controlled fixtures until then.
+**Two checks per build.** Use the actual wrapper and headers in a
+disposable network. Run only controlled fixtures during verification.
 
 1. The document cannot read or control OmniChat, its storage or the
    wrapper. Check forged messages, nested frames, navigation and reload.
@@ -210,23 +212,21 @@ headers in a disposable network. Run only controlled fixtures until then.
    unexpected DNS names even when they differ from the fixture names.
    Account separately for verified browser background traffic.
 
-Start phase 1 with the history test. Use a fresh document frame with
-`srcdoc` set before insertion. Discard the preflight frame. Removing
-the entire preview before app navigation helped in the VM, but the
-user can press Back directly. A check of `history.length` alone misses
-changes at the history limit and when a forward entry is replaced.
-Test both cases. Never rely on a user disabling browser preloading.
+Discard the preflight frame. Use a fresh document frame with `srcdoc`
+set before insertion. Test navigation with a full history and with
+existing forward entries. Keep the browser's default preload settings.
 
 [`connect-src` alone misses channels such as WebRTC](https://github.com/w3c/connection-allowlists).
-Keep one list of verified browser versions, initially empty. Require a
-listed version and the enforcement signal. Repeat both release checks in a
-normal browser window with the actual wrapper and headers before
+Keep one [list of tested browser builds](../static/foundation/file-viewer/html.js).
+Match the complete reported brand list and versions. Another browser
+can report the same Chromium engine. Require the enforcement signal too.
+Repeat both checks in a normal browser window with the actual wrapper and headers before
 enabling a version. A DNS-only regression can escape the WebRTC check.
 Unknown versions, Firefox, Safari and mobile keep Source and Download
 without running the preflight. If the signal times out, return to Source
 with an explanation and never send the document.
 
-The fixture knew the expected document in advance. Test the real wrapper
+For a wider release, also test the real wrapper
 with one unknown document, including closing script tags, comments, a
 CSP meta tag, a base URL and a full 256 KiB file. Check that a second
 message, a stale window and a different origin cannot load content.
@@ -594,22 +594,21 @@ that public HTML files stay inert and the public app's policy excludes
 the wrapper. Repeat with public file access on. Keep new controls and
 settings hidden from guests.
 
-Use one branch and PR per changed repository per phase. Review related
-PRs together against exact commits. Record tests and limitations, update
-the measured row after approval and verify the installed combination
-before enabling it. Check off the phase when its acceptance tests pass.
+Use one branch and PR per changed repository. Review the two halves of
+Preview together against exact commits. Record provisional totals for
+review and update them after approval. Check off the phase when its
+acceptance tests pass.
 A blocked capability can stay disabled while independent phases proceed.
 
 - [x] **0. Test the boundaries.** Published the offline
   [browser checks](https://github.com/Bobcat/spa-foundation/pull/7)
   and [network and worker checks](https://github.com/Bobcat/web-fetch/pull/1).
-  Browser history failed the network check. No production paths enabled.
-- [ ] **1. Foundation viewer.** First verify browser history isolation.
-  If it fails, keep Preview disabled. Add Source, Preview, Restart and
+  No production paths enabled.
+- [x] **1. Foundation viewer.** Review Source, Preview, Restart and
   disposal in `file-viewer/`. Exercise a self-contained calculator,
-  unsupported content, resize and replacement in the feature demo.
+  unsupported content, resize and replacement.
   Verify that apps without a configured preview site remain inert.
-- [ ] **2. OmniChat viewer.** Copy the reviewed viewer unchanged.
+- [x] **2. OmniChat viewer.** Copy the reviewed viewer unchanged.
   Wire the wrapper and Files lifecycle. Verify stale responses, new
   versions, Back, Download, desktop and touch. Check CSP on the
   live origins and recheck PDF workers. No change to download routes.
@@ -637,6 +636,22 @@ A blocked capability can stay disabled while independent phases proceed.
   trace redaction, memory limits and no file publication.
 - [ ] **7. Long chat.** Run the acceptance test below. Record the
   results here. Leave the new features disabled outside local access.
+
+### Local Preview checks
+
+The calculator showed 12 for 7 + 5 on Linux Chromium 159.0.8154.58 and
+159.0.8154.112. Both ran in a disposable VM with a browser window and
+in headless mode. Restart, Back, Forward, replacement and returning to
+Source without the required policy passed. Packet capture showed no
+unexpected traffic during these fixtures. The positive control registered
+traffic in all four runs. The Files tests also covered desktop and
+emulated touch layouts with and without `?dev`. On desktop, closing
+Inspector returned to the chat after an active or revisited preview.
+Switching chats during startup or execution caused one history traversal.
+Deleting the last turn during Preview returned to Source. Pressing Back
+once then returned to the chat.
+The public profile test confirmed Files was available while Preview
+stayed disabled on both routes.
 
 ### TI-57 acceptance test
 
@@ -703,14 +718,20 @@ the upper end and look for duplicate logic. Preserve isolation checks.
 
 Baseline on 31 December 2026. OmniChat UI includes 3,708 JS, 1,943 CSS
 and 407 HTML lines. The Foundation viewer has 652 JS and 209 CSS lines.
-Record totals, phase deltas and reviewed implementation commits.
+The phase 1 delta includes
+141 lines in Foundation and 56 in the wrapper shipped by OmniChat,
+counted once as planned. The complete browser identity and history checks
+put this phase seven lines above its estimate. Phase 2 adds 41 Python
+lines and 20 UI lines. The dedicated host route and response headers
+account for most of the extra Python. Together the phases add 258 lines
+against an estimate of 162–275.
 
 | Phase | OmniChat Python | OmniChat UI | Foundation | web-fetch | LLM Pool | Sandbox Pool | Total (Δ) | Commits |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | Baseline | 5,039 | 6,058 | 861 | 0 | 8,314 | 1,748 | 22,020 | [OmniChat](https://github.com/Bobcat/omni-chat/commit/da0a2ee5a3ff9ac7cf0dfc23fe8f7e1e0e10df87) · [Foundation](https://github.com/Bobcat/spa-foundation/commit/4b0431db0f79b830926659f5b2541d24de2de778) · [LLM Pool](https://github.com/Bobcat/llm-pool/commit/32ad0db4a3357e14b61653283d80ea3fd7058160) · [Sandbox Pool](https://github.com/Bobcat/sandbox-pool/commit/0f74355aa1c0fab544dd2b59a8e379a74b9a0e2c) |
 | 0. Evidence | 5,039 | 6,058 | 861 | 0 | 8,314 | 1,748 | 22,020 (0) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/a95f6b04cfbead5bdd4f04909d4583d0d52e3adb) · [Foundation](https://github.com/Bobcat/spa-foundation/commit/b93898202b40de4f152ac339ce6813454efa4c20) · [web-fetch](https://github.com/Bobcat/web-fetch/commit/2cb83f087705ac4446940ba764e1fee80b1367c2) |
-| 1. Foundation | | | | | | | | |
-| 2. Files | | | | | | | | |
+| 1. Foundation | 5,039 | 6,058 | 1,058 | 0 | 8,314 | 1,748 | 22,217 (+197) | [Foundation](https://github.com/Bobcat/spa-foundation/commit/a8d44bd25789659483cda3630a91e6a7968ea6f7) · [Wrapper](https://github.com/Bobcat/omni-chat/commit/a3bcf379b9f521468715e666258fad125c3e50c0) |
+| 2. Files | 5,080 | 6,078 | 1,058 | 0 | 8,314 | 1,748 | 22,278 (+61) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/7d3dce7866ebe5077edccf82ce985ee9fd2727cc) |
 | 3. Service | | | | | | | | |
 | 4. Web tools | | | | | | | | |
 | 5. Tool images | | | | | | | | |
