@@ -404,7 +404,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
     user.append(removeTurn);
   }
 
-  function showOutcome(reply, { status, files, error_code, id, unsaved, message, answer_truncated }, live = true) {
+  function showOutcome(reply, { status, files, error_code, id, unsaved, message, answer_truncated, tool_truncated }, live = true) {
     if (live && (files === "changed" || files === "unknown" || unsaved)) chatFiles.refresh();
     if (id != null) {
       reply.message.dataset.turnId = id;
@@ -412,6 +412,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
     }
     const failed = status === "failed" || unsaved;
     if (!failed && status !== "interrupted") {
+      if (tool_truncated) replyNotice(reply, "The model reached its output limit. The last tool request did not run.");
       if (answer_truncated) replyNotice(reply, "The answer was cut short because the model reached its output limit.");
       return;
     }
@@ -553,7 +554,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
       case "done":
         if (session.playbackReply && !event.files) chatFiles.refresh();
         if (voiceReply) updateReply(() => {
-          showOutcome(voiceReply.reply, { id: event.turn_id, files: event.files, answer_truncated: event.answer_truncated });
+          showOutcome(voiceReply.reply, { ...event, id: event.turn_id });
           finishReplyActivity(voiceReply.reply);
           appendReplySources(voiceReply.reply);
           if (!session.playbackReply) finishVoiceMessage(voiceReply.reply);
@@ -824,7 +825,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
         request.signal.throwIfAborted();
         if (capture && (event.type === "model_round" || event.type === "pool_trace")) inspector.record(reply.message, event);
         if (event.type === "done") {
-          showOutcome(reply, { id: event.turn_id, files: event.files, answer_truncated: event.answer_truncated });
+          showOutcome(reply, { ...event, id: event.turn_id });
         } else if (event.type === "tool_call") {
           chatFiles.changed(event.file_changes);
           updateReply(() => updateToolCall(reply, event));

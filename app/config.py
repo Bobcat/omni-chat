@@ -77,7 +77,7 @@ class Limits(BaseModel):
     llm_connect_timeout_s: PositiveInt
     compaction_trigger_pct: PositiveInt = Field(lt=100)
     compaction_target_pct: PositiveInt
-    output_tokens: list[OutputTokens] = Field(min_length=1)
+    output_tokens: OutputTokens
     model_load_timeout_s: PositiveInt
     voice_frame_bytes: PositiveInt = Field(ge=2560, le=32000, multiple_of=2)
     code_timeout_s: PositiveInt

@@ -6,10 +6,12 @@ from uuid import uuid4
 
 from app.agent.history.render import turn_history
 from app.agent.tool_loop import Conversation
+from app.agent.tools.bash import Bash
 from app.api.access import GUEST_COOKIE
 from app.chats.store import ChatStore
 from app.chats.turns import ChatTurn, TurnReasoning
 from app.main import app
+from app.upstreams.llm.client import output_budget
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
 from app.upstreams.sandbox.files import Entry
 from test_chat_tools import ChatFixture
@@ -131,6 +133,92 @@ class RoundRecordTests(ChatFixture):
         self.assertNotIn("answer_truncated", turn.for_browser())
         self.assertFalse(turn_history(turn, "full"))
 
+    def test_output_budget_scales_with_the_window_and_obeys_the_model_cap(self):
+        for size in (16, 32, 64, 128, 256):
+            for level in ("enabled", "low", "xhigh", "disabled", "none", None):
+                divisor = 8 if level in (None, "disabled", "none") else 4
+                limit = min(size, 128) * 1024 // divisor
+                self.assertEqual(output_budget(65536, level, size * 1024), limit)
+                self.assertEqual(output_budget(3000, level, size * 1024), min(limit, 3000))
+
+    def test_cut_request_retries_with_plan_and_no_phantom_calls_even_after_reopen(self):
+        self.set_settings(self.path, "full")
+        self.replies.extend([
+            response("Building.", finish_reason="length", discarded_tool="bash", reasoning_text="Plan"),
+            response(tool_calls=[BASH], finish_reason="tool_calls"),
+            response("Done.", finish_reason="stop"),
+        ])
+        result = self.client.post(self.path + "/messages?dev", json={"text": "Question"})
+        events = [json.loads(line) for line in result.text.splitlines()]
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertNotIn("tool_truncated", events[-1])
+        traces = [e for e in events if e["type"] == "pool_trace"]
+        self.assertEqual(traces[0]["exchange"]["response"]["discarded_tool"], "bash")
+        self.assertEqual(len(traces), 3)
+        assistant, hint = self.requests[1]["messages"][-2:]
+        self.assertEqual(assistant, {"role": "assistant", "content": "Building.", "reasoning_content": "Plan"})
+        self.assertIn("cat >>", hint["content"])
+        self.assertEqual(hint["role"], "user")
+        self.assertEqual(json.loads(self.requests[2]["messages"][-1]["content"])["code_calls_remaining"], 7)
+        self.runner.run.assert_awaited_once()
+        turn = self.restored()
+        self.assertEqual(turn.assistant, "Building.\n\nDone.")
+        self.assertEqual(turn.rounds[0]["discarded_tool"], "bash")
+        self.assertEqual(len(turn.tool_activity), 1)
+        self.assertNotIn("cat >>", turn.to_json())
+        self.assertNotIn("Plan", str(turn_history(turn, "full")))
+
+    def test_three_cuts_end_with_a_specific_notice_and_do_not_execute_anything(self):
+        self.replies.extend([response(finish_reason="length", discarded_tool="bash")] * 3)
+        result = self.client.post(self.path + "/messages", json={"text": "Question"})
+        terminal = json.loads(result.text.splitlines()[-1])
+        self.assertEqual(terminal["type"], "done")
+        self.assertTrue(terminal["tool_truncated"])
+        self.assertEqual(len(self.requests), 3)
+        self.runner.run.assert_not_awaited()
+        app.state.conversations.clear()
+        [saved] = self.client.get(self.path).json()["turns"]
+        self.assertTrue(saved["tool_truncated"])
+        self.assertEqual(saved["tool_activity"], [])
+        self.assertEqual(len(self.restored().rounds), 3)
+
+    def test_recovery_retries_without_its_reasoning_only_after_context_rejection(self):
+        self.set_settings(self.path, "full")
+        self.replies.extend([
+            response("Building.", finish_reason="length", discarded_tool="bash", reasoning_text="Plan"),
+            event("failed", error={"code": "context_limit_exceeded"}), response("Done.", finish_reason="stop"),
+        ])
+        result = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertEqual(json.loads(result.text.splitlines()[-1])["type"], "done")
+        self.assertEqual(self.requests[1]["messages"][-2].pop("reasoning_content"), "Plan")
+        self.assertEqual(self.requests[1]["messages"], self.requests[2]["messages"])
+        self.assertEqual(self.restored().rounds[0]["reasoning"]["head"], "Plan")
+
+    def test_stop_during_recovery_saves_the_partial_reply_and_starts_no_tool(self):
+        async def exercise():
+            from types import SimpleNamespace
+            async def stream(*args, round_details, **kwargs):
+                if round_details["number"] == 1:
+                    round_details.update(finish_reason="length", discarded_tool="bash")
+                    yield "Working."
+                else:
+                    yield "Retry."
+                    self.fail("Generation continued after Stop")
+
+            chat = Conversation()
+            events = chat.reply(SimpleNamespace(stream_reply=stream), "Hi", handlers=[Bash(self.runner, owner="stop")])
+            async for event in events:
+                if event.get("text") == "Retry.":
+                    await events.aclose()
+                    break
+            return chat.turns[0]
+
+        turn = asyncio.run(exercise())
+        self.assertEqual(turn.status, "interrupted")
+        self.assertEqual(turn.rounds[-1]["status"], "interrupted")
+        self.assertFalse(turn.tool_activity)
+        self.assertEqual(turn.assistant, "Working.\n\nRetry.")
+
     def test_output_limit_after_text_is_recorded_without_changing_the_answer(self):
         key = str(uuid4())
         self.replies.append(response("Part of an answer.", finish_reason="length"))
@@ -154,8 +242,14 @@ class RoundRecordTests(ChatFixture):
         self.assertNotIn("answer_truncated", follow_up.text)
         self.assertEqual(self.requests[-1]["messages"][1], {"role": "assistant", "content": "Part of an answer."})
 
+    def test_length_never_executes_a_partial_call_even_if_the_pool_sends_one(self):
+        self.replies.append(response("Checking.", finish_reason="length", tool_calls=[PYTHON]))
+        reply = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertEqual(json.loads(reply.text.splitlines()[-1])["type"], "error")
+        self.runner.run.assert_not_awaited()
+
     def test_only_the_last_round_can_mark_an_answer_as_shortened(self):
-        self.replies.extend([response("Checking.", finish_reason="length", tool_calls=[PYTHON]),
+        self.replies.extend([response("Checking.", finish_reason="tool_calls", tool_calls=[PYTHON]),
                              response("Finished.", finish_reason="stop")])
         stream = self.client.post(self.path + "/messages", json={"text": "Question"})
         self.assertNotIn("answer_truncated", stream.text)

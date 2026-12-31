@@ -103,6 +103,8 @@ class ChatTurn:
 
     def answer_notice(self) -> dict[str, bool]:
         last = self.rounds[-1] if self.rounds else {}
+        if self.status == "completed" and "discarded_tool" in last:
+            return {"tool_truncated": True}
         index = last.get("assistant_message")
         if (self.status == "completed" and last.get("finish_reason") == "length"
                 and index is not None and self.messages[index]["content"].strip()):

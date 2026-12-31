@@ -44,3 +44,11 @@ TOOLS_CLOSED = (
     "Tools are closed. Use only verified results. If a calculation failed, say so and omit any unverified number."
 )
 FINAL_RETRY = "No tool calls are possible. Answer the user now in plain text with only verified results."
+
+TOOL_CUT_OFF = (
+    "Your last tool request reached the output limit. All calls in that request were discarded."
+    " Nothing from that request ran or was saved. Continue with smaller calls."
+)
+SPLIT_COMMAND = (
+    " For long files, write to /output/ in parts. Use cat > for the first part and cat >> for the rest."
+)

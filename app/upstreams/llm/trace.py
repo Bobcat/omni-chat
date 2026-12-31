@@ -81,7 +81,7 @@ class PoolTrace:
                 metadata["error_code"] = error
             exchange = {"round": number, "metadata": metadata, "request": request}
             if self.state != "prepared":
-                response = exchange["response"] = _fields(step, "finish_reason")
+                response = exchange["response"] = _fields(step, "finish_reason", "discarded_tool")
                 if "metrics" in step:
                     response["metrics"] = step["metrics"]
                 for key in ("output_text", "reasoning_text"):

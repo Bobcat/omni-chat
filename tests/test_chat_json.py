@@ -199,7 +199,7 @@ class ChatMountTests(unittest.IsolatedAsyncioTestCase):
 
     @patch.object(tool_loop, "TOOL_HISTORY_MODE", "auto")
     async def test_temporary_auto_uses_the_same_omission_test_without_preferences(self):
-        for size in (500, 5000):
+        for size in (500, 8500):
             self.requests.clear()
             self.received.clear()
             history = records()

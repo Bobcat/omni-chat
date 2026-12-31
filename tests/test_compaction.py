@@ -232,20 +232,33 @@ class AutoRetryTests(ChatFixture):
         self.runner.run.reset_mock()
 
     def test_window_from_pool_and_reserved_tokens_drive_the_actual_request(self):
-        self.seed()
+        self.seed(1600)
         self.window = 8192
         traces, final = self.send(response("Compacted"))
         self.assertEqual(len(traces), 1)
         self.assertIn("turns[0].messages[2].content", self.requests[-1]["messages"][2]["content"])
         self.assertNotIn("[Older history omitted.", str(self.requests[-1]["messages"]))
         self.assertNotIn("context_limit_tokens", self.requests[-1])
-        self.assertEqual(self.requests[-1]["decoding"]["max_tokens"], 4096)
+        self.assertEqual(self.requests[-1]["decoding"]["max_tokens"], 1024)
         saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
         self.assertEqual((saved["full_from"], saved["context_window"]), (1, 8192))
         self.window = 32768
         self.send(response("Restored"))
         self.assertIn("12345", self.requests[-1]["messages"][2]["content"])
         self.assertNotIn("/chat.json", self.requests[-1]["instructions"])
+
+    def test_dropping_the_cut_off_plan_preserves_the_auto_compaction_retry(self):
+        self.seed()
+        _, final = self.send(
+            response("Writing.", finish_reason="length", discarded_tool="bash", reasoning_text="Plan"),
+            REFUSED, REFUSED, response("Recovered"),
+        )
+        self.assertEqual(final["type"], "done")
+        first, shorter, compacted = [request["messages"] for request in self.requests[-3:]]
+        self.assertEqual(first[-2]["reasoning_content"], "Plan")
+        self.assertNotIn("reasoning_content", shorter[-2])
+        self.assertEqual(shorter[-2:], compacted[-2:])
+        self.assertIn("turns[0].messages[2].content", compacted[2]["content"])
 
     def test_first_request_and_reopen_delete_and_restore_boundary(self):
         self.window = None
@@ -316,7 +329,7 @@ class AutoRetryTests(ChatFixture):
         self.assertEqual((saved["placeholder_from"], saved["full_from"]), (1, 1))
 
     def test_notice_stays_stable_when_file_tools_close(self):
-        self.send(response("7" * 5500))
+        self.send(response("7" * 8500))
         self.window = 8192
 
         def finish(*args, **kwargs):
@@ -334,7 +347,7 @@ class AutoRetryTests(ChatFixture):
         self.assertIn("/chat.json", last["request"]["instructions"])
         self.assertEqual(last["request"]["messages"][-1]["role"], "tool")
         snapshot = json.loads(self.runner.run.await_args.kwargs["chat_json"])
-        self.assertEqual(snapshot["turns"][0]["messages"][1]["content"], "7" * 5500)
+        self.assertEqual(snapshot["turns"][0]["messages"][1]["content"], "7" * 8500)
         self.assertEqual(snapshot["turns"][1]["messages"][0]["content"], "Question")
 
     @patch("app.upstreams.llm.client.LLMPool.selector_window", return_value=32768)

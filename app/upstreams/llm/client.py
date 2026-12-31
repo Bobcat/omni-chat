@@ -75,12 +75,16 @@ def _context_limit(entry: dict) -> dict:
     return limits
 
 
-def output_budget(max_output_tokens: int, level: str | None) -> int:
-    limits = next(
-        (pair for pair in LIMITS.output_tokens if max(pair.off, pair.thinking) <= max_output_tokens),
-        LIMITS.output_tokens[-1],
-    )
-    return min(max_output_tokens, limits.off if level in (None, "none", "disabled") else limits.thinking)
+def output_budget(max_output_tokens: int, level: str | None, window: int | None = None) -> int:
+    thinking = level not in (None, "none", "disabled")
+    ceiling = LIMITS.output_tokens.thinking if thinking else LIMITS.output_tokens.off
+    if window:
+        budget = max(1, window // (4 if thinking else 8))
+    elif max_output_tokens < 8192:
+        budget = 4096 if thinking else 1024
+    else:
+        budget = 8192 if thinking else 4096
+    return min(max_output_tokens, ceiling, budget)
 
 
 class LLMPool:
@@ -216,6 +220,7 @@ class LLMPool:
         reasoning_effort: str | None = None,
         ordered_system_messages: bool = True,
         max_output_tokens: int = 4096,
+        context_limit_tokens: int | None = None,
         allow_remote: bool = False,
         can_request_prompt: bool = False,
         trace: PoolTrace | None = None,
@@ -233,7 +238,7 @@ class LLMPool:
             # vLLM counts reasoning against the same limit as the answer.
             "decoding": {
                 "use_recommended": self.use_recommended_decoding,
-                "max_tokens": output_budget(max_output_tokens, reasoning_effort or thinking),
+                "max_tokens": output_budget(max_output_tokens, reasoning_effort or thinking, context_limit_tokens),
             },
             "stream": True,
             "allow_remote": allow_remote,
@@ -344,13 +349,24 @@ class LLMPool:
                             calls = completed.get("tool_calls", [])
                             if not isinstance(calls, list):
                                 raise PoolError("llm-pool sent invalid tool calls.")
+                            discarded = completed.get("discarded_tool")
+                            if reason == "length" and calls:
+                                raise PoolError("llm-pool sent tool calls after reaching the output limit.")
+                            if discarded is not None:
+                                names = {t["function"]["name"] for t in tools or ()}
+                                if (reason != "length" or not names or tools_closed or not isinstance(discarded, str)
+                                        or discarded not in names | {"unknown"}):
+                                    raise PoolError("llm-pool sent an invalid discarded tool.")
                             if text_filter is not None:
                                 tail = text_filter.finish()
                                 has_answer_text |= bool(tail.strip())
                                 if tail:
                                     yield tail
-                                if text_filter.discarded and not tools_closed and not has_answer_text and not calls:
+                                if text_filter.discarded and not (discarded or tools_closed or has_answer_text or calls):
                                     raise PoolError("The model tried to call a tool instead of answering.")
+                            if discarded and round_details is not None:
+                                round_details["discarded_tool"] = discarded
+                                return
                             if calls:
                                 yield calls
                             elif not has_answer_text:
