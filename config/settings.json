@@ -23,10 +23,7 @@
     "llm_connect_timeout_s": 5,
     "compaction_trigger_pct": 70,
     "compaction_target_pct": 40,
-    "output_tokens": [
-      {"off": 4096, "thinking": 8192},
-      {"off": 1024, "thinking": 4096}
-    ],
+    "output_tokens": {"off": 16384, "thinking": 32768},
     "model_load_timeout_s": 300,
     "voice_frame_bytes": 32000,
     "code_timeout_s": 90,

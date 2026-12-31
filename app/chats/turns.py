@@ -101,11 +101,13 @@ class ChatTurn:
         states = {item.get("files") for item in self.tool_outcomes}
         return "unknown" if "unknown" in states else "changed" if "changed" in states else None
 
+    @property
+    def continued_after_limit(self) -> bool:
+        return any(step.get("finish_reason") == "length" for step in self.rounds[:-1])
+
     def answer_notice(self) -> dict[str, bool]:
         last = self.rounds[-1] if self.rounds else {}
-        index = last.get("assistant_message")
-        if (self.status == "completed" and last.get("finish_reason") == "length"
-                and index is not None and self.messages[index]["content"].strip()):
+        if self.status == "completed" and last.get("finish_reason") == "length":
             return {"answer_truncated": True}
         return {}
 

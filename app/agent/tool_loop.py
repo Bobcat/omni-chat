@@ -54,8 +54,8 @@ class _ReplyContext:
         self.replay = options.pop("tool_loop_reasoning", "always")
         self.image_tokens = options.pop("tool_image_tokens", 0)
         self.viewer = None
-        window = options.pop("context_limit_tokens", None)
-        self.reserve = output_budget(options.get("max_output_tokens", 4096), turn.thinking)
+        window = options.get("context_limit_tokens")
+        self.reserve = output_budget(options.get("max_output_tokens", 4096), turn.thinking, window)
         if not window or window <= self.reserve + self.image_tokens:
             self.image_tokens = 0
         if turn.mode == "auto":
@@ -173,7 +173,10 @@ class _ReplyContext:
         messages = self.history + self.active
         if tools_closed:
             notice = reply_prompts.FINAL_RETRY if final_retry else reply_prompts.TOOLS_CLOSED
-            messages[-1] = _with_status(messages[-1], tool_status=notice)
+            if messages[-1]["role"] == "tool":
+                messages[-1] = _with_status(messages[-1], tool_status=notice)
+            else:
+                messages[-1] = {"role": "user", "content": f"{reply_prompts.OUTPUT_CUT_OFF} {notice}"}
         if self.turn.placeholder_from:
             first = 0 if self.history else 1  # The active question follows the clock.
             messages[first] = {**messages[first], "content": history_notice(self.linked) + messages[first]["content"]}
@@ -181,6 +184,29 @@ class _ReplyContext:
                 resume = self.kept if self.kept < len(self.history) else len(self.history) + 1
                 messages[resume] = {**messages[resume], "content": history_prompts.HISTORY_END + messages[resume]["content"]}
         return messages
+
+    def continue_reply(self, output, bash):
+        # The retry is a live instruction. Never invent a call or a tool result in history.
+        message = {"role": "assistant", "content": output.text or ""}
+        if output.reasoning and self.replay != "never":
+            message["reasoning_content"] = output.reasoning
+        if message["content"] or "reasoning_content" in message:
+            self.active.append(message)
+        hint = reply_prompts.OUTPUT_CUT_OFF + reply_prompts.CONTINUE_REPLY
+        if bash and bash.file_access:
+            hint += reply_prompts.SPLIT_COMMAND
+        self.active.append({"role": "user", "content": hint})
+
+    def drop_retry_reasoning(self):
+        # Only recovery plans can carry reasoning without an executed call.
+        dropped = False
+        for i in reversed(range(len(self.active))):
+            message = self.active[i]
+            if not message.get("tool_calls") and message.pop("reasoning_content", None):
+                dropped = True
+                if not message["content"]:
+                    self.active.pop(i)
+        return dropped
 
     def add_results(self, step, reasoning, batch):
         assistant, *results = self.turn.messages[step["assistant_message"]:]
@@ -288,7 +314,8 @@ class Conversation:
         return max(numbers, default=0) + 1
 
     def _commit(self, turn: ChatTurn) -> bool:
-        if turn.status == "interrupted" or turn.error_code == "timeout":
+        if (turn.status == "interrupted" or turn.error_code in ("timeout", "model_error")
+                or (turn.error_code == "context_limit_exceeded" and turn.continued_after_limit)):
             if turn.assistant.strip() or turn.tool_outcomes:
                 turn.status = "interrupted"
             elif turn.status == "interrupted":
@@ -373,7 +400,7 @@ class Conversation:
         try:
             tools_closed = retrying = final_retry = False
             seen_ids: set[str] = set()
-            refusals = 0
+            refusals = recoveries = 0
             context.set_instructions(handlers, spoken)
 
             while True:
@@ -390,18 +417,33 @@ class Conversation:
                         async for event in events:
                             yield event
                 except ContextLimitExceeded as exc:
-                    if mode != "auto" or retrying or output.text is not None or "reasoning" in step or exc.emitted:
+                    if retrying or output.text is not None or "reasoning" in step or exc.emitted:
                         raise
-                    if not await context.compact_again(step["header_tokens"]):
-                        raise
-                    retrying = True
+                    if not context.drop_retry_reasoning():
+                        if mode != "auto" or not await context.compact_again(step["header_tokens"]):
+                            raise
+                        retrying = True
                     step["status"] = "context_limit_exceeded"
                     if trace and trace.pending:
                         yield trace.event(step, exc.code)
                     continue
 
+                if step.get("finish_reason") == "length" and handlers and not tools_closed:
+                    step["status"] = "completed"
+                    if recoveries >= 2:
+                        break
+                    recoveries += 1
+                    if trace and trace.pending:
+                        yield trace.event(step)
+                    if output.text and output.text.strip():
+                        yield {"type": "delta", "text": "\n\n"}
+                    context.continue_reply(output, handlers.get("bash") if "bash" not in unavailable else None)
+                    retrying = False
+                    continue
+
                 if not output.calls:
-                    answer = output.text if tools_closed else turn.assistant
+                    needs_answer = tools_closed or context.active[-1]["role"] == "user"
+                    answer = output.text if needs_answer else turn.assistant
                     if answer and answer.strip():
                         step["status"] = "completed"
                         break

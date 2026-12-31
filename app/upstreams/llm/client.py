@@ -49,6 +49,16 @@ def _round_metrics(metrics: dict) -> dict[str, int | float]:
     return result
 
 
+def _only_reasoning(step: dict) -> bool:
+    # A buffered tool request can consume tokens without producing visible text.
+    metrics = step.get("metrics", {})
+    output = metrics.get("engine_output_tokens")
+    reasoning = metrics.get("engine_reasoning_tokens")
+    if output is None or reasoning is None:
+        return bool(reasoning) or "reasoning" in step
+    return reasoning > 0 and output <= reasoning + 16  # Allow for message headers.
+
+
 def _check_reply_error(raw: str | bytes, key: str, emitted: bool = False) -> None:
     try:
         payload = json.loads(raw)
@@ -75,12 +85,16 @@ def _context_limit(entry: dict) -> dict:
     return limits
 
 
-def output_budget(max_output_tokens: int, level: str | None) -> int:
-    limits = next(
-        (pair for pair in LIMITS.output_tokens if max(pair.off, pair.thinking) <= max_output_tokens),
-        LIMITS.output_tokens[-1],
-    )
-    return min(max_output_tokens, limits.off if level in (None, "none", "disabled") else limits.thinking)
+def output_budget(max_output_tokens: int, level: str | None, window: int | None = None) -> int:
+    thinking = level not in (None, "none", "disabled")
+    ceiling = LIMITS.output_tokens.thinking if thinking else LIMITS.output_tokens.off
+    if window:
+        budget = max(1, window // (4 if thinking else 8))
+    elif max_output_tokens < 8192:
+        budget = 4096 if thinking else 1024
+    else:
+        budget = 8192 if thinking else 4096
+    return min(max_output_tokens, ceiling, budget)
 
 
 class LLMPool:
@@ -216,6 +230,7 @@ class LLMPool:
         reasoning_effort: str | None = None,
         ordered_system_messages: bool = True,
         max_output_tokens: int = 4096,
+        context_limit_tokens: int | None = None,
         allow_remote: bool = False,
         can_request_prompt: bool = False,
         trace: PoolTrace | None = None,
@@ -233,7 +248,7 @@ class LLMPool:
             # vLLM counts reasoning against the same limit as the answer.
             "decoding": {
                 "use_recommended": self.use_recommended_decoding,
-                "max_tokens": output_budget(max_output_tokens, reasoning_effort or thinking),
+                "max_tokens": output_budget(max_output_tokens, reasoning_effort or thinking, context_limit_tokens),
             },
             "stream": True,
             "allow_remote": allow_remote,
@@ -279,7 +294,7 @@ class LLMPool:
         # A model can emit a tool frame as text even after its tools are withdrawn.
         # Only structured tool_calls are executable, and raw frames are not chat text.
         text_filter = None
-        if messages and messages[-1]["role"] == "tool":
+        if tools_closed or (messages and messages[-1]["role"] == "tool"):
             text_filter = _ToolTextFilter(answer_only=tools_closed or not tools)
         has_answer_text = emitted = False
         try:
@@ -344,16 +359,21 @@ class LLMPool:
                             calls = completed.get("tool_calls", [])
                             if not isinstance(calls, list):
                                 raise PoolError("llm-pool sent invalid tool calls.")
+                            if reason == "length" and calls:
+                                raise PoolError("llm-pool sent tool calls after reaching the output limit.")
+                            can_continue = reason == "length" and tools and not tools_closed and round_details is not None
                             if text_filter is not None:
                                 tail = text_filter.finish()
                                 has_answer_text |= bool(tail.strip())
                                 if tail:
                                     yield tail
-                                if text_filter.discarded and not tools_closed and not has_answer_text and not calls:
+                                if text_filter.discarded and not (can_continue or tools_closed or has_answer_text or calls):
                                     raise PoolError("The model tried to call a tool instead of answering.")
                             if calls:
                                 yield calls
                             elif not has_answer_text:
+                                if can_continue and not _only_reasoning(round_details):
+                                    return
                                 if reason == "length":
                                     raise PoolError(
                                         "The model used its output limit before answering. "

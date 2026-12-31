@@ -432,6 +432,10 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
       notes.push("This turn will be left out of later messages.");
     } else if (error_code === "timeout") {
       notes.push("The reply timed out. You can ask to continue.");
+    } else if (error_code === "model_error") {
+      notes.push("OmniChat couldn’t finish this reply. You can ask to continue.");
+    } else if (error_code === "context_limit_exceeded") {
+      notes.push("The model reached its context limit. The partial reply stays in this chat.");
     }
     if (files === "changed") notes.push("File changes were saved.");
     if (files === "unknown" || (unsaved && !files)) notes.push("Files may have changed.");

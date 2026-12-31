@@ -136,7 +136,7 @@ class OrderedTurnTests(ChatFixture):
             self.replies.append(response(tool_calls=calls))
             stream = self.client.post(self.path + "/messages", json=self.body)
             events = [json.loads(line) for line in stream.text.splitlines()]
-            self.assertEqual(events[-1]["turn_status"], "failed")
+            self.assertEqual(events[-1]["turn_status"], "interrupted" if malformed in calls else "failed")
             activity = [e for e in events if e["type"] == "tool_call"]
             self.assertEqual(len(activity), len(calls))
             expected = ["failed" if call["id"] == "bad" else "interrupted" for call in calls]
@@ -467,7 +467,7 @@ class OrderedTurnTests(ChatFixture):
             chat.mark_played("voice", 2)
             self.assertIsNone(chat.finish_playback("voice", interrupted=True))
             [turn] = self.store.turns(self.owner, self.chat_id)
-            self.assertEqual((turn.status, turn.assistant, turn.id), ("failed", "Heard.", events[-1]["turn_id"]))
+            self.assertEqual((turn.status, turn.assistant, turn.id), ("interrupted", "Heard.", events[-1]["turn_id"]))
             self.assertNotIn("provider detail", repr(turn))
 
             def fail_save(turn):

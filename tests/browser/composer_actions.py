@@ -217,7 +217,7 @@ window.fetch = (input, options) => {
           {...call, round: 2, status: 'interrupted'},
         ];
         window.repeatedActivity.forEach(push);
-        push({type: 'error', turn_id: 85, turn_status: 'failed', code: 'model_error',
+        push({type: 'error', turn_id: 85, turn_status: 'interrupted', code: 'model_error',
           message: 'llm-pool repeated a tool call ID.'});
         controller.close();
         return;
@@ -230,7 +230,7 @@ window.fetch = (input, options) => {
             type: 'error', turn_id: 83, turn_status: 'failed', code: 'context_limit_exceeded',
             message: 'This request exceeds the model’s context limit. Try sending less text or starting a new chat.',
           }
-          : {type: 'error', turn_id: 82, turn_status: 'failed', code: 'model_error', files: 'changed',
+          : {type: 'error', turn_id: 82, turn_status: 'interrupted', code: 'model_error', files: 'changed',
              message: 'llm-pool requested an unavailable tool.'});
         controller.close();
         return;
@@ -1136,7 +1136,8 @@ def check_failed_tool_reply(browser, url):
             expect(page.locator("#chat-status")).to_be_empty()
             expect(reply).to_have_attribute("data-turn-id", "82")
             expect(reply.locator(".reply-notice")).to_contain_text("File changes were saved.")
-            expect(page.locator("#message")).to_have_value("Test a failed tool")
+            expect(reply.locator(".reply-notice")).to_contain_text("You can ask to continue.")
+            expect(page.locator("#message")).to_have_value("")
             expect(reply).not_to_contain_text("llm-pool requested an unavailable tool.")
             expect(reply.locator(".inspect-turn")).to_have_count(int(dev))
 
@@ -1164,7 +1165,7 @@ def check_failed_tool_reply(browser, url):
             expect(statuses).to_have_text(["Done", "Interrupted"])
 
             page.evaluate("""window.savedSearchTurns = [{
-              id: 85, status: 'failed', error_code: 'model_error', user: 'Test repeated ID',
+              id: 85, status: 'interrupted', error_code: 'model_error', user: 'Test repeated ID',
               assistant: '', tool_activity: window.repeatedActivity.slice(1),
             }, {
               id: 83, status: 'failed', error_code: 'timeout', user: 'Unanswered question',
@@ -1172,6 +1173,7 @@ def check_failed_tool_reply(browser, url):
             }]""")
             page.get_by_role("button", name="Saved local", exact=True).click()
             expect(reply).to_have_attribute("data-turn-id", "83")
+            expect(page.locator('[data-turn-id="85"] .reply-notice')).to_contain_text("You can ask to continue.")
             expect(statuses).to_have_text(["Done", "Interrupted"])
             expect(reply.locator(".reply-notice")).to_have_text(
                 "The reply took too long. This turn will be left out of later messages. Files may have changed."

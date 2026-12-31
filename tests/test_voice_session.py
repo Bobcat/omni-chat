@@ -160,8 +160,8 @@ class VoiceSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error["message"], "Model offline.")
         self.assertEqual(error["text"], "Eerst dit. ")
         [turn] = chat.turns
-        self.assertEqual((turn.status, turn.assistant), ("failed", "Eerst dit. "))
-        self.assertEqual(model_history(chat.turns, "none"), [])
+        self.assertEqual((turn.status, turn.assistant), ("interrupted", "Eerst dit. "))
+        self.assertEqual(model_history(chat.turns, "none")[-1]["content"], "Eerst dit.\n\n[Reply interrupted]")
         self.assertIsNone(chat.playback)
         self.assertIsNone(chat.finish_playback("reply", interrupted=True))
         self.assertEqual(chat.turns, [turn])

@@ -6,10 +6,12 @@ from uuid import uuid4
 
 from app.agent.history.render import turn_history
 from app.agent.tool_loop import Conversation
+from app.agent.tools.bash import Bash
 from app.api.access import GUEST_COOKIE
 from app.chats.store import ChatStore
 from app.chats.turns import ChatTurn, TurnReasoning
 from app.main import app
+from app.upstreams.llm.client import output_budget
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
 from app.upstreams.sandbox.files import Entry
 from test_chat_tools import ChatFixture
@@ -114,7 +116,7 @@ class RoundRecordTests(ChatFixture):
         ])
         self.client.post(self.path + "/messages", json={"text": "Question"})
         turn = self.restored()
-        self.assertEqual(turn.status, "failed")
+        self.assertEqual((turn.status, turn.error_code), ("interrupted", "model_error"))
         self.assertEqual(turn.rounds[-1], {"number": 2, "status": "failed",
                                            "transcript": {"state": "server"},
                                            "reasoning": {"original_bytes": 7, "head": "Part é", "tail": ""}})
@@ -131,7 +133,220 @@ class RoundRecordTests(ChatFixture):
         self.assertNotIn("answer_truncated", turn.for_browser())
         self.assertFalse(turn_history(turn, "full"))
 
-    def test_output_limit_after_text_is_recorded_without_changing_the_answer(self):
+    def test_output_budget_scales_with_the_window_and_obeys_the_model_cap(self):
+        for size in (16, 32, 64, 128, 256):
+            for level in ("enabled", "low", "xhigh", "disabled", "none", None):
+                divisor = 8 if level in (None, "disabled", "none") else 4
+                limit = min(size, 128) * 1024 // divisor
+                self.assertEqual(output_budget(65536, level, size * 1024), limit)
+                self.assertEqual(output_budget(3000, level, size * 1024), min(limit, 3000))
+
+    def test_cut_request_retries_with_plan_and_no_phantom_calls_even_after_reopen(self):
+        self.set_settings(self.path, "full")
+        self.replies.extend([
+            response("Building.", finish_reason="length", reasoning_text="Plan"),
+            response(tool_calls=[BASH], finish_reason="tool_calls"),
+            response("Done.", finish_reason="stop"),
+        ])
+        result = self.client.post(self.path + "/messages?dev", json={"text": "Question"})
+        events = [json.loads(line) for line in result.text.splitlines()]
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertNotIn("answer_truncated", events[-1])
+        traces = [e for e in events if e["type"] == "pool_trace"]
+        self.assertEqual(traces[0]["exchange"]["response"]["finish_reason"], "length")
+        self.assertEqual(len(traces), 3)
+        assistant, hint = self.requests[1]["messages"][-2:]
+        self.assertEqual(assistant, {"role": "assistant", "content": "Building.", "reasoning_content": "Plan"})
+        self.assertIn("cat >>", hint["content"])
+        self.assertEqual(hint["role"], "user")
+        self.assertEqual(json.loads(self.requests[2]["messages"][-1]["content"])["code_calls_remaining"], 7)
+        self.runner.run.assert_awaited_once()
+        turn = self.restored()
+        self.assertEqual(turn.assistant, "Building.\n\nDone.")
+        self.assertEqual(turn.rounds[0]["finish_reason"], "length")
+        self.assertEqual(len(turn.tool_activity), 1)
+        self.assertNotIn("cat >>", turn.to_json())
+        self.assertNotIn("Plan", str(turn_history(turn, "full")))
+
+    def test_failed_continuation_keeps_the_answer_and_original_question(self):
+        for failure, code in [
+            (response(reasoning_text="Thinking.", finish_reason="length"), "model_error"),
+            (response(finish_reason="stop"), "model_error"),
+            (event("failed", error={}), "model_error"),
+            (event("failed", error={"code": "context_limit_exceeded"}), "context_limit_exceeded"),
+        ]:
+            with self.subTest(failure=failure):
+                path = self.chat()
+                self.set_settings(path, "full")
+                self.replies[:] = [response("Part one.", finish_reason="length"), failure, response("Part two.")]
+                reply = self.client.post(path + "/messages", json={"text": "Question"})
+                error = json.loads(reply.text.splitlines()[-1])
+                self.assertEqual((error["type"], error["turn_status"], error["code"]), ("error", "interrupted", code))
+                app.state.conversations.clear()
+                self.client.post(path + "/messages", json={"text": "Continue."})
+                self.assertEqual(self.requests[-1]["messages"][:-2], [
+                    {"role": "user", "content": "Question"},
+                    {"role": "assistant", "content": "Part one.\n\n[Reply interrupted]"},
+                ])
+
+    def test_output_limit_after_bash_keeps_the_exchange_in_text_and_voice(self):
+        for voice in (False, True):
+            with self.subTest(voice=voice):
+                path = self.chat()
+                self.set_settings(path, "full")
+                self.replies.extend([response(tool_calls=[BASH]), response(reasoning_text="Plan", finish_reason="length")])
+                if voice:
+                    [error] = self.voice_replies(path)
+                else:
+                    reply = self.client.post(path + "/messages", json={"text": "Calculate."})
+                    error = json.loads(reply.text.splitlines()[-1])
+                self.assertEqual((error["turn_status"], error["code"]), ("interrupted", "model_error"))
+                for reopen in (False, True):
+                    if reopen:
+                        app.state.conversations.clear()
+                    self.replies.append(response("Done."))
+                    self.client.post(path + "/messages", json={"text": "Continue."})
+                    user, call, result, note = self.requests[-1]["messages"][:4]
+                    self.assertEqual(user, {"role": "user", "content": "Calculate."})
+                    self.assertEqual(call["tool_calls"], [BASH])
+                    self.assertEqual(json.loads(result["content"])["stdout"], "2\n")
+                    self.assertEqual(note, {"role": "assistant", "content": "[Reply interrupted]"})
+
+    def test_three_silent_cuts_end_with_the_existing_notice_and_do_not_execute_anything(self):
+        self.replies.extend([response(finish_reason="length")] * 3)
+        result = self.client.post(self.path + "/messages", json={"text": "Question"})
+        terminal = json.loads(result.text.splitlines()[-1])
+        self.assertEqual(terminal["type"], "done")
+        self.assertTrue(terminal["answer_truncated"])
+        self.assertEqual(len(self.requests), 3)
+        self.runner.run.assert_not_awaited()
+        app.state.conversations.clear()
+        [saved] = self.client.get(self.path).json()["turns"]
+        self.assertTrue(saved["answer_truncated"])
+        self.assertEqual(saved["tool_activity"], [])
+        turn = self.restored()
+        self.assertEqual(len(turn.rounds), 3)
+        for mode in ("full", "minimal", "none", "auto", "placeholder"):
+            self.assertIn("did not run", turn_history(turn, mode)[-1]["content"])
+        self.assertNotIn("did not run", turn.to_json())
+
+    def test_tools_can_close_between_a_cutoff_and_recovery(self):
+        self.replies.extend([
+            response(tool_calls=[BASH], finish_reason="tool_calls"),
+            response("Writing.", finish_reason="length"),
+            response('<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="bash">bad</｜｜DSML｜｜ calls>', finish_reason="stop"),
+            response("Bash became unavailable.", finish_reason="stop"),
+        ])
+        with patch.object(Bash, "unavailable_reason", property(lambda _: "Offline" if len(self.requests) == 2 else None)):
+            result = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertEqual(json.loads(result.text.splitlines()[-1])["type"], "done")
+        closed, retry = self.requests[2:]
+        self.assertIn("Tools are closed", closed["messages"][-1]["content"])
+        for request in (closed, retry):
+            self.assertEqual(request["tool_choice"], "none")
+            self.assertIn("did not run", request["messages"][-1]["content"])
+            self.assertNotIn("cat >>", request["messages"][-1]["content"])
+        self.runner.run.assert_awaited_once()
+        self.assertEqual(self.restored().assistant, "Writing.\n\nBash became unavailable.")
+
+    def test_completed_recovery_allows_an_empty_final_round_after_a_successful_call(self):
+        self.replies.extend([
+            response("Writing.", finish_reason="length"),
+            response(tool_calls=[BASH], finish_reason="tool_calls"), response(finish_reason="stop"),
+        ])
+        result = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertEqual(json.loads(result.text.splitlines()[-1])["type"], "done")
+        self.runner.run.assert_awaited_once()
+        self.assertEqual(self.restored().status, "completed")
+
+    def test_recovery_retries_without_its_reasoning_only_after_context_rejection(self):
+        self.set_settings(self.path, "full")
+        self.replies.extend([
+            response("Building.", finish_reason="length", reasoning_text="Plan"),
+            event("failed", error={"code": "context_limit_exceeded"}), response("Done.", finish_reason="stop"),
+        ])
+        result = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertEqual(json.loads(result.text.splitlines()[-1])["type"], "done")
+        self.assertEqual(self.requests[1]["messages"][-2].pop("reasoning_content"), "Plan")
+        self.assertEqual(self.requests[1]["messages"], self.requests[2]["messages"])
+        self.assertEqual(self.restored().rounds[0]["reasoning"]["head"], "Plan")
+
+    def test_context_refusal_drops_both_plans_but_keeps_reasoning_for_executed_calls(self):
+        self.replies.extend([
+            response(tool_calls=[BASH], finish_reason="tool_calls", reasoning_text="Executed"),
+            response("Writing.", finish_reason="length", reasoning_text="First"),
+            event("metrics", metrics={"engine_output_tokens": 8192, "engine_reasoning_tokens": 3307})
+            + response(finish_reason="length", reasoning_text="Second"),
+            event("failed", error={"code": "context_limit_exceeded"}), response("Done.", finish_reason="stop"),
+        ])
+        result = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertEqual(json.loads(result.text.splitlines()[-1])["type"], "done")
+        messages = self.requests[-1]["messages"]
+        self.assertEqual([m["reasoning_content"] for m in messages if "reasoning_content" in m], ["Executed"])
+        self.assertIn({"role": "assistant", "content": "Writing."}, messages)
+
+    def test_stop_during_recovery_saves_the_partial_reply_and_starts_no_tool(self):
+        async def exercise():
+            from types import SimpleNamespace
+            async def stream(*args, round_details, **kwargs):
+                if round_details["number"] == 1:
+                    round_details.update(finish_reason="length")
+                    yield "Working."
+                else:
+                    yield "Retry."
+                    self.fail("Generation continued after Stop")
+
+            chat = Conversation()
+            events = chat.reply(SimpleNamespace(stream_reply=stream), "Hi", handlers=[Bash(self.runner, owner="stop")])
+            async for event in events:
+                if event.get("text") == "Retry.":
+                    await events.aclose()
+                    break
+            return chat.turns[0]
+
+        turn = asyncio.run(exercise())
+        self.assertEqual(turn.status, "interrupted")
+        self.assertEqual(turn.rounds[-1]["status"], "interrupted")
+        self.assertFalse(turn.tool_activity)
+        self.assertEqual(turn.assistant, "Working.\n\nRetry.")
+
+    def test_plain_text_continues_while_tools_are_open_and_only_the_final_cut_has_a_notice(self):
+        self.replies.extend([response("Part one.", finish_reason="length"), response("Part two.", finish_reason="stop")])
+        result = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertNotIn("answer_truncated", result.text)
+        self.assertIn("Continue where you stopped", self.requests[1]["messages"][-1]["content"])
+        turn = self.restored()
+        self.assertEqual(turn.assistant, "Part one.\n\nPart two.")
+        self.assertEqual(turn_history(turn, "full")[-1]["content"], turn.assistant)
+        self.assertFalse(turn.answer_notice())
+        self.runner.run.assert_not_awaited()
+
+    def test_length_with_only_thinking_and_message_headers_stops(self):
+        self.replies.append(event("metrics", metrics={"engine_output_tokens": 8192, "engine_reasoning_tokens": 8184})
+                            + response(reasoning_text="Still thinking.", finish_reason="length"))
+        result = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertIn("used its output limit before answering", result.text)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.restored().status, "failed")
+
+    def test_reasoning_count_without_an_output_count_does_not_trigger_a_retry(self):
+        self.replies.append(event("metrics", metrics={"engine_reasoning_tokens": 8192})
+                            + response(finish_reason="length"))
+        result = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertIn("used its output limit before answering", result.text)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_no_retry_after_the_tools_close(self):
+        self.replies.extend([response(tool_calls=[BASH], finish_reason="tool_calls"),
+                             response("Partial.", finish_reason="length")])
+        with patch.object(Bash, "unavailable_reason", property(lambda _: "Offline" if len(self.requests) else None)):
+            result = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(self.requests[-1]["tool_choice"], "none")
+        self.assertTrue(json.loads(result.text.splitlines()[-1])["answer_truncated"])
+
+    def test_output_limit_after_text_without_tools_is_recorded_without_changing_the_answer(self):
+        app.state.sandbox_pool = None
         key = str(uuid4())
         self.replies.append(response("Part of an answer.", finish_reason="length"))
         reply = self.client.post(self.path + "/messages", json={"text": "Question", "request_id": key})
@@ -154,8 +369,14 @@ class RoundRecordTests(ChatFixture):
         self.assertNotIn("answer_truncated", follow_up.text)
         self.assertEqual(self.requests[-1]["messages"][1], {"role": "assistant", "content": "Part of an answer."})
 
+    def test_length_never_executes_a_partial_call_even_if_the_pool_sends_one(self):
+        self.replies.append(response("Checking.", finish_reason="length", tool_calls=[PYTHON]))
+        reply = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertEqual(json.loads(reply.text.splitlines()[-1])["type"], "error")
+        self.runner.run.assert_not_awaited()
+
     def test_only_the_last_round_can_mark_an_answer_as_shortened(self):
-        self.replies.extend([response("Checking.", finish_reason="length", tool_calls=[PYTHON]),
+        self.replies.extend([response("Checking.", finish_reason="tool_calls", tool_calls=[PYTHON]),
                              response("Finished.", finish_reason="stop")])
         stream = self.client.post(self.path + "/messages", json={"text": "Question"})
         self.assertNotIn("answer_truncated", stream.text)
