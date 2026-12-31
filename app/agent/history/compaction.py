@@ -3,9 +3,9 @@
 from bisect import bisect_left
 from dataclasses import dataclass, field
 
-from app.agent import prompts
 from app.agent.history.render import history_notice, selected_exchange, selected_history, turn_history
 from app.agent.history.tokens import message_tokens, prose_tokens, tokens
+from app.agent.prompts import history as prompts
 from app.chats.turns import ChatTurn
 from app.config import LIMITS
 

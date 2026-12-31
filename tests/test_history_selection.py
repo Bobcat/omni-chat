@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock, call, patch
 
 import httpx
 
-from app.agent import prompts
 from app.agent.history.compaction import Plan, compact, fit_selection
 from app.agent.history.render import model_history, selected_history
 from app.agent.history.selection import _batches, select_history
 from app.agent.history.tokens import message_tokens, prose_tokens
+from app.agent.prompts import history as prompts
 from app.chats.turns import ChatJSON, ChatTurn
 from app.upstreams.llm.client import LLMPool, PoolError
 from test_chat_json import records

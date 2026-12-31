@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 import httpx
 
-from app.agent import prompts
 from app.agent.history.render import model_history
+from app.agent.prompts import reply as prompts
 from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
 from app.agent.tools.web_search import WebSearch, WebSearchError
@@ -128,9 +128,9 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conversation.next_source, 4)
         self.assertNotIn("Object-oriented filesystem paths", repr(turn.for_browser()))
         self.assertEqual(replies[0]["tools"][0]["function"]["name"], "web_search")
-        instructions = prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.WEB_SEARCH_INSTRUCTIONS
+        instructions = prompts.ASSISTANT_INSTRUCTIONS + prompts.WEB_SEARCH_INSTRUCTIONS
         if spoken:
-            instructions += prompts.DEFAULT_VOICE_INSTRUCTIONS
+            instructions += prompts.VOICE_INSTRUCTIONS
             self.assertIn("Keep URLs and citation numbers out of the spoken text", instructions)
             self.assertEqual(events[4]["text"], "Zie de Python-documentatie.")
         for reply in replies:
@@ -445,7 +445,7 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results["slow"]["error"], "The search timed out.")
         self.assertEqual(results["fast"]["results"][0]["number"], 1)
         self.assertEqual(results["excess"]["error"], "The search budget for this reply was reached.")
-        self.assertEqual(results["excess"]["tool_status"], prompts.DEFAULT_TOOLS_CLOSED)
+        self.assertEqual(results["excess"]["tool_status"], prompts.TOOLS_CLOSED)
 
     async def test_raw_tool_frames_after_search_are_not_streamed_or_saved(self):
         frames = [

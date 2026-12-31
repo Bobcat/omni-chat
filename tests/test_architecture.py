@@ -1,6 +1,7 @@
 """Check static import boundaries between the app and its layers."""
 
 import ast
+from importlib import import_module
 from importlib.util import resolve_name
 from pathlib import Path
 import unittest
@@ -30,7 +31,7 @@ def forbidden(source, target):
         return False
     if not known_app_module(source) or not known_app_module(target):
         return True
-    if source in ("app", "app.config", "app.agent.prompts"):
+    if source in ("app", "app.config") or within(source, "app.agent.prompts"):
         return True
     if within(source, "app.upstreams"):
         return not any(within(target, allowed) for allowed in ("app.upstreams", "app.config"))
@@ -52,7 +53,7 @@ def forbidden(source, target):
             return True
     for package in ("app.agent.tools", "app.agent.history"):
         if within(source, package) and within(target, "app.agent"):
-            return not (within(target, package) or target == "app.agent.prompts")
+            return not (within(target, package) or within(target, "app.agent.prompts"))
     origin, destination = layer(source), layer(target)
     return origin is not None and destination is not None and destination < origin
 
@@ -101,20 +102,22 @@ class ArchitectureTests(unittest.TestCase):
             ("app.agent.tools.web_search", "from app.chats.store import ChatStore", True),
             ("app.agent.tools.contract", "from ...chats import turns", True),
             ("app.agent.tools.available", "from . import bash", False),
-            ("app.agent.history.render", "from .. import prompts", False),
+            ("app.agent.history.render", "from ..prompts import history", False),
+            ("app.agent.tools.bash", "from app.agent.prompts import tools as prompts", False),
             ("app.agent.history.render", "from ..tools.contract import ReplyTool", True),
             ("app.agent.tools.bash", "from ..history import tokens", True),
             ("app.chats.store", "from ..agent.tool_loop import Conversation", True),
             ("app.chats.store", "from .turns import ChatTurn", False),
-            ("app.chats.turns", "from ..agent import prompts", True),
+            ("app.chats.turns", "from ..agent.prompts.history import INTERRUPTED_MARKER", True),
             ("app.chats.turns", "from .store import ChatStore", True),
             ("app.chats.files", "from .store import ChatStore", True),
             ("app.chats.files", "from app.upstreams.sandbox.files import Entry", False),
-            ("app.upstreams.llm.client", "from app.agent import prompts", True),
+            ("app.upstreams.llm.client", "from app.agent.prompts import reply", True),
             ("app.upstreams.asr.pool", "from app.config import SAMPLE_RATE_HZ", False),
             ("app.upstreams.sandbox.client", "from ...agent.tools.contract import ToolError", True),
             ("app.config", "from app.agent import tool_loop", True),
             ("app.agent.prompts", "from app.config import LIMITS", True),
+            ("app.agent.prompts.tools", "from app.config import LIMITS", True),
             ("app.newpkg.x", "from app.agent.tools import bash", True),
             ("app.agent.tools.bash", "from app.newpkg import x", True),
             ("app.upstreams.sandbox.client", "from sandbox_pool import ipc", True),
@@ -125,6 +128,13 @@ class ArchitectureTests(unittest.TestCase):
             with self.subTest(source=source, code=code):
                 (_, target), = imports(code, source.rpartition(".")[0], self.modules)
                 self.assertEqual(forbidden(source, target), rejected)
+
+    def test_prompts_only_define_text(self):
+        for module in self.modules:
+            if module.startswith("app.agent.prompts."):
+                for name, value in vars(import_module(module)).items():
+                    if not name.startswith("__"):
+                        self.assertIsInstance(value, str, f"{module}.{name}")
 
     def test_repository_imports(self):
         violations = []

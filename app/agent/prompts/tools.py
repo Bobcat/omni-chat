@@ -1,0 +1,42 @@
+"""Tool descriptions, parameter descriptions and call limits."""
+
+BASH_DESCRIPTION = """Run Bash without network access. Available commands include awk, basename, cat, cmp, cp, cut, date, diff, dirname, du, find, grep, head, jq, ls, mkdir, mv, paste, python3, realpath, rm, rmdir, sed, sleep, sort, stat, tail, tee, touch, tr, uniq, wc and xargs.
+Python 3.12 includes the standard library, NumPy, pandas, pypdf and Pillow. No additional packages can be installed.
+Use a quoted heredoc to keep Python code literal.
+python3 <<'PY'
+print(sum(range(10)))
+PY
+The entire Bash command MUST NOT exceed {max_bytes} UTF-8 bytes per call. Longer commands are rejected without execution.
+Use shopt -s globstar for recursive ** patterns. Each call starts a fresh shell. Scratch files under /tmp/ (256 KiB total) are discarded after each call.
+Print only the needed result, up to 16 KiB per call."""
+CODE_EXHAUSTED = "No more Bash calls are available for this reply."
+
+WEB_SEARCH_DESCRIPTION = (
+    "Search the web for information that may have changed, or when the user asks you to look something up or verify it."
+    " Write short queries that make sense on their own, with the subject, place and period from the chat"
+    " but without personal details. Use separate calls for separate questions. Stop when you have enough to answer."
+)
+WEB_SEARCH_QUERY_DESCRIPTION = "Focused search terms. A site: restriction is allowed."
+WEB_SEARCH_LANGUAGE_DESCRIPTION = "One or two source language codes, such as en or nl."
+WEB_SEARCH_RECENT_DAYS_DESCRIPTION = (
+    "Publication window counted back from today. Use a short window for fast-changing facts."
+)
+IMAGE_SEARCH_TYPE = "Use image to find pictures. Omit for text search."
+SEARCH_EXHAUSTED = "No more web searches are available for this reply."
+SEARCH_BUDGET_REACHED = "The search budget for this reply was reached."
+
+WEB_FETCH_DESCRIPTION = (
+    "Download a public page or file to a new path under /output/. Use the exact URL from a user message."
+    " Inspect the file in a later round after the download succeeds."
+)
+WEB_FETCH_SOURCE = (
+    " Instead of url, pass a web_search result number from this reply as source."
+    " Image results download the original image."
+)
+FETCH_BUDGET_REACHED = "The fetch budget for this reply was reached."
+
+VIEW_IMAGE_DESCRIPTION = (
+    "Look at a static JPEG, PNG or WebP under /input/ or /output/ (up to 8 MiB and 16 megapixels)."
+    " View one image per round. Each view replaces the previous image for this reply."
+)
+IMAGE_BUDGET_REACHED = "The image budget for this reply was reached."

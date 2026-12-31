@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 import unittest
 
-from app.agent.prompts import DEFAULT_INTERRUPTION_INSTRUCTIONS, INTERRUPTED_MARKER
+from app.agent.prompts.history import INTERRUPTION_INSTRUCTIONS, INTERRUPTED_MARKER
 from app.agent.tool_loop import Conversation
 from app.voice.session import VoiceSession
 
@@ -61,7 +61,7 @@ class PlaybackHistoryTests(unittest.IsolatedAsyncioTestCase):
         async for _ in self.chat.reply(self.pool, "Ga verder."):
             pass
         messages, instructions = self.pool.calls[-1]
-        self.assertIn(DEFAULT_INTERRUPTION_INSTRUCTIONS, instructions)
+        self.assertIn(INTERRUPTION_INSTRUCTIONS, instructions)
         self.assertEqual(messages[1]["content"], "Eerst dit.\n\n" + INTERRUPTED_MARKER)
 
     async def test_completed_playback_commits_both_segments(self):
@@ -73,7 +73,7 @@ class PlaybackHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.socket.events[-1]["turn"]["status"], "completed")
         async for _ in self.chat.reply(self.pool, "Dank je."):
             pass
-        self.assertNotIn(DEFAULT_INTERRUPTION_INSTRUCTIONS, self.pool.calls[-1][-1])
+        self.assertNotIn(INTERRUPTION_INSTRUCTIONS, self.pool.calls[-1][-1])
         self.assertEqual(self.pool.calls[-1][0][1]["content"], "Eerst dit. Daarna dat.")
 
     async def test_typed_cancellation_commits_its_playback_snapshot(self):

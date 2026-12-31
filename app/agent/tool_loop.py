@@ -8,11 +8,12 @@ from dataclasses import dataclass, field
 from time import monotonic
 from typing import Any
 
-from app.agent import prompts
 from app.agent.history.compaction import compact
 from app.agent.history.render import history_notice, model_history, selected_history
 from app.agent.history.selection import select_history
 from app.agent.history.tokens import encoded, message_tokens, tokens
+from app.agent.prompts import history as history_prompts
+from app.agent.prompts import reply as reply_prompts
 from app.agent.tool_batch import check_call_ids, prepare_batch, record_calls, run_batch
 from app.agent.tools.contract import ReplyTool
 from app.chats.turns import ChatJSON, ChatTurn, TurnReasoning, tool_event
@@ -25,12 +26,12 @@ from app.upstreams.sandbox.client import MAX_CHAT_BYTES
 def reply_instructions(*, spoken: bool, interrupted: bool, handlers: dict[str, ReplyTool]) -> str:
     file_access = any(handler.file_access for handler in handlers.values())
     return (
-        prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
-        + (prompts.WEB_SOURCE_INSTRUCTIONS if "web_fetch" in handlers else
-           prompts.WEB_SEARCH_INSTRUCTIONS if "web_search" in handlers else "")
-        + (prompts.CHAT_FILE_INSTRUCTIONS if file_access else "")
-        + (prompts.DEFAULT_INTERRUPTION_INSTRUCTIONS if interrupted else "")
-        + (prompts.DEFAULT_VOICE_INSTRUCTIONS if spoken else "")
+        reply_prompts.ASSISTANT_INSTRUCTIONS
+        + (reply_prompts.WEB_SOURCE_INSTRUCTIONS if "web_fetch" in handlers else
+           reply_prompts.WEB_SEARCH_INSTRUCTIONS if "web_search" in handlers else "")
+        + (reply_prompts.CHAT_FILE_INSTRUCTIONS if file_access else "")
+        + (history_prompts.INTERRUPTION_INSTRUCTIONS if interrupted else "")
+        + (reply_prompts.VOICE_INSTRUCTIONS if spoken else "")
     )
 
 
@@ -59,9 +60,9 @@ class _ReplyContext:
             self.image_tokens = 0
         if turn.mode == "auto":
             turn.context_window = window
-        context = prompts.DEFAULT_TURN_CLOCK_TEMPLATE.format(clock=turn.created_at)
+        context = reply_prompts.TURN_CLOCK_TEMPLATE.format(clock=turn.created_at)
         if turn.uploads:
-            context += prompts.UPLOAD_NOTICE + "".join(f"\n- /input/{name}" for name in turn.uploads)
+            context += reply_prompts.UPLOAD_NOTICE + "".join(f"\n- /input/{name}" for name in turn.uploads)
         self.active = [{"role": "system", "content": context}, turn.messages[0]]
         self.blocked = blocked
         self.omitted = turn.mode not in ("auto", "full") and any(
@@ -109,7 +110,7 @@ class _ReplyContext:
             elif self.history and "image" in step and step["image"] != turn.rounds[-1].get("image"):
                 # Only a new attachment can change the image cost of this prefix.
                 estimate = await asyncio.to_thread(message_tokens, self.history + self.active[1:])
-                cost = header + (tokens(prompts.CHAT_JSON_INSTRUCTIONS) if self.linked else 0)
+                cost = header + (tokens(history_prompts.CHAT_JSON_INSTRUCTIONS) if self.linked else 0)
                 if cost + estimate > turn.context_window - self.reserve:
                     await self.compact_again(cost)
             self.omitted = bool(turn.full_from)
@@ -141,7 +142,7 @@ class _ReplyContext:
         if turn.mode == "auto":
             if self.replay == "never" and self.reasoning.total:
                 step["prior_reasoning_omitted"] = True
-            step["header_tokens"] = header + (tokens(prompts.CHAT_JSON_INSTRUCTIONS) if self.linked else 0)
+            step["header_tokens"] = header + (tokens(history_prompts.CHAT_JSON_INSTRUCTIONS) if self.linked else 0)
         if not self.chat.temporary:
             step["transcript"] = transcript
         turn.rounds.append(step)
@@ -171,14 +172,14 @@ class _ReplyContext:
     def messages(self, tools_closed, final_retry):
         messages = self.history + self.active
         if tools_closed:
-            notice = prompts.FINAL_RETRY if final_retry else prompts.DEFAULT_TOOLS_CLOSED
+            notice = reply_prompts.FINAL_RETRY if final_retry else reply_prompts.TOOLS_CLOSED
             messages[-1] = _with_status(messages[-1], tool_status=notice)
         if self.turn.placeholder_from:
             first = 0 if self.history else 1  # The active question follows the clock.
             messages[first] = {**messages[first], "content": history_notice(self.linked) + messages[first]["content"]}
             if self.kept:
                 resume = self.kept if self.kept < len(self.history) else len(self.history) + 1
-                messages[resume] = {**messages[resume], "content": prompts.HISTORY_END + messages[resume]["content"]}
+                messages[resume] = {**messages[resume], "content": history_prompts.HISTORY_END + messages[resume]["content"]}
         return messages
 
     def add_results(self, step, reasoning, batch):
@@ -212,7 +213,7 @@ async def _stream_round(pool, context: _ReplyContext, output: _ModelOutput, char
         image["tool_image"] = context.viewer.image
     upstream = pool.stream_reply(
         context.messages(tools_closed, final_retry), model=context.chat.model or None,
-        instructions=context.base + (prompts.CHAT_JSON_INSTRUCTIONS if context.linked else ""),
+        instructions=context.base + (history_prompts.CHAT_JSON_INSTRUCTIONS if context.linked else ""),
         tools_closed=tools_closed, round_details=step, **image, **context.options,
     )
     chunks = []

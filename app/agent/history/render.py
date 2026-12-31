@@ -2,8 +2,8 @@
 
 from typing import Any
 
-from app.agent import prompts
 from app.agent.history.tokens import prose_tokens
+from app.agent.prompts import history as prompts
 from app.chats.turns import ChatTurn
 
 

@@ -7,8 +7,9 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from app import config
-from app.agent import prompts
 from app.agent.history.render import model_history, turn_history
+from app.agent.prompts import history as history_prompts
+from app.agent.prompts import reply as reply_prompts
 from app.agent.temporary import Session
 from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
@@ -167,7 +168,7 @@ class ToolHistoryTests(ChatFixture):
                 results = [json.loads(m["content"]) for m in closed[3::2]]
                 self.assertEqual([result["stdout"] for result in results], ["2\n"] * 2)
                 self.assertEqual([result["code_calls_remaining"] for result in results], [1, 0])
-                self.assertEqual(results[-1]["tool_status"], prompts.DEFAULT_TOOLS_CLOSED)
+                self.assertEqual(results[-1]["tool_status"], reply_prompts.TOOLS_CLOSED)
                 with self.store._connect() as db:
                     row = db.execute("SELECT record FROM turns ORDER BY id DESC LIMIT 1").fetchone()
                 rounds = json.loads(row[0])["rounds"]
@@ -201,7 +202,7 @@ class ToolHistoryTests(ChatFixture):
                     self.assertEqual(request["instructions"], first["instructions"])
                     self.assertEqual(request["tool_choice"], "none")
                     self.assertEqual(request["messages"][2]["reasoning_content"], "Calculate.")
-                self.assertIn(prompts.FINAL_RETRY, retry["messages"][-1]["content"])
+                self.assertIn(reply_prompts.FINAL_RETRY, retry["messages"][-1]["content"])
                 with self.store._connect() as db:
                     record = json.loads(db.execute("SELECT record FROM turns ORDER BY id DESC LIMIT 1").fetchone()[0])
                 self.assertNotRegex(str(record["messages"]), "calls_remaining|tool_status|<tool_call>|Still thinking")
@@ -598,7 +599,7 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["status"] for row in turn.tool_activity], ["interrupted", "completed", "cancelled"])
         self.assertEqual(turn.tool_activity[-1]["error"], "Bash was cancelled.")
         self.assertEqual([m["tool_call_id"] for m in turn.messages[2:]], ["p", "b"])
-        self.assertEqual(model_history(self.chat.turns, "none")[1]["content"], prompts.INTERRUPTED_MARKER)
+        self.assertEqual(model_history(self.chat.turns, "none")[1]["content"], history_prompts.INTERRUPTED_MARKER)
 
     async def test_temporary_limit_during_stop_preserves_cancellation_and_generator_close(self):
         async def stream_reply(*args, **kwargs):
@@ -702,5 +703,5 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         for mode in ("none", "minimal", "placeholder", "full"):
             history = model_history([turn], mode)
             self.assertEqual(history[0]["content"], "Start.")
-            self.assertTrue(history[-1]["content"].endswith(prompts.INTERRUPTED_MARKER))
+            self.assertTrue(history[-1]["content"].endswith(history_prompts.INTERRUPTED_MARKER))
             self.assertEqual(len(history), 4 if mode in ("full", "placeholder") else 2)

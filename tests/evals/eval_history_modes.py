@@ -14,8 +14,9 @@ from unittest.mock import patch
 
 import httpx
 
-from app.agent import prompts, tool_loop
+from app.agent import tool_loop
 from app.agent.history.render import model_history, turn_history
+from app.agent.prompts import history as prompts
 from app.agent.tools.available import select_reply_tools
 from app.api.models import reply_controls
 from app.chats.files import TemporaryFiles

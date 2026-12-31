@@ -17,8 +17,8 @@ from uuid import UUID, uuid4
 
 import httpx
 
-from app.agent import prompts
 from app.agent.history.render import turn_history
+from app.agent.prompts import reply as prompts
 from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
 from app.agent.tools.contract import ToolError

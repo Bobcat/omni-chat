@@ -26,8 +26,10 @@ OmniChat host as a fallback.
   `render.py` builds model messages from earlier turns. `compaction.py`
   budgets history using the same renderer and the estimates in `tokens.py`.
 - `app/upstreams/` handles transport and upstream protocol details.
-  Compose model instructions in the tool loop and keep the prompt
-  text in `app/agent/prompts.py`.
+- Compose model instructions in the tool loop. Keep only text constants
+  in `app/agent/prompts/`. Use `reply.py` for the current reply, `history.py`
+  for earlier turns and selection, and `tools.py` for tool descriptions,
+  parameter descriptions and budget notices.
 - Allow Python and Bash on the direct local listener and, when explicitly
   enabled, through the configured HTTPS tunnel with local models. Each call starts
   in a fresh sandbox with read-only `/input/`, writable `/output/` and

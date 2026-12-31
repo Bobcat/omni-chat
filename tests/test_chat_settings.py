@@ -2,7 +2,7 @@ import json
 from unittest.mock import patch
 from uuid import uuid4
 
-from app.agent import prompts
+from app.agent.prompts import history as prompts
 from app.api.access import GUEST_COOKIE
 from app.chats.store import ChatStore
 from app.main import app

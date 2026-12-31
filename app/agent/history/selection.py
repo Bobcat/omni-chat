@@ -3,9 +3,9 @@
 import asyncio
 import json
 
-from app.agent import prompts
 from app.agent.history.compaction import Plan, fit_selection
 from app.agent.history.tokens import prose_tokens
+from app.agent.prompts import history as prompts
 from app.chats.turns import ChatTurn
 from app.upstreams.llm.client import LLMPool, PoolError
 

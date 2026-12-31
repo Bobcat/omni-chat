@@ -13,8 +13,8 @@ import httpx
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from app.agent import prompts
 from app.agent.history.render import model_history, turn_history
+from app.agent.prompts import reply as prompts
 from app.agent.temporary import TemporaryChats
 from app.agent.tools.web_search import SearchResult, WebSearch
 from app.api.access import GUEST_COOKIE
@@ -307,7 +307,7 @@ class TemporaryChatTests(ChatFixture):
         self.assertNotIn("activity", turn.rounds[0])
         self.assertEqual(requests, [{"query": "weather lang:nl", "count": LIMITS.search_results}])
         self.assertEqual(self.requests[0]["instructions"],
-                         prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.WEB_SEARCH_INSTRUCTIONS)
+                         prompts.ASSISTANT_INSTRUCTIONS + prompts.WEB_SEARCH_INSTRUCTIONS)
         self.assertIn("without personal details", self.requests[0]["tools"][0]["function"]["description"])
         self.assert_empty_store()
 
@@ -506,7 +506,7 @@ class TemporaryChatTests(ChatFixture):
         self.assertFalse(payload["allow_remote"])
         self.assertEqual([tool["function"]["name"] for tool in payload["tools"]], ["web_search"])
         self.assertEqual(payload["instructions"],
-                         prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.WEB_SEARCH_INSTRUCTIONS)
+                         prompts.ASSISTANT_INSTRUCTIONS + prompts.WEB_SEARCH_INSTRUCTIONS)
         call = {"id": "p", "type": "function", "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}}
         self.replies.append(f"event: response.completed\ndata: {json.dumps({'tool_calls': [call]})}\n")
         denied = self.post("messages", key=key, headers=headers, json={
@@ -635,7 +635,7 @@ class TemporaryChatTests(ChatFixture):
                 payload = self.requests[-1]
                 self.assertEqual([t["function"]["name"] for t in payload.get("tools", [])], expected)
                 extra = prompts.CHAT_FILE_INSTRUCTIONS if expected else ""
-                self.assertEqual(payload["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + extra)
+                self.assertEqual(payload["instructions"], prompts.ASSISTANT_INSTRUCTIONS + extra)
         self.assert_empty_store()
 
     def test_local_execution_tools_use_the_temporary_guest_and_leave_no_history(self):

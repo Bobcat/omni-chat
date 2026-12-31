@@ -12,8 +12,9 @@ from unittest.mock import patch
 
 import httpx
 
-from app.agent import prompts, tool_loop
+from app.agent import tool_loop
 from app.agent.history import compaction
+from app.agent.prompts import history as prompts
 from app.agent.tools.available import select_reply_tools
 from app.agent.tools.web_search import WebSearch
 from app.api.models import reply_controls

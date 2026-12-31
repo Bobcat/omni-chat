@@ -6,7 +6,7 @@ from dataclasses import replace
 import json
 from time import monotonic, time
 
-from app.agent import prompts
+from app.agent.prompts import tools as prompts
 from app.agent.tools.contract import Completed, MalformedToolArguments, PreparedCall, ReplyTool, ToolError
 from app.chats.files import ChatFiles, TemporaryFiles, UploadLimit
 from app.config import LIMITS
@@ -24,7 +24,7 @@ class Bash(ReplyTool):
         "type": "function",
         "function": {
             "name": "bash",
-            "description": prompts.DEFAULT_BASH_DESCRIPTION.format(max_bytes=ADVERTISED_CODE_BYTES),
+            "description": prompts.BASH_DESCRIPTION.format(max_bytes=ADVERTISED_CODE_BYTES),
             "parameters": {
                 "type": "object",
                 "properties": {"command": {"type": "string", "maxLength": ADVERTISED_CODE_BYTES}},

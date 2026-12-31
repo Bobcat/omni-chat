@@ -4,7 +4,8 @@ import asyncio
 import json
 from unittest.mock import patch
 
-from app.agent import prompts
+from app.agent.prompts import history as history_prompts
+from app.agent.prompts import reply as reply_prompts
 from app.agent.tool_loop import Conversation
 from app.agent.tools.bash import Bash
 from app.chats.store import ChatLimit
@@ -49,7 +50,7 @@ class TraceTests(ChatFixture):
                 self.assertNotIn("/chat.json", self.requests[-1]["instructions"])
                 self.assertNotIn("transcript", self.requests[-1])
                 if public_files and runner:
-                    self.assertIn(prompts.CHAT_FILE_INSTRUCTIONS, self.requests[-1]["instructions"])
+                    self.assertIn(reply_prompts.CHAT_FILE_INSTRUCTIONS, self.requests[-1]["instructions"])
                     self.assertEqual(self.requests[-1]["tools"][0]["function"]["name"], "bash")
 
     @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", True)
@@ -70,7 +71,7 @@ class TraceTests(ChatFixture):
         self.assertEqual([step["transcript"] for step in saved["rounds"]], expected)
         self.assertEqual([t["exchange"]["metadata"]["transcript"] for t in traces], expected)
         first, second = [t["exchange"]["request"] for t in traces]
-        self.assertIn(prompts.CHAT_JSON_INSTRUCTIONS, first["instructions"])
+        self.assertIn(history_prompts.CHAT_JSON_INSTRUCTIONS, first["instructions"])
         self.assertEqual(first["tools"], second["tools"])
         self.assertEqual(first["instructions"], second["instructions"])
         self.assertEqual(second["tool_choice"], "none")

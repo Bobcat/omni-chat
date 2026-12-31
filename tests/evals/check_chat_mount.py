@@ -5,7 +5,8 @@ import json
 import secrets
 from unittest.mock import patch
 
-from app.agent import prompts, tool_loop
+from app.agent import tool_loop
+from app.agent.prompts import history as prompts
 from app.agent.tools.available import select_reply_tools
 from app.chats.files import TemporaryFiles
 from app.upstreams.sandbox.client import SandboxPool

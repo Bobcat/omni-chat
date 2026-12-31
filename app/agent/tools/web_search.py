@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from app.agent import prompts
+from app.agent.prompts import tools as prompts
 from app.agent.tools.contract import Completed, MalformedToolArguments, PreparedCall, ToolError
 from app.config import LIMITS
 
@@ -20,7 +20,7 @@ WEB_SEARCH_TOOL = {
     "type": "function",
     "function": {
         "name": "web_search",
-        "description": prompts.DEFAULT_WEB_SEARCH_DESCRIPTION,
+        "description": prompts.WEB_SEARCH_DESCRIPTION,
         "parameters": {
             "type": "object",
             "properties": {
@@ -28,18 +28,18 @@ WEB_SEARCH_TOOL = {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": LIMITS.search_query_chars,
-                    "description": prompts.DEFAULT_WEB_SEARCH_QUERY_DESCRIPTION,
+                    "description": prompts.WEB_SEARCH_QUERY_DESCRIPTION,
                 },
                 "language": {
                     "type": "string",
                     "pattern": r"^[a-z]{2,3}(,[a-z]{2,3})?$",
-                    "description": prompts.DEFAULT_WEB_SEARCH_LANGUAGE_DESCRIPTION,
+                    "description": prompts.WEB_SEARCH_LANGUAGE_DESCRIPTION,
                 },
                 "recent_days": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": LIMITS.search_days,
-                    "description": prompts.DEFAULT_WEB_SEARCH_RECENT_DAYS_DESCRIPTION,
+                    "description": prompts.WEB_SEARCH_RECENT_DAYS_DESCRIPTION,
                 },
             },
             "required": ["query", "language"],
@@ -197,7 +197,7 @@ class SearchTurn:
 
     @property
     def unavailable_reason(self) -> str | None:
-        return None if self.budget else "The search budget for this reply was reached."
+        return None if self.budget else prompts.SEARCH_BUDGET_REACHED
 
     def budget_status(self) -> dict[str, int | str]:
         if self.budget:

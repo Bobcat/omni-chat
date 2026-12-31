@@ -4,7 +4,7 @@ import asyncio
 import json
 from time import monotonic
 
-from app.agent import prompts
+from app.agent.prompts import tools as prompts
 from app.agent.tools.contract import Completed, PreparedCall, ToolError
 from app.config import LIMITS
 from app.upstreams.sandbox.client import SandboxError
@@ -28,7 +28,7 @@ class ViewImage:
     @property
     def unavailable_reason(self):
         if not self.budget:
-            return "The image budget for this reply was reached."
+            return prompts.IMAGE_BUDGET_REACHED
         return None if self.runner.available else "Image viewing is unavailable."
 
     def budget_status(self):

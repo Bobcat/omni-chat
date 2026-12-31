@@ -7,7 +7,7 @@ from secrets import token_hex
 from time import time, time_ns
 from urllib.parse import urlsplit
 
-from app.agent import prompts
+from app.agent.prompts import tools as prompts
 from app.agent.tools.contract import Completed, PreparedCall, ToolError
 from app.agent.tools.web_search import Sources
 from app.chats.files import TemporaryFiles
@@ -48,7 +48,7 @@ class FetchTurn:
 
     @property
     def unavailable_reason(self):
-        return None if self.budget else "The fetch budget for this reply was reached."
+        return None if self.budget else prompts.FETCH_BUDGET_REACHED
 
     def budget_status(self):
         return {"fetch_calls_remaining": self.budget}

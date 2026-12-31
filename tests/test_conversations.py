@@ -14,9 +14,9 @@ import httpx
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app.agent import prompts
 from app.agent.history.render import model_history
-from app.agent.prompts import INTERRUPTED_MARKER
+from app.agent.prompts import reply as prompts
+from app.agent.prompts.history import INTERRUPTED_MARKER
 from app.agent.tool_loop import Conversation
 from app.agent.tools.web_search import SearchResult, WebSearch
 from app.api.access import GUEST_COOKIE
@@ -924,7 +924,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ordered["messages"][-2]["content"].startswith(clock))
         self.assertEqual(ordered["messages"][-1], user)
         self.assertNotIn(clock, ordered["instructions"])
-        self.assertEqual(ordered["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS)
+        self.assertEqual(ordered["instructions"], prompts.ASSISTANT_INSTRUCTIONS)
         self.assertEqual(leading["messages"], [*history, user])
         self.assertTrue(leading["instructions"].startswith(ordered["instructions"] + "\n\n" + clock))
 
@@ -1059,7 +1059,7 @@ class ModelPoolTests(unittest.IsolatedAsyncioTestCase):
         ])
         [payload] = requests
         self.assertNotIn("stream_batch_ms", payload)
-        self.assertEqual(payload["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.DEFAULT_VOICE_INSTRUCTIONS)
+        self.assertEqual(payload["instructions"], prompts.ASSISTANT_INSTRUCTIONS + prompts.VOICE_INSTRUCTIONS)
 
     async def test_context_usage_requires_a_positive_integer_limit(self):
         for limit in ({}, {"engine_context_window": 0}, {"engine_context_window": "4096"}):

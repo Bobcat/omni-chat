@@ -10,7 +10,8 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi.testclient import TestClient
 
-from app.agent import prompts
+from app.agent.prompts import reply as reply_prompts
+from app.agent.prompts import tools as tool_prompts
 from app.agent.tools.web_search import SearchResult, WebSearch
 from app.api.access import GUEST_COOKIE
 from app.chats.store import GUEST_AGE_S, ChatStore
@@ -120,8 +121,8 @@ class ChatToolTests(ChatFixture):
         self.assertEqual(len(events), 2)
         text, after_search, final = self.requests[:3]
         self.assertEqual([tool["function"]["name"] for tool in text["tools"]], ["web_search", "bash"])
-        self.assertEqual(text["instructions"], prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
-                         + prompts.WEB_SEARCH_INSTRUCTIONS + prompts.CHAT_FILE_INSTRUCTIONS)
+        self.assertEqual(text["instructions"], reply_prompts.ASSISTANT_INSTRUCTIONS
+                         + reply_prompts.WEB_SEARCH_INSTRUCTIONS + reply_prompts.CHAT_FILE_INSTRUCTIONS)
         for request in (after_search, final):
             self.assertEqual(request["tools"], text["tools"])
             self.assertEqual(request["instructions"], text["instructions"])
@@ -134,7 +135,7 @@ class ChatToolTests(ChatFixture):
             for typed, spoken in zip(self.requests[:3], voice):
                 self.assertEqual(spoken.get("tools"), typed.get("tools"))
                 self.assertEqual(spoken.get("tool_choice"), typed.get("tool_choice"))
-                self.assertEqual(spoken["instructions"], typed["instructions"] + prompts.DEFAULT_VOICE_INSTRUCTIONS)
+                self.assertEqual(spoken["instructions"], typed["instructions"] + reply_prompts.VOICE_INSTRUCTIONS)
             last = voice[-1]
             results = [m for m in last["messages"] if m["role"] == "tool"][-len(lookups + programs):]
             self.assertEqual([m["tool_call_id"] for m in results], [c["id"] for c in lookups + programs])
@@ -176,7 +177,7 @@ class ChatToolTests(ChatFixture):
                     self.assertEqual(error["code"], "model_error")
                     self.assertEqual(error["message"], "llm-pool requested an unavailable tool.")
                     self.assertEqual([t["function"]["name"] for t in self.requests[-1]["tools"]], ["web_search"])
-                    self.assertNotIn(prompts.CHAT_FILE_INSTRUCTIONS, self.requests[-1]["instructions"])
+                    self.assertNotIn(reply_prompts.CHAT_FILE_INSTRUCTIONS, self.requests[-1]["instructions"])
         self.runner.run.assert_not_awaited()
 
     @patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "none")
@@ -258,7 +259,7 @@ class ChatToolTests(ChatFixture):
                          [["web_search", "bash"]] * 3)
         self.assertTrue(all("tool_choice" not in request for request in self.requests))
         denied, found = [json.loads(m["content"]) for m in self.requests[-1]["messages"][-2:]]
-        self.assertEqual(prompts.CODE_EXHAUSTED, denied["error"])
+        self.assertEqual(tool_prompts.CODE_EXHAUSTED, denied["error"])
         self.assertEqual(denied["code_calls_remaining"], 0)
         self.assertEqual(found["search_calls_remaining"], LIMITS.search_calls_per_reply - 1)
         self.assertEqual(self.requests[-1]["messages"][2]["reasoning_content"], "Check the result.")
@@ -294,7 +295,7 @@ class ChatToolTests(ChatFixture):
         for request in self.requests:
             self.assertNotIn("search", request["instructions"].lower())
             self.assertEqual(request["instructions"],
-                             prompts.DEFAULT_ASSISTANT_INSTRUCTIONS + prompts.CHAT_FILE_INSTRUCTIONS)
+                             reply_prompts.ASSISTANT_INSTRUCTIONS + reply_prompts.CHAT_FILE_INSTRUCTIONS)
         self.assertIn('"type": "done"', response.text)
         self.assertEqual(self.runner.run.await_count, 2)
         self.assertEqual(command, self.runner.run.await_args_list[0].kwargs["code"])
@@ -314,7 +315,7 @@ class ChatToolTests(ChatFixture):
             response = exposed.post(f"{chat}/messages", json={"text": "Hi."})
         self.assertIn('"type": "done"', response.text)
         self.assertNotIn("tools", self.requests[-1])
-        self.assertNotIn(prompts.CHAT_FILE_INSTRUCTIONS, self.requests[-1]["instructions"])
+        self.assertNotIn(reply_prompts.CHAT_FILE_INSTRUCTIONS, self.requests[-1]["instructions"])
         summary = "[Tools used: bash (succeeded), bash (succeeded)]\n\nResult."
         self.assertEqual(self.requests[-1]["messages"][1]["content"], summary)
 
@@ -389,7 +390,7 @@ class ChatToolTests(ChatFixture):
         results = [m for m in self.requests[8]["messages"] if m["role"] == "tool"]
         self.assertEqual([m["tool_call_id"] for m in results], [f"call-{i}" for i in range(8)])
         self.assertEqual([json.loads(m["content"])["code_calls_remaining"] for m in results], list(range(7, -1, -1)))
-        self.assertEqual(json.loads(results[-1]["content"])["tool_status"], prompts.DEFAULT_TOOLS_CLOSED)
+        self.assertEqual(json.loads(results[-1]["content"])["tool_status"], reply_prompts.TOOLS_CLOSED)
         self.assertEqual(json.loads(self.requests[2]["messages"][-3]["content"]), {
             "stdout": "Archive metadata\n", "stderr": "", "exit_code": 0, "code_calls_remaining": 7, "truncated": True, "stopped": False,
             "stdout_truncated": True, "stderr_truncated": False,

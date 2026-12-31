@@ -7,10 +7,11 @@ from unittest.mock import patch
 
 import httpx
 
-from app.agent import prompts
 from app.agent.history.compaction import compact as plan_history, _previous_size, _saving
 from app.agent.history.render import history_notice, model_history, turn_history
 from app.agent.history.tokens import message_tokens, tokens
+from app.agent.prompts import history as history_prompts
+from app.agent.prompts import reply as reply_prompts
 from app.chats.turns import ChatJSON, ChatTurn
 from app.config import LIMITS, Limits
 from app.main import app
@@ -310,7 +311,7 @@ class AutoRetryTests(ChatFixture):
         first, retry = [trace["exchange"] for trace in traces]
         self.assertIn("turns[0].messages[2]", first["request"]["messages"][2]["content"])
         self.assertEqual(retry["metadata"]["history_messages"], 0)
-        self.assertEqual(retry["request"]["messages"][1]["content"], prompts.HISTORY_OMITTED + "Question")
+        self.assertEqual(retry["request"]["messages"][1]["content"], history_prompts.HISTORY_OMITTED + "Question")
         saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
         self.assertEqual((saved["placeholder_from"], saved["full_from"]), (1, 1))
 
@@ -327,7 +328,7 @@ class AutoRetryTests(ChatFixture):
         self.assertEqual(final["type"], "done")
         first, last = [trace["exchange"] for trace in traces]
         self.assertEqual(traces[1]["reuse"], len(first["request"]["messages"]))
-        self.assertEqual(first["request"]["messages"][1]["content"], prompts.HISTORY_OMITTED + "Question")
+        self.assertEqual(first["request"]["messages"][1]["content"], history_prompts.HISTORY_OMITTED + "Question")
         self.assertEqual(last["metadata"]["transcript"]["state"], "no_eligible_tools")
         self.assertEqual(last["request"]["instructions"], first["request"]["instructions"])
         self.assertIn("/chat.json", last["request"]["instructions"])
@@ -349,10 +350,10 @@ class AutoRetryTests(ChatFixture):
         first = traces[0]["exchange"]
         self.assertEqual(first["metadata"]["history_messages"], 6)
         history = first["request"]["messages"][:6]
-        self.assertEqual(history[0]["content"], prompts.HISTORY_OMITTED + prompts.HISTORY_START + "Question")
+        self.assertEqual(history[0]["content"], history_prompts.HISTORY_OMITTED + history_prompts.HISTORY_START + "Question")
         self.assertIn("Opening.\n\n[Middle omitted. See /chat.json at turns[0].]", history[1]["content"])
         self.assertTrue(history[1]["content"].endswith("Closing."))
-        self.assertEqual(history[2], {"role": "user", "content": prompts.HISTORY_END + "Question"})
+        self.assertEqual(history[2], {"role": "user", "content": history_prompts.HISTORY_END + "Question"})
         self.assertEqual([m["content"] for m in history[3::2]], ["Second", "Third"])
         self.assertEqual(traces[1]["reuse"], 8)
         snapshot = json.loads(self.runner.run.await_args.kwargs["chat_json"])
@@ -377,8 +378,8 @@ class AutoRetryTests(ChatFixture):
         # A rejection that moves the cut again cannot reuse the narrower selection.
         traces, final = self.send(REFUSED, response("Recovered"))
         self.assertEqual(final["type"], "done")
-        self.assertIn(prompts.HISTORY_START, traces[0]["exchange"]["request"]["messages"][0]["content"])
-        self.assertNotIn(prompts.HISTORY_START, self.requests[-1]["messages"][0]["content"])
+        self.assertIn(history_prompts.HISTORY_START, traces[0]["exchange"]["request"]["messages"][0]["content"])
+        self.assertNotIn(history_prompts.HISTORY_START, self.requests[-1]["messages"][0]["content"])
         self.assertNotIn("selection", saved(final))
         self.assertGreater(saved(final)["placeholder_from"], 1)
         select.assert_awaited_once()
@@ -405,7 +406,7 @@ class AutoRetryTests(ChatFixture):
         self.assertEqual([t["round"] for t in traces], [1, 2, 3, 4])
         for request in self.requests[-2:]:
             self.assertEqual(request["tool_choice"], "none")
-            self.assertIn(prompts.FINAL_RETRY, request["messages"][-1]["content"])
+            self.assertIn(reply_prompts.FINAL_RETRY, request["messages"][-1]["content"])
         self.runner.run.assert_awaited_once()
 
     def test_later_rejection_preserves_live_reasoning_and_published_output(self):
