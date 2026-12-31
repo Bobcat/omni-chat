@@ -108,7 +108,6 @@ function showExchange({ request, response, metadata, prompt_text }, side, displa
     if (!response) body.append(element("p", "No model output received"));
     else {
       if (response.finish_reason) body.append(element("small", `Finish · ${response.finish_reason}`));
-      if (response.discarded_tool) body.append(discardedTool(response.discarded_tool));
       if (response.reasoning_text) body.append(section("Reasoning", response.reasoning_text, "turn-reasoning"));
       if (response.output_text) body.append(element("strong", "Assistant", "turn-assistant"), element("p", response.output_text));
       for (const call of response.tool_calls ?? []) body.append(showCall(call));
@@ -169,10 +168,6 @@ function showMessage({ role, content, reasoning_content, tool_calls, tool_call_i
   return block;
 }
 
-function discardedTool(name) {
-  return element("p", `Output limit reached · ${name} discarded before execution`);
-}
-
 function showRound(step, { messages, transcript_access, rounds }) {
   const block = element("section");
   const heading = element("h3", `Round ${step.number}`);
@@ -180,7 +175,6 @@ function showRound(step, { messages, transcript_access, rounds }) {
   block.dataset.round = step.number;
   block.append(heading, showTranscript(transcript_access, step.transcript), showUsage(step.metrics));
   showImage(block, step.image);
-  if (step.discarded_tool) block.append(discardedTool(step.discarded_tool));
   if (step.reasoning) {
     const { head, tail, original_bytes } = step.reasoning;
     const gap = original_bytes - new TextEncoder().encode(head + tail).length;

@@ -45,10 +45,8 @@ TOOLS_CLOSED = (
 )
 FINAL_RETRY = "No tool calls are possible. Answer the user now in plain text with only verified results."
 
-TOOL_CUT_OFF = (
-    "Your last tool request reached the output limit. All calls in that request were discarded."
-    " Nothing from that request ran or was saved. Continue with smaller calls."
-)
+OUTPUT_CUT_OFF = "Your last response reached the output limit. Any tool calls in it were discarded and did not run."
+CONTINUE_REPLY = " Continue where you stopped, with smaller calls."
 SPLIT_COMMAND = (
     " For long files, write one part per response to /output/. Use cat > for the first part and cat >> for the rest."
 )

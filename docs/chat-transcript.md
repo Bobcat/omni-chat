@@ -125,8 +125,7 @@ the Python program from round 1, its result and the answer from round 2.
 | `rounds` | One entry per model call, numbered from 1. `assistant_message` is a zero-based index into `messages`. Omit the index if the round produced no message. |
 | `rounds[].status` | A finished round is `completed`, `interrupted`, `timeout`, `context_limit_exceeded` on a retried rejection, or `failed`. |
 | `rounds[].transcript` | The [snapshot decision](chat-inspector.md#transcript-availability-in-each-round) before this model call. Only `available` includes the exact UTF-8 byte count. It means the file was ready. A tool may never have read it. Missing data stays unknown. |
-| `rounds[].finish_reason` | LLM Pool’s reported `stop`, `length`, `tool_calls` or `cancelled` value. Omit other or missing values. A completed round can reach the output limit during an answer or a tool request. |
-| `rounds[].discarded_tool` | Name of a tool cut off by the output limit, or `unknown` if the pool could not identify it. No calls in that batch ran. A later round may retry. |
+| `rounds[].finish_reason` | LLM Pool’s reported `stop`, `length`, `tool_calls` or `cancelled` value. Omit other or missing values. A completed round can reach the output limit during an answer or a tool request. OmniChat can continue up to twice while tools are open. No calls from a cut-off round run. |
 | `rounds[].tools` | One entry per requested call in model order. Each has `call_id` and `name`. Record `outcome`, `truncated`, `files`, `wait_ms` and `run_ms` when known. |
 | `rounds[].prior_reasoning_omitted` | Auto records `true` when the request omitted earlier reasoning. The size estimate must avoid subtracting it twice. |
 | `rounds[].header_tokens` | Auto's estimate for instructions, tool definitions, clock and notices. |

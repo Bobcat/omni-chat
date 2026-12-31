@@ -49,6 +49,16 @@ def _round_metrics(metrics: dict) -> dict[str, int | float]:
     return result
 
 
+def _only_reasoning(step: dict) -> bool:
+    # A buffered tool request can consume tokens without producing visible text.
+    metrics = step.get("metrics", {})
+    output = metrics.get("engine_output_tokens")
+    reasoning = metrics.get("engine_reasoning_tokens")
+    if output is None or reasoning is None:
+        return bool(reasoning) or "reasoning" in step
+    return reasoning > 0 and output <= reasoning + 16  # Allow for message headers.
+
+
 def _check_reply_error(raw: str | bytes, key: str, emitted: bool = False) -> None:
     try:
         payload = json.loads(raw)
@@ -349,27 +359,21 @@ class LLMPool:
                             calls = completed.get("tool_calls", [])
                             if not isinstance(calls, list):
                                 raise PoolError("llm-pool sent invalid tool calls.")
-                            discarded = completed.get("discarded_tool")
                             if reason == "length" and calls:
                                 raise PoolError("llm-pool sent tool calls after reaching the output limit.")
-                            if discarded is not None:
-                                names = {t["function"]["name"] for t in tools or ()}
-                                if (reason != "length" or not names or tools_closed or not isinstance(discarded, str)
-                                        or discarded not in names | {"unknown"}):
-                                    raise PoolError("llm-pool sent an invalid discarded tool.")
+                            can_continue = reason == "length" and tools and not tools_closed and round_details is not None
                             if text_filter is not None:
                                 tail = text_filter.finish()
                                 has_answer_text |= bool(tail.strip())
                                 if tail:
                                     yield tail
-                                if text_filter.discarded and not (discarded or tools_closed or has_answer_text or calls):
+                                if text_filter.discarded and not (can_continue or tools_closed or has_answer_text or calls):
                                     raise PoolError("The model tried to call a tool instead of answering.")
-                            if discarded and round_details is not None:
-                                round_details["discarded_tool"] = discarded
-                                return
                             if calls:
                                 yield calls
                             elif not has_answer_text:
+                                if can_continue and not _only_reasoning(round_details):
+                                    return
                                 if reason == "length":
                                     raise PoolError(
                                         "The model used its output limit before answering. "

@@ -35,7 +35,6 @@ STORED = {**SAVED, "mode": "auto", "placeholder_from": 3, "full_from": 3, "trans
     *[{**SAVED["rounds"][1], "number": i, "transcript": CLOSED,
        "image": {"call_id": "c1", "token_bound": 576}} for i in range(2, 6)],
 ]}
-STORED["rounds"][1].update(finish_reason="length", discarded_tool="bash")
 
 
 def exchange(n, messages, *, reuse=0):
@@ -45,8 +44,6 @@ def exchange(n, messages, *, reuse=0):
     if n == 1:
         request["tools"] = TOOLS
         reply.update(tool_calls=[CALL], finish_reason="tool_calls")
-    elif n == 2:
-        reply.update(finish_reason="length", discarded_tool="bash")
     return {"type": "pool_trace", "round": n, **({"reuse": reuse} if reuse else {}), "exchange": {
         "round": n, "request": request, "response": reply,
         "metadata": {"mode": "auto", "history_messages": len(HISTORY), "state": "completed",
@@ -190,8 +187,6 @@ def exercise(browser, url, public, screenshots):
                 stream += [exchange(1, BASE), {"type": "model_round", "round": 2}]
             elif len(requests) == 4:
                 stream += [{"type": "model_round", "round": 1}, {"type": "delta", "text": "Partial"}]
-            elif len(requests) == 5:
-                stream = [{"type": "done", "turn_id": 20, "tool_truncated": True}]
             else:
                 stream = [{"type": "delta", "text": "OK."}, {"type": "done", "turn_id": 20}]
             return route.fulfill(content_type="application/x-ndjson", body="".join(json.dumps(e) + "\n" for e in stream))
@@ -292,7 +287,6 @@ def exercise(browser, url, public, screenshots):
     btn("Previous round").click()
     btn("Response").click()
     expect(panel).to_contain_text(closed)
-    expect(panel).to_contain_text("bash discarded before execution")
     for _ in range(2):
         btn("Next round").click()
         expect(panel).to_contain_text("Trace gap")
@@ -322,7 +316,6 @@ def exercise(browser, url, public, screenshots):
     expect(panel).to_contain_text("Kept turns[0, 2]")
     expect(panel).to_contain_text("Full from turns[3]")
     expect(panel.locator("[data-round='1']")).to_contain_text(available)
-    expect(panel.locator("[data-round='2']")).to_contain_text("bash discarded before execution")
     expect(panel.locator("[data-round='5']")).to_contain_text(closed)
     expect(panel.locator("[data-round='5']")).to_contain_text("Image · c1 · up to 576 tokens")
     btn("Response").click()
@@ -387,7 +380,6 @@ def exercise(browser, url, public, screenshots):
     send()
     page.set_viewport_size({"width": 1440, "height": 900})
     expect(inspect).to_have_count(5)
-    expect(page.locator(".assistant").last).to_contain_text("The last tool request did not run.")
     page.locator(".assistant").first.hover()
     inspect.first.click()
     expect(panel).to_contain_text("Prompt 1")

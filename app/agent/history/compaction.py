@@ -13,8 +13,8 @@ from app.config import LIMITS
 def _previous_size(previous: ChatTurn, header: int) -> int | None:
     if previous.status != "completed" or not previous.rounds:
         return None
-    # A recovery prompt and discarded arguments do not appear in the next turn.
-    if any("discarded_tool" in step for step in previous.rounds):
+    # A live continuation request is absent from the next turn's history.
+    if any(step.get("finish_reason") == "length" for step in previous.rounds[:-1]):
         return None
     last = previous.rounds[-1]
     if "image" in last:

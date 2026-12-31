@@ -144,16 +144,16 @@ class RoundRecordTests(ChatFixture):
     def test_cut_request_retries_with_plan_and_no_phantom_calls_even_after_reopen(self):
         self.set_settings(self.path, "full")
         self.replies.extend([
-            response("Building.", finish_reason="length", discarded_tool="bash", reasoning_text="Plan"),
+            response("Building.", finish_reason="length", reasoning_text="Plan"),
             response(tool_calls=[BASH], finish_reason="tool_calls"),
             response("Done.", finish_reason="stop"),
         ])
         result = self.client.post(self.path + "/messages?dev", json={"text": "Question"})
         events = [json.loads(line) for line in result.text.splitlines()]
         self.assertEqual(events[-1]["type"], "done")
-        self.assertNotIn("tool_truncated", events[-1])
+        self.assertNotIn("answer_truncated", events[-1])
         traces = [e for e in events if e["type"] == "pool_trace"]
-        self.assertEqual(traces[0]["exchange"]["response"]["discarded_tool"], "bash")
+        self.assertEqual(traces[0]["exchange"]["response"]["finish_reason"], "length")
         self.assertEqual(len(traces), 3)
         assistant, hint = self.requests[1]["messages"][-2:]
         self.assertEqual(assistant, {"role": "assistant", "content": "Building.", "reasoning_content": "Plan"})
@@ -163,32 +163,29 @@ class RoundRecordTests(ChatFixture):
         self.runner.run.assert_awaited_once()
         turn = self.restored()
         self.assertEqual(turn.assistant, "Building.\n\nDone.")
-        self.assertEqual(turn.rounds[0]["discarded_tool"], "bash")
+        self.assertEqual(turn.rounds[0]["finish_reason"], "length")
         self.assertEqual(len(turn.tool_activity), 1)
         self.assertNotIn("cat >>", turn.to_json())
         self.assertNotIn("Plan", str(turn_history(turn, "full")))
 
-    def test_three_cuts_end_with_a_specific_notice_and_do_not_execute_anything(self):
-        self.replies.extend([response(finish_reason="length", discarded_tool="bash")] * 3)
+    def test_three_silent_cuts_end_with_the_existing_notice_and_do_not_execute_anything(self):
+        self.replies.extend([response(finish_reason="length")] * 3)
         result = self.client.post(self.path + "/messages", json={"text": "Question"})
         terminal = json.loads(result.text.splitlines()[-1])
         self.assertEqual(terminal["type"], "done")
-        self.assertTrue(terminal["tool_truncated"])
+        self.assertTrue(terminal["answer_truncated"])
         self.assertEqual(len(self.requests), 3)
         self.runner.run.assert_not_awaited()
         app.state.conversations.clear()
         [saved] = self.client.get(self.path).json()["turns"]
-        self.assertTrue(saved["tool_truncated"])
+        self.assertTrue(saved["answer_truncated"])
         self.assertEqual(saved["tool_activity"], [])
         self.assertEqual(len(self.restored().rounds), 3)
 
-        for mode in ("none", "minimal", "placeholder", "full", "auto"):
-            self.assertIn("did not run", turn_history(self.restored(), mode)[-1]["content"])
-
-    def test_tools_can_close_between_a_discarded_call_and_recovery(self):
+    def test_tools_can_close_between_a_cutoff_and_recovery(self):
         self.replies.extend([
             response(tool_calls=[BASH], finish_reason="tool_calls"),
-            response("Writing.", finish_reason="length", discarded_tool="bash"),
+            response("Writing.", finish_reason="length"),
             response("Bash became unavailable.", finish_reason="stop"),
         ])
         with patch.object(Bash, "unavailable_reason", property(lambda _: "Offline" if len(self.requests) == 2 else None)):
@@ -197,13 +194,14 @@ class RoundRecordTests(ChatFixture):
         last = self.requests[-1]
         self.assertEqual(last["tool_choice"], "none")
         self.assertIn("Tools are closed", last["messages"][-1]["content"])
+        self.assertIn("did not run", last["messages"][-1]["content"])
         self.assertNotIn("cat >>", last["messages"][-1]["content"])
         self.runner.run.assert_awaited_once()
         self.assertEqual(self.restored().assistant, "Writing.\n\nBash became unavailable.")
 
     def test_completed_recovery_allows_an_empty_final_round_after_a_successful_call(self):
         self.replies.extend([
-            response("Writing.", finish_reason="length", discarded_tool="bash"),
+            response("Writing.", finish_reason="length"),
             response(tool_calls=[BASH], finish_reason="tool_calls"), response(finish_reason="stop"),
         ])
         result = self.client.post(self.path + "/messages", json={"text": "Question"})
@@ -214,7 +212,7 @@ class RoundRecordTests(ChatFixture):
     def test_recovery_retries_without_its_reasoning_only_after_context_rejection(self):
         self.set_settings(self.path, "full")
         self.replies.extend([
-            response("Building.", finish_reason="length", discarded_tool="bash", reasoning_text="Plan"),
+            response("Building.", finish_reason="length", reasoning_text="Plan"),
             event("failed", error={"code": "context_limit_exceeded"}), response("Done.", finish_reason="stop"),
         ])
         result = self.client.post(self.path + "/messages", json={"text": "Question"})
@@ -226,8 +224,9 @@ class RoundRecordTests(ChatFixture):
     def test_context_refusal_drops_both_plans_but_keeps_reasoning_for_executed_calls(self):
         self.replies.extend([
             response(tool_calls=[BASH], finish_reason="tool_calls", reasoning_text="Executed"),
-            response("Writing.", finish_reason="length", discarded_tool="bash", reasoning_text="First"),
-            response(finish_reason="length", discarded_tool="bash", reasoning_text="Second"),
+            response("Writing.", finish_reason="length", reasoning_text="First"),
+            event("metrics", metrics={"engine_output_tokens": 8192, "engine_reasoning_tokens": 3307})
+            + response(finish_reason="length", reasoning_text="Second"),
             event("failed", error={"code": "context_limit_exceeded"}), response("Done.", finish_reason="stop"),
         ])
         result = self.client.post(self.path + "/messages", json={"text": "Question"})
@@ -241,7 +240,7 @@ class RoundRecordTests(ChatFixture):
             from types import SimpleNamespace
             async def stream(*args, round_details, **kwargs):
                 if round_details["number"] == 1:
-                    round_details.update(finish_reason="length", discarded_tool="bash")
+                    round_details.update(finish_reason="length")
                     yield "Working."
                 else:
                     yield "Retry."
@@ -261,7 +260,43 @@ class RoundRecordTests(ChatFixture):
         self.assertFalse(turn.tool_activity)
         self.assertEqual(turn.assistant, "Working.\n\nRetry.")
 
-    def test_output_limit_after_text_is_recorded_without_changing_the_answer(self):
+    def test_plain_text_continues_while_tools_are_open_and_only_the_final_cut_has_a_notice(self):
+        self.replies.extend([response("Part one.", finish_reason="length"), response("Part two.", finish_reason="stop")])
+        result = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertNotIn("answer_truncated", result.text)
+        self.assertIn("Continue where you stopped", self.requests[1]["messages"][-1]["content"])
+        turn = self.restored()
+        self.assertEqual(turn.assistant, "Part one.\n\nPart two.")
+        self.assertEqual(turn_history(turn, "full")[-1]["content"], turn.assistant)
+        self.assertFalse(turn.answer_notice())
+        self.runner.run.assert_not_awaited()
+
+    def test_length_with_only_thinking_and_message_headers_stops(self):
+        self.replies.append(event("metrics", metrics={"engine_output_tokens": 8192, "engine_reasoning_tokens": 8184})
+                            + response(reasoning_text="Still thinking.", finish_reason="length"))
+        result = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertIn("used its output limit before answering", result.text)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.restored().status, "failed")
+
+    def test_reasoning_count_without_an_output_count_does_not_trigger_a_retry(self):
+        self.replies.append(event("metrics", metrics={"engine_reasoning_tokens": 8192})
+                            + response(finish_reason="length"))
+        result = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertIn("used its output limit before answering", result.text)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_no_retry_after_the_tools_close(self):
+        self.replies.extend([response(tool_calls=[BASH], finish_reason="tool_calls"),
+                             response("Partial.", finish_reason="length")])
+        with patch.object(Bash, "unavailable_reason", property(lambda _: "Offline" if len(self.requests) else None)):
+            result = self.client.post(self.path + "/messages", json={"text": "Question"})
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(self.requests[-1]["tool_choice"], "none")
+        self.assertTrue(json.loads(result.text.splitlines()[-1])["answer_truncated"])
+
+    def test_output_limit_after_text_without_tools_is_recorded_without_changing_the_answer(self):
+        app.state.sandbox_pool = None
         key = str(uuid4())
         self.replies.append(response("Part of an answer.", finish_reason="length"))
         reply = self.client.post(self.path + "/messages", json={"text": "Question", "request_id": key})

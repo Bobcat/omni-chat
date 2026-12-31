@@ -176,7 +176,7 @@ class _ReplyContext:
             if messages[-1]["role"] == "tool":
                 messages[-1] = _with_status(messages[-1], tool_status=notice)
             else:
-                messages[-1] = {"role": "user", "content": notice}
+                messages[-1] = {"role": "user", "content": f"{reply_prompts.OUTPUT_CUT_OFF} {notice}"}
         if self.turn.placeholder_from:
             first = 0 if self.history else 1  # The active question follows the clock.
             messages[first] = {**messages[first], "content": history_notice(self.linked) + messages[first]["content"]}
@@ -185,15 +185,15 @@ class _ReplyContext:
                 messages[resume] = {**messages[resume], "content": history_prompts.HISTORY_END + messages[resume]["content"]}
         return messages
 
-    def continue_tool(self, output, handlers):
+    def continue_reply(self, output, bash):
         # The retry is a live instruction. Never invent a call or a tool result in history.
         message = {"role": "assistant", "content": output.text or ""}
         if output.reasoning and self.replay != "never":
             message["reasoning_content"] = output.reasoning
         if message["content"] or "reasoning_content" in message:
             self.active.append(message)
-        hint = reply_prompts.TOOL_CUT_OFF
-        if self.turn.rounds[-1]["discarded_tool"] == "bash" and handlers["bash"].file_access:
+        hint = reply_prompts.OUTPUT_CUT_OFF + reply_prompts.CONTINUE_REPLY
+        if bash and bash.file_access:
             hint += reply_prompts.SPLIT_COMMAND
         self.active.append({"role": "user", "content": hint})
 
@@ -427,7 +427,7 @@ class Conversation:
                         yield trace.event(step, exc.code)
                     continue
 
-                if "discarded_tool" in step:
+                if step.get("finish_reason") == "length" and handlers and not tools_closed:
                     step["status"] = "completed"
                     if recoveries >= 2:
                         break
@@ -436,7 +436,7 @@ class Conversation:
                         yield trace.event(step)
                     if output.text and output.text.strip():
                         yield {"type": "delta", "text": "\n\n"}
-                    context.continue_tool(output, handlers)
+                    context.continue_reply(output, handlers.get("bash") if "bash" not in unavailable else None)
                     retrying = False
                     continue
 

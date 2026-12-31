@@ -161,6 +161,8 @@ class AutoHistoryTests(unittest.TestCase):
         b.update(header_tokens=100, metrics={"engine_prompt_tokens": 5250, "engine_cached_prompt_tokens": 4200,
                                             "engine_output_tokens": 400, "engine_reasoning_tokens": 10})
         self.assertEqual(_previous_size(old, 115), 5250 + 400 - 250 - 10 + 15)
+        with patch.dict(a, finish_reason="length"):
+            self.assertIsNone(_previous_size(old, 115))
         a["reasoning"]["original_bytes"] = 17
         self.assertEqual(_previous_size(old, 100), 5250 + 400 - 5 - 10)
         retained = sum(tokens(m["content"]) for m in turn_history(old, "auto", 0) if m["role"] == "tool")
@@ -250,7 +252,7 @@ class AutoRetryTests(ChatFixture):
     def test_dropping_the_cut_off_plan_preserves_the_auto_compaction_retry(self):
         self.seed()
         _, final = self.send(
-            response("Writing.", finish_reason="length", discarded_tool="bash", reasoning_text="Plan"),
+            response("Writing.", finish_reason="length", reasoning_text="Plan"),
             REFUSED, REFUSED, response("Recovered"),
         )
         self.assertEqual(final["type"], "done")
