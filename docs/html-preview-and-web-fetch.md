@@ -4,9 +4,10 @@ Ask a local model to read a public web page or save a file from a URL.
 It can inspect an image and build an interactive page. Try each revision
 alongside the conversation. The reference and the page survive compaction.
 
-**Phase 0 · 31 December 2026.** The first acceptance test is
-a TI-57 calculator. The new features are local only. Limits below are
-proposals unless marked as existing.
+**Phase 0 · 31 December 2026.** Interactive preview remains blocked.
+Browser history navigation failed the [network check](#browser-isolation).
+The first acceptance test is a TI-57 calculator. The new features are
+local only. Limits below are proposals unless marked as existing.
 
 ## Who can use it
 
@@ -126,8 +127,9 @@ can keep the existing viewer unchanged.
   A document can add its own entries, for example with a fragment link.
   In `srcdoc`, an ordinary `href="#part"` can try to reload the wrapper
   and leave a blocked page. Run a fixed click handler inside the opaque
-  document to set `location.hash` for unhandled fragment links. Preserve
-  the doctype, page state and the page's own click handlers.
+  document to replace the current fragment without adding a history
+  entry. Preserve standards mode, page state and the page's own click
+  handlers. Test uppercase doctypes and leading comments too.
   Dispose of the frame before [pane navigation](../static/src/workflows/chat/panes.js)
   calls `history.go`. Check that Close still works after in-frame navigation
   and that browser Back can return to the previous panel or chat.
@@ -140,6 +142,12 @@ no-store and nosniff headers. Keep HTML inert in messages, Markdown,
 the Inspector and all other previews. Temporary Chat has no Files panel.
 
 ### Browser isolation
+
+**Release blocked.** In a separate VM test with Chrome 159 and both
+headers, the reviewer observed a DNS lookup or a TCP connection on
+browser Back. No HTTP request was needed to contact a destination.
+This fails condition 2 below. Keep generated and uploaded HTML inert,
+including on the local profile. Use only fixed fixtures in isolation.
 
 The [OmniChat policy](../app/main.py) blocks inline scripts.
 [`srcdoc` inherits its parent's policies](https://www.w3.org/TR/CSP3/#security-inherit-csp).
@@ -176,8 +184,9 @@ a network adapter. A fixed app on `127.0.0.1:8700` embedded a wrapper
 on `preview.localhost:8701` over HTTP. With CSP alone the guest still
 observed DNS prefetch, preconnect and WebRTC traffic. With CSP and
 `Connection-Allowlist: ()` it observed none of the tested document
-traffic, including in a nested frame. The counter worked. With the
-handler above, a normal fragment link kept the counter and standards mode.
+traffic during the scripted checks, including in a nested frame. The
+fixture did not exercise browser history traversal. Its fragment handler
+worked with the exact lowercase doctype used in the test.
 
 Before accepting the fixture, the wrapper runs a trusted WebRTC check
 in a blank sandboxed document. It waits for a `ReportingObserver`
@@ -196,11 +205,21 @@ headers in a disposable network. Run only controlled fixtures until then.
 2. The document causes no outbound traffic, including to loopback or
    LAN destinations. Observe DNS, mDNS, prefetch, preconnect, redirects,
    navigation and WebRTC outside the browser. Include a positive
-   control so the observer detects a request when one occurs.
+   control so the observer detects a request when one occurs. Cover
+   browser Back and Forward and the app's `history.back()`. Reject
+   unexpected DNS names even when they differ from the fixture names.
+   Account separately for verified browser background traffic.
+
+Start phase 1 with the history test. Use a fresh document frame with
+`srcdoc` set before insertion. Discard the preflight frame. Removing
+the entire preview before app navigation helped in the VM, but the
+user can press Back directly. A check of `history.length` alone misses
+changes at the history limit and when a forward entry is replaced.
+Test both cases. Never rely on a user disabling browser preloading.
 
 [`connect-src` alone misses channels such as WebRTC](https://github.com/w3c/connection-allowlists).
-Start with desktop Chromium 159 on Linux. Require a verified browser
-version and the enforcement signal. Repeat both release checks in a
+Keep one list of verified browser versions, initially empty. Require a
+listed version and the enforcement signal. Repeat both release checks in a
 normal browser window with the actual wrapper and headers before
 enabling a version. A DNS-only regression can escape the WebRTC check.
 Unknown versions, Firefox, Safari and mobile keep Source and Download
@@ -252,8 +271,9 @@ replies. No filenames or client headers.
 
 Run the service as a dedicated systemd user in a restricted filesystem
 and network namespace. Expose only its runtime, CA roots, designated
-resolver and inherited socket. Use `RestrictAddressFamilies=AF_INET`
-so the worker cannot create new Unix sockets. No home directories,
+resolver and inherited socket. Combine `RestrictAddressFamilies=AF_INET`
+with `SystemCallArchitectures=native` to prevent new Unix sockets
+through a second system call ABI. No home directories,
 other service sockets, application secrets, proxy environment or
 persistent response cache.
 Bound CPU, tasks, memory, lifetime and simultaneous connections. Disable
@@ -412,8 +432,9 @@ Record a refusal before DNS in OmniChat alone.
 
 Return the normalized host and, if connected, the peer IP for each hop.
 Keep this diagnostic data with the chat's tool activity for the Inspector.
-Exclude it from model messages and both saved and active `/chat.json`
-snapshots in [turns.py](../app/chats/turns.py). Delete it with the chat.
+Exclude it from model messages. Filter saved and active turns in
+[`ChatJSON`](../app/chats/turns.py) when building `/chat.json`.
+Storage and the Inspector still need the full record. Delete it with the chat.
 Keep Temporary Chat activity in memory only.
 
 Correlate the Inspector and service journal by `fetch_id`. Never reuse
@@ -579,12 +600,12 @@ the measured row after approval and verify the installed combination
 before enabling it. Check off the phase when its acceptance tests pass.
 A blocked capability can stay disabled while independent phases proceed.
 
-- [x] **0. Prove the boundaries.** Published the offline
+- [x] **0. Test the boundaries.** Published the offline
   [browser checks](https://github.com/Bobcat/spa-foundation/pull/7)
   and [network and worker checks](https://github.com/Bobcat/web-fetch/pull/1).
-  No production paths enabled. The actual wrapper and deployment rules
-  still need their own checks.
-- [ ] **1. Foundation viewer.** Add Source, Preview, Restart and
+  Browser history failed the network check. No production paths enabled.
+- [ ] **1. Foundation viewer.** First verify browser history isolation.
+  If it fails, keep Preview disabled. Add Source, Preview, Restart and
   disposal in `file-viewer/`. Exercise a self-contained calculator,
   unsupported content, resize and replacement in the feature demo.
   Verify that apps without a configured preview site remain inert.
@@ -687,7 +708,7 @@ Record totals, phase deltas and reviewed implementation commits.
 | Phase | OmniChat Python | OmniChat UI | Foundation | web-fetch | LLM Pool | Sandbox Pool | Total (Δ) | Commits |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | Baseline | 5,039 | 6,058 | 861 | 0 | 8,314 | 1,748 | 22,020 | [OmniChat](https://github.com/Bobcat/omni-chat/commit/da0a2ee5a3ff9ac7cf0dfc23fe8f7e1e0e10df87) · [Foundation](https://github.com/Bobcat/spa-foundation/commit/4b0431db0f79b830926659f5b2541d24de2de778) · [LLM Pool](https://github.com/Bobcat/llm-pool/commit/32ad0db4a3357e14b61653283d80ea3fd7058160) · [Sandbox Pool](https://github.com/Bobcat/sandbox-pool/commit/0f74355aa1c0fab544dd2b59a8e379a74b9a0e2c) |
-| 0. Evidence | | | | | | | | |
+| 0. Evidence | 5,039 | 6,058 | 861 | 0 | 8,314 | 1,748 | 22,020 (0) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/a95f6b04cfbead5bdd4f04909d4583d0d52e3adb) · [Foundation](https://github.com/Bobcat/spa-foundation/commit/b93898202b40de4f152ac339ce6813454efa4c20) · [web-fetch](https://github.com/Bobcat/web-fetch/commit/2cb83f087705ac4446940ba764e1fee80b1367c2) |
 | 1. Foundation | | | | | | | | |
 | 2. Files | | | | | | | | |
 | 3. Service | | | | | | | | |
