@@ -637,7 +637,7 @@ A blocked capability can stay disabled while independent phases proceed.
   README. Verify startup refusal, peer rejection, resource recovery,
   cancellation, journal redaction and independent network enforcement
   after restart, filter reload, VPN changes and public address changes.
-- [ ] **4. Web tools.** Integrate direct links, saving, image search
+- [x] **4. Web tools.** Integrate direct links, saving, image search
   and citations. Test a user URL without search, a public redirect,
   missing content, a CSV used by Bash, missing or broken original image
   URLs, quotas, parallel calls and deletion. Reject partial URLs,
@@ -774,7 +774,7 @@ against an estimate of 162–275.
 | 2. Files | 5,080 | 6,078 | 1,058 | 0 | 8,314 | 1,748 | 22,278 (+61) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/7d3dce7866ebe5077edccf82ce985ee9fd2727cc) |
 | 3. Service | 5,080 | 6,078 | 1,058 | 346 | 8,314 | 1,748 | 22,624 (+346) | [web-fetch](https://github.com/Bobcat/web-fetch/commit/6a190761a2ba95a255b953793903c5b6867dd493) |
 | Preview follow-up | 5,080 | 6,078 | 1,062 | 346 | 8,314 | 1,748 | 22,628 (+4) | [Foundation](https://github.com/Bobcat/spa-foundation/commit/7fc932131a308d075b9e903427995c3e008078cc) · [Wrapper](https://github.com/Bobcat/omni-chat/commit/8e22058f55285b410c11f19e105b23b0a758663f) |
-| 4. Web tools | 5,370 | 6,091 | 1,062 | 346 | 8,314 | 1,748 | 22,931 (+303) | In review |
+| 4. Web tools | 5,370 | 6,091 | 1,062 | 346 | 8,314 | 1,748 | 22,931 (+303) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/ef16c0846b72c07afad66599fbb945ab5c39670b) |
 | 5. Tool images | | | | | | | | |
 | 6. View image | | | | | | | | |
 | 7. Acceptance | | | | | | | | |
