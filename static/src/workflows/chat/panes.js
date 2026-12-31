@@ -56,12 +56,12 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane })
     if (depth) go(all ? -depth : -1);
   }
 
-  function sync() {
+  function sync({ dropPreview = false } = {}) {
     const { state } = window.history;
     if (state?.settingsDepth) return;
     const next = state?.paneDepth ?? 0;
-    // A reload or chat switch leaves browser entries without a matching panel.
-    if (!steps[next]) go(depth - next);
+    // Deleting a turn can keep Files open at the same depth after Preview stops.
+    if (!steps[next] || (dropPreview && state?.htmlPreview)) go(depth - next);
     else if (next !== depth) render(next);
   }
 
@@ -82,7 +82,7 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane })
     if (depth) steps.push({ files: true });
     else files.reset();
     inspector?.close();
-    sync();
+    sync({ dropPreview: true });
   }
 
   return { files, inspector, back, reset };

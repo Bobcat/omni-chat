@@ -215,7 +215,7 @@ def check_html(page, panel, listing):
 def check_preview_reset(page, panel, listing):
     wrapper = page.evaluate("document.body.dataset.preview") + "/"
     preview = panel.locator(".file-preview")
-    for state in ("active", "checking", "full"):
+    for state in ("active", "checking", "delete", "full"):
         if state != "active":
             page.locator("#message").fill("Create")
             page.locator("#composer-action").click()
@@ -243,6 +243,20 @@ def check_preview_reset(page, panel, listing):
         else:
             start.click()
             expect(preview.frame_locator("iframe").frame_locator("iframe").get_by_role("button")).to_be_visible()
+        if state == "delete":
+            page.route("**/api/conversations/*/turns/1", lambda r: r.fulfill(
+                json={"user": "Create", "uploads": []}), times=1)
+            page.route("**/api/conversations/*", lambda r: r.fulfill(json={"turns": []}), times=1)
+            remove = page.locator("#delete-last-turn")
+            remove.locator("..").hover()
+            remove.click()
+            page.locator("#delete-turn button[value=delete]").click()
+            expect(preview.locator("pre")).to_be_visible()
+            page.wait_for_function("() => history.state?.paneDepth === 1 && !history.state.htmlPreview")
+            page.go_back()
+            expect(panel).to_be_hidden()
+            assert page.evaluate("navigation.currentEntry.key") == entry
+            continue
         page.evaluate("""() => {
             window.traversals = 0;
             navigation.onnavigate = e => { if (e.navigationType === 'traverse') window.traversals++; };
