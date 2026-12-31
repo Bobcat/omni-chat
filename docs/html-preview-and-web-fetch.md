@@ -1,19 +1,54 @@
 # HTML preview, web fetch and image input
 
-Ask the model to read a public web page or save a file from a URL.
-It can inspect an image, build an interactive page and revise it as
-the user tries each version alongside the conversation. The reference
-and the page survive context compaction.
+Ask a local model to read a public web page or save a file from a URL.
+It can inspect an image and build an interactive page. Try each revision
+alongside the conversation. The reference and the page survive compaction.
 
 **Design for review · 31 December 2026.** The first acceptance test is
-a TI-57 calculator. Limits and rollout choices below are proposals
-unless marked as existing.
+a TI-57 calculator. The new features are local only. Limits below are
+proposals unless marked as existing.
+
+## Who can use it
+
+Start with all three switches off. Each requires a direct local request
+as defined by [`is_direct_local_request`](../app/api/access.py). Keep
+the existing origin, ownership and file checks.
+
+| Switch | Direct local access when enabled | All other requests |
+| --- | --- | --- |
+| HTML Preview | Run a file explicitly in a verified browser | No Preview, wrapper origin or frame permission |
+| Web fetch | Read a link, save a file with file access, search for images | No `web_fetch` or image search |
+| Image input | Let a verified local model view a chat file | No `view_image` |
+
+Derive permissions on the server for each request, including voice and
+Temporary Chat. Only offer the new tools to local models. Require file
+access for `save_as` and `view_image`. Enforce the same rules at dispatch,
+before any lookup, file read or service call. Reject unauthorized calls
+even if the model invents them. The public tunnel, `?dev`, a saved chat
+and the public file switch grant no exception. Keep text search available.
+
+### Possible access later
+
+This table is a proposal for a separate account design. These phases add
+no sign-in, trusted list, public rollout or changes to existing guest rights.
+
+| Capability | Guest | Google account | Approved Google account | Local |
+| --- | :---: | :---: | :---: | :---: |
+| Chat | Yes | Yes | Yes | Yes |
+| Save chats | — | Yes | Yes | Yes |
+| Web search | Yes | Yes | Yes | Yes |
+| Bash with Python | — | Yes | Yes | Yes |
+| Upload files | — | — | Yes | Yes |
+| Web fetch | — | — | Yes | Yes |
+| View images with a model | — | — | Yes | Yes |
+| Remote models | — | — | — | Yes |
+| Manage models | — | — | — | Yes |
 
 ## One conversation
 
 | Who | Action | Result |
 | --- | --- | --- |
-| User | “Maak een werkende TI-57 in één HTML-bestand. Zoek eerst een foto van de voorkant.” | A new chat with file access |
+| User | “Maak een werkende TI-57 in één HTML-bestand. Zoek eerst een foto van de voorkant.” | A local chat with file access |
 | Glimmer | `web_search(query="TI-57 front keypad", language="en", type="image")` | Numbered sources with titles and image descriptions |
 | Glimmer | `web_fetch(source=2, save_as="/output/ti57.jpg")` | A file in this chat and a short receipt |
 | Glimmer | `view_image(path="/output/ti57.jpg")` | The model sees the keypad in its next request |
@@ -35,21 +70,24 @@ it to the model. Searching returns references. Bash stays offline.
    └─ sandboxed srcdoc               └─ model round ─► LLM Pool
 ```
 
-Protect the user's machine and the machines hosting the services.
-A public guest, a model, a website and a generated file can all supply
-hostile input. A model instruction cannot enforce a security boundary.
+Treat search results, pages, images and generated files as untrusted.
+A page can influence the model to write hostile JavaScript. Apply the
+same checks even when the owner supplied the original URL.
 
 | Risk | Where to stop it |
 | --- | --- |
-| A page reads the chat or contacts services on the reader's LAN | Browser isolation and the preview release checks |
+| A page reads the chat or contacts the reader's LAN | Require both browser isolation checks before running any script |
 | A URL reaches the host, a development machine, a router, a VPN peer or a metadata service | Independent outbound network rules plus the fetch client's destination checks |
+| A destination learns the connection's public IP | Disclose this locally. Keep fetch closed to public callers, even behind the inbound tunnel |
 | A model embeds chat data in a URL | OmniChat limits where URLs can come from before any DNS lookup |
 | A parser consumes excessive resources or opens another file | Bounded, isolated processing with only the requested input |
+| A malformed photo reaches the model server | Decode offline and accept only bounded raw pixels from the decoder |
 | A generated file replaces another guest's work | Existing owner checks, chat lock, paths and quotas |
 
-The three features can be enabled independently. Missing isolation
-leaves the affected operation disabled. No direct host fetch, host
-decoder, unrestricted iframe or browser proxy as a fallback.
+If protection cannot be verified, leave the operation disabled. Never
+fetch or parse a file directly in OmniChat. Opening a download in another
+app falls outside this isolation. Search queries still leave the machine.
+URL checks cannot prevent a model from including private text in a query.
 
 ## HTML in Files
 
@@ -84,9 +122,12 @@ can keep the existing viewer unchanged.
   **New version available** leaves the old page running. Opening the
   replacement goes back to Source and needs a fresh Preview action.
 - Follow [Files navigation](file-viewer.md#from-the-list-to-a-file-and-back)
-  on desktop and mobile. Browser Back exits Files to the previous
-  panel or chat. Source and Preview add no history entries.
-  Dispose on Back, panel close, chat switch, deletion and failed load.
+  wherever Preview is available. Source and Preview add no history entries.
+  A document can add its own entries, for example with a fragment link.
+  Dispose of the frame before [pane navigation](../static/src/workflows/chat/panes.js)
+  calls `history.go`. Check that Close still works after in-frame navigation
+  and that browser Back can return to the previous panel or chat.
+  Dispose on panel exit, chat switch, deletion and failed load.
   Download always saves the version the reader opened.
 
 Use the existing authorized Blob request in
@@ -101,11 +142,12 @@ The [OmniChat policy](../app/main.py) blocks inline scripts.
 An inline calculator cannot run directly under that policy. Never add
 `unsafe-inline` for scripts to OmniChat.
 
-1. Use a fixed, trusted wrapper on a dedicated, cookieless site outside
-   the application's cookie domain. It serves only static code, with
-   no credentials, uploads, analytics or API. Configure the exact app
-   origins allowed to embed it. Only the HTML feature adds this one
-   frame origin to the app's policy. Keep the existing worker policy.
+1. Serve a fixed wrapper on a dedicated, cookieless loopback site,
+   separate from OmniChat even for cookies. A different port alone
+   is insufficient. No credentials, uploads, analytics or API. Restrict
+   `frame-ancestors` to the exact local app origin. Only the enabled
+   local app adds this frame origin to its policy. Keep the existing
+   worker policy. Sandbox the wrapper with `allow-scripts allow-same-origin`.
 2. The wrapper and Files check the sender's origin and window. Transfer
    the selected document once to the exact wrapper origin after a ready
    signal. Bind it to the current open operation. Discard stale messages.
@@ -119,7 +161,9 @@ An inline calculator cannot run directly under that policy. Never add
    inline scripts and styles and data images only. Deny connections,
    workers, frames loaded by URL, objects, base URLs and form actions.
    Keep the wrapper free of interpolation and never inject markup into
-   either trusted document. Check the effective policy in each browser.
+   either trusted document. Keep dynamic code evaluation blocked.
+   When Preview is enabled, tell the model to avoid `eval`, `new Function`,
+   storage, network access and modal dialogs.
 
 **Observed so far.** A local Foundation fixture used a fixed script
 approved by hash. Chromium and Firefox ran its counter and blocked
@@ -129,15 +173,28 @@ within its frame. With `srcdoc` and `frame-src 'none'`, the target
 received no request. The fixture did not exercise the proposed wrapper
 or arbitrary programs. WebKit's process sandbox could not start here.
 
-**Release condition.** Test the deployed headers and wrapper with
-controlled endpoints in a disposable network. Observe traffic outside
-the browser, including DNS, speculative loads, redirects and WebRTC.
-Test forged messages, keyboard focus, browser Back, reload, a bounded
-busy loop and closing the panel. An iframe gives no hard CPU limit.
-CSP alone does not prove zero network access. If a browser cannot meet
-the isolation requirements, keep Source and Download there. If reliable
-enforcement across supported browsers proves infeasible, stop for a
-design decision before shipping script execution.
+**Two release conditions.** Verify both with the actual wrapper and
+headers in a disposable network. Run only controlled fixtures until then.
+
+1. The document cannot read or control OmniChat, its storage or the
+   wrapper. Check forged messages, nested frames, navigation and reload.
+2. The document causes no outbound traffic, including to loopback or
+   LAN destinations. Observe DNS, prefetch, preconnect, redirects,
+   navigation and WebRTC outside the browser. Include a positive
+   control so the observer detects a request when one occurs.
+
+[`connect-src` alone misses channels such as WebRTC](https://github.com/w3c/connection-allowlists).
+Start with [Chrome 152](https://developer.chrome.com/release-notes/152)
+and an empty `Connection-Allowlist` on the wrapper. Prove that the
+restriction applies inside `srcdoc`, including nested documents.
+Verify that the wrapper can detect enforcement before signalling ready.
+A version string or a successful counter demo is insufficient. If the
+check is unreliable, leave Preview off. Firefox, Safari and mobile
+browsers also keep Source and Download until each passes both checks.
+
+Test keyboard focus, fragment history, browser Back, Close and a bounded
+busy loop. A script can stall the tab and even its close controls.
+An iframe provides no hard CPU limit.
 
 ## Fetching public content
 
@@ -160,8 +217,10 @@ publication and citations. Only OmniChat holds the search API key.
 ```
 
 Use a private Unix socket with restrictive directory and socket modes.
-Check peer credentials at both ends. No public listener. Start with one
-request per connection and a bounded number of workers. A small versioned
+Check peer credentials at both ends. No public listener. Try one disposable
+worker per connection with systemd socket activation (`Accept=yes`).
+Verify which identity each peer sees and enforce a connection limit.
+Reject unexpected peers before exchanging data. A small versioned
 JSON header carries `url` and `mode` (`text` or `bytes`). Prefix each
 header with a four-byte network-order length, maximum 8 KiB. Reply with
 status, media type, byte count and optional title and truncation flag,
@@ -177,24 +236,36 @@ core dumps. Log only request ID, status, size and timing. Close the
 socket on Stop. A disconnected job must release its slot within a
 tested bound, including during DNS.
 
-**Host protection comes first.** Enforce outbound rules outside the worker.
-Use a dedicated route to the public internet. Permit only the designated
-DNS path and public TCP 80 and 443. Deny local, special-use, private, link-local,
-multicast and metadata destinations, internal and VPN routes, host
-interfaces and our own public addresses. Cover IPv4 and IPv6 or disable
-the unsupported family in this namespace. Check public hostnames and
-ingress aliases as well. A public address can route back to a local
-service through NAT. Verify the effective route after translation.
-Keep the route closed until the policy is verified. Loss of the
-filter must close the route. Test startup, reboot and changes to the
-firewall or VPN. The worker cannot alter the policy.
+### Protecting the host and the LAN
+
+Enforce outbound rules outside the worker. The worker cannot change them.
+
+- Use a dedicated IPv4 route. Give the namespace no IPv6 addresses
+  or routes. A LAN device can have a public IPv6 address.
+- Allow only the designated public DNS resolver and TCP 80 and 443
+  to public destinations. The resolver must have no internal zone or
+  search suffix. No alternate lookup on a refused or empty answer.
+- Deny local, special-use, private, link-local, multicast and metadata
+  destinations, internal and VPN routes, host interfaces and our own
+  public addresses. Check ingress aliases and the effective route after
+  address translation. A public hostname can lead back to a local service.
+- Require a verified, current set of local and public addresses. Keep
+  the route closed if that set is unknown, stale or changing. Forward
+  only packets explicitly allowed by the active filter. Losing the
+  filter must remove connectivity. Test startup, reboot, a changed
+  public IP, firewall reload and VPN changes. If the deployment cannot
+  enforce this, keep fetch off.
+
+The destination sees the outbound IP even when the app sits behind an
+inbound tunnel. A public rollout would need a separate decision about
+an exit network isolated from the owner's machines.
 
 ### One HTTP client
 
 Use the [OWASP guidance for arbitrary external destinations](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html#case-2-application-can-send-requests-to-any-external-ip-address-or-domain-name).
 Separate transport validation from operating-system enforcement.
 
-| Candidate | Integration | Wheel alone | Including dependencies |
+| Client reviewed | Integration | Wheel alone | Including dependencies |
 | --- | --- | ---: | ---: |
 | [safehttpx 0.2.3](https://pypi.org/project/safehttpx/0.2.3/) | Async HTTPX2, validated transport, `max_bytes` | 12,054 B | 508,430 B · 8 packages |
 | [Microsoft AntiSSRF 1.0.0](https://github.com/microsoft/AntiSSRF/tree/e284679ad7fe2019ba2e34cb34b6141373e35910/python) | Synchronous Requests session, address ranges and header policies | 16,591 B | 682,743 B · 6 packages |
@@ -204,25 +275,29 @@ Measured with pip 25.0.1 on Linux x86-64, Python 3.12.12. Used
 selected PyPI wheel sizes. These are download sizes. Neither package
 has been installed or security-tested for this design.
 
-Test both on identical fixtures. Require validated connections with TLS
-hostname verification, bounded decompression and effective cancellation.
-Check the resolver each uses against the namespace rules. A synchronous
-client is viable in a disposable worker if Stop terminates the work.
-Reject a client that fails any protection. Among those that pass,
-compare a normal article, a manual and a photo download. Prefer the
-least custom security code. Use package size only to break a tie.
-Pin one client. If neither passes, stop.
+Test only Microsoft AntiSSRF. Stop if it fails a required check.
+[safehttpx 0.2.3](https://github.com/gradio-app/safehttpx/blob/87bd5f0539aba050aa77fa6f57f5cc1c0d9b7b5d/safehttpx/__init__.py)
+can accept mixed address sets and retry resolution through Google DNS.
+Both conflict with this policy.
+
+Pin AntiSSRF. Disable `add_xff_header`, Requests' `trust_env` and
+automatic redirects. Apply `add_denied_addresses` to our own addresses.
+Enable `allow_plain_text_http` only for HTTP on port 80. Request
+`Accept-Encoding: identity`. Reject other content encodings before
+reading the body. Stream bytes with automatic decompression disabled.
 
 | OWASP guidance and local requirements | Proposed control | Phase 0 evidence |
 | --- | --- | --- |
 | Constrain protocols and destinations | HTTP on 80 or HTTPS on 443. No userinfo, IP literals or caller headers | Invalid requests produce no outbound connection |
-| Validate every resolved address | Reject mixed public/private answers. Connect only to a checked address and retain hostname verification | Controlled A/AAAA and DNS changes, verify actual destination |
+| Validate every resolved address | Reject mixed public/private answers. Connect only to a checked IPv4 address and retain hostname verification | Controlled A/AAAA answers, DNS changes and wrong-name certificates. Verify the actual peer |
 | Control redirects | Disable automatic redirects. Recheck each hop, at most three. No HTTPS downgrade | Public redirect works. Internal target, downgrade and loop stop before a forbidden connection |
 | Restrict network routes | Independent filter, including host and LAN addresses | Use a controlled test client in the same isolation with no library policy. All forbidden test endpoints remain unreachable |
-| Limit untrusted data and work | Bound raw and decoded sizes, time, memory and concurrency | Slow, compressed, oversized and cancelled responses release resources |
+| Limit untrusted data and work | Bound headers, body, time, memory and concurrency | Reject compressed or oversized replies. Verify slot release on Stop during DNS and slow reads |
 
-Use synthetic destinations in a private test network. Never probe real
-LAN devices or cloud metadata. Include the tested network policy,
+Test the client and the network filter independently in a disposable
+network with no external route. Simulate public addresses inside it.
+Never probe real LAN devices or cloud metadata. Include an article,
+a manual and a photo as positive controls. Document the network policy,
 threat model, deployment diagram, example request, limitations and this
 control-to-test mapping in the new repository's README. Report what
 was actually verified.
@@ -244,14 +319,22 @@ Only a model tool call starts a fetch. Pasting a link does nothing by itself.
 | `{"source":3}` | Read the page behind search result 3 |
 | `{"source":2,"save_as":"/output/front.jpg"}` | For an image result, save the image. For a regular result, save the resource at its URL |
 
-Accept a public web URL copied exactly from a user message in the current
-context or a numbered search result returned in this reply. Verify
-provenance **before DNS**. Use original user text, excluding any added
-instructions. A URL in an answer, file or page body grants no permission.
-Reject model-added query parameters. This limits disclosure of chat data
-to arbitrary sites. A URL can itself contain a secret. Messages and tool
-arguments may persist in history even on failure. Explain this before
-public rollout.
+Verify the source **before DNS**. Accept exactly two forms.
+
+- `url` must match a whole URL in an original user message still in
+  context. Exclude added instructions and surrounding prose punctuation.
+  Reject ambiguous boundaries, partial matches and model-added parameters.
+  `https://example.com` does not match `https://example.community/a`.
+  Voice needs a literal URL in the transcript or a search result.
+- `source` must refer to a registered result from a completed
+  `web_search` round in this reply. Resolve it from the server's map.
+  A citation number alone grants no permission.
+
+Never follow links merely because they occur in a fetched page, snippet,
+image, file, Bash result or assistant message. A malicious page could
+otherwise direct the model to disclose information through its choice
+of links. Even an allowed URL may contain a secret. Messages and tool
+arguments can persist in history after a failed request.
 
 - Use GET only. No account sessions, cookies, forwarded headers, proxy
   credentials, request bodies or referrer. Strip fragments. Preserve the
@@ -261,10 +344,10 @@ public rollout.
   scripting and subresource loading disabled. Accept plain text, CSV
   and JSON. For binary or unsupported content, suggest `save_as`.
   Distinguish an empty page from a successful read.
-- In file mode save the decoded HTTP entity as opaque bytes. Ignore
+- In file mode save the response body as opaque bytes. Ignore
   server filenames. Never auto-open, execute or unpack downloads.
-- Start with a 10 s deadline across hops, 8 MiB each for wire and
-  decoded body and 8,000 characters for returned text. Mark shortened
+- Start with a 10 s deadline across hops, 8 MiB for the body
+  and 8,000 characters for returned text. Mark shortened
   text. Reject oversize downloads in full. Allow four fetches per reply,
   separate from the four searches. Bound jobs per guest and across the
   service. Count rejected calls against the budget. Give recoverable
@@ -273,26 +356,30 @@ public rollout.
 
 ### A link from search
 
-Keep text search as the default. Add `type="image"` to
+Keep text search as the default. For local image search add `type="image"` to
 [`web_search`](../app/agent/tools/web_search.py). Map it to
 [DeepSeek's `text_to_image`](https://api-docs.deepseek.com/guides/search/).
-Send the query and filters only. Keep the existing result count.
+Keep the existing result count. Leave `need_content` off. DeepSeek
+receives the search query and search options. Our own service handles
+all fetches, including images. Never pass it the search key.
 
-Give the model the source page, title, description and whether an
-image can be saved. Hold temporary image URLs in a per-reply map
-outside the stored turn and Inspector. They currently expire after
-seven days. Save the selected image through the same protected service
-without sending the search API key. An absent or expired link needs
-another search. A saved photo remains usable without the link.
+Give the model the source page, title, description and whether the
+result supplies an original image URL. Keep the page URL and optional
+`image.originurl` in the per-reply map. Read the page in text mode.
+For an image save use only `image.originurl` and apply every destination
+check. If missing, blocked or unreachable, report that the image cannot
+be saved. Never use DeepSeek's `image.url`, thumbnail or content service.
+Never load remote results automatically in the browser.
 
 Share one source counter across search and fetch. Assign numbers in
 request order when the batch finishes. Reuse a search result's number
-for that page or image. Give a direct link its own number. Only accept
-numbers from earlier completed rounds of this reply. Preserve citation
-labels and spoken source names. Expose only number, title and public
-page URL to the browser's source list. Update
-[`tool_event`](../app/chats/turns.py) so a direct fetch also survives
-reopen and advances the next number. Treat all returned content as data.
+for that page or image. Give a direct link its own citation number.
+Keep citation numbering separate from fetch permission. Expose only
+number, title and public page URL to the browser's source list.
+Update live events and replay in [turns.py](../app/chats/turns.py)
+and [tool-activity.js](../static/src/workflows/chat/tool-activity.js)
+so direct sources survive reopen and advance the next number. Preserve
+labels and spoken source names. Treat all returned content as data.
 
 ### File ownership and cancellation
 
@@ -331,10 +418,12 @@ The vLLM route still needs an end-to-end test.
   /input/ or /output/    one file under chat lock
             │
             ▼
-  offline Sandbox Pool   fixed decoder, bounded pixels, normalized image
-            │
+  offline Sandbox Pool   decode, orient and resize
+            │            bounded dimensions and raw RGB pixels only
+            ▼
+  OmniChat               validate dimensions and length, encode fresh PNG
             ├─ receipt ─► stored tool message ─► history and /chat.json
-            └─ pixels ──► live requests only ──► LLM Pool ─► vision model
+            └─ PNG ─────► live requests only ──► LLM Pool ─► vision model
 ```
 
 1. Offer `view_image(path)` for `/input/` and `/output/` only with file
@@ -348,13 +437,20 @@ The vLLM route still needs an end-to-end test.
    give a fixed decoder only that snapshot under a fixed name. Pin the
    decoder in Sandbox Pool. No chat snapshot or other files. Never
    interpolate paths into code or publish this job's output tree.
+   Use one fixed private output file for the pixel buffer.
 3. Accept static JPEG, PNG and WebP up to 8 MiB. Check the 16 megapixel
-   limit before pixel allocation. After orientation, limit the longest
-   side to 1,536 pixels and the normalized JPEG or PNG to 2 MiB.
-   Strip metadata. Reject malformed or animated images. Measure peak
-   memory. Keep bytes opaque in
-   OmniChat. The runtime still decodes them. Verify its isolation too.
-4. Save a text receipt with path, size, dimensions and outcome. For
+   limit before pixel allocation. Reject malformed or animated images.
+   After orientation, limit the longest side to 1,536 pixels. Return
+   width, height and packed 8-bit RGB pixels with no metadata.
+4. Treat even the decoder's output as untrusted. In OmniChat require
+   integer dimensions from 1 to 1,536 and exactly `width × height × 3`
+   bytes, at most 6.75 MiB. Bound the transfer before allocation.
+   Encode a fresh RGB PNG from the pixels with fixed headers and no
+   optional chunks. Limit it to 8 MiB before base64 encoding. Measure
+   peak memory including transport copies. vLLM runs under the service
+   user's account. It must never decode the source file or a compressed
+   file supplied by the sandbox.
+5. Save a text receipt with path, size, dimensions and outcome. For
    live requests, send the same tool call ID with that text and one
    inline image part. LLM Pool must reject remote URLs, file URLs,
    arbitrary content parts and excessive sizes on this path. Preserve
@@ -364,18 +460,22 @@ The vLLM route still needs an end-to-end test.
 ### The next round and the next turn
 
 Glimmer and Gemma currently allow one image per model request. Accept
-one view per batch and start with four views per reply. Keep the image
+one view per batch and start with four views per reply. Reject further
+views in that batch without disturbing the accepted one. Keep the image
 for subsequent rounds of this turn. A new view replaces it. Older
-receipts stay text. Clear the active image on a failed replacement,
-Stop or turn end. Identify the attached call in the Inspector.
+receipts stay text. A failed replacement in a later batch clears the old
+image. Clear it on Stop or turn end. Identify the call in the Inspector.
 
 Keep the bytes separate from the [active text messages](../app/agent/tool_loop.py).
 Attach them to a short-lived request copy after adding tool status.
 Charge image tokens against the input budget using a verified model
 bound. Preserve the output reserve. Include the image on context retry.
-Skip prompt-difference estimates across image changes and avoid charging
-the previous turn's pixels to text history. Report actual usage and a
-clear error if the image cannot fit.
+Store the attached call ID and image token bound on each request round,
+including retries. After reopening, [Auto](../app/agent/history/compaction.py)
+can still skip prompt differences across image changes. When estimating
+text history, subtract only a known image token count. If only an upper
+bound is available, estimate from the text instead. Report actual usage
+and a clear error if the image cannot fit.
 
 No image payload in SQLite, `/chat.json`, activity events, logs, traces
 or exports. Redact before buffering, including in `?dev`. Keep text and
@@ -388,13 +488,13 @@ Compaction never removes chat files.
 
 ## Rollout and review
 
-Use separate switches for the trusted preview site, fetch service
-and image input. Start disabled. Verify each on the local listener
-before enabling it on the public profile. Apply existing model, file
-and ownership rules to text and voice. Only offer `save_as` and
-`view_image` with file access. Keep plain text search working without
-the new services. A failed operation must never switch to a less
-restricted implementation.
+For each integration, verify in isolation that enabling a feature locally
+leaves it inaccessible through the public profile. Test direct API requests,
+forged tool calls, voice, Temporary Chat and `?dev`. A refusal must trigger
+no lookup, service call or file operation for the denied feature. Check
+that public HTML files stay inert and the public app's policy excludes
+the wrapper. Repeat with public file access on. Keep new controls and
+settings hidden from guests.
 
 Use one branch and PR per changed repository per phase. Review related
 PRs together against exact commits. Record tests and limitations, update
@@ -402,12 +502,12 @@ the measured row after approval and verify the installed combination
 before enabling it. Check off the phase when its acceptance tests pass.
 A blocked capability can stay disabled while independent phases proceed.
 
-- [ ] **0. Prove the boundaries.** In SPA Foundation, repeat the
-  browser checks with the cross-site wrapper in Chromium, Firefox
-  and Safari. Cover desktop, Android and iOS. In the new service repository,
-  compare the clients against the same controlled URLs, network rules
-  and worker limits. Publish the evidence and choose a client. Keep
-  unverified paths closed.
+- [ ] **0. Prove the boundaries.** In SPA Foundation, record the exact
+  loopback origins, headers and browser checks. Start with desktop
+  Chromium. Record other platforms as unverified until tested. In the
+  new service repository, test AntiSSRF, DNS cancellation, socket
+  identity, worker limits and independent network rules. Publish the
+  evidence. Keep unverified paths closed.
 - [ ] **1. Foundation viewer.** Add Source, Preview, Restart and
   disposal in `file-viewer/`. Exercise a self-contained calculator,
   unsupported content, resize and replacement in the feature demo.
@@ -422,19 +522,22 @@ A blocked capability can stay disabled while independent phases proceed.
   cancellation and independent network enforcement after restart.
 - [ ] **4. Web tools.** Integrate direct links, saving, image search
   and citations. Test a user URL without search, a public redirect,
-  missing content, a CSV used by Bash, an expired image link, quotas,
-  parallel calls and deletion. Check public and temporary restrictions.
+  missing content, a CSV used by Bash, missing or broken original image
+  URLs, quotas, parallel calls and deletion. Reject partial URLs,
+  page-supplied links and stale source numbers before DNS. Verify
+  that no fetch uses a search provider's content or image proxy.
 - [ ] **5. LLM Pool.** Add the narrow tool-image contract and capability.
   Update README and admin API docs. On Glimmer and Gemma compare the
   same card as user input and tool output. Check emitted tokens, the
   next tool call, text-only requests, models without vision and bad
   inputs. Enable only verified combinations.
-- [ ] **6. Image viewing.** Verify the pinned decoder in Sandbox Pool.
-  Integrate `view_image` in OmniChat. Test both directories, an image
-  changed after opening, replacement, cancellation, model switch,
-  retries, trace redaction, memory limits and no file publication.
+- [ ] **6. Image viewing.** Verify the pinned decoder and raw RGB transfer
+  in Sandbox Pool. Reject oversized dimensions and wrong byte counts.
+  Inspect the fresh PNG at LLM Pool. Test both directories, replacement,
+  duplicate calls, cancellation, model switch, retries, reopening,
+  trace redaction, memory limits and no file publication.
 - [ ] **7. Long chat.** Run the acceptance test below. Record the
-  results here and review the public deployment decision separately.
+  results here. Leave the new features disabled outside local access.
 
 ### TI-57 acceptance test
 
@@ -442,6 +545,9 @@ Use the [selected exchanges experiment](compaction-selected-exchanges-results.md
 as a guide. Start with a fixed, authorized reference image and a short
 list of agreed controls. Test a direct URL and an image search separately.
 Record the source and verify the photo before scoring the model.
+First pass the fixed six-key card through `view_image` on each model.
+Distinguish a missing image, a recognition error and a Preview policy
+violation from a mistake in the calculator.
 
 1. With Glimmer 1.5 Low and Gemma 4 On, ask for a self-contained page.
    Record whether each model finds, saves and views the intended photo.
@@ -473,7 +579,9 @@ and for Sandbox Pool under `sandbox_pool/`. For web-fetch include
 production Python, runtime scripts, service units and network rules.
 Exclude blanks and comment-only lines except for Foundation's convention.
 Exclude tests, demos, generated code, third-party code and vendored copies.
-Report dependencies and unrelated changes separately.
+Report dependencies and unrelated changes separately. Phase 0 uses
+fixtures. Count any wrapper or network rules retained for production
+in phases 1 and 3 respectively.
 
 ### Estimated net changes
 
