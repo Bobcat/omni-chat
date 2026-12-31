@@ -604,11 +604,11 @@ A blocked capability can stay disabled while independent phases proceed.
   [browser checks](https://github.com/Bobcat/spa-foundation/pull/7)
   and [network and worker checks](https://github.com/Bobcat/web-fetch/pull/1).
   No production paths enabled.
-- [ ] **1. Foundation viewer.** Review Source, Preview, Restart and
+- [x] **1. Foundation viewer.** Review Source, Preview, Restart and
   disposal in `file-viewer/`. Exercise a self-contained calculator,
   unsupported content, resize and replacement.
   Verify that apps without a configured preview site remain inert.
-- [ ] **2. OmniChat viewer.** Copy the reviewed viewer unchanged.
+- [x] **2. OmniChat viewer.** Copy the reviewed viewer unchanged.
   Wire the wrapper and Files lifecycle. Verify stale responses, new
   versions, Back, Download, desktop and touch. Check CSP on the
   live origins and recheck PDF workers. No change to download routes.
@@ -648,6 +648,8 @@ traffic in all four runs. The Files tests also covered desktop and
 emulated touch layouts with and without `?dev`. On desktop, closing
 Inspector returned to the chat after an active or revisited preview.
 Switching chats during startup or execution caused one history traversal.
+Deleting the last turn during Preview returned to Source. Pressing Back
+once then returned to the chat.
 The public profile test confirmed Files was available while Preview
 stayed disabled on both routes.
 
@@ -716,7 +718,7 @@ the upper end and look for duplicate logic. Preserve isolation checks.
 
 Baseline on 31 December 2026. OmniChat UI includes 3,708 JS, 1,943 CSS
 and 407 HTML lines. The Foundation viewer has 652 JS and 209 CSS lines.
-Phases 1 and 2 are provisional until review. The phase 1 delta includes
+The phase 1 delta includes
 141 lines in Foundation and 56 in the wrapper shipped by OmniChat,
 counted once as planned. The complete browser identity and history checks
 put this phase seven lines above its estimate. Phase 2 adds 41 Python
@@ -729,7 +731,7 @@ against an estimate of 162–275.
 | Baseline | 5,039 | 6,058 | 861 | 0 | 8,314 | 1,748 | 22,020 | [OmniChat](https://github.com/Bobcat/omni-chat/commit/da0a2ee5a3ff9ac7cf0dfc23fe8f7e1e0e10df87) · [Foundation](https://github.com/Bobcat/spa-foundation/commit/4b0431db0f79b830926659f5b2541d24de2de778) · [LLM Pool](https://github.com/Bobcat/llm-pool/commit/32ad0db4a3357e14b61653283d80ea3fd7058160) · [Sandbox Pool](https://github.com/Bobcat/sandbox-pool/commit/0f74355aa1c0fab544dd2b59a8e379a74b9a0e2c) |
 | 0. Evidence | 5,039 | 6,058 | 861 | 0 | 8,314 | 1,748 | 22,020 (0) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/a95f6b04cfbead5bdd4f04909d4583d0d52e3adb) · [Foundation](https://github.com/Bobcat/spa-foundation/commit/b93898202b40de4f152ac339ce6813454efa4c20) · [web-fetch](https://github.com/Bobcat/web-fetch/commit/2cb83f087705ac4446940ba764e1fee80b1367c2) |
 | 1. Foundation | 5,039 | 6,058 | 1,058 | 0 | 8,314 | 1,748 | 22,217 (+197) | [Foundation](https://github.com/Bobcat/spa-foundation/commit/a8d44bd25789659483cda3630a91e6a7968ea6f7) · [Wrapper](https://github.com/Bobcat/omni-chat/commit/a3bcf379b9f521468715e666258fad125c3e50c0) |
-| 2. Files | 5,080 | 6,078 | 1,058 | 0 | 8,314 | 1,748 | 22,278 (+61) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/1de816affaf2e10e4b48f2411ce66ade1425cf12) |
+| 2. Files | 5,080 | 6,078 | 1,058 | 0 | 8,314 | 1,748 | 22,278 (+61) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/7d3dce7866ebe5077edccf82ce985ee9fd2727cc) |
 | 3. Service | | | | | | | | |
 | 4. Web tools | | | | | | | | |
 | 5. Tool images | | | | | | | | |
