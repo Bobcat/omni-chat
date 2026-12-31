@@ -3,11 +3,11 @@
 The [TI-57 example](#one-conversation) shows the goal. A local model finds
 a reference photo, examines it and builds a calculator you can try in chat.
 
-| Feature | Status after phase 4 |
+| Feature | Status after phase 5 tests |
 | --- | --- |
 | [HTML Preview](#html-in-files) | Available to the owner on the direct local connection |
-| [Web Fetch](#fetching-public-content) | Tested offline. The [service](#protecting-the-host-and-the-lan) is not installed on dc2. |
-| [Image input](#letting-the-model-see-an-image) | Planned for phases 5 and 6 |
+| [Web Fetch](#fetching-public-content) | Installed on dc2 and enabled for direct local access |
+| [Image input](#letting-the-model-see-an-image) | [LLM Pool verified](#phase-5-verification) with Gemma 4 and Glimmer 1.5. OmniChat gains `view_image` in phase 6. |
 
 ## Who can use it
 
@@ -369,13 +369,12 @@ headers or error bodies.
 
 ## Letting the model see an image
 
-Both loaded models advertised image input. With a fixed six-key card
-and an explicit two-row answer format, Glimmer 1.5 Low and Gemma 4 Off
-identified the orange key and both read `STO` as `ST0`. LLM Pool returned
-HTTP 422 for the same card as a tool result. Its
-[message schema](https://github.com/Bobcat/llm-pool/blob/32ad0db4a3357e14b61653283d80ea3fd7058160/app/schemas.py)
-requires text for that role. The Glimmer template renders image parts.
-The vLLM route still needs an end-to-end test.
+Check [`capabilities.tool_image_tokens`](https://github.com/Bobcat/llm-pool/blob/c9329269c0cc20fe5a9c602423ec7ffcf10aa4da/docs/runtime-admin-api.md#images-in-tool-results)
+on `GET /v1/admin/models`. A positive value gives the input reserve for
+one image. If absent or null, leave `view_image` out. In the first trial
+both models could read a card in a user message, but the
+[original tool schema](https://github.com/Bobcat/llm-pool/blob/32ad0db4a3357e14b61653283d80ea3fd7058160/app/schemas.py)
+rejected the same card with HTTP 422.
 
 ```text
   /input/ or /output/    one file under chat lock
@@ -420,7 +419,9 @@ The vLLM route still needs an end-to-end test.
    file supplied by the sandbox.
 5. Save a text receipt with path, size, dimensions and outcome. For
    live requests, send the same tool call ID with that text and one
-   inline image part. LLM Pool must reject remote URLs, file URLs,
+   [inline PNG part](https://github.com/Bobcat/llm-pool/blob/c9329269c0cc20fe5a9c602423ec7ffcf10aa4da/README.md#images-in-tool-results).
+   Send all results in call order, with no other media or processor
+   overrides. LLM Pool must reject remote URLs, file URLs,
    arbitrary content parts and excessive sizes on this path. Preserve
    tool order, reasoning and the real user message. Never insert a
    synthetic question to get past a template restriction.
@@ -493,7 +494,7 @@ A blocked capability can stay disabled while independent phases proceed.
   page-supplied links and stale source numbers before DNS. Verify
   that no fetch uses a search provider's content or image proxy.
   Check both Inspector source references and the service `fetch_id`.
-- [ ] **5. LLM Pool.** Add the narrow tool-image contract and capability.
+- [x] **5. LLM Pool.** Add the narrow tool-image contract and capability.
   Update README and admin API docs. On Glimmer and Gemma compare the
   same card as user input and tool output. Check emitted tokens, the
   next tool call, text-only requests, models without vision and bad
@@ -516,6 +517,47 @@ the destination and test query.
 
 In a separate test, Python ran through Bash in gVisor and read the
 HTML saved by the tool. No public site or search key was needed.
+
+### Phase 5 verification
+
+We ran the API from [LLM Pool PR #25](https://github.com/Bobcat/llm-pool/pull/25)
+in a test process against the loaded local vLLM servers. We supplied a
+fixed `view_image` call and its result. No chat files or decoder were
+involved. The deployed pool API still needs the new code.
+
+Two 720 × 360 cards showed six keys each. The orange key was `STO` on
+one card and `62` on the other. We asked for a `mark_key` call with the
+exact label as a string, then returned a text receipt and checked the
+answer. Each card ran once as a user image and once as a tool result in
+each mode. The same picture stayed in the next request.
+
+| Model and mode | Correct calls with user image | Correct calls with tool image | Correct final answers |
+| --- | ---: | ---: | ---: |
+| Gemma 4 Off | 2/2 | 2/2 | 4/4 |
+| Gemma 4 On | 2/2 | 2/2 | 4/4 |
+| Glimmer 1.5 Low | 2/2 | 2/2 | 4/4 |
+| Glimmer 1.5 Extra high | 2/2 | 2/2 | 4/4 |
+
+Every rendered prompt kept the real question and one image marker.
+Gemma on vLLM 0.35.0 used [template proposal #55](https://huggingface.co/google/gemma-4-26B-A4B-it/discussions/55)
+to place the marker inside the tool response. Glimmer 1.5 on vLLM
+`9d233f178` used the `muse` parsers and preserved `"62"` as a string.
+All four text-only translation checks passed.
+
+We measured extra input tokens against the same text receipt without
+the image. Each reserve rounds the processor bound plus image delimiters
+up to the next multiple of 16. Gemma allows 560 soft tokens. Glimmer
+uses at most 55 × 55 groups of 28 × 28 pixels under the 1,536-pixel limit.
+
+| Model | 720 × 360 | 1,536 × 1,536 | 1,536 × 540 | 1,536 × 1,535 | 1,536 × 1 | Reserve |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma 4 Off | 530 | 531 | 548 | 531 | 562 | 576 |
+| Glimmer 1.5 Low | 341 | 2,919 | 1,029 | 2,919 | 58 | 3,040 |
+
+The pool's 289 tests passed. They cover call order, malformed inputs,
+size limits and refusal before dispatch to remote, text-only and
+unverified vision models. The pool checks the PNG envelope. Phase 6
+must still isolate source decoding and encode fresh pixels.
 
 ### Local Preview checks
 
@@ -621,6 +663,6 @@ against an estimate of 162–275.
 | Preview follow-up | 5,080 | 6,078 | 1,062 | 346 | 8,314 | 1,748 | 22,628 (+4) | [Foundation](https://github.com/Bobcat/spa-foundation/commit/7fc932131a308d075b9e903427995c3e008078cc) · [Wrapper](https://github.com/Bobcat/omni-chat/commit/8e22058f55285b410c11f19e105b23b0a758663f) |
 | 4. Web tools | 5,370 | 6,091 | 1,062 | 346 | 8,314 | 1,748 | 22,931 (+303) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/ef16c0846b72c07afad66599fbb945ab5c39670b) |
 | Simplified relay | 5,355 | 6,091 | 1,062 | 193 | 8,314 | 1,748 | 22,763 (-168) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/d110fd75f2ed639407c58fab62e1ce281afee0f0) · [web-fetch](https://github.com/Bobcat/web-fetch/commit/5563b5c450056d983cfc364d1dcda0e8917c862a) |
-| 5. Tool images | | | | | | | | |
+| 5. Tool images (provisional) | 5,355 | 6,091 | 1,062 | 193 | 8,400 | 1,748 | 22,849 (+86) | [LLM Pool](https://github.com/Bobcat/llm-pool/commit/c9329269c0cc20fe5a9c602423ec7ffcf10aa4da) |
 | 6. View image | | | | | | | | |
 | 7. Acceptance | | | | | | | | |
