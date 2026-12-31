@@ -1,10 +1,16 @@
-// Only enable the local preview on desktop builds exercised with the wrapper.
+// Check the full list, including Chromium's synthetic brand. Other products
+// can advertise the same engine version alongside their own brand.
+export function testedBuild(brands) {
+  return brands?.length === 2 &&
+    brands.some(b => b.brand === "Not/A)Brand" && b.version === "8.0.0.0") &&
+    brands.some(b => b.brand === "Chromium" && ["159.0.8154.58", "159.0.8154.112"].includes(b.version));
+}
+
 export async function supportsPreview() {
   const agent = navigator.userAgentData;
   if (!agent || agent.mobile || agent.platform !== "Linux" || !window.navigation) return false;
   const { fullVersionList } = await agent.getHighEntropyValues(["fullVersionList"]);
-  return fullVersionList?.some(({ brand, version }) => brand === "Chromium" &&
-    ["159.0.8154.58", "159.0.8154.112"].includes(version));
+  return testedBuild(fullVersionList);
 }
 
 export function htmlControls(host, raw, controls, origin) {
@@ -20,7 +26,8 @@ export function htmlControls(host, raw, controls, origin) {
   const notice = document.createElement("div");
   notice.className = "file-viewer-notice";
   notice.role = "status";
-  const warning = "Preview runs scripts. Network isolation is not guaranteed. Avoid private information.";
+  const warning = "Preview runs scripts. Network access is possible even when closing it. Avoid private files and personal details.";
+  const historyFull = "Browser history is full. Open the chat in a new tab to preview this file.";
   notice.textContent = warning;
   host.prepend(modes, notice);
 
@@ -45,7 +52,9 @@ export function htmlControls(host, raw, controls, origin) {
   function start() {
     if (session) return;
     const entry = navigation.currentEntry?.key;
-    if (!returning && !document.hidden && entry) {
+    // Leave room for the preview entry and one observable history change.
+    const full = history.length >= 49;
+    if (!full && !returning && !document.hidden && entry) {
       try {
         history.pushState({ ...history.state, htmlPreview: (history.state?.htmlPreview ?? 0) + 1 }, "");
       } catch {
@@ -56,13 +65,13 @@ export function htmlControls(host, raw, controls, origin) {
     if (!key || entry === key) {
       source.setAttribute("aria-pressed", "true");
       preview.setAttribute("aria-pressed", "false");
-      notice.textContent = "Could not start preview. Try opening the chat in a new tab.";
+      notice.textContent = full ? historyFull : "Could not start preview. Try opening the chat in a new tab.";
       return;
     }
     const count = history.length;
     const controller = new AbortController();
     session = { controller, entry, key };
-    if (count >= 50) return stop("Browser history is full. Open the chat in a new tab to preview this file.");
+    if (count >= 50) return stop(historyFull);
     const options = { signal: controller.signal };
     const check = () => {
       if (history.length !== count) stop("Preview closed because the page changed the browser history.");

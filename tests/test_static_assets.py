@@ -13,7 +13,8 @@ from app.main import app
 
 class StaticAssetsTests(TestCase):
     def test_preview_is_opt_in_and_only_the_local_shell_can_embed_it(self):
-        state = {"html_preview": True, "sandbox_pool": object(), "public_origin": "https://chat.example.test"}
+        state = {"html_preview": True, "sandbox_pool": object(), "public_files": True,
+                 "public_origin": "https://chat.example.test"}
         with patch.dict(app.state._state, state), closing(TestClient(
             app, base_url=OWNER, client=("127.0.0.1", 54321),
         )) as client:
@@ -23,9 +24,13 @@ class StaticAssetsTests(TestCase):
             self.assertIn(f"frame-src {ORIGIN}", policy)
             self.assertIn("script-src 'self';", policy)
             self.assertNotIn("frame-src", client.get("/assets/test/app.css").headers["Content-Security-Policy"])
-            for url, headers in (("/", {"Forwarded": "for=127.0.0.1"}),
-                                 ("https://chat.example.test/?dev", {"X-Forwarded-Proto": "https"})):
-                response = client.get(url, headers=headers)
+            forwarded = client.get("/", headers={"Forwarded": "for=127.0.0.1"})
+            self.assertNotIn("data-preview=", forwarded.text)
+            self.assertNotIn("frame-src", forwarded.headers["Content-Security-Policy"])
+            for url in ("/", "/?dev"):
+                response = client.get(url, headers={"Host": "chat.example.test", "X-Forwarded-Proto": "https"})
+                self.assertIn('data-public-chat="1"', response.text)
+                self.assertIn('data-files="1"', response.text)
                 self.assertNotIn("data-preview=", response.text)
                 self.assertNotIn("frame-src", response.headers["Content-Security-Policy"])
             app.state.html_preview = False

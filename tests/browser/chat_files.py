@@ -158,11 +158,12 @@ def check_html(page, panel, listing):
     panel.get_by_role("button", name="Open /output/example.html").click()
     expect(preview.locator("pre")).to_have_text(data.decode())
     expect(preview.locator("iframe")).to_have_count(0)
-    if page.evaluate("""async () => {
+    supported = page.evaluate("""async () => {
         if (!document.body.dataset.preview) return false;
         const css = document.querySelector('link[href$="/foundation/file-viewer/style.css"]');
         return (await import(new URL("html.js", css.href))).supportsPreview();
-    }"""):
+    }""")
+    if supported:
         start = preview.get_by_role("button", name="Preview", exact=True)
         start.click()
         inner = preview.frame_locator("iframe").frame_locator("iframe")
@@ -181,12 +182,78 @@ def check_html(page, panel, listing):
         panel.get_by_role("button", name="Close Files").click()
         expect(panel).to_be_hidden()
         expect(preview.locator("iframe")).to_have_count(0)
-        page.locator("#files-toggle").click()
+        toggle = page.locator("#files-toggle")
+        for revisit in (False, True):
+            toggle.click()
+            panel.get_by_role("button", name="Open /output/example.html").click()
+            start.click()
+            expect(key).to_have_text("7 + 5")
+            if revisit:
+                page.go_back()
+                page.go_forward()
+                expect(preview.locator("iframe")).to_have_count(0)
+            page.locator(".inspect-turn").click()
+            inspector = page.locator("#inspector")
+            inspector.get_by_role("button", name="Close Inspector").click()
+            expect(inspector).to_be_hidden()
+            expect(panel).to_be_hidden()
+            assert page.evaluate("!history.state?.paneDepth")
+            page.go_forward()
+            expect(panel).to_be_visible()
+            expect(preview.locator("iframe")).to_have_count(0)
+            page.go_back()
+            expect(panel).to_be_hidden()
+        toggle.click()
     else:
         panel.get_by_role("button", name="Back to Files").click()
     listing["output"].pop()
     page.evaluate("window.dispatchEvent(new Event('focus'))")
     expect(panel.locator(".file-groups bdi")).to_have_count(2)
+    return supported
+
+
+def check_preview_reset(page, panel, listing):
+    wrapper = page.evaluate("document.body.dataset.preview") + "/"
+    preview = panel.locator(".file-preview")
+    for state in ("active", "checking", "full"):
+        if state != "active":
+            page.locator("#message").fill("Create")
+            page.locator("#composer-action").click()
+            expect(page.locator("#message")).to_be_editable()
+        entry = page.evaluate("navigation.currentEntry.key")
+        listing["output"].append({"path": "example.html", "size": 70})
+        page.locator("#files-toggle").click()
+        panel.get_by_role("button", name="Open /output/example.html").click()
+        start = preview.get_by_role("button", name="Preview", exact=True)
+        if state == "full":
+            expect(start).to_be_visible()
+            page.evaluate("for (let i = 0; i < 50; i++) history.pushState(history.state, '')")
+            entries = "navigation.entries().map(e => e.key)"
+            before = page.evaluate(entries)
+            start.click()
+            expect(preview.get_by_role("status")).to_contain_text("history is full")
+            expect(preview.locator("iframe")).to_have_count(0)
+            assert page.evaluate(entries) == before
+            return
+        if state == "checking":
+            pending = []
+            page.route(wrapper, lambda route: pending.append(route), times=1)
+            with page.expect_request(wrapper):
+                start.click()
+        else:
+            start.click()
+            expect(preview.frame_locator("iframe").frame_locator("iframe").get_by_role("button")).to_be_visible()
+        page.evaluate("""() => {
+            window.traversals = 0;
+            navigation.onnavigate = e => { if (e.navigationType === 'traverse') window.traversals++; };
+        }""")
+        page.locator("#new-chat").click()
+        expect(panel).to_be_hidden()
+        expect(preview.locator("iframe")).to_have_count(0)
+        page.wait_for_function("key => navigation.currentEntry.key === key", arg=entry)
+        assert page.evaluate("traversals === 1 && !history.state?.paneDepth")
+        if state == "checking":
+            pending.pop().abort()
 
 
 def check_reload(page, panel, listing, screenshots):
@@ -688,7 +755,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
             check_reload(page, panel, listing, screenshots)
     if dev and not mobile:
         # Use native scale for pointer input across sites.
-        check_html(page, panel, listing)
+        html_supported = check_html(page, panel, listing)
         page.set_viewport_size({"width": 1080, "height": 800})
         expect(page.locator(".chat-log")).to_have_css("width", "400px")
         page.set_viewport_size({"width": 720, "height": 800})
@@ -829,6 +896,8 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         toggle.click()
         close.click()
         expect(toggle).to_be_focused()
+        if not mobile and html_supported:
+            check_preview_reset(page, panel, listing)
     assert not errors, errors
     assert not page.evaluate("window.cspViolations")
     page.close()

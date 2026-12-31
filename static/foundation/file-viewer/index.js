@@ -299,5 +299,6 @@ export function createFileViewer(host, { renderMarkdown, htmlPreviewOrigin } = {
     reader.readAsArrayBuffer(blob.slice(0, textLimit));
   }
 
-  return { open, clear, stopPreview: () => html?.stop() };
+  // The host handles history when it leaves the viewer.
+  return { open, clear, stopPreview: () => html?.stop("", false) };
 }

@@ -6,6 +6,7 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane })
   const steps = [{}];
   let depth = 0;
   let navigating = false;
+  let pendingStep;
   const files = mountFiles(root, chatId, { showPane, onOpen: () => visit({ files: true }), back });
   const inspector = dev ? mountInspector(root, {
     display, copyButton, showPane, onInspect: turn => visit({ turn }), back,
@@ -22,6 +23,13 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane })
   }
 
   function visit(step) {
+    if (navigating) return;
+    // Replace even a Preview revisited via Forward with the new pane.
+    if (window.history.state?.htmlPreview) {
+      pendingStep = step;
+      go(0);
+      return;
+    }
     if (step.turn && steps[depth].turn) {
       steps[depth] = step;
       inspector.open(step.turn);
@@ -33,15 +41,15 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane })
   }
 
   function go(delta) {
-    if (!delta || navigating) return;
+    const distance = delta - (window.history.state?.htmlPreview ?? 0);
+    if (!distance || navigating) return;
     const returning = files.stopPreview();
     if (returning) {
       returning.then(() => go(delta));
       return;
     }
     navigating = true;
-    // Forward can revisit an inactive Preview entry. Close still leaves Files in one action.
-    window.history.go(delta - (window.history.state?.htmlPreview ?? 0));
+    window.history.go(distance);
   }
 
   function back(all = false) {
@@ -59,11 +67,16 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane })
 
   window.addEventListener("popstate", () => {
     navigating = false;
+    const step = pendingStep;
+    pendingStep = null;
     sync();
+    if (step && files.panel.open && !window.history.state?.htmlPreview) visit(step);
   });
   sync();
 
   function reset({ keepFiles = false } = {}) {
+    pendingStep = null;
+    files.stopPreview();
     depth = keepFiles && files.panel.open ? 1 : 0;
     steps.length = 1;
     if (depth) steps.push({ files: true });
