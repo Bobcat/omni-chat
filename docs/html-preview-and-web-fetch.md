@@ -125,7 +125,11 @@ can keep the existing viewer unchanged.
 - Follow [Files navigation](file-viewer.md#from-the-list-to-a-file-and-back)
   when reading the source. Starting Preview adds one history entry.
   Back returns to Source. Forward leaves scripts stopped. Hiding the
-  tab closes Preview. If browser history is full, use a fresh tab.
+  tab closes Preview. At 49 or more history entries, Preview asks
+  for a fresh tab and leaves the existing entries intact.
+  On a pane or chat switch the viewer stops the page immediately.
+  OmniChat handles the transition, including a return from Preview
+  to Files before opening Inspector.
   A document can add its own entries, for example with a fragment link.
   In `srcdoc`, an ordinary `href="#part"` can try to reload the wrapper
   and leave a blocked page. Run a fixed click handler inside the opaque
@@ -214,8 +218,9 @@ existing forward entries. Keep the browser's default preload settings.
 
 [`connect-src` alone misses channels such as WebRTC](https://github.com/w3c/connection-allowlists).
 Keep one [list of tested browser builds](../static/foundation/file-viewer/html.js).
-Require a listed build and the enforcement signal. Repeat both checks in a
-normal browser window with the actual wrapper and headers before
+Match the complete reported brand list and versions. Another browser
+can report the same Chromium engine. Require the enforcement signal too.
+Repeat both checks in a normal browser window with the actual wrapper and headers before
 enabling a version. A DNS-only regression can escape the WebRTC check.
 Unknown versions, Firefox, Safari and mobile keep Source and Download
 without running the preflight. If the signal times out, return to Source
@@ -640,7 +645,11 @@ in headless mode. Restart, Back, Forward, replacement and returning to
 Source without the required policy passed. Packet capture showed no
 unexpected traffic during these fixtures. The positive control registered
 traffic in all four runs. The Files tests also covered desktop and
-emulated touch layouts with and without `?dev`.
+emulated touch layouts with and without `?dev`. On desktop, closing
+Inspector returned to the chat after an active or revisited preview.
+Switching chats during startup or execution caused one history traversal.
+The public profile test confirmed Files was available while Preview
+stayed disabled on both routes.
 
 ### TI-57 acceptance test
 
@@ -708,18 +717,19 @@ the upper end and look for duplicate logic. Preserve isolation checks.
 Baseline on 31 December 2026. OmniChat UI includes 3,708 JS, 1,943 CSS
 and 407 HTML lines. The Foundation viewer has 652 JS and 209 CSS lines.
 Phases 1 and 2 are provisional until review. The phase 1 delta includes
-132 lines in Foundation and 56 in the wrapper shipped by OmniChat,
-counted once as planned. Phase 2 adds 41 Python lines and 7 UI lines.
-The dedicated host route and response headers account for most of the
-extra Python. Files reuses the viewer controls. Together the phases add
-236 lines against an estimate of 162–275.
+141 lines in Foundation and 56 in the wrapper shipped by OmniChat,
+counted once as planned. The complete browser identity and history checks
+put this phase seven lines above its estimate. Phase 2 adds 41 Python
+lines and 20 UI lines. The dedicated host route and response headers
+account for most of the extra Python. Together the phases add 258 lines
+against an estimate of 162–275.
 
 | Phase | OmniChat Python | OmniChat UI | Foundation | web-fetch | LLM Pool | Sandbox Pool | Total (Δ) | Commits |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | Baseline | 5,039 | 6,058 | 861 | 0 | 8,314 | 1,748 | 22,020 | [OmniChat](https://github.com/Bobcat/omni-chat/commit/da0a2ee5a3ff9ac7cf0dfc23fe8f7e1e0e10df87) · [Foundation](https://github.com/Bobcat/spa-foundation/commit/4b0431db0f79b830926659f5b2541d24de2de778) · [LLM Pool](https://github.com/Bobcat/llm-pool/commit/32ad0db4a3357e14b61653283d80ea3fd7058160) · [Sandbox Pool](https://github.com/Bobcat/sandbox-pool/commit/0f74355aa1c0fab544dd2b59a8e379a74b9a0e2c) |
 | 0. Evidence | 5,039 | 6,058 | 861 | 0 | 8,314 | 1,748 | 22,020 (0) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/a95f6b04cfbead5bdd4f04909d4583d0d52e3adb) · [Foundation](https://github.com/Bobcat/spa-foundation/commit/b93898202b40de4f152ac339ce6813454efa4c20) · [web-fetch](https://github.com/Bobcat/web-fetch/commit/2cb83f087705ac4446940ba764e1fee80b1367c2) |
-| 1. Foundation | 5,039 | 6,058 | 1,049 | 0 | 8,314 | 1,748 | 22,208 (+188) | [Foundation](https://github.com/Bobcat/spa-foundation/commit/91a32b939eabf683dbbbc8e628ad1d60c835ca4b) · [Wrapper](https://github.com/Bobcat/omni-chat/commit/a3bcf379b9f521468715e666258fad125c3e50c0) |
-| 2. Files | 5,080 | 6,065 | 1,049 | 0 | 8,314 | 1,748 | 22,256 (+48) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/a3bcf379b9f521468715e666258fad125c3e50c0) |
+| 1. Foundation | 5,039 | 6,058 | 1,058 | 0 | 8,314 | 1,748 | 22,217 (+197) | [Foundation](https://github.com/Bobcat/spa-foundation/commit/a8d44bd25789659483cda3630a91e6a7968ea6f7) · [Wrapper](https://github.com/Bobcat/omni-chat/commit/a3bcf379b9f521468715e666258fad125c3e50c0) |
+| 2. Files | 5,080 | 6,078 | 1,058 | 0 | 8,314 | 1,748 | 22,278 (+61) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/1de816affaf2e10e4b48f2411ce66ade1425cf12) |
 | 3. Service | | | | | | | | |
 | 4. Web tools | | | | | | | | |
 | 5. Tool images | | | | | | | | |
