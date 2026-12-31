@@ -116,7 +116,7 @@ class RoundRecordTests(ChatFixture):
         ])
         self.client.post(self.path + "/messages", json={"text": "Question"})
         turn = self.restored()
-        self.assertEqual(turn.status, "failed")
+        self.assertEqual((turn.status, turn.error_code), ("interrupted", "model_error"))
         self.assertEqual(turn.rounds[-1], {"number": 2, "status": "failed",
                                            "transcript": {"state": "server"},
                                            "reasoning": {"original_bytes": 7, "head": "Part é", "tail": ""}})
@@ -168,6 +168,50 @@ class RoundRecordTests(ChatFixture):
         self.assertNotIn("cat >>", turn.to_json())
         self.assertNotIn("Plan", str(turn_history(turn, "full")))
 
+    def test_failed_continuation_keeps_the_answer_and_original_question(self):
+        for failure, code in [
+            (response(reasoning_text="Thinking.", finish_reason="length"), "model_error"),
+            (response(finish_reason="stop"), "model_error"),
+            (event("failed", error={}), "model_error"),
+            (event("failed", error={"code": "context_limit_exceeded"}), "context_limit_exceeded"),
+        ]:
+            with self.subTest(failure=failure):
+                path = self.chat()
+                self.set_settings(path, "full")
+                self.replies[:] = [response("Part one.", finish_reason="length"), failure, response("Part two.")]
+                reply = self.client.post(path + "/messages", json={"text": "Question"})
+                error = json.loads(reply.text.splitlines()[-1])
+                self.assertEqual((error["type"], error["turn_status"], error["code"]), ("error", "interrupted", code))
+                app.state.conversations.clear()
+                self.client.post(path + "/messages", json={"text": "Continue."})
+                self.assertEqual(self.requests[-1]["messages"][:-2], [
+                    {"role": "user", "content": "Question"},
+                    {"role": "assistant", "content": "Part one.\n\n[Reply interrupted]"},
+                ])
+
+    def test_output_limit_after_bash_keeps_the_exchange_in_text_and_voice(self):
+        for voice in (False, True):
+            with self.subTest(voice=voice):
+                path = self.chat()
+                self.set_settings(path, "full")
+                self.replies.extend([response(tool_calls=[BASH]), response(reasoning_text="Plan", finish_reason="length")])
+                if voice:
+                    [error] = self.voice_replies(path)
+                else:
+                    reply = self.client.post(path + "/messages", json={"text": "Calculate."})
+                    error = json.loads(reply.text.splitlines()[-1])
+                self.assertEqual((error["turn_status"], error["code"]), ("interrupted", "model_error"))
+                for reopen in (False, True):
+                    if reopen:
+                        app.state.conversations.clear()
+                    self.replies.append(response("Done."))
+                    self.client.post(path + "/messages", json={"text": "Continue."})
+                    user, call, result, note = self.requests[-1]["messages"][:4]
+                    self.assertEqual(user, {"role": "user", "content": "Calculate."})
+                    self.assertEqual(call["tool_calls"], [BASH])
+                    self.assertEqual(json.loads(result["content"])["stdout"], "2\n")
+                    self.assertEqual(note, {"role": "assistant", "content": "[Reply interrupted]"})
+
     def test_three_silent_cuts_end_with_the_existing_notice_and_do_not_execute_anything(self):
         self.replies.extend([response(finish_reason="length")] * 3)
         result = self.client.post(self.path + "/messages", json={"text": "Question"})
@@ -180,22 +224,28 @@ class RoundRecordTests(ChatFixture):
         [saved] = self.client.get(self.path).json()["turns"]
         self.assertTrue(saved["answer_truncated"])
         self.assertEqual(saved["tool_activity"], [])
-        self.assertEqual(len(self.restored().rounds), 3)
+        turn = self.restored()
+        self.assertEqual(len(turn.rounds), 3)
+        for mode in ("full", "minimal", "none", "auto", "placeholder"):
+            self.assertIn("did not run", turn_history(turn, mode)[-1]["content"])
+        self.assertNotIn("did not run", turn.to_json())
 
     def test_tools_can_close_between_a_cutoff_and_recovery(self):
         self.replies.extend([
             response(tool_calls=[BASH], finish_reason="tool_calls"),
             response("Writing.", finish_reason="length"),
+            response('<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="bash">bad</｜｜DSML｜｜ calls>', finish_reason="stop"),
             response("Bash became unavailable.", finish_reason="stop"),
         ])
         with patch.object(Bash, "unavailable_reason", property(lambda _: "Offline" if len(self.requests) == 2 else None)):
             result = self.client.post(self.path + "/messages", json={"text": "Question"})
         self.assertEqual(json.loads(result.text.splitlines()[-1])["type"], "done")
-        last = self.requests[-1]
-        self.assertEqual(last["tool_choice"], "none")
-        self.assertIn("Tools are closed", last["messages"][-1]["content"])
-        self.assertIn("did not run", last["messages"][-1]["content"])
-        self.assertNotIn("cat >>", last["messages"][-1]["content"])
+        closed, retry = self.requests[2:]
+        self.assertIn("Tools are closed", closed["messages"][-1]["content"])
+        for request in (closed, retry):
+            self.assertEqual(request["tool_choice"], "none")
+            self.assertIn("did not run", request["messages"][-1]["content"])
+            self.assertNotIn("cat >>", request["messages"][-1]["content"])
         self.runner.run.assert_awaited_once()
         self.assertEqual(self.restored().assistant, "Writing.\n\nBash became unavailable.")
 

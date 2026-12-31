@@ -314,7 +314,8 @@ class Conversation:
         return max(numbers, default=0) + 1
 
     def _commit(self, turn: ChatTurn) -> bool:
-        if turn.status == "interrupted" or turn.error_code == "timeout":
+        if (turn.status == "interrupted" or turn.error_code in ("timeout", "model_error")
+                or (turn.error_code == "context_limit_exceeded" and turn.continued_after_limit)):
             if turn.assistant.strip() or turn.tool_outcomes:
                 turn.status = "interrupted"
             elif turn.status == "interrupted":

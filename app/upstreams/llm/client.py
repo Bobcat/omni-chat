@@ -294,7 +294,7 @@ class LLMPool:
         # A model can emit a tool frame as text even after its tools are withdrawn.
         # Only structured tool_calls are executable, and raw frames are not chat text.
         text_filter = None
-        if messages and messages[-1]["role"] == "tool":
+        if tools_closed or (messages and messages[-1]["role"] == "tool"):
             text_filter = _ToolTextFilter(answer_only=tools_closed or not tools)
         has_answer_text = emitted = False
         try:

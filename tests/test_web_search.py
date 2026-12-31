@@ -492,9 +492,11 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(chat.turns[-1].assistant, answer)
                 else:
                     self.assertEqual(events[-1]["type"], "error")
-                    self.assertEqual(chat.turns[-1].status, "failed")
+                    self.assertEqual(chat.turns[-1].status, "interrupted")
                     self.assertEqual(chat.turns[-1].assistant, "")
-                    self.assertEqual(model_history(chat.turns, "full"), [])
+                    history = model_history(chat.turns, "full")
+                    self.assertEqual(history[-1]["content"], "[Reply interrupted]")
+                    self.assertEqual(sum(m["role"] == "tool" for m in history), 4)
 
     async def test_duplicate_tool_ids_reject_batch_before_search(self):
         def llm_pool(request):

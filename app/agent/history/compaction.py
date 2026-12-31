@@ -14,7 +14,7 @@ def _previous_size(previous: ChatTurn, header: int) -> int | None:
     if previous.status != "completed" or not previous.rounds:
         return None
     # A live continuation request is absent from the next turn's history.
-    if any(step.get("finish_reason") == "length" for step in previous.rounds[:-1]):
+    if previous.continued_after_limit:
         return None
     last = previous.rounds[-1]
     if "image" in last:

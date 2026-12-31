@@ -374,7 +374,7 @@ class ToolHistoryTests(ChatFixture):
         search.search.assert_awaited_once()
 
     @patch(MODE, "full")
-    def test_failed_search_turn_reserves_source_numbers_but_stays_out_of_history(self):
+    def test_interrupted_search_preserves_its_results_and_reserves_source_numbers(self):
         chat = self.chat()
         search = app.state.web_search = WebSearch(None)
         search.search = AsyncMock(side_effect=[
@@ -387,11 +387,13 @@ class ToolHistoryTests(ChatFixture):
         app.state.chat_store = ChatStore(self.store.path)
         self.replies.append(response(tool_calls=[SEARCH]))
         active = self.ask(chat, "Another question", "Result [2].")
-        self.assertNotRegex(json.dumps(active), "First question|old.test|First excerpt")
+        self.assertEqual(active[0]["content"], "First question")
+        self.assertEqual(json.loads(active[2]["content"])["results"][0]["summary"], "First excerpt")
+        self.assertEqual(active[3]["content"], history_prompts.INTERRUPTED_MARKER)
         self.assertEqual(json.loads(active[-1]["content"])["results"][0]["number"], 2)
-        failed, current = self.client.get(chat).json()["turns"]
-        self.assertEqual(failed["status"], "failed")
-        self.assertEqual(failed["tool_activity"][-1]["sources"][0]["number"], 1)
+        prior, current = self.client.get(chat).json()["turns"]
+        self.assertEqual(prior["status"], "interrupted")
+        self.assertEqual(prior["tool_activity"][-1]["sources"][0]["number"], 1)
         self.assertEqual(current["tool_activity"][-1]["sources"][0]["number"], 2)
 
     def test_number_only_answer_live_restored_and_after_switching_models(self):
@@ -549,8 +551,11 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
                 break
         self.runner.run.assert_awaited_once()
         [turn] = self.store.turns(self.owner, "chat")
-        self.assertEqual(turn.status, "failed")
-        self.assertFalse(turn_history(turn, "full"))
+        self.assertEqual(turn.status, "interrupted")
+        for mode in ("full", "auto", "placeholder"):
+            history = turn_history(turn, mode)
+            self.assertEqual([m["role"] for m in history], ["user", "assistant", "tool", "assistant"])
+            self.assertEqual(history[-1]["content"], "Checking again.\n\n[Reply interrupted]")
 
     async def test_stop_with_later_results_and_first_call_still_waiting(self):
         with patch(MODE, "full"):

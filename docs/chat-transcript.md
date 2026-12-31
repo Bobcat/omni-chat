@@ -286,24 +286,23 @@ JSON escaping and database overhead.
 | `interrupted` | Keep the retained work and mark it stopped | Apply the mode and append the interruption marker |
 | `failed` | Keep the question, available partial work and safe error code | Omit the entire turn, including the question |
 
-When a completed turn’s final round ends with `length` after visible
-answer text, show a short output-limit notice below the answer. Derive
-it from that round on completion, recovery and reload. For spoken audio,
-wait for playback confirmation. Keep the notice out of the answer,
-copied text, stored record and model history.
+When a completed turn ends with `length`, show a short output-limit
+notice on completion, recovery and reload. For spoken audio, wait for
+playback confirmation. If the model already continued after an earlier
+cutoff, tell it in the next turn that calls in the last part did not run.
+Both notices stay out of the stored answer and copied text.
 
-A failed or timed-out tool can lead to a completed turn if the model
-recovers. When a timeout ends the reply, record `error_code` as `timeout`.
-If any assistant text or tool outcome survives, mark the turn
-`interrupted` so the user can ask to continue. For audio, decide after
-applying playback acknowledgements. With no retained work, mark the
-turn `failed` and restore the draft.
+A tool failure can still lead to a completed reply. If a timeout or
+model error ends the reply, keep its `error_code`. Mark the turn
+`interrupted` if any assistant text or tool outcome survives. For audio,
+decide after applying playback acknowledgements. With no retained work,
+mark the turn `failed` and restore the draft.
 
-On a context rejection before any output, Auto can retry that model
-call once with shorter earlier history. Keep completed work and deadlines.
-Record both attempts as separate rounds. If the rejection ends the turn,
-mark it failed. Only a snapshot made available for another omission can
-expose that failed turn to the model later.
+If a continuation exceeds the context window, retry without its reasoning
+when available. Auto can also retry once with shorter earlier history.
+Record each attempt as a separate round. A final context rejection after
+a cutoff follows the same rule as a model error. Other context rejections
+leave the turn `failed`.
 
 Replay only calls with matching outcomes and results. In Auto, Full and
 Placeholder, join adjacent assistant text within a turn wherever no

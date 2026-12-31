@@ -27,7 +27,7 @@ def turn_history(turn: ChatTurn, mode: str, position: int | None = None) -> list
             pending.clear()
             for call in calls:
                 key = call["id"]
-                j, content = bodies[key]
+                j, content = bodies.pop(key)  # A rejected duplicate ID cannot reuse this result.
                 if mode == "placeholder" or (mode == "auto" and len(content.encode()) > 500):
                     address = "" if position is None else prompts.RESULT_ADDRESS.format(turn=position, message=j)
                     content = prompts.TOOL_PLACEHOLDER.format(status=outcomes[key], address=address)
@@ -37,6 +37,8 @@ def turn_history(turn: ChatTurn, mode: str, position: int | None = None) -> list
         text = turn.assistant
     if turn.status == "interrupted":
         text = f"{text.rstrip()}\n\n{prompts.INTERRUPTED_MARKER}".strip()
+    elif turn.continued_after_limit and turn.rounds[-1].get("finish_reason") == "length":
+        text = f"{text.rstrip()}\n\n{prompts.OUTPUT_LIMIT_MARKER}".strip()
     if mode == "minimal" and turn.tool_outcomes:
         summary = ", ".join(f"{'unknown_tool' if o.get('unknown') else o['name']} ({o['outcome']})"
                             for o in turn.tool_outcomes)

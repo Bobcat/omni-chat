@@ -10,6 +10,7 @@ with json.loads before reading stdout. Print only the relevant excerpt."""
 TOOL_PLACEHOLDER = "[Tool {status}. Result omitted.{address}]"
 RESULT_ADDRESS = " Available in /chat.json at turns[{turn}].messages[{message}].content"
 
+OUTPUT_LIMIT_MARKER = "[Reply reached the output limit. Any tool calls in its last part did not run.]"
 INTERRUPTED_MARKER = "[Reply interrupted]"
 INTERRUPTION_INSTRUCTIONS = (
     f" {INTERRUPTED_MARKER} marks a reply that ended early. "
