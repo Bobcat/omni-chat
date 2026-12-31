@@ -11,8 +11,8 @@ import secrets
 from typing import Self
 
 from app.config import LIMITS
+from app.upstreams import ipc
 
-from . import ipc
 from .files import Entry, MAX_WIRE, read_output, request_parts
 
 
@@ -180,7 +180,7 @@ class SandboxPool:
         except TimeoutError:
             message = _FAILURES["deadline"] if admitted else _REFUSALS["expired"]
             raise SandboxError(message, reason="deadline" if admitted else "expired") from None
-        except ipc.SandboxIdentityError:
+        except ipc.PeerIdentityError:
             raise SandboxError("Sandbox Pool identity could not be verified.", reason="identity") from None
         except (ConnectionError, FileNotFoundError, ipc.IncompleteReply):
             message = "Sandbox Pool disconnected." if admitted else "Sandbox Pool is unavailable."

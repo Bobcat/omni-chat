@@ -69,6 +69,7 @@ class ReplyResponse(StreamingResponse):
 def reply_tools(
     connection: HTTPConnection, owner: str, conversation: Conversation, *, chat_id: str | None = None,
     temporary: TemporaryChatOptions | None = None, files: ChatFiles | TemporaryFiles | None = None,
+    model: str | None = None,
 ) -> list[ReplyTool]:
     state = connection.app.state
     enabled = files_enabled(connection) and (temporary is None or temporary.bash_python)
@@ -76,9 +77,13 @@ def reply_tools(
     public = public_request(connection)
     if runner and chat_id and temporary is None:
         files = state.chat_store.files_for(owner, chat_id, public=public)
+    fetch = getattr(state, "web_fetch", None)
+    if fetch and (not is_direct_local_request(connection)
+                  or state.llm_pool.is_remote_chat_model(model or conversation.model)):
+        fetch = None
     return select_reply_tools(
         state.web_search, owner=owner, first_source=conversation.next_source,
-        runner=runner, files=files, public=public,
+        runner=runner, files=files if enabled else None, public=public, fetch=fetch,
     )
 
 

@@ -2,19 +2,26 @@
 
 from app.agent.tools.bash import Bash
 from app.agent.tools.contract import ReplyTool
-from app.agent.tools.web_search import SearchTurn, WebSearch
+from app.agent.tools.web_fetch import FetchTurn
+from app.agent.tools.web_search import SearchTurn, Sources, WebSearch
 from app.chats.files import ChatFiles, TemporaryFiles
 from app.upstreams.sandbox.client import SandboxPool
+from app.upstreams.web_fetch import FetchClient
 
 
 def select_reply_tools(
     search: WebSearch | None, *, owner: str, runner: SandboxPool | None = None,
     files: ChatFiles | TemporaryFiles | None = None, public: bool = False,
-    first_source: int = 1,
+    first_source: int = 1, fetch: FetchClient | None = None,
 ) -> list[ReplyTool]:
     handlers: list[ReplyTool] = []
+    sources = Sources(first_source)
+    if public:
+        fetch = None
     if search is not None:
-        handlers.append(SearchTurn(search, first_source))
+        handlers.append(SearchTurn(search, sources, images=fetch is not None))
+    if fetch is not None:
+        handlers.append(FetchTurn(fetch, sources, owner, files, search is not None))
     if runner is not None:
         handlers.append(Bash(runner, owner=owner, files=files, public=public))
     return handlers

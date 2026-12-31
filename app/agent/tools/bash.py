@@ -1,6 +1,7 @@
 """Run Bash commands through Sandbox Pool and publish the resulting files."""
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import replace
 import json
 from time import monotonic, time
@@ -56,7 +57,7 @@ class Bash(ReplyTool):
             return {"code_calls_remaining": self._remaining}
         return {"code_calls_remaining": 0, "code_status": prompts.CODE_EXHAUSTED}
 
-    def prepare(self, arguments: str) -> PreparedCall:
+    def prepare(self, arguments: str, *, tool=None, users=None) -> PreparedCall:
         if reason := self.unavailable_reason:
             raise ToolError(reason)
         self._remaining -= 1
@@ -84,7 +85,8 @@ class Bash(ReplyTool):
 
         async def run() -> ProgramResult:
             try:
-                async with self._serial, asyncio.timeout(LIMITS.code_timeout_s) as timer:
+                staging = self.files.staging if isinstance(self.files, TemporaryFiles) else nullcontext()
+                async with staging, self._serial, asyncio.timeout(LIMITS.code_timeout_s) as timer:
                     snapshot = await self.files.load() if self.files else ()
                     result = await self.runner.run(
                         timer.when(), code=code, fairness_key=self.owner, on_admitted=admitted,

@@ -1,4 +1,4 @@
-"""Authenticated, bounded messages over the local Sandbox Pool socket."""
+"""Authenticated, length-prefixed messages for local Unix socket services."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -14,7 +14,7 @@ _FRAME = struct.Struct("!I")
 _PEER = struct.Struct("=iII")
 
 
-class SandboxIdentityError(PermissionError):
+class PeerIdentityError(PermissionError):
     pass
 
 
@@ -33,13 +33,13 @@ def socket_exists(path: Path, uid: int) -> bool:
 
 
 @asynccontextmanager
-async def connect(path: Path, uid: int):
+async def connect(path: Path, uid: int, *, pid: int | None = None):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
         peer.setblocking(False)
         await asyncio.get_running_loop().sock_connect(peer, str(path))
-        _, peer_uid, _ = _PEER.unpack(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _PEER.size))
-        if peer_uid != uid:
-            raise SandboxIdentityError("Sandbox Pool identity could not be verified")
+        peer_pid, peer_uid, _ = _PEER.unpack(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _PEER.size))
+        if peer_uid != uid or (pid is not None and peer_pid != pid):
+            raise PeerIdentityError("Socket peer identity could not be verified")
         yield peer
 
 
@@ -56,7 +56,7 @@ async def read_exact(sock: socket.socket, count: int) -> bytes:
         while offset < count:
             received = await loop.sock_recv_into(sock, target[offset:])
             if not received:
-                raise IncompleteReply("Incomplete sandbox reply")
+                raise IncompleteReply("Incomplete service reply")
             offset += received
     return result.getvalue()
 
@@ -64,17 +64,19 @@ async def read_exact(sock: socket.socket, count: int) -> bytes:
 def _unique_fields(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
-        raise ValueError("Duplicate sandbox reply fields")
+        raise ValueError("Duplicate reply fields")
     return result
 
 
-async def send(peer: socket.socket, request: dict) -> None:
+async def send(peer: socket.socket, request: dict, *, max_bytes: int | None = None) -> None:
     body = json.dumps(request, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if max_bytes is not None and len(body) > max_bytes:
+        raise ValueError("Request header too large")
     await asyncio.get_running_loop().sock_sendall(peer, _FRAME.pack(len(body)) + body)
 
 
 async def receive(peer: socket.socket, *, max_bytes: int):
     size, = _FRAME.unpack(await read_exact(peer, _FRAME.size))
     if not 0 < size <= max_bytes:
-        raise ValueError("Invalid sandbox reply size")
+        raise ValueError("Invalid reply size")
     return json.loads((await read_exact(peer, size)).decode("utf-8"), object_pairs_hook=_unique_fields)

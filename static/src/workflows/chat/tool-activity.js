@@ -9,6 +9,7 @@ const statusLabels = {
 
 const runningLabels = {
   web_search: "Searching the web…",
+  web_fetch: "Fetching a web resource…",
   bash: "Running Bash…",
 };
 
@@ -235,7 +236,7 @@ export function updateToolCall(reply, event) {
   let call = activity.calls.get(key);
   if (!call) {
     const row = toolRows(activityRound(activity, round)).insertRow();
-    const label = name === "web_search" ? "Web search" : name;
+    const label = name === "web_search" ? "Web search" : name === "web_fetch" ? "Web fetch" : name;
     row.insertCell().textContent = label;
     call = { round, id, name, label, input: row.insertCell(), statusCell: row.insertCell() };
     activity.calls.set(key, call);
@@ -259,7 +260,7 @@ export function updateToolCall(reply, event) {
     label = event.stopped ? "Failed · output limit" : "Output shortened";
   }
   if (event.exit_code != null) label += ` · exit ${event.exit_code}`;
-  if (call.name === "web_search" && event.sources) {
+  if (event.sources) {
     const sources = [];
     for (const { number, title, url } of event.sources) {
       let link;
@@ -276,8 +277,9 @@ export function updateToolCall(reply, event) {
       sources.push(source);
     }
     const count = sources.length;
-    label = count ? `${count} ${count === 1 ? "result" : "results"}` : "No results";
-    if (count) appendSources(call.details ?? call.input, sources, "Search results", "ul");
+    const search = call.name === "web_search";
+    if (search) label = count ? `${count} ${count === 1 ? "result" : "results"}` : "No results";
+    if (count) appendSources(call.details ?? call.input, sources, search ? "Search results" : "Source", "ul");
   }
   if (event.error) {
     const message = document.createElement("p");

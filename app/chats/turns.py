@@ -14,7 +14,7 @@ def tool_event(number: int, tool: dict, status: str | None = None, *, payload=No
         details.update(truncated=True, stopped=outcome == "failed")
     if error := tool.get("error") or (payload and payload.get("error")):
         details["error"] = error
-    if "query" in tool and payload and "results" in payload:
+    if tool["name"] in ("web_search", "web_fetch") and payload and "results" in payload:
         details["sources"] = [{k: hit[k] for k in ("number", "title", "url")} for hit in payload["results"]]
     return {"type": "tool_call", "round": number, "id": tool["call_id"], "name": tool["name"],
             "status": status or (outcome if outcome in ("failed", "cancelled", "interrupted") else "completed"),
@@ -83,7 +83,7 @@ class ChatTurn:
                 if "query" in tool:
                     details.update(query=tool["query"], arguments=json.loads(call["function"]["arguments"]))
                 body = results.get(tool["call_id"])
-                if body and (details or tool.get("outcome") in ("failed", "cancelled")):
+                if body and (details or tool["name"] == "web_fetch" or tool.get("outcome") in ("failed", "cancelled")):
                     details["payload"] = json.loads(body)
                 rows.append(tool_event(step["number"], tool, **details))
         return rows
@@ -131,6 +131,12 @@ class ChatJSON:
                 break
 
     def _append(self, data: bytearray, record: dict, offset: int = 0) -> bool:
+        # Keep network diagnostics in the Inspector, including while a turn is in progress.
+        if any("fetch" in tool for step in record["rounds"] for tool in step.get("tools", ())):
+            record["rounds"] = [
+                {**step, "tools": [{k: v for k, v in t.items() if k != "fetch"} for t in step["tools"]]}
+                if "tools" in step else step for step in record["rounds"]
+            ]
         data.extend(b'\n  ' if offset + len(data) == len(self._start) else b',\n  ')
         for part in json.JSONEncoder(ensure_ascii=False, indent=1).iterencode(record):
             chunk = part.replace("\n", "\n  ").encode()

@@ -32,6 +32,7 @@ from app.upstreams.asr.pool import ASRPool
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import SandboxPool
 from app.upstreams.tts.client import TTSPool
+from app.upstreams.web_fetch import FetchClient
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 CHAT_CONTENT_SECURITY_POLICY = (
@@ -72,6 +73,7 @@ async def lifespan(app: FastAPI):
     pool_url = os.environ.get("OMNICHAT_LLM_POOL_URL", "http://127.0.0.1:8011")
     settings = load_settings()
     app.state.html_preview = settings.get("html_preview") is True
+    app.state.web_fetch = FetchClient() if settings.get("web_fetch") is True else None
     app.state.new_chat_models = settings["llm_pool"]["new_chat_models"]
     locked_model = settings["llm_pool"]["locked_model"]
     temporary_options = TemporaryChatOptions.model_validate(settings["temporary_chat"])

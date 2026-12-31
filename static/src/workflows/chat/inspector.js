@@ -32,7 +32,7 @@ function resultText(content) {
   return [stdout, stderr && `stderr\n${stderr}`, metadata].filter(Boolean).join("\n\n") || "No output";
 }
 
-function showCall(call, tool, result) {
+function showCall(call, tool, result, rounds) {
   const labels = [call.function.name, tool ? tool.outcome ?? "interrupted" : call.id];
   if (tool?.truncated) labels.push("output shortened");
   const row = section(labels.join(" · "), readableArguments(call.function), "turn-tool");
@@ -43,6 +43,17 @@ function showCall(call, tool, result) {
   if (tool.files) facts.push(`Files ${tool.files}`);
   row.append(element("small", facts.join(" · ")));
   if (tool.query) row.append(element("p", tool.query));
+  if (tool.fetch) {
+    const { user_turn, source, search_call_id, fetch_id, hops } = tool.fetch;
+    const query = search_call_id && rounds.flatMap(step => step.tools ?? [])
+      .find(entry => entry.call_id === search_call_id)?.query;
+    row.append(element("p", user_turn ? `User message · Turn ${user_turn}`
+      : `Web search · Source ${source} · ${query ?? search_call_id}`));
+    if (fetch_id) row.append(element("small", `Fetch ID · ${fetch_id}`));
+    for (const hop of hops ?? []) {
+      row.append(element("p", [`${hop.scheme}://${hop.host}`, hop.peer, hop.status].filter(Boolean).join(" · ")));
+    }
+  }
   if (tool.error) row.append(element("p", tool.error));
   if (result) row.append(section("Tool result", resultText(result.content)));
   else row.append(element("p", "No result recorded"));
@@ -151,7 +162,7 @@ function showMessage({ role, content, reasoning_content, tool_calls, tool_call_i
   return block;
 }
 
-function showRound(step, { messages, transcript_access }) {
+function showRound(step, { messages, transcript_access, rounds }) {
   const block = element("section");
   const heading = element("h3", `Round ${step.number}`);
   heading.append(element("small", [step.status.replaceAll("_", " "), step.finish_reason?.replaceAll("_", " ")].filter(Boolean).join(" · ")));
@@ -171,7 +182,7 @@ function showRound(step, { messages, transcript_access }) {
     results.set(messages[i].tool_call_id, messages[i]);
   }
   for (const [index, call] of (assistant?.tool_calls ?? []).entries()) {
-    block.append(showCall(call, step.tools[index], results.get(call.id)));
+    block.append(showCall(call, step.tools[index], results.get(call.id), rounds));
   }
   return block;
 }
