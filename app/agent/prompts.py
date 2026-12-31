@@ -11,11 +11,13 @@ _CITATIONS = (
 )
 WEB_SEARCH_INSTRUCTIONS = _CITATIONS.format(sources="web_search results")
 WEB_SOURCE_INSTRUCTIONS = _CITATIONS.format(sources="web sources")
-WEB_FETCH_DESCRIPTION = "Read a public page using an exact URL from a user message."
-WEB_FETCH_SOURCE = " Alternatively, pass a web_search result number from this reply as source instead of url."
-WEB_FETCH_SAVE = (
-    " To download instead, set save_as to a new file under /output/."
-    " For image search results this saves the original image, if available."
+WEB_FETCH_DESCRIPTION = (
+    "Download a public page or file to a new path under /output/. Use the exact URL from a user message."
+    " After the download succeeds, use bash in a later round to inspect the file."
+)
+WEB_FETCH_SOURCE = (
+    " Instead of url, pass a web_search result number from this reply as source."
+    " Image results download the original image."
 )
 IMAGE_SEARCH_TYPE = "Use image to find pictures. Omit for text search."
 CHAT_FILE_INSTRUCTIONS = (

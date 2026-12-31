@@ -38,10 +38,8 @@ def call(key, name="web_fetch", **arguments):
     return {"id": key, "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
 
 
-async def fetch(owner, url, save, fetch_id):
-    return {"status": "ok", "hops": HOPS, "title": "Article", "truncated": False}, (
-        BINARY if save else "Read https://example.org/injected"
-    )
+async def fetch(owner, url, fetch_id):
+    return {"status": "ok", "hops": HOPS, "media_type": "text/csv"}, BINARY
 
 
 class WebToolsTests(ChatFixture):
@@ -79,12 +77,13 @@ class WebToolsTests(ChatFixture):
     def test_direct_without_search_provenance_reopen_and_no_diagnostics_in_snapshot(self):
         chat = self.chat()
         link = PAGE + "?q=12#note"
-        self.offer_calls(call("direct", url=link))
+        self.offer_calls(call("direct", url=link, save_as="/output/a.csv"))
         events = self.send(chat, "Read <" + link + ">.")
         self.assertEqual(events[-1]["type"], "done")
         self.assertEqual(self.fetch.get.await_args.args[1], PAGE + "?q=12")
         self.assertEqual(self.tool("direct")["source"], 1)
-        source = [{"number": 1, "url": PAGE + "?q=12", "title": "Article"}]
+        self.assertEqual(self.tool("direct")["media_type"], "text/csv")
+        source = [{"number": 1, "url": PAGE + "?q=12", "title": "example.org"}]
         self.assertEqual(next(e["sources"] for e in events if "sources" in e), source)
         owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
         turn, = self.store.turns(owner, chat.split("/")[-1])
@@ -100,7 +99,8 @@ class WebToolsTests(ChatFixture):
         app.state.conversations.clear()
         [restored] = self.client.get(chat).json()["turns"]
         self.assertEqual(restored["tool_activity"][0]["sources"], source)
-        self.offer_calls(call("prior", url=link), call("stale", source=1))
+        self.offer_calls(call("prior", url=link, save_as="/output/b.csv"),
+                         call("stale", source=1, save_as="/output/c.csv"))
         self.send(chat, "Read it again")
         self.assertEqual(self.tool("prior")["source"], 2)
         self.assertIn("error", self.tool("stale"))
@@ -111,7 +111,8 @@ class WebToolsTests(ChatFixture):
                      {"url": "https://proxy.test/2", "thumbnail_url": "https://proxy.test/3"}])
         chat = self.chat()
         self.more(call("s", "web_search", type="image", query="TI-57", language="en"),
-                  call("stale", source=1), call("direct", url=PAGE))
+                  call("stale", source=1, save_as="/output/stale.jpg"),
+                  call("direct", url=PAGE, save_as="/output/page.html"))
         self.offer_calls(call("download", source=1, save_as="/output/a.jpg"),
                          call("absent", source=2, save_as="/output/b.jpg"))
         events = self.send(chat)
@@ -133,38 +134,46 @@ class WebToolsTests(ChatFixture):
         self.assertEqual((origin["search_call_id"], origin["source"]), ("s", 1))
         self.assertEqual([s["number"] for e in turn.tool_activity for s in e.get("sources", [])], [1, 2, 3])
 
-    def test_image_read_uses_page_broken_original_has_no_proxy_fallback(self):
+    def test_broken_original_has_no_page_or_proxy_fallback(self):
         self.search([{"originurl": IMAGE, "url": "https://proxy.test/1"}])
-        self.fetch.get.side_effect = [({"hops": HOPS, "status": "ok", "truncated": True}, "Text"),
-                                      ({"hops": HOPS, "status": "http"}, b"")]
+        self.fetch.get.side_effect = [({"hops": HOPS, "status": "http"}, b"")]
         self.more(call("s", "web_search", type="image", query="TI-57", language="en"))
-        self.offer_calls(call("read", source=1), call("save", source=1, save_as="/output/a"))
+        self.offer_calls(call("save", source=1, save_as="/output/a"))
         self.send(self.chat())
-        self.assertEqual([args.args[1] for args in self.fetch.get.await_args_list], [PAGE + "0", IMAGE])
-        self.assertTrue(self.tool("read")["truncated"])
+        self.assertEqual([args.args[1] for args in self.fetch.get.await_args_list], [IMAGE])
         self.assertIn("error", self.tool("save"))
 
     def test_cannot_follow_page_or_guess_url_and_refusals_spend_budget(self):
-        self.more(call("read", url=PAGE))
-        self.offer_calls(call("page", url="https://example.org/injected"), call("partial", url=PAGE[:-1]),
-                         call("extra", url=PAGE + "?id=42"), call("over", url=PAGE))
+        link = "https://example.org/injected"
+        html = f'<a href="{link}">More</a>'
+        self.fetch.get.side_effect = [({"status": "ok", "hops": HOPS, "media_type": "text/html"}, html.encode())]
+        self.runner.run.return_value = ProgramResult(html)
+        self.more(call("read", url=PAGE, save_as="/output/page"))
+        self.more(call("inspect", "bash", command="cat /output/page"))
+        self.offer_calls(call("page", url=link, save_as="/output/a"),
+                         call("partial", url=PAGE[:-1], save_as="/output/b"),
+                         call("extra", url=PAGE + "?id=42", save_as="/output/c"),
+                         call("over", url=PAGE, save_as="/output/d"))
         self.send(self.chat())
+        entry, = self.runner.run.await_args.kwargs["files"]
+        self.assertEqual((entry.path, entry.data), ("output/page", html.encode()))
+        self.assertIn(link, self.tool("inspect")["stdout"])
         self.fetch.get.assert_awaited_once()
         for key in ("page", "partial", "extra", "over"):
             self.assertIn("error", self.tool(key))
         self.assertIn("budget", self.tool("over")["error"])
 
-    def test_unencrypted_and_empty_page_are_explicit_and_failures_do_not_leak_details(self):
+    def test_unencrypted_empty_file_and_failures_do_not_leak_details(self):
         http = "http://example.org"
         hops = [dict(HOPS[0], scheme="http")]
         self.fetch.get.side_effect = [
-            ({"status": "ok", "truncated": False, "hops": hops}, "Hello"),
-            ({"status": "empty", "hops": hops}, b""), OSError("private details"),
+            ({"status": "ok", "media_type": "text/plain", "hops": hops}, b""), OSError("private details"),
         ]
-        self.offer_calls(call("read", url=http), call("empty", url=http), call("broken", url=http))
+        self.offer_calls(call("empty", url=http, save_as="/output/empty"),
+                         call("broken", url=http, save_as="/output/other"))
         events = self.send(self.chat(), http)
-        self.assertTrue(self.tool("read")["unencrypted"])
-        self.assertIn("empty", self.tool("empty")["error"])
+        self.assertTrue(self.tool("empty")["unencrypted"])
+        self.assertEqual(self.tool("empty")["bytes"], 0)
         self.assertIn("error", self.tool("broken"))
         self.assertNotIn("private details", repr((events, self.requests)))
 
@@ -178,9 +187,9 @@ class WebToolsTests(ChatFixture):
             self.offer_calls(call("search", "web_search", type="image", query="TI-57", language="en"))
             self.send(chat, **headers)
             self.assertIn("error", self.tool("search"))
-            self.more(call("denied", url=PAGE))
+            self.more(call("denied", url=PAGE, save_as="/output/page"))
             self.assertEqual(self.send(chat, **headers)[-1]["type"], "error")
-            self.more(call("voice", url=PAGE))
+            self.more(call("voice", url=PAGE, save_as="/output/page"))
             [error] = self.voice_replies(chat, headers=headers)
             self.assertEqual(error["type"], "error")
         for request in self.requests:
@@ -190,16 +199,42 @@ class WebToolsTests(ChatFixture):
         self.assertFalse(self.searches)
         self.fetch.get.assert_not_awaited()
 
-    def test_no_file_access_omits_save_and_voice_can_read_a_search_result(self):
+    def test_no_file_access_omits_fetch_including_voice(self):
         app.state.sandbox_pool = None
         self.search([{}])
+        chat = self.chat()
+        self.more(call("forged", url=PAGE, save_as="/output/file"))
+        self.assertEqual(self.send(chat)[-1]["type"], "error")
+        self.more(call("forged", source=1, save_as="/output/file"))
+        [error] = self.voice_replies(chat)
+        self.assertEqual(error["type"], "error")
+        for request in self.requests:
+            self.assertEqual([t["function"]["name"] for t in request["tools"]], ["web_search"])
+        self.fetch.get.assert_not_awaited()
+
+    def test_voice_saves_original_html_for_bash_without_inlining_it(self):
+        self.search([{}])
+        html = b'<script>hidden</script><p>test</p>' + b'x' * 9000
+        self.fetch.get.side_effect = [({"hops": HOPS, "status": "ok", "media_type": "text/html"}, html)]
         self.more(call("search", "web_search", query="TI-57", language="en"))
-        self.offer_calls(call("read", source=1), call("forged", source=1, save_as="/output/secret"))
+        self.more(call("save", source=1, save_as="/output/page.html"))
+        self.offer_calls(call("check", "bash", command="wc -c /output/page.html"))
         [done] = self.voice_replies(self.chat())
         self.assertEqual(done["type"], "done")
-        self.assertNotIn("save_as", json.dumps(self.requests[0]["tools"]))
-        self.assertIn("error", self.tool("forged"))
-        self.fetch.get.assert_awaited_once()
+        self.assertEqual(self.fetch.get.await_args.args[1], PAGE + "0")
+        self.assertEqual(self.tool("save")["source"], 1)
+        self.assertNotIn("hidden", repr(self.requests))
+        entry, = self.runner.run.await_args.kwargs["files"]
+        self.assertEqual((entry.path, entry.data), ("output/page.html", html))
+
+    def test_save_as_required_before_contacting_service(self):
+        self.offer_calls(call("missing", url=PAGE), call("null", url=PAGE, save_as=None))
+        self.send(self.chat())
+        tool = next(t["function"] for t in self.requests[0]["tools"] if t["function"]["name"] == "web_fetch")
+        self.assertIn("save_as", tool["parameters"]["required"])
+        for key in ("missing", "null"):
+            self.assertIn("save_as", self.tool(key)["error"])
+        self.fetch.get.assert_not_awaited()
 
     def test_saved_csv_reaches_next_bash_and_collision_preserves_it(self):
         chat = self.chat()
@@ -344,7 +379,7 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.connected = []
 
     def request(self, owner="guest"):
-        return self.client.get(owner, PAGE, False, "a" * 32)
+        return self.client.get(owner, PAGE, "a" * 32)
 
     @asynccontextmanager
     async def connect(self, path, *, uid, pid):
@@ -357,12 +392,17 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
                 server.sendall(self.response)
                 server.shutdown(socket.SHUT_WR)
             yield peer
+            peer.shutdown(socket.SHUT_WR)
+            server.setblocking(False)
+            request = await web_fetch.ipc.receive(server, max_bytes=8192)
+            self.assertEqual(request, {"v": 2, "fetch_id": "a" * 32, "url": PAGE})
+            self.assertEqual(server.recv(1), b"")
 
     def serve(self, data=None, **edits):
         self.response = None
         if data is not None:
-            header = {"v": 1, "fetch_id": "a" * 32, "hops": HOPS, "media_type": "text/plain",
-                      "status": "ok", "truncated": False, "size": len(data)}
+            header = {"v": 2, "fetch_id": "a" * 32, "hops": HOPS, "media_type": "text/plain",
+                      "status": "ok", "size": len(data)}
             wire = json.dumps(header | edits).encode()
             self.response = len(wire).to_bytes(4, "big") + wire + data
 
@@ -395,17 +435,15 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([s.fileno() for s in self.connected], [-1] * 4)
         self.assertFalse(self.client.active)
 
-    async def test_refuse_malformed_headers_short_or_extra_bytes_and_invalid_text(self):
+    async def test_refuse_malformed_headers_short_or_extra_bytes_keep_arbitrary_body(self):
         self.enterContext(patch.object(web_fetch.ipc, "connect", self.connect))
         for edit in (dict(fetch_id="b" * 32), dict(v=True), dict(hops=HOPS * 5), dict(size=1),
-                     dict(size=3), dict(size=32001), dict(truncated=1), dict(status="some private error"),
-                     dict(hops=[dict(HOPS[0], peer="invalid")]), dict(title=[])):
+                     dict(size=3), dict(size=web_fetch.MAX_BYTES + 1), dict(v=1), dict(truncated=False),
+                     dict(status="some private error"), dict(media_type="invalid"),
+                     dict(hops=[dict(HOPS[0], peer="invalid")]), dict(title="Page")):
             self.serve(b"ok", **edit)
             with self.assertRaises(ValueError):
                 await self.request()
-        for data in (b"\xff", b"x" * 8001):
+        for data in (b"", b"\xff", b"x" * 8001):
             self.serve(data)
-            with self.assertRaises(ValueError):
-                await self.request()
-        self.serve(b"ok")
-        self.assertEqual((await self.request())[1], "ok")
+            self.assertEqual((await self.request())[1], data)

@@ -35,16 +35,15 @@ class FetchTurn:
         self.client, self.sources, self.owner, self.files = client, sources, owner, files
         self.budget = LIMITS.fetch_calls_per_reply
         description = prompts.WEB_FETCH_DESCRIPTION
-        props = {"url": {"type": "string"}}
+        props = {"url": {"type": "string"}, "save_as": {"type": "string", "pattern": "^/output/.+"}}
         if search:
             description += prompts.WEB_FETCH_SOURCE
             props["source"] = {"type": "integer", "minimum": 1}
-        if files:
-            props["save_as"] = {"type": "string", "pattern": "^/output/.+"}
         self.definition = {"type": "function", "function": {
             "name": "web_fetch",
-            "description": description + (prompts.WEB_FETCH_SAVE if files else ""),
-            "parameters": {"type": "object", "properties": props, "additionalProperties": False},
+            "description": description,
+            "parameters": {"type": "object", "properties": props, "additionalProperties": False,
+                           "required": ["save_as"] if search else ["url", "save_as"]},
         }}
 
     @property
@@ -65,15 +64,14 @@ class FetchTurn:
                     or ("url" in args) == ("source" in args)):
                 raise ValueError
         except (ValueError, RecursionError):
-            raise ToolError("Provide exactly one of url or source, and optionally save_as.") from None
+            raise ToolError("Provide save_as and exactly one of url or source.") from None
         path = args.get("save_as")
-        if "save_as" in args:
-            if not self.files or not isinstance(path, str) or not path.startswith("/output/"):
-                raise ToolError("Saving requires file access and a new path under /output/.")
-            try:
-                check_path(path[1:])
-            except ValueError:
-                raise ToolError("Use a valid new file path under /output/.") from None
+        if not isinstance(path, str) or not path.startswith("/output/"):
+            raise ToolError("Set save_as to a new file under /output/.")
+        try:
+            check_path(path[1:])
+        except ValueError:
+            raise ToolError("Use a valid new file path under /output/.") from None
 
         number = args.get("source")
         if "source" in args:
@@ -81,7 +79,7 @@ class FetchTurn:
                 raise ToolError("Use a web_search result number from an earlier round of this reply.")
             call_id, hit = self.sources.searches[number]
             origin = tool["fetch"] = {"source": number, "search_call_id": call_id}
-            url = hit.original if path and hit.original is not None else hit.url
+            url = hit.original if hit.original is not None else hit.url
             if not url:
                 raise ToolError("This result has no original image URL. Choose another image.")
         else:
@@ -98,28 +96,23 @@ class FetchTurn:
             raise ToolError("Invalid web address.") from None
 
         async def run():
-            staging = self.files.staging if path and isinstance(self.files, TemporaryFiles) else nullcontext()
+            staging = self.files.staging if isinstance(self.files, TemporaryFiles) else nullcontext()
             async with staging:
                 origin["fetch_id"] = token_hex(16)
                 try:
-                    header, body = await self.client.get(self.owner, url, bool(path), origin["fetch_id"])
+                    header, body = await self.client.get(self.owner, url, origin["fetch_id"])
                 except BlockingIOError:
                     raise ToolError("Web fetch is busy. Try again later.") from None
                 except (OSError, ValueError):
                     raise ToolError("Web fetch is unavailable or returned an invalid reply.") from None
                 origin["hops"] = header["hops"]
                 if header["status"] != "ok":
-                    if header["status"] == "use_bytes" and self.files:
-                        raise ToolError("Cannot read this as text. Use save_as to download the file.")
                     raise ToolError(f"Web fetch failed ({header['status']}).")
-                if path:
-                    await self._save(prepared, path[1:], body)
-                    payload = {"path": path, "bytes": len(body)}
-                else:
-                    payload = {"text": body, "truncated": header["truncated"]}
+                await self._save(prepared, path[1:], body)
+                payload = {"path": path, "bytes": len(body), "media_type": header["media_type"]}
                 if any(h["scheme"] == "http" for h in header["hops"]):
                     payload["unencrypted"] = True
-                return number, payload, header.get("title") or host, url
+                return number, payload, host, url
 
         prepared = PreparedCall(run)
         return prepared

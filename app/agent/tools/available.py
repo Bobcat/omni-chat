@@ -20,7 +20,7 @@ def select_reply_tools(
         fetch = None
     if search is not None:
         handlers.append(SearchTurn(search, sources, images=fetch is not None))
-    if fetch is not None:
+    if fetch is not None and files is not None:
         handlers.append(FetchTurn(fetch, sources, owner, files, search is not None))
     if runner is not None:
         handlers.append(Bash(runner, owner=owner, files=files, public=public))

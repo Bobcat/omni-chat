@@ -429,7 +429,7 @@ class TemporaryChatTests(ChatFixture):
         app.state.public_files = True
         self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
         app.state.web_fetch = AsyncMock()
-        app.state.web_fetch.get.return_value = ({"status": "ok", "hops": []}, b"data")
+        app.state.web_fetch.get.return_value = ({"status": "ok", "hops": [], "media_type": "text/plain"}, b"data")
         url = "https://example.org/data"
         download = {"id": "d", "type": "function", "function": {
             "name": "web_fetch", "arguments": json.dumps({"url": url, "save_as": "/output/x"}),
