@@ -240,7 +240,7 @@ An iframe provides no hard CPU limit.
 
 ### The standalone service
 
-The planned [web-fetch](https://github.com/Bobcat/web-fetch) service returns bounded text or
+The [web-fetch](https://github.com/Bobcat/web-fetch) service returns bounded text or
 bytes for a public web URL. OmniChat controls authorization, file paths,
 publication and citations. Only OmniChat holds the search API key.
 
@@ -361,12 +361,19 @@ can read a redirect body to prepare the next request even with
 The [offline tests](https://github.com/Bobcat/web-fetch/tree/2cb83f087705ac4446940ba764e1fee80b1367c2/tests/isolated)
 used fixed destinations, an HTML snippet and synthetic PDF and JPEG
 signatures. The VM had no uplink. Never probe real LAN devices or cloud
-metadata. Phase 3 must verify general URL validation, header limits,
-actual peers, resolver isolation and public address discovery in the
-combined service. Test the 10 s total deadline with a response that
-keeps sending small amounts of data before each read timeout expires.
-The test router permits only two sites. It cannot certify deployment
-rules for arbitrary public sites.
+metadata.
+
+**Phase 3.** The [combined service tests](https://github.com/Bobcat/web-fetch/tree/6a190761a2ba95a255b953793903c5b6867dd493/tests/service)
+verified peer identities, URL and header limits, resolver isolation,
+cancellation and journal redaction in an offline VM. A response that
+sent data every half second hit the 10 s deadline. Direct socket tests
+confirmed that losing the filter or letting the address list expire
+closed the route. The VM simulated public address and VPN route changes.
+
+The VM supplied its own address list. Before enabling live access, verify
+the [dedicated gateway](https://github.com/Bobcat/web-fetch/blob/6a190761a2ba95a255b953793903c5b6867dd493/deploy/README.md#dedicated-gateway)
+and its inventory of all public addresses and inbound aliases. The
+gateway must withdraw access before addresses or routes change.
 
 ## What the model can request
 
@@ -612,7 +619,7 @@ A blocked capability can stay disabled while independent phases proceed.
   Wire the wrapper and Files lifecycle. Verify stale responses, new
   versions, Back, Download, desktop and touch. Check CSP on the
   live origins and recheck PDF workers. No change to download routes.
-- [ ] **3. Web Fetch service.** Deliver the socket service, isolation,
+- [x] **3. Web Fetch service.** Deliver the socket service, isolation,
   deployment rules, bounded text and byte modes, tests and standalone
   README. Verify startup refusal, peer rejection, resource recovery,
   cancellation, journal redaction and independent network enforcement
@@ -732,7 +739,7 @@ against an estimate of 162–275.
 | 0. Evidence | 5,039 | 6,058 | 861 | 0 | 8,314 | 1,748 | 22,020 (0) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/a95f6b04cfbead5bdd4f04909d4583d0d52e3adb) · [Foundation](https://github.com/Bobcat/spa-foundation/commit/b93898202b40de4f152ac339ce6813454efa4c20) · [web-fetch](https://github.com/Bobcat/web-fetch/commit/2cb83f087705ac4446940ba764e1fee80b1367c2) |
 | 1. Foundation | 5,039 | 6,058 | 1,058 | 0 | 8,314 | 1,748 | 22,217 (+197) | [Foundation](https://github.com/Bobcat/spa-foundation/commit/a8d44bd25789659483cda3630a91e6a7968ea6f7) · [Wrapper](https://github.com/Bobcat/omni-chat/commit/a3bcf379b9f521468715e666258fad125c3e50c0) |
 | 2. Files | 5,080 | 6,078 | 1,058 | 0 | 8,314 | 1,748 | 22,278 (+61) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/7d3dce7866ebe5077edccf82ce985ee9fd2727cc) |
-| 3. Service | | | | | | | | |
+| 3. Service | 5,080 | 6,078 | 1,058 | 346 | 8,314 | 1,748 | 22,624 (+346) | [web-fetch](https://github.com/Bobcat/web-fetch/commit/6a190761a2ba95a255b953793903c5b6867dd493) |
 | 4. Web tools | | | | | | | | |
 | 5. Tool images | | | | | | | | |
 | 6. View image | | | | | | | | |
