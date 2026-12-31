@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import stat
 
-from app.upstreams import ipc
+from app.upstreams.transport import ipc
 
 
 SOCKET = Path("/run/web-fetch/request.sock")

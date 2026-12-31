@@ -11,7 +11,7 @@ import secrets
 from typing import Self
 
 from app.config import LIMITS
-from app.upstreams import ipc
+from app.upstreams.transport import ipc
 
 from .files import Entry, MAX_WIRE, read_output, request_parts
 

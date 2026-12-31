@@ -410,7 +410,7 @@ rejected the same card with HTTP 422.
    [`SandboxPool.run`](../app/upstreams/sandbox/client.py) to
    [`read_output`](../app/upstreams/sandbox/files.py). Check the declared
    length against the pixel limit plus bounded framing **before**
-   [`read_exact`](../app/upstreams/ipc.py) allocates the buffer.
+   [`read_exact`](../app/upstreams/transport/ipc.py) allocates the buffer.
    The ordinary 64 MiB limit is too high here.
    Encode a fresh RGB PNG from the pixels with fixed headers and no
    optional chunks. Limit it to 8 MiB before base64 encoding. Measure

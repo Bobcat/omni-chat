@@ -22,7 +22,7 @@ from app.chats.files import TemporaryFiles
 from app.chats.store import ChatStore
 from app.chats.turns import ChatJSON, ChatTurn
 from app.main import app
-from app.upstreams import web_fetch
+from app.upstreams.web_fetch import client as web_fetch
 from app.upstreams.sandbox.client import ProgramResult
 from app.upstreams.sandbox.files import Entry
 from test_chat_tools import ChatFixture, PUBLIC

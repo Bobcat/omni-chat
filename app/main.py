@@ -33,7 +33,7 @@ from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import SandboxPool
 from app.upstreams.sandbox.image import decoder_ready
 from app.upstreams.tts.client import TTSPool
-from app.upstreams.web_fetch import FetchClient
+from app.upstreams.web_fetch.client import FetchClient
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 CHAT_CONTENT_SECURITY_POLICY = (

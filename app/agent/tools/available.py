@@ -7,7 +7,7 @@ from app.agent.tools.web_fetch import FetchTurn
 from app.agent.tools.web_search import SearchTurn, Sources, WebSearch
 from app.chats.files import ChatFiles, TemporaryFiles
 from app.upstreams.sandbox.client import SandboxPool
-from app.upstreams.web_fetch import FetchClient
+from app.upstreams.web_fetch.client import FetchClient
 
 
 def select_reply_tools(

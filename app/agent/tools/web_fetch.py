@@ -13,7 +13,7 @@ from app.agent.tools.web_search import Sources
 from app.chats.files import TemporaryFiles
 from app.config import LIMITS
 from app.upstreams.sandbox.files import Entry, check_path
-from app.upstreams.web_fetch import FetchClient
+from app.upstreams.web_fetch.client import FetchClient
 
 
 def user_turn(url, users):
