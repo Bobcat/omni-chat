@@ -232,7 +232,8 @@ async def temporary_message(request: Request) -> Response:
                 temporary_session(request)
                 async with aclosing(session.reply(
                     state.llm_pool, model=message.model, text=text, request_id=request_id, controls=controls,
-                    handlers=reply_tools(request, session.owner, session.chat, temporary=options, files=files),
+                    handlers=reply_tools(request, session.owner, session.chat, temporary=options,
+                                         files=files, model=message.model),
                     uploads=uploads,
                 )) as events:
                     async for event in events:

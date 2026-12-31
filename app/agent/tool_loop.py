@@ -26,7 +26,8 @@ def reply_instructions(*, spoken: bool, interrupted: bool, handlers: dict[str, R
     file_access = any(handler.file_access for handler in handlers.values())
     return (
         prompts.DEFAULT_ASSISTANT_INSTRUCTIONS
-        + (prompts.WEB_SEARCH_INSTRUCTIONS if "web_search" in handlers else "")
+        + (prompts.WEB_SOURCE_INSTRUCTIONS if "web_fetch" in handlers else
+           prompts.WEB_SEARCH_INSTRUCTIONS if "web_search" in handlers else "")
         + (prompts.CHAT_FILE_INSTRUCTIONS if file_access else "")
         + (prompts.DEFAULT_INTERRUPTION_INSTRUCTIONS if interrupted else "")
         + (prompts.DEFAULT_VOICE_INSTRUCTIONS if spoken else "")
@@ -141,6 +142,15 @@ class _ReplyContext:
             self.selection = turn.selection = None
         turn.placeholder_from, turn.full_from = plan.bounds
         return True
+
+    def visible_users(self):
+        # Match original questions only, after any context-limit retry.
+        yield len(self.chat.turns) + 1, self.turn.user
+        selected = set(self.selection["positions"]) if self.selection else set()
+        for i in reversed(range(len(self.chat.turns))):
+            turn = self.chat.turns[i]
+            if turn.status != "failed" and (i >= self.turn.placeholder_from or i in selected):
+                yield i + 1, turn.user
 
     def messages(self, tools_closed, final_retry):
         messages = self.history + self.active
@@ -393,7 +403,8 @@ class Conversation:
                 if output.text and output.text.strip():
                     yield {"type": "delta", "text": "\n\n"}
 
-                batch = prepare_batch(calls, step["tools"], handlers, unavailable, refused=unknown or final_retry)
+                batch = prepare_batch(calls, step["tools"], handlers, unavailable, refused=unknown or final_retry,
+                                      users=context.visible_users)
                 running = run_batch(batch, turn, context.chat_json, temporary=self.temporary, charge=charge)
                 async with aclosing(running) as events:
                     async for event in events:

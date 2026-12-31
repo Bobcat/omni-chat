@@ -4,8 +4,10 @@ Ask a local model to read a public web page or save a file from a URL.
 It can inspect an image and build an interactive page. Try each revision
 alongside the conversation. The reference and the page survive compaction.
 
-**Phases 1 and 2 · 31 December 2026.** The owner can try HTML Preview
+**Through phase 4 · 31 December 2026.** The owner can try HTML Preview
 on the [direct local connection](#browser-isolation). The default is off.
+Web Fetch has passed offline integration tests. Live access remains off
+until the [dedicated gateway](#protecting-the-host-and-the-lan) is available.
 The first acceptance test is a TI-57 calculator. The new features are
 local only. Limits below are proposals unless marked as existing.
 
@@ -17,7 +19,7 @@ the existing origin, ownership and file checks.
 
 | Switch | Direct local access when enabled | All other requests |
 | --- | --- | --- |
-| HTML Preview | Run a file explicitly in a verified browser | No Preview, wrapper origin or frame permission |
+| HTML Preview | Run a file explicitly after the local isolation check | No Preview, wrapper origin or frame permission |
 | Web fetch | Read a link, save a file with file access, search for images | No `web_fetch` or image search |
 | Image input | Let a verified local model view a chat file | No `view_image` |
 
@@ -381,6 +383,12 @@ gateway must withdraw access before addresses or routes change.
 
 ## What the model can request
 
+The `web_fetch` server setting defaults to `false`. Enabling it lets
+sites see the uplink's public IP and the requested URL. Check the
+[deployment requirements](https://github.com/Bobcat/web-fetch/blob/9b705237ca79d0e7c9afcd13dc1bb3651bc06faa/deploy/README.md)
+before enabling it. This switch also controls image search. It has no
+effect on ordinary text search.
+
 ### A link from the user
 
 “Vat `https://example.org/article` samen” can go straight to
@@ -427,7 +435,8 @@ arguments can persist in history after a failed request.
   and 8,000 characters for returned text. Mark shortened
   text. Reject oversize downloads in full. Allow four fetches per reply,
   separate from the four searches. Bound jobs per guest and across the
-  service. Count rejected calls against the budget. Give recoverable
+  service. OmniChat admits two concurrent fetches per guest and four
+  in total. Count rejected calls against the budget. Give recoverable
   errors without internal addresses, raw exceptions, upstream headers
   or error bodies.
 
@@ -496,7 +505,7 @@ snapshot. Separate that permission from working with individual files.
 Fetch before taking the file lock. Recheck ownership under the lock
 after the await and before publishing. Validate paths under `/output/`
 with the [existing file rules](../app/upstreams/sandbox/files.py).
-Use a new filename. A collision asks for another path. Apply entry,
+Use a new filename in an existing directory. A collision asks for another path. Apply entry,
 memory, guest and global quotas to the latest tree. Publish atomically
 through [chat storage](../app/chats/files.py) and report changes like
 Bash. Preserve concurrent edits. Calls in one batch cannot depend on
@@ -552,7 +561,7 @@ The vLLM route still needs an end-to-end test.
    [`SandboxPool.run`](../app/upstreams/sandbox/client.py) to
    [`read_output`](../app/upstreams/sandbox/files.py). Check the declared
    length against the pixel limit plus bounded framing **before**
-   [`read_exact`](../app/upstreams/sandbox/ipc.py) allocates the buffer.
+   [`read_exact`](../app/upstreams/ipc.py) allocates the buffer.
    The ordinary 64 MiB limit is too high here.
    Encode a fresh RGB PNG from the pixels with fixed headers and no
    optional chunks. Limit it to 8 MiB before base64 encoding. Measure
@@ -628,7 +637,7 @@ A blocked capability can stay disabled while independent phases proceed.
   README. Verify startup refusal, peer rejection, resource recovery,
   cancellation, journal redaction and independent network enforcement
   after restart, filter reload, VPN changes and public address changes.
-- [ ] **4. Web tools.** Integrate direct links, saving, image search
+- [x] **4. Web tools.** Integrate direct links, saving, image search
   and citations. Test a user URL without search, a public redirect,
   missing content, a CSV used by Bash, missing or broken original image
   URLs, quotas, parallel calls and deletion. Reject partial URLs,
@@ -647,6 +656,20 @@ A blocked capability can stay disabled while independent phases proceed.
   trace redaction, memory limits and no file publication.
 - [ ] **7. Long chat.** Run the acceptance test below. Record the
   results here. Leave the new features disabled outside local access.
+
+### Phase 4 verification
+
+The OmniChat client connected to the socket-activated worker in a
+disposable VM without a network adapter. A test site redirected once.
+The client received both hops and the worker echoed the fetch ID.
+It read CSV bytes, accepted 8 MiB, marked a cut at 8,000 Unicode
+characters and distinguished a PDF from an empty page. The journal
+contained neither the destination nor the test query.
+
+Separate tests used synthetic search results and downloads. Bash read
+the saved CSV in gVisor. Chromium restored the direct citation and
+showed the source, query and fetch ID in the Inspector. No live search
+key or public destination was needed. Model image input starts in phase 5.
 
 ### Local Preview checks
 
@@ -750,7 +773,8 @@ against an estimate of 162–275.
 | 1. Foundation | 5,039 | 6,058 | 1,058 | 0 | 8,314 | 1,748 | 22,217 (+197) | [Foundation](https://github.com/Bobcat/spa-foundation/commit/a8d44bd25789659483cda3630a91e6a7968ea6f7) · [Wrapper](https://github.com/Bobcat/omni-chat/commit/a3bcf379b9f521468715e666258fad125c3e50c0) |
 | 2. Files | 5,080 | 6,078 | 1,058 | 0 | 8,314 | 1,748 | 22,278 (+61) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/7d3dce7866ebe5077edccf82ce985ee9fd2727cc) |
 | 3. Service | 5,080 | 6,078 | 1,058 | 346 | 8,314 | 1,748 | 22,624 (+346) | [web-fetch](https://github.com/Bobcat/web-fetch/commit/6a190761a2ba95a255b953793903c5b6867dd493) |
-| 4. Web tools | | | | | | | | |
+| Preview follow-up | 5,080 | 6,078 | 1,062 | 346 | 8,314 | 1,748 | 22,628 (+4) | [Foundation](https://github.com/Bobcat/spa-foundation/commit/7fc932131a308d075b9e903427995c3e008078cc) · [Wrapper](https://github.com/Bobcat/omni-chat/commit/8e22058f55285b410c11f19e105b23b0a758663f) |
+| 4. Web tools | 5,370 | 6,091 | 1,062 | 346 | 8,314 | 1,748 | 22,931 (+303) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/ef16c0846b72c07afad66599fbb945ab5c39670b) |
 | 5. Tool images | | | | | | | | |
 | 6. View image | | | | | | | | |
 | 7. Acceptance | | | | | | | | |

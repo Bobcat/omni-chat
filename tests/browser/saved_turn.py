@@ -51,6 +51,44 @@ HISTORY = [
 ]
 
 
+def check_fetch(browser, url):
+    page = browser.new_page()
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    link = {"number": 2, "url": "https://example.org/page", "title": "Original"}
+    activity = [{"name": "web_fetch", "id": "d", "status": "completed", "sources": [link]}]
+    saved = {**SAVED, "messages": [{"role": "user", "content": "Read"}], "rounds": []}
+    for key, name, extra in [
+        ("s", "web_search", {"query": "TI-57 lang:en"}),
+        ("d", "web_fetch", {"fetch": {"user_turn": 1, "fetch_id": "a" * 32}}),
+        ("f", "web_fetch", {"fetch": {"source": 1, "search_call_id": "s", "fetch_id": "b" * 32,
+                                      "hops": [{"scheme": "https", "host": "site.test", "status": 200}]}}),
+    ]:
+        saved["rounds"].append({"number": len(saved["rounds"]) + 1, "status": "completed",
+                                "assistant_message": len(saved["messages"]),
+                                "tools": [{"call_id": key, "name": name, "outcome": "succeeded", **extra}]})
+        saved["messages"].append({"role": "assistant", "tool_calls": [
+            {"id": key, "function": {"name": name, "arguments": "{}"}}]})
+    page.route("**/api/models", lambda r: r.fulfill(json={
+        "models": ["local"], "default_model": "local", "model_controls": {}, "model_display": {},
+    }))
+    page.route("**/api/conversations", lambda r: r.fulfill(json=[{"id": "chat", "title": "Reader"}]))
+    page.route("**/api/conversations/chat", lambda r: r.fulfill(json={
+        "id": "chat", "model": "local", "turns": [{**HISTORY[0], "assistant": "Article [2]", "tool_activity": activity}],
+    }))
+    page.route("**/chat/turns/19", lambda r: r.fulfill(json=saved))
+    page.goto(url + "?dev")
+    page.get_by_role("button", name="Reader", exact=True).click()
+    assert not errors, errors
+    expect(page.locator("a[data-citation]")).to_have_attribute("href", link["url"])
+    page.get_by_role("button", name="Inspect", exact=True).click()
+    panel = page.locator("#inspector")
+    for text in ("User message · Turn 1", "Web search · Source 1 · TI-57 lang:en", "b" * 32, "https://site.test"):
+        expect(panel).to_contain_text(text)
+    assert not errors, errors
+    page.close()
+
+
 def check_voice(browser, url):
     page = browser.new_page(permissions=["microphone"])
     sockets = []
@@ -316,6 +354,8 @@ if __name__ == "__main__":
         with pw.chromium.launch(executable_path=args.chromium, chromium_sandbox=True, downloads_path=downloads, args=[
             "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
         ]) as browser:
+            check_fetch(browser, args.url)
+            print("PASS restored fetch citations and Inspector provenance")
             check_voice(browser, args.url)
             print("PASS committed voice playback")
             for public in (False, True):

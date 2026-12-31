@@ -53,7 +53,7 @@ class ToolBatch:
     discard_on_stop: bool = False
 
 
-def prepare_batch(calls, tools, handlers, unavailable, *, refused: bool) -> ToolBatch:
+def prepare_batch(calls, tools, handlers, unavailable, *, refused: bool, users) -> ToolBatch:
     batch = []
     for (_, name, arguments), tool in zip(calls, tools, strict=True):
         if refused:
@@ -65,7 +65,7 @@ def prepare_batch(calls, tools, handlers, unavailable, *, refused: bool) -> Tool
         try:
             if name in unavailable:
                 raise ToolError(unavailable[name])
-            prepared = handler.prepare(arguments)
+            prepared = handler.prepare(arguments, tool=tool, users=users)
         except MalformedToolArguments as exc:
             tool.update(outcome="failed", error=str(exc))
             raise PoolError(str(exc)) from exc

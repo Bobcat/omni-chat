@@ -297,6 +297,8 @@ class TemporaryFiles:
         self.entries = entries
         self.owned = owned
         self.lock = asyncio.Lock()
+        # A Bash replacement and an incoming download share one 64 MiB staging allowance.
+        self.staging = asyncio.Lock()
 
     def require_owner(self) -> None:
         if not self.owned():

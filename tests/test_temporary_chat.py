@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -423,6 +423,29 @@ class TemporaryChatTests(ChatFixture):
         with closing(TestClient(app, base_url=LOCAL, client=("192.0.2.10", 51000))) as remote:
             self.assertEqual(remote.post(path, headers=headers).status_code, 404)
         self.assertEqual(self.client.post(path, headers=headers).status_code, 201)
+
+    def test_web_fetch_is_local_and_saves_only_in_this_tab(self):
+        headers = self.enable_public()
+        app.state.public_files = True
+        self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
+        app.state.web_fetch = AsyncMock()
+        app.state.web_fetch.get.return_value = ({"status": "ok", "hops": []}, b"data")
+        url = "https://example.org/data"
+        download = {"id": "d", "type": "function", "function": {
+            "name": "web_fetch", "arguments": json.dumps({"url": url, "save_as": "/output/x"}),
+        }}
+        self.offer_calls(download)
+        self.assertIn('"type": "done"', self.send(text=url).text)
+        self.assertEqual(self.download("x").content, b"data")
+        guest = self.client.post("/api/temporary/start", headers=headers).json()["key"]
+        self.offer_calls(download)
+        result = self.post("messages", key=guest, headers=headers, json={
+            "request_id": str(uuid4()), "model": "local", "text": url,
+        })
+        self.assertIn("unavailable tool", result.text)
+        self.assertNotIn("web_fetch", str(self.requests[-1]["tools"]))
+        app.state.web_fetch.get.assert_awaited_once()
+        self.assert_empty_store()
 
     def test_public_temporary_files_stay_in_memory_and_never_renew_saved_chats(self):
         headers = self.enable_public()

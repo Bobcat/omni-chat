@@ -1,8 +1,10 @@
 """Search the web and number the sources returned to the chat."""
 
 import asyncio
-from dataclasses import asdict, dataclass
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import date, timedelta
+from itertools import count
 import json
 import re
 from urllib.parse import urlsplit
@@ -59,6 +61,15 @@ class SearchResult:
     url: str
     summary: str
     published_at: str | None = None
+    original: str | None = None  # Empty for an image result without an original URL.
+
+
+class Sources:
+    """Only results registered by search authorize another call by number."""
+
+    def __init__(self, first: int):
+        self.numbers = count(first)
+        self.searches: dict[int, tuple[str, SearchResult]] = {}
 
 
 class WebSearchError(ToolError):
@@ -81,7 +92,7 @@ class WebSearch:
         self.client = client
 
     @staticmethod
-    def prepare(arguments: str) -> SearchRequest:
+    def prepare(arguments: str, *, images=False) -> SearchRequest:
         try:
             payload = json.loads(arguments, parse_constant=_reject_json_constant)
         except ValueError as exc:
@@ -89,7 +100,11 @@ class WebSearch:
         if not isinstance(payload, dict):
             raise MalformedSearchArguments(INVALID_SEARCH_REQUEST)
 
-        if payload.keys() - {"query", "language", "recent_days"}:
+        extra = payload.keys() - {"query", "language", "recent_days"}
+        if images and extra:
+            if extra != {"type"} or payload["type"] != "image":
+                raise WebSearchError('Use type "image" or omit type for text search.')
+        elif extra:
             raise WebSearchError("Use only query, language and optionally recent_days.")
         query, language = payload.get("query"), payload.get("language")
         days = payload.get("recent_days")
@@ -110,10 +125,12 @@ class WebSearch:
         return SearchRequest(payload, search_query, since)
 
     async def search(self, request: SearchRequest) -> list[SearchResult]:
+        params = {"query": request.query, "count": LIMITS.search_results}
+        images = request.arguments.get("type") == "image"
+        if images:
+            params.update(type="text_to_image", need_content=False)
         try:
-            response = await self.client.post(
-                "/v1/tools/search", json={"query": request.query, "count": LIMITS.search_results}
-            )
+            response = await self.client.post("/v1/tools/search", json=params)
             response.raise_for_status()
             hits = response.json()["results"]
             if not isinstance(hits, list):
@@ -128,6 +145,15 @@ class WebSearch:
                 continue
             title, url = hit.get("title"), hit.get("url")
             summary = hit.get("summary") or hit.get("snippet")
+            original = None
+            if images:
+                image = hit.get("image")
+                if not isinstance(image, dict):
+                    image = {}
+                summary = image.get("image_alt") or summary or title
+                original = image.get("originurl")
+                if not isinstance(original, str) or not re.match(r"https?://", original, re.I):
+                    original = ""
             if not all(isinstance(value, str) and value.strip() for value in (title, url, summary)):
                 continue
             try:
@@ -150,7 +176,7 @@ class WebSearch:
             seen.add(url)
             results.append(SearchResult(
                 title.strip(), url, summary.strip()[:LIMITS.search_summary_chars],
-                published_at=published_at if isinstance(published_at, str) else None,
+                published_at=published_at if isinstance(published_at, str) else None, original=original,
             ))
         return results
 
@@ -159,10 +185,15 @@ class SearchTurn:
     definition = WEB_SEARCH_TOOL
     file_access = False
 
-    def __init__(self, search: WebSearch, first_source: int):
+    def __init__(self, search: WebSearch, sources: Sources, *, images: bool):
         self.search = search
         self.budget = LIMITS.search_calls_per_reply
-        self.next_source = first_source
+        self.sources, self.images = sources, images
+        if images:
+            self.definition = deepcopy(WEB_SEARCH_TOOL)
+            self.definition["function"]["parameters"]["properties"]["type"] = {
+                "type": "string", "enum": ["image"], "description": prompts.IMAGE_SEARCH_TYPE,
+            }
 
     @property
     def unavailable_reason(self) -> str | None:
@@ -173,22 +204,30 @@ class SearchTurn:
             return {"search_calls_remaining": self.budget}
         return {"search_calls_remaining": 0, "search_status": prompts.SEARCH_EXHAUSTED}
 
-    def prepare(self, arguments: str) -> PreparedCall:
+    def prepare(self, arguments: str, *, tool, users) -> PreparedCall:
         if reason := self.unavailable_reason:
             raise WebSearchError(reason)
         self.budget -= 1
-        request = self.search.prepare(arguments)
+        request = self.search.prepare(arguments, images=self.images)
 
-        async def run() -> list[SearchResult]:
+        async def run():
             try:
                 async with asyncio.timeout(LIMITS.search_timeout_s):
-                    return await self.search.search(request)
+                    return tool["call_id"], await self.search.search(request)
             except TimeoutError as exc:
                 raise WebSearchError("The search timed out.") from exc
 
         return PreparedCall(run, {"arguments": request.arguments, "query": request.query})
 
-    def finish(self, sources: list[SearchResult]) -> Completed:
-        results = [{"number": index, **asdict(source)} for index, source in enumerate(sources, self.next_source)]
-        self.next_source += len(sources)
+    def finish(self, result) -> Completed:
+        call_id, sources = result
+        results = []
+        for source in sources:
+            number = next(self.sources.numbers)
+            self.sources.searches[number] = call_id, source
+            hit = dict(number=number, title=source.title, url=source.url, summary=source.summary,
+                       published_at=source.published_at)
+            if source.original is not None:
+                hit["original_available"] = bool(source.original)
+            results.append(hit)
         return Completed({"results": results})
