@@ -3,11 +3,11 @@
 The [TI-57 example](#one-conversation) shows the goal. A local model finds
 a reference photo, examines it and builds a calculator you can try in chat.
 
-| Feature | Status after phase 5 |
+| Feature | Status |
 | --- | --- |
 | [HTML Preview](#html-in-files) | Available to the owner on the direct local connection |
 | [Web Fetch](#fetching-public-content) | Installed on dc2 and enabled for direct local access |
-| [Image input](#letting-the-model-see-an-image) | [Tested in two steps](#phase-6-verification) with Gemma 4 and Glimmer 1.5. `view_image` defaults to off. |
+| [Image input](#letting-the-model-see-an-image) | Enabled on dc2 for direct local access. [Verified with Gemma and Glimmer](#phase-6-verification). The default is off. |
 
 ## Who can use it
 
@@ -499,13 +499,13 @@ A blocked capability can stay disabled while independent phases proceed.
   same card as user input and tool output. Check emitted tokens, the
   next tool call, text-only requests, models without vision and bad
   inputs. Enable only verified combinations.
-- [ ] **6. Image viewing.** Verify the pinned decoder and raw RGB transfer
+- [x] **6. Image viewing.** Verify the pinned decoder and raw RGB transfer
   in Sandbox Pool. Reject oversized dimensions and wrong byte counts.
   Inspect the fresh PNG at LLM Pool. Test both directories, replacement,
   duplicate calls, cancellation, model switch, retries, reopening,
   trace redaction, memory limits and no file publication.
-- [ ] **7. Long chat.** Run the acceptance test below. Record the
-  results here. Leave the new features disabled outside local access.
+- [x] **7. Long chat.** Run the acceptance test below. Record the
+  [results](#ti-57-results) here. Leave the new features disabled outside local access.
 
 ### Phase 4 verification
 
@@ -596,8 +596,14 @@ An 8 MiB input and 1,536 × 1,536 random RGB pixels raised peak resident
 memory by about 53 MiB in a single OmniChat test process. This includes
 PNG encoding, base64 and HTTP request serialization with tracing enabled.
 The test used a mock HTTP transport and excludes both pool processes.
-The final check through the installed Sandbox Pool and both live models
-remains part of rollout.
+
+On 31 December 2026 the installed Sandbox Pool passed the JPEG,
+grayscale PNG and animation checks. It resized a 1,600 × 1,600 image
+and returned exactly 7,077,892 bytes, including the four-byte header.
+OmniChat passed its startup check with image viewing enabled locally.
+Both models read the six-key card correctly again through the installed
+pool, each with one `view_image` call. Gemma took 1.36 seconds and
+Glimmer took 0.93 seconds for the whole reply.
 
 ### Local Preview checks
 
@@ -650,6 +656,179 @@ violation from a mistake in the calculator.
 This tests a workflow. Full TI-57 emulation, automated screenshots of
 generated pages, browser automation for websites, login sessions and
 giving Bash network access are outside this design.
+
+### TI-57 results
+
+In the initial trial, all three calculators Glimmer built from scratch
+could add. Two of Gemma's three showed **Error** because Preview blocked
+`eval`. All four long chats retained the agreed changes after two Auto
+cuts. The existing file also contained those changes.
+
+In the long chats the model saw the photo in one turn and built the
+page in the next. Neither model reopened the photo while building.
+The second turn had a description and a tool receipt, without the
+pixels. All four pages missed the eight-row layout. With the photo in
+the request, Glimmer reproduced the grid in both attempts. Gemma used
+fewer rows in both. We repeated the combined task
+[after installation](#checks-after-installation).
+
+#### What the models saw
+
+The [reference photo](https://madrona.ca/e/eec/calcpics/TI57/viewLg.jpg)
+shows a cream **7** in row 5, column 2. The amber **+** and **=** sit in
+column 5, in rows 7 and 8. We checked the decoded image before scoring.
+Both models first read all six labels and picked the orange STO key on
+the control card.
+
+In separate chats both found the [IT History Society photo](https://ithistory.org/hardware/texas-instruments-ti-programmable-57-ti-57)
+through image search, downloaded it and located all three keys. Both
+saved the same 480 × 480 WebP. Gemma named it `ithistory.html` and
+Glimmer used `ti-57.jpg`. The decoder read the file contents. Gemma
+corrected an invalid save path and Glimmer corrected a language code.
+
+With the direct link, Glimmer described all three keys correctly in
+both runs. Gemma missed **=** once and called the two amber keys cream
+in the other run. Each model had the same 1,536 × 1,152 image. The
+transcript setting had no effect before the first cut. The initial
+layouts varied between repetitions of the same task.
+
+#### What survived compaction
+
+In each Dutch chat we asked the model to download and examine the
+photo, build `/output/ti57.html` with Enter, Escape and a small **LAB 57**
+label, then round the corners and add an orange light beside the label.
+We replayed unrelated questions and answers from the reading room
+experiment until Auto compacted twice. Each time the next live question
+asked for the English word for the spine of a book. We reopened the
+saved chat from SQLite and asked for a green light without repeating
+the keyboard or label requirements.
+
+| Model | `/chat.json` | First recent turn after each cut¹ | Tool calls | Input tokens | Output tokens | Seconds² |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Gemma 4 On | On | 9 → 41 | 8 | 123,263 | 13,887 | 43.2 |
+| Gemma 4 On | Off | 19 → 51 | 9 | 149,003 | 9,899 | 33.5 |
+| Glimmer 1.5 Low | On | 23 → 55 | 6 | 125,709 | 3,963 | 19.7 |
+| Glimmer 1.5 Low | Off | 22 → 55 | 8 | 131,285 | 3,615 | 20.5 |
+
+¹ Positions start at zero. In all eight cuts Gemma 4 with
+thinking off selected exchanges 0, 1 and 2 in full text. We checked the
+actual requests after reopening. They contained all three questions and
+answers with tool outcomes. The original calls and results were gone.
+Neither model asked Bash to read `/chat.json`.
+
+All four corrections began by reading `ti57.html`, which already
+contained the label and rounded corners. Three edits changed only the
+lamp color. Gemma with transcript access rewrote the page. We saw that
+Auto kept the agreements and the edits preserved them. Whether the
+models needed the retained history remains open.
+
+² One run per row. Tool calls include failed attempts and one
+`view_image` per chat. Tokens sum all live model requests, including both
+selections and repeated prefixes. Each model used a 32,768-token window,
+an 8,192-token output limit and recommended decoding. Time sums the six
+live replies, excluding offline image decoding, replay and browser tests.
+The short probes below are separate. **Views** counts `view_image`
+calls. Input tokens count the image each time a request included it.
+Four probes sent one image twice within a turn.
+
+#### What worked in Preview
+
+We opened the three saved revisions of each page in sandboxed Chromium
+159 in a disposable VM without a network adapter. A trusted calculator
+passed the isolation and interaction checks first. We replayed the file
+updates in Files while the previous revision was running. At all eight
+updates the original frame stayed open until **Reload**. The new file
+opened in Source and required a fresh click on **Preview**.
+
+All four final pages kept **LAB 57**, the rounder case and a green light.
+We checked the rendered buttons, display and computed colors. On all
+three revisions of each page, Clear and Escape returned the display to
+zero. The arithmetic result was the same with clicks and with Enter.
+
+| Model | `/chat.json` | Initial layout | `7 + 5 =` across revisions |
+| --- | --- | --- | --- |
+| Gemma 4 On | On | 19 buttons. **+** beside the 7–9 row. | 12 |
+| Gemma 4 On | Off | Cream operators. **+** beside **=**. | Error. Preview blocked `eval` on both input paths. |
+| Glimmer 1.5 Low | On | 30 buttons. Clear occupied the **=** position. | 12 |
+| Glimmer 1.5 Low | Off | 30 buttons. **+** beside the 7–9 row. | 12 |
+
+#### When the model saw the photo while writing code
+
+We combined the direct link and build request in a single turn in two
+fresh chats. Glimmer placed 40 buttons in the correct grid, with the
+three checked keys in the right positions and colors. Both input paths
+worked. Some labels differed, including **x≤t** in place of **x⇄t**.
+Gemma corrected a save path, viewed the photo and printed code in its
+reply. The last round stopped at 8,192 output tokens before it wrote a
+file. The other rounds account for the rest of the output below.
+When asked to reopen the photo and save the file with Bash, Gemma
+produced a 17-button page. Clear worked. Preview blocked `eval` again
+and both attempts to add the numbers showed **Error**.
+
+In the two long chats with transcript access on, we explicitly asked the
+model to reopen the photo and correct the layout. Both called
+`view_image` once. Gemma produced four rows and still put **+** next to
+the 7–9 row. Glimmer placed all 40 keys in eight rows with **7**, **+**
+and **=** in their original positions. It used cream for the numbers
+and amber for the operators. Both revised pages gave 12 and cleared to
+zero using the mouse and keyboard.
+
+| Probe | Model | Tool calls | Views | Input | Output | Seconds² |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Six-key card | Gemma | 1 | 1 | 2,850 | 316 | 0.8 |
+| Six-key card | Glimmer | 1 | 1 | 4,016 | 161 | 0.8 |
+| Image search | Gemma | 5 | 1 | 14,710 | 3,038 | 12.6 |
+| Image search | Glimmer | 4 | 1 | 13,466 | 563 | 4.0 |
+| Photo and build together | Gemma | 3 | 1 | 6,109 | 9,182 | 27.4 |
+| Photo and build together | Glimmer | 3 | 1 | 14,577 | 1,969 | 10.1 |
+| Retry after output limit | Gemma | 2 | 1 | 9,542 | 7,596 | 20.1 |
+| Reopen photo in long chat | Gemma | 2 | 1 | 56,372 | 5,028 | 14.9 |
+| Reopen photo in long chat | Glimmer | 3 | 1 | 63,608 | 3,101 | 12.5 |
+
+One run per condition leaves the effect of transcript access open.
+All four chats still had the relevant agreements in their requests.
+
+#### Test environment
+
+The trial used the local LLM Pool, web-fetch and Bash services with
+disposable chats. We copied the first three turns and their files into
+fresh chats for the replay. We discarded an earlier replay that omitted
+the answer positions used by the selector. The initial search chats
+ended after the photo description. All calculators in that trial used
+the direct link. The browser tests used the real Preview with saved
+pages and simulated responses from the OmniChat API.
+
+A test adapter ran the fixed decoder under gVisor in a VM without a
+network adapter and reused RGB for identical files. During these tests
+the installed Bash image still lacked Pillow. Glimmer tried to import
+it once, then wrote the page without it. Gemma corrected its save path
+in both runs. With transcript access off it also tried twice to write
+a script in the read-only working directory before succeeding.
+
+#### Checks after installation
+
+We repeated the combined task once per model through the installed
+Sandbox Pool. Both viewed the same 1,536 × 1,152 photo and wrote a
+working page. Gemma corrected an invalid save path and drew 35 keys
+in seven rows, with **+** in row 3. Glimmer drew 40 keys in eight rows.
+The positions and colors of **7**, **+** and **=** matched the photo.
+
+In a separate three-turn chat, Glimmer searched for a photo, fetched
+the same WebP as before and viewed it. In the next two turns it built
+and edited the calculator without reopening the photo. The result had
+only 13 keys. The edit rounded the corners and added the orange light
+beside **LAB 57**.
+
+| Task | Model | Calls | Views | Requests with image | Input tokens | Output tokens | Seconds |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Photo and build together | Gemma | 5 | 1 | 3 | 16,864 | 7,637 | 22.36 |
+| Photo and build together | Glimmer | 3 | 1 | 2 | 14,675 | 2,152 | 11.20 |
+| Search, build, edit | Glimmer | 5 | 1 | 1 | 30,404 | 2,720 | 11.45 |
+
+These times include decoding. We replayed the four saved pages in the
+same offline Preview test. All four displayed 12 for **7 + 5 =** and
+cleared to zero with both mouse and keyboard. The old version stayed
+visible until we accepted the update.
 
 ## Lines of code by phase
 
@@ -705,4 +884,4 @@ against an estimate of 162–275.
 | Simplified relay | 5,355 | 6,091 | 1,062 | 193 | 8,314 | 1,748 | 22,763 (-168) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/d110fd75f2ed639407c58fab62e1ce281afee0f0) · [web-fetch](https://github.com/Bobcat/web-fetch/commit/5563b5c450056d983cfc364d1dcda0e8917c862a) |
 | 5. Tool images | 5,355 | 6,091 | 1,062 | 193 | 8,388 | 1,748 | 22,837 (+74) | [LLM Pool](https://github.com/Bobcat/llm-pool/commit/98129ce477e9de87f18e1a220505a6be539a8614) |
 | 6. View image | 5,579 | 6,097 | 1,062 | 193 | 8,388 | 1,748 | 23,067 (+230) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/91a4999564a6c2c36da57cb8e75a6d2dd95e3103) · [Sandbox Pool](https://github.com/Bobcat/sandbox-pool/commit/ffa592d01d0707d55847bbc7870b7922065ae274) |
-| 7. Acceptance | | | | | | | | |
+| 7. Acceptance | 5,579 | 6,097 | 1,062 | 193 | 8,388 | 1,748 | 23,067 (0) | [OmniChat tested](https://github.com/Bobcat/omni-chat/commit/687cf25efb059f884a59dbcd4506cb5728b750e4) |
