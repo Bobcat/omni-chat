@@ -170,6 +170,9 @@ class AutoHistoryTests(unittest.TestCase):
         self.assertEqual(_previous_size(old, 100), 5250 + 400 - 10)
         self.assertEqual(_saving(old, question(), 0), fallback)
         del b["prior_reasoning_omitted"]
+        b["image"] = {"call_id": "c", "token_bound": 576}
+        self.assertEqual(_saving(old, question(), 0), fallback)
+        del b["image"]
         b["header_tokens"] += 1
         self.assertEqual(_saving(old, question(), 0), fallback)
 

@@ -1,5 +1,6 @@
 """List and load models and stream replies through LLM Pool."""
 
+from base64 import b64encode
 from collections.abc import AsyncGenerator, Iterable
 import json
 from math import isfinite
@@ -65,7 +66,13 @@ def _check_reply_error(raw: str | bytes, key: str, emitted: bool = False) -> Non
 
 def _context_limit(entry: dict) -> dict:
     limit = entry.get("context_limit_tokens")
-    return {"context_limit_tokens": limit} if type(limit) is int and limit > 0 else {}
+    if type(limit) is not int or limit <= 0:
+        return {}
+    limits = {"context_limit_tokens": limit}
+    bound = entry["capabilities"].get("tool_image_tokens")
+    if entry["resolved_backend"] == "vllm_serve" and type(bound) is int and 0 < bound < limit:
+        limits["tool_image_tokens"] = bound
+    return limits
 
 
 def output_budget(max_output_tokens: int, level: str | None) -> int:
@@ -214,6 +221,7 @@ class LLMPool:
         trace: PoolTrace | None = None,
         with_context_usage: bool = False,
         round_details: dict[str, Any] | None = None,
+        tool_image: tuple[str, bytes] | None = None,
     ) -> AsyncGenerator[str | dict[str, Any] | list[dict[str, Any]], None]:
         model = model or self.model
         if allow_remote and not self.is_remote_chat_model(model):
@@ -252,6 +260,22 @@ class LLMPool:
             if can_request_prompt and not allow_remote:
                 payload["return_prompt_text"] = True
             trace.start(payload)
+        if tool_image:
+            if allow_remote or self.is_remote_chat_model(model):
+                raise PoolError("Tool images require a local model.")
+            # Call IDs may repeat in older turns. Only attach to the latest matching receipt.
+            key, png = tool_image
+            live = payload["messages"].copy()
+            for i in reversed(range(len(live))):
+                if live[i].get("tool_call_id") == key and live[i]["role"] == "tool":
+                    live[i] = {**live[i], "content": [
+                        {"type": "text", "text": live[i]["content"]},
+                        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + b64encode(png).decode()}},
+                    ]}
+                    break
+            else:
+                raise PoolError("Missing image receipt.")
+            payload = {**payload, "messages": live}
         # A model can emit a tool frame as text even after its tools are withdrawn.
         # Only structured tool_calls are executable, and raw frames are not chat text.
         text_filter = None

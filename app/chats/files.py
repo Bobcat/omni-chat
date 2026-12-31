@@ -329,11 +329,18 @@ class TemporaryFiles:
         return checked
 
     def output(self, path: str) -> bytes:
-        check_path("output/" + path)
-        entry = self.entries.get("output/" + path)
+        return self._file("output/" + path)
+
+    def _file(self, path: str) -> bytes:
+        check_path(path)
+        entry = self.entries.get(path)
         if entry is None or entry.data is None:
             raise FileNotFoundError
         return entry.data
+
+    async def read_file(self, path: str, limit: int) -> bytes:
+        self.require_owner()
+        return self._file(path)[:limit]
 
     async def load(self) -> tuple[Entry, ...]:
         self.require_owner()
@@ -460,6 +467,10 @@ class ChatFiles:
                 if not stat.S_ISREG(info.st_mode):
                     raise ValueError("Expected a file")
                 return os.fdopen(os.dup(fd), "rb")
+
+    async def read_file(self, path: str, limit: int) -> bytes:
+        with self.open_download(*path.split("/", 1)) as source:
+            return await _io(source.read, limit)
 
     def _load(self) -> tuple[Entry, ...]:
         self.require_owner()

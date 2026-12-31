@@ -87,6 +87,7 @@ class Limits(BaseModel):
     tool_argument_overhead_chars: PositiveInt
     search_calls_per_reply: PositiveInt
     fetch_calls_per_reply: PositiveInt
+    image_calls_per_reply: PositiveInt
     search_timeout_s: PositiveInt
     search_query_chars: PositiveInt
     search_days: PositiveInt = Field(le=365)

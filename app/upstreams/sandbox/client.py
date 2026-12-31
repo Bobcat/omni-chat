@@ -80,7 +80,7 @@ def _valid_text(value: object, max_bytes: int) -> bool:
     return isinstance(value, str) and valid_runner_text(value) and len(value.encode("utf-8")) <= max_bytes
 
 
-async def _program_result(peer, record: dict, files: tuple[Entry, ...]) -> ProgramResult:
+async def _program_result(peer, record: dict, files: tuple[Entry, ...], output_limit=None) -> ProgramResult:
     size = error = None
     if record.get("status") == "exited":
         if "files_error" in record:
@@ -100,7 +100,7 @@ async def _program_result(peer, record: dict, files: tuple[Entry, ...]) -> Progr
             return ProgramResult(**record, output=None, files_error=error)
         if type(size) is not int or not 0 <= size <= MAX_WIRE:
             raise ValueError("Invalid sandbox output size")
-        output = await read_output(lambda count: ipc.read_exact(peer, count), size, files)
+        output = await read_output(lambda count: ipc.read_exact(peer, count), size, files, output_limit)
         return ProgramResult(**record, output=output)
     if status == "stopped" and code is None and stop in ("deadline", "output_limit", "cancelled"):
         return ProgramResult(**record, output=None, files_error=stop)
@@ -141,6 +141,7 @@ class SandboxPool:
         self, deadline: float, *, fairness_key: str, code: str,
         files: tuple[Entry, ...] = (), public: bool = False, chat_json: bytes | None = None,
         on_admitted: Callable[[], None] | None = None,
+        output_limit: int | None = None,
     ) -> ProgramResult:
         source_bytes = encode_program(code)
         if source_bytes is None or len(source_bytes) > MAX_CODE_BYTES:
@@ -176,7 +177,7 @@ class SandboxPool:
                     await loop.sock_sendall(peer, chat_json)
                 result = await self._receive(peer, run_id)
                 _raise_failure(result)
-                return await _program_result(peer, result, files)
+                return await _program_result(peer, result, files, output_limit)
         except TimeoutError:
             message = _FAILURES["deadline"] if admitted else _REFUSALS["expired"]
             raise SandboxError(message, reason="deadline" if admitted else "expired") from None
