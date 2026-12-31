@@ -1,0 +1,61 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Offline preview</title>
+<style>body { margin: 0 } iframe { display: block; width: 100%; height: 100vh; border: 0 }</style>
+<body>
+<script>
+"use strict";
+const owner = "{{OWNER}}";
+const frame = document.createElement("iframe");
+frame.title = "Preview document";
+frame.sandbox = "allow-scripts";
+frame.referrerPolicy = "no-referrer";
+
+function checkPolicy(origin) {
+  new ReportingObserver(reports => {
+    for (const { type, body } of reports) {
+      if (type === "connection-allowlist" && body.disposition === "enforce" &&
+          body.connection === "webrtc" && Array.isArray(body.allowlist) && !body.allowlist.length) {
+        parent.postMessage("enforced", origin);
+      }
+    }
+  }).observe();
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:8717" }] });
+  pc.createDataChannel("preflight");
+  pc.createOffer().then(offer => pc.setLocalDescription(offer));
+}
+
+function fragments() {
+  addEventListener("click", event => {
+    const link = event.target.closest?.('a[href^="#"]');
+    if (link && !event.defaultPrevented) {
+      event.preventDefault();
+      location.replace("about:srcdoc" + link.getAttribute("href"));
+    }
+  });
+}
+
+function verified(event) {
+  if (event.source !== frame.contentWindow || event.origin !== "null" || event.data !== "enforced") return;
+  removeEventListener("message", verified);
+  addEventListener("message", receive);
+  parent.postMessage("ready", owner);
+}
+
+function receive(event) {
+  if (event.source !== parent || event.origin !== owner || typeof event.data?.html !== "string") return;
+  removeEventListener("message", receive);
+  const page = frame.cloneNode(false);
+  page.srcdoc = "<!doctype html><script>(" + fragments + ")()<\/script>" + event.data.html;
+  frame.replaceWith(page);
+}
+
+function begin(event) {
+  if (event.source !== parent || event.origin !== owner || event.data !== "check") return;
+  removeEventListener("message", begin);
+  addEventListener("message", verified);
+  frame.srcdoc = "<!doctype html><script>(" + checkPolicy + ")(" + JSON.stringify(location.origin) + ")<\/script>";
+  document.body.append(frame);
+}
+addEventListener("message", begin);
+</script>

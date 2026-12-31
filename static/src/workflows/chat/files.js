@@ -23,7 +23,9 @@ export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack 
   const back = panel.querySelector(".file-back");
   const download = panel.querySelector(".file-save");
   const preview = panel.querySelector(".file-preview");
-  const viewer = createFileViewer(preview, { renderMarkdown: renderDocumentMarkdown });
+  const viewer = createFileViewer(preview, {
+    renderMarkdown: renderDocumentMarkdown, htmlPreviewOrigin: document.body.dataset.preview,
+  });
   const removed = "This file was removed. You can still download this copy.";
   const downloads = new Map();
   let pending;
@@ -224,5 +226,5 @@ export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack 
     navigateBack(!panel.matches(":modal"));
   };
   window.addEventListener("focus", () => refresh());
-  return { button, panel, open, close, reset, refresh, changed };
+  return { button, panel, open, close, reset, refresh, changed, stopPreview: viewer.stopPreview };
 }

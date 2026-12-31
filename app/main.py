@@ -23,7 +23,7 @@ from starlette.types import Scope
 
 from app.agent.temporary import TemporaryChats
 from app.agent.tools.web_search import WebSearch
-from app.api import access, chats, files, models, replies, temporary, voice
+from app.api import access, chats, files, models, preview, replies, temporary, voice
 from app.chats.store import ChatStore
 from app.config import (
     LIMITS, TemporaryChatOptions, VoiceSettings, load_deepseek_key, load_public_origin, load_settings,
@@ -71,6 +71,7 @@ async def lifespan(app: FastAPI):
     app.state.public_origin = load_public_origin()
     pool_url = os.environ.get("OMNICHAT_LLM_POOL_URL", "http://127.0.0.1:8011")
     settings = load_settings()
+    app.state.html_preview = settings.get("html_preview") is True
     app.state.new_chat_models = settings["llm_pool"]["new_chat_models"]
     locked_model = settings["llm_pool"]["locked_model"]
     temporary_options = TemporaryChatOptions.model_validate(settings["temporary_chat"])
@@ -172,6 +173,7 @@ class ChatAssets(StaticFiles):
 
 
 app = FastAPI(title="OmniChat", lifespan=lifespan)
+app.router.routes.insert(0, preview.site)
 app.mount("/assets/{revision}", ChatAssets(directory=STATIC_DIR), name="static")
 app.include_router(models.router)
 app.include_router(chats.router)
@@ -192,8 +194,12 @@ def home(request: Request) -> HTMLResponse:
     public_origin = getattr(request.app.state, "public_origin", None)
     if public_origin and request.headers.getlist("host") == [public_origin.removeprefix("https://")]:
         html = html.replace('data-public-chat="0"', 'data-public-chat="1"')
+    policy = CHAT_CONTENT_SECURITY_POLICY
     if access.files_enabled(request):
         html = html.replace('data-files="0"', 'data-files="1"')
+        if preview.enabled(request) and access.is_direct_local_request(request):
+            html = html.replace('data-files="1"', f'data-files="1" data-preview="{preview.ORIGIN}"')
+            policy += f"; frame-src {preview.ORIGIN}"
     days = LIMITS.guest_days
     seconds = LIMITS.temporary_idle_s
     amount, unit = (seconds, "second") if seconds % 60 else (seconds // 60, "minute")
@@ -205,7 +211,7 @@ def home(request: Request) -> HTMLResponse:
         .replace("/static/", f"/assets/{revision.hexdigest()}/"),
         headers={
             "Cache-Control": "no-store",
-            "Content-Security-Policy": CHAT_CONTENT_SECURITY_POLICY,
+            "Content-Security-Policy": policy,
         },
     )
 

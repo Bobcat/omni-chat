@@ -7,10 +7,49 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from app.api.preview import ORIGIN, OWNER
 from app.main import app
 
 
 class StaticAssetsTests(TestCase):
+    def test_preview_is_opt_in_and_only_the_local_shell_can_embed_it(self):
+        state = {"html_preview": True, "sandbox_pool": object(), "public_origin": "https://chat.example.test"}
+        with patch.dict(app.state._state, state), closing(TestClient(
+            app, base_url=OWNER, client=("127.0.0.1", 54321),
+        )) as client:
+            page = client.get("/")
+            policy = page.headers["Content-Security-Policy"]
+            self.assertIn(f'data-preview="{ORIGIN}"', page.text)
+            self.assertIn(f"frame-src {ORIGIN}", policy)
+            self.assertIn("script-src 'self';", policy)
+            self.assertNotIn("frame-src", client.get("/assets/test/app.css").headers["Content-Security-Policy"])
+            for url, headers in (("/", {"Forwarded": "for=127.0.0.1"}),
+                                 ("https://chat.example.test/?dev", {"X-Forwarded-Proto": "https"})):
+                response = client.get(url, headers=headers)
+                self.assertNotIn("data-preview=", response.text)
+                self.assertNotIn("frame-src", response.headers["Content-Security-Policy"])
+            app.state.html_preview = False
+            self.assertNotIn("data-preview=", client.get("/").text)
+            host = ORIGIN.removeprefix("http://")
+            self.assertEqual(client.get("/", headers={"Host": host, "Sec-Fetch-Dest": "iframe"}).status_code, 404)
+
+    def test_preview_site_only_serves_the_isolated_wrapper(self):
+        # TestClient derives the listening socket from the URL. Route the second site by Host.
+        headers = {"Sec-Fetch-Dest": "iframe", "Host": ORIGIN.removeprefix("http://")}
+        with patch.dict(app.state._state, {"html_preview": True, "sandbox_pool": object()}), closing(
+            TestClient(app, base_url=OWNER, client=("127.0.0.1", 54321)),
+        ) as client:
+            frame = client.get("/", headers=headers)
+            self.assertEqual(frame.status_code, 200)
+            self.assertEqual(frame.headers["Connection-Allowlist"], "()")
+            self.assertNotIn("set-cookie", frame.headers)
+            for rule in (f"frame-ancestors {OWNER}", "connect-src 'none'", "frame-src 'none'", "default-src 'none'"):
+                self.assertIn(rule, frame.headers["Content-Security-Policy"])
+            self.assertEqual(client.get("/", headers={"Host": headers["Host"]}).status_code, 404)
+            self.assertEqual(client.get("/", headers={**headers, "Via": "proxy"}).status_code, 404)
+            for path in ("/?dev", "/api/models", "/api/conversations", "/docs", "/assets/test/app.css"):
+                self.assertEqual(client.get(path, headers=headers).status_code, 404)
+
     def test_public_notice_explains_chat_history_voice_cleanup_and_search(self):
         origin = "https://chat.example.test"
         with patch.dict(app.state._state, {"public_origin": origin}), closing(TestClient(app, base_url=origin)) as client:

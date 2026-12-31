@@ -21,3 +21,6 @@ dependencies = [
 
 [tool.setuptools.packages.find]
 include = ["app", "app.*"]
+
+[tool.setuptools.package-data]
+"app.api" = ["preview.html"]

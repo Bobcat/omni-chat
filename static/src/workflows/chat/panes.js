@@ -34,8 +34,14 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane })
 
   function go(delta) {
     if (!delta || navigating) return;
+    const returning = files.stopPreview();
+    if (returning) {
+      returning.then(() => go(delta));
+      return;
+    }
     navigating = true;
-    window.history.go(delta);
+    // Forward can revisit an inactive Preview entry. Close still leaves Files in one action.
+    window.history.go(delta - (window.history.state?.htmlPreview ?? 0));
   }
 
   function back(all = false) {

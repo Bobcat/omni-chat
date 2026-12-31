@@ -149,6 +149,46 @@ $$\href{https://example.invalid}{unsafe}$$
     assert not attempted
 
 
+def check_html(page, panel, listing):
+    preview = panel.locator(".file-preview")
+    data = b'<!DOCTYPE html><button onclick="this.textContent=7+5">7 + 5</button>'
+    page.route("**/output/example.html", lambda route: route.fulfill(content_type="application/octet-stream", body=data))
+    listing["output"].append({"path": "example.html", "size": len(data)})
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    panel.get_by_role("button", name="Open /output/example.html").click()
+    expect(preview.locator("pre")).to_have_text(data.decode())
+    expect(preview.locator("iframe")).to_have_count(0)
+    if page.evaluate("""async () => {
+        if (!document.body.dataset.preview) return false;
+        const css = document.querySelector('link[href$="/foundation/file-viewer/style.css"]');
+        return (await import(new URL("html.js", css.href))).supportsPreview();
+    }"""):
+        start = preview.get_by_role("button", name="Preview", exact=True)
+        start.click()
+        inner = preview.frame_locator("iframe").frame_locator("iframe")
+        key = inner.get_by_role("button")
+        key.click()
+        expect(key).to_have_text("12")
+        preview.get_by_role("button", name="Restart").click()
+        expect(key).to_have_text("7 + 5")
+        page.go_back()
+        expect(preview.locator("iframe")).to_have_count(0)
+        expect(preview.locator("pre")).to_be_visible()
+        page.go_forward()
+        expect(preview.locator("iframe")).to_have_count(0)
+        start.click()
+        expect(key).to_have_text("7 + 5")
+        panel.get_by_role("button", name="Close Files").click()
+        expect(panel).to_be_hidden()
+        expect(preview.locator("iframe")).to_have_count(0)
+        page.locator("#files-toggle").click()
+    else:
+        panel.get_by_role("button", name="Back to Files").click()
+    listing["output"].pop()
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(panel.locator(".file-groups bdi")).to_have_count(2)
+
+
 def check_reload(page, panel, listing, screenshots):
     path = "output/report.pdf"
     original, shorter = paragraph_pdf(3), paragraph_pdf(2)
@@ -252,6 +292,9 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         body = html.text().replace(f'data-files="{int(not enabled)}"', f'data-files="{int(enabled)}"')
         if mobile:
             body = body.replace('data-public-chat="0"', 'data-public-chat="1"')
+        # A synthetic document loses its loopback address space in Chromium.
+        if body == html.text():
+            return route.continue_()
         route.fulfill(response=html, body=body)
 
     def serve(route):
@@ -644,6 +687,8 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         if not mobile:
             check_reload(page, panel, listing, screenshots)
     if dev and not mobile:
+        # Use native scale for pointer input across sites.
+        check_html(page, panel, listing)
         page.set_viewport_size({"width": 1080, "height": 800})
         expect(page.locator(".chat-log")).to_have_css("width", "400px")
         page.set_viewport_size({"width": 720, "height": 800})
