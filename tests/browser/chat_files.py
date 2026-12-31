@@ -165,6 +165,17 @@ def check_html(page, panel, listing):
     }""")
     if supported:
         start = preview.get_by_role("button", name="Preview", exact=True)
+        wrapper = page.evaluate("document.body.dataset.preview") + "/"
+        page.route(wrapper, lambda r: r.fulfill(content_type="text/html", body="<!doctype html>"), times=1)
+        entry = page.evaluate("navigation.currentEntry.key")
+        start.click()
+        expect(preview.get_by_role("status")).to_contain_text("Checking preview isolation")
+        expect(preview.locator("pre")).to_be_visible()
+        expect(preview.locator("iframe")).to_be_hidden()
+        expect(preview.get_by_role("button", name="Source")).to_have_attribute("aria-pressed", "true")
+        expect(preview.get_by_role("status")).to_contain_text("Could not verify preview isolation", timeout=2500)
+        expect(preview.locator("iframe")).to_have_count(0)
+        page.wait_for_function("key => navigation.currentEntry.key === key", arg=entry)
         start.click()
         inner = preview.frame_locator("iframe").frame_locator("iframe")
         key = inner.get_by_role("button")

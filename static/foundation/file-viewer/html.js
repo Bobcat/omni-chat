@@ -1,16 +1,8 @@
-// Check the full list, including Chromium's synthetic brand. Other products
-// can advertise the same engine version alongside their own brand.
-export function testedBuild(brands) {
-  return brands?.length === 2 &&
-    brands.some(b => b.brand === "Not/A)Brand" && b.version === "8.0.0.0") &&
-    brands.some(b => b.brand === "Chromium" && ["159.0.8154.58", "159.0.8154.112"].includes(b.version));
-}
-
-export async function supportsPreview() {
+export function supportsPreview() {
   const agent = navigator.userAgentData;
-  if (!agent || agent.mobile || agent.platform !== "Linux" || !window.navigation) return false;
-  const { fullVersionList } = await agent.getHighEntropyValues(["fullVersionList"]);
-  return testedBuild(fullVersionList);
+  // Chromium lists itself and a synthetic brand. Other products add their own.
+  return !!window.navigation && agent?.platform === "Linux" && !agent.mobile &&
+    agent.brands.length === 2 && agent.brands.some(b => b.brand === "Chromium");
 }
 
 export function htmlControls(host, raw, controls, origin) {
@@ -31,15 +23,19 @@ export function htmlControls(host, raw, controls, origin) {
   notice.textContent = warning;
   host.prepend(modes, notice);
 
+  function showPreview(active) {
+    raw.hidden = active;
+    restart.hidden = !active;
+    source.setAttribute("aria-pressed", String(!active));
+    preview.setAttribute("aria-pressed", String(active));
+  }
+
   function stop(message = "", restore = true) {
     if (!session) return returning;
     const { entry, key, controller } = session;
     session = null;
     controller.abort();
-    raw.hidden = false;
-    restart.hidden = true;
-    source.setAttribute("aria-pressed", "true");
-    preview.setAttribute("aria-pressed", "false");
+    showPreview(false);
     notice.textContent = message || warning;
     if (restore && navigation.currentEntry.key === key) {
       returning = navigation.traverseTo(entry).finished.catch(() => {
@@ -63,8 +59,7 @@ export function htmlControls(host, raw, controls, origin) {
     }
     const key = navigation.currentEntry?.key;
     if (!key || entry === key) {
-      source.setAttribute("aria-pressed", "true");
-      preview.setAttribute("aria-pressed", "false");
+      showPreview(false);
       notice.textContent = full ? historyFull : "Could not start preview. Try opening the chat in a new tab.";
       return;
     }
@@ -87,9 +82,6 @@ export function htmlControls(host, raw, controls, origin) {
       if (document.hidden) stop("Preview closed while this tab was hidden.");
       else check();
     }, options);
-    raw.hidden = true;
-    restart.hidden = false;
-    host.scrollTo(0, 0);
     load();
   }
 
@@ -98,25 +90,38 @@ export function htmlControls(host, raw, controls, origin) {
     const load = session.load = new AbortController();
     const signal = AbortSignal.any([session.controller.signal, load.signal]);
     const frame = document.createElement("iframe");
+    frame.hidden = true;
     frame.title = "HTML preview";
     frame.referrerPolicy = "no-referrer";
     frame.sandbox = "allow-scripts allow-same-origin";
     frame.src = origin + "/";
-    notice.textContent = "Checking preview isolation…";
-    const timeout = setTimeout(() => stop("Could not verify preview isolation. Showing source."), 6000);
+    showPreview(false);
+    preview.disabled = true;
+    notice.textContent = "Loading preview…";
+    let timeout = setTimeout(() => stop("Could not load the local preview."), 6000);
     signal.onabort = () => {
       clearTimeout(timeout);
+      preview.disabled = false;
       frame.remove();
     };
     function ready(event) {
       if (event.origin !== origin || event.source !== frame.contentWindow || event.data !== "ready") return;
       removeEventListener("message", ready);
       clearTimeout(timeout);
+      preview.disabled = false;
+      frame.hidden = false;
+      showPreview(true);
+      host.scrollTo(0, 0);
       notice.textContent = warning;
       frame.contentWindow.postMessage({ html: raw.textContent }, origin);
     }
     addEventListener("message", ready, { signal });
-    frame.addEventListener("load", () => frame.contentWindow.postMessage("check", origin), { signal, once: true });
+    frame.addEventListener("load", () => {
+      clearTimeout(timeout);
+      notice.textContent = "Checking preview isolation…";
+      timeout = setTimeout(() => stop("Could not verify preview isolation. The page did not run."), 1000);
+      frame.contentWindow.postMessage("check", origin);
+    }, { signal, once: true });
     host.append(frame);
   }
 

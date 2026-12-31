@@ -281,8 +281,8 @@ export function createFileViewer(host, { renderMarkdown, htmlPreviewOrigin } = {
         if (!truncated && htmlPreviewOrigin && /\.html?$/i.test(name)) {
           const raw = source(text);
           host.append(raw);
-          import("./html.js").then(async ({ supportsPreview, htmlControls }) => {
-            if (await supportsPreview() && host.contains(raw)) {
+          import("./html.js").then(({ supportsPreview, htmlControls }) => {
+            if (supportsPreview() && host.contains(raw)) {
               html = htmlControls(host, raw, controls, htmlPreviewOrigin);
             }
           }).catch(() => {}); // Keep the source available if browser checks fail.

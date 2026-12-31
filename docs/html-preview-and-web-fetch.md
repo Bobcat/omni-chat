@@ -189,18 +189,28 @@ An inline calculator cannot run directly under that policy. Never add
    origin. Keep file content out of both trusted documents and block
    dynamic code evaluation.
 
-Apply `Connection-Allowlist: ()` alongside CSP. Before accepting a
-document, the wrapper runs a trusted WebRTC check
-in a blank sandboxed document. It waits for a `ReportingObserver`
-record with type `connection-allowlist`, connection `webrtc`, disposition
-`enforce` and an empty allowlist. Missing and report-only headers both
-kept it closed. This signal covers WebRTC alone. DNS prefetch and
-preconnect need independent observation on each browser build we support.
-Even a loopback STUN address can cause mDNS on the LAN when enforcement
-is missing. Never start the check on an unverified browser.
+Local desktop Chromium on Linux offers **Preview** without checking
+the browser version. Firefox, Safari and mobile keep Source and Download.
+The [viewer](../static/foundation/file-viewer/html.js) requires the
+Navigation API to restore the previous history entry.
 
-**Two checks per build.** Use the actual wrapper and headers in a
-disposable network. Run only controlled fixtures during verification.
+Apply `Connection-Allowlist: ();report-to=omnichat-preview` alongside CSP.
+The list stays empty. [Chromium 158](https://github.com/chromium/chromium/blob/158.0.8127.36/third_party/blink/renderer/core/frame/connection_allowlist_violation_report_body.cc#L98-L105)
+requires a group name to notify the local observer. Leave the group
+without a reporting URL so the browser has nowhere to send reports.
+
+Before receiving any HTML, the wrapper creates and immediately closes an
+`RTCPeerConnection` in a blank sandboxed document. It uses no STUN server
+and starts no ICE gathering.
+It requires a `ReportingObserver` record with type `connection-allowlist`,
+connection `webrtc`, disposition `enforce` and an empty allowlist.
+Source stays visible until the signal arrives. If it takes more than a
+second after the wrapper loads, the viewer explains why Preview stopped.
+This signal covers WebRTC alone. The owner accepts the remaining risk
+for local use, including DNS prefetch and preconnect on untested builds.
+
+**Isolation tests.** Use the actual wrapper and headers in a disposable
+network. Run only controlled fixtures during verification.
 
 1. The document cannot read or control OmniChat, its storage or the
    wrapper. Check forged messages, nested frames, navigation and reload.
@@ -217,14 +227,8 @@ set before insertion. Test navigation with a full history and with
 existing forward entries. Keep the browser's default preload settings.
 
 [`connect-src` alone misses channels such as WebRTC](https://github.com/w3c/connection-allowlists).
-Keep one [list of tested browser builds](../static/foundation/file-viewer/html.js).
-Match the complete reported brand list and versions. Another browser
-can report the same Chromium engine. Require the enforcement signal too.
-Repeat both checks in a normal browser window with the actual wrapper and headers before
-enabling a version. A DNS-only regression can escape the WebRTC check.
-Unknown versions, Firefox, Safari and mobile keep Source and Download
-without running the preflight. If the signal times out, return to Source
-with an explanation and never send the document.
+Repeat both checks in a normal browser window as well as headless.
+A DNS-only regression can escape the WebRTC check.
 
 For a wider release, also test the real wrapper
 with one unknown document, including closing script tags, comments, a
@@ -645,6 +649,12 @@ A blocked capability can stay disabled while independent phases proceed.
   results here. Leave the new features disabled outside local access.
 
 ### Local Preview checks
+
+With the named reporting group, Linux Chromium 158.0.8127.88 and
+159.0.8154.58 displayed Hello World and calculated 7 + 5 = 12 in the
+same viewer. Both passed in a window and headless with default browser
+policies. A missing or report-only allowlist kept the file in Source.
+Without the group name, 158 had kept even Hello World in Source.
 
 The calculator showed 12 for 7 + 5 on Linux Chromium 159.0.8154.58 and
 159.0.8154.112. Both ran in a disposable VM with a browser window and

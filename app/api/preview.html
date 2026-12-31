@@ -20,9 +20,8 @@ function checkPolicy(origin) {
       }
     }
   }).observe();
-  const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:8717" }] });
-  pc.createDataChannel("preflight");
-  pc.createOffer().then(offer => pc.setLocalDescription(offer));
+  // Construction triggers the policy report without starting ICE gathering.
+  new RTCPeerConnection().close();
 }
 
 function fragments() {

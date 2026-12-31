@@ -37,15 +37,15 @@
   cursor: pointer;
 }
 .file-viewer .file-modes button { padding: .4rem .65rem; font: inherit; }
-.file-viewer:has(> iframe) {
+.file-viewer:has(> iframe:not([hidden])) {
   display: grid;
   grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr);
   overflow: hidden;
   padding: 0;
 }
-.file-viewer:has(> iframe) > .file-modes { margin: 0; padding: .5rem; }
-.file-viewer:has(> iframe) > .file-modes button:last-child { margin-left: auto; }
-.file-viewer:has(> iframe) > .file-viewer-notice { margin: 0 .85rem .65rem; }
+.file-viewer:has(> iframe:not([hidden])) > .file-modes { margin: 0; padding: .5rem; }
+.file-viewer:has(> iframe:not([hidden])) > .file-modes button:last-child { margin-left: auto; }
+.file-viewer:has(> iframe:not([hidden])) > .file-viewer-notice { margin: 0 .85rem .65rem; }
 .file-viewer > iframe { border: 0; width: 100%; height: 100%; background: white; }
 .file-viewer :is(.file-modes, .pdf-toolbar) button:is(:enabled:hover, [aria-pressed=true]) {
   background: var(--hover, var(--active-bg, #8882));

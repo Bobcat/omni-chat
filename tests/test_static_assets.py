@@ -46,7 +46,9 @@ class StaticAssetsTests(TestCase):
         ) as client:
             frame = client.get("/", headers=headers)
             self.assertEqual(frame.status_code, 200)
-            self.assertEqual(frame.headers["Connection-Allowlist"], "()")
+            self.assertEqual(frame.headers["Connection-Allowlist"], "();report-to=omnichat-preview")
+            self.assertNotIn("Reporting-Endpoints", frame.headers)
+            self.assertNotIn("Report-To", frame.headers)
             self.assertNotIn("set-cookie", frame.headers)
             for rule in (f"frame-ancestors {OWNER}", "connect-src 'none'", "frame-src 'none'", "default-src 'none'"):
                 self.assertIn(rule, frame.headers["Content-Security-Policy"])

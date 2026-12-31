@@ -30,7 +30,8 @@ async def wrapper(request: Request) -> Response:
             "style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; "
             "frame-src 'none'; connect-src 'none'; object-src 'none'; worker-src 'none'"
         ),
-        "Connection-Allowlist": "()",
+        # Chromium 158 needs a group name to notify ReportingObserver. No upload endpoint.
+        "Connection-Allowlist": "();report-to=omnichat-preview",
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
         "X-DNS-Prefetch-Control": "off",
