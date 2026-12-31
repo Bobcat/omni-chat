@@ -3,7 +3,7 @@
 The [TI-57 example](#one-conversation) shows the goal. A local model finds
 a reference photo, examines it and builds a calculator you can try in chat.
 
-| Feature | Status after phase 5 tests |
+| Feature | Status after phase 5 |
 | --- | --- |
 | [HTML Preview](#html-in-files) | Available to the owner on the direct local connection |
 | [Web Fetch](#fetching-public-content) | Installed on dc2 and enabled for direct local access |
@@ -369,7 +369,7 @@ headers or error bodies.
 
 ## Letting the model see an image
 
-Check [`capabilities.tool_image_tokens`](https://github.com/Bobcat/llm-pool/blob/c9329269c0cc20fe5a9c602423ec7ffcf10aa4da/docs/runtime-admin-api.md#images-in-tool-results)
+Check [`capabilities.tool_image_tokens`](https://github.com/Bobcat/llm-pool/blob/98129ce477e9de87f18e1a220505a6be539a8614/docs/runtime-admin-api.md#images-in-tool-results)
 on `GET /v1/admin/models`. A positive value gives the input reserve for
 one image. If absent or null, leave `view_image` out. In the first trial
 both models could read a card in a user message, but the
@@ -419,7 +419,7 @@ rejected the same card with HTTP 422.
    file supplied by the sandbox.
 5. Save a text receipt with path, size, dimensions and outcome. For
    live requests, send the same tool call ID with that text and one
-   [inline PNG part](https://github.com/Bobcat/llm-pool/blob/c9329269c0cc20fe5a9c602423ec7ffcf10aa4da/README.md#images-in-tool-results).
+   [inline PNG part](https://github.com/Bobcat/llm-pool/blob/98129ce477e9de87f18e1a220505a6be539a8614/README.md#images-in-tool-results).
    Send all results in call order, with no other media or processor
    overrides. LLM Pool must reject remote URLs, file URLs,
    arbitrary content parts and excessive sizes on this path. Preserve
@@ -520,10 +520,12 @@ HTML saved by the tool. No public site or search key was needed.
 
 ### Phase 5 verification
 
-We ran the API from [LLM Pool PR #25](https://github.com/Bobcat/llm-pool/pull/25)
-in a test process against the loaded local vLLM servers. We supplied a
-fixed `view_image` call and its result. No chat files or decoder were
-involved. The deployed pool API still needs the new code.
+We tested [LLM Pool PR #25](https://github.com/Bobcat/llm-pool/pull/25)
+against the loaded local vLLM servers and repeated the trial through
+the deployed API on dc2. Both runs produced the results below. We
+supplied a fixed `view_image` call and its result. No chat files or
+decoder were involved. The live API also rejected a malformed result
+with HTTP 422 without returning the image data.
 
 Two 720 × 360 cards showed six keys each. The orange key was `STO` on
 one card and `62` on the other. We asked for a `mark_key` call with the
@@ -543,6 +545,14 @@ Gemma on vLLM 0.35.0 used [template proposal #55](https://huggingface.co/google/
 to place the marker inside the tool response. Glimmer 1.5 on vLLM
 `9d233f178` used the `muse` parsers and preserved `"62"` as a string.
 All four text-only translation checks passed.
+
+One Gemma Off case remains outside this card test. If the assistant
+writes text and calls a tool in the same message, the template can
+place that text after the result and end the turn too early. In a
+separate text-only search trial the reviewer saw 61 correct answers
+out of 80 with this template and 59 with the NVIDIA template.
+[Proposal #67](https://huggingface.co/google/gemma-4-26B-A4B-it/discussions/67)
+is worth testing with images before changing the pinned template.
 
 We measured extra input tokens against the same text receipt without
 the image. Each reserve rounds the processor bound plus image delimiters
@@ -663,6 +673,6 @@ against an estimate of 162–275.
 | Preview follow-up | 5,080 | 6,078 | 1,062 | 346 | 8,314 | 1,748 | 22,628 (+4) | [Foundation](https://github.com/Bobcat/spa-foundation/commit/7fc932131a308d075b9e903427995c3e008078cc) · [Wrapper](https://github.com/Bobcat/omni-chat/commit/8e22058f55285b410c11f19e105b23b0a758663f) |
 | 4. Web tools | 5,370 | 6,091 | 1,062 | 346 | 8,314 | 1,748 | 22,931 (+303) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/ef16c0846b72c07afad66599fbb945ab5c39670b) |
 | Simplified relay | 5,355 | 6,091 | 1,062 | 193 | 8,314 | 1,748 | 22,763 (-168) | [OmniChat](https://github.com/Bobcat/omni-chat/commit/d110fd75f2ed639407c58fab62e1ce281afee0f0) · [web-fetch](https://github.com/Bobcat/web-fetch/commit/5563b5c450056d983cfc364d1dcda0e8917c862a) |
-| 5. Tool images (provisional) | 5,355 | 6,091 | 1,062 | 193 | 8,400 | 1,748 | 22,849 (+86) | [LLM Pool](https://github.com/Bobcat/llm-pool/commit/c9329269c0cc20fe5a9c602423ec7ffcf10aa4da) |
+| 5. Tool images | 5,355 | 6,091 | 1,062 | 193 | 8,388 | 1,748 | 22,837 (+74) | [LLM Pool](https://github.com/Bobcat/llm-pool/commit/98129ce477e9de87f18e1a220505a6be539a8614) |
 | 6. View image | | | | | | | | |
 | 7. Acceptance | | | | | | | | |
