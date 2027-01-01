@@ -107,7 +107,9 @@ async def pair(request: Request):
     require_same_origin(request)
     pairing = _pairing(request)
     if is_direct_local_request(request):
-        return _local(request, f"<output>{pairing.issue()}</output><p>Valid once for 5 minutes.</p>")
+        code = pairing.issue()
+        digits = f"{code[:4]}<span>{code[4:8]}</span>{code[8:]}"
+        return _local(request, f"<output>{digits}</output><p>Valid once for 5 minutes.</p>")
     if request.headers.get("content-type", "").partition(";")[0] != "application/x-www-form-urlencoded":
         raise HTTPException(415)
     body = b""

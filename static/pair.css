@@ -23,6 +23,7 @@ input, output {
   text-align: center;
   letter-spacing: .1em;
 }
+output span { margin-inline: .65em; }
 button, a { display: block; text-align: center; font: inherit; }
 button { width: 100%; font-weight: 600; }
 button:not(.secondary) { background: var(--accent); color: var(--surface); }

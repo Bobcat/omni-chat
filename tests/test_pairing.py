@@ -30,7 +30,8 @@ class PairingTests(ImageFixture):
     def issue(self):
         page = self.client.post("/pair")
         self.assertEqual(page.headers["cache-control"], "no-store")
-        return re.search(r"<output>([0-9]{12})</output>", page.text)[1]
+        groups = re.search(r"<output>([0-9]{4})<span>([0-9]{4})</span>([0-9]{4})</output>", page.text)
+        return "".join(groups.groups())
 
     def redeem(self, code, **headers):
         return self.client.post("/pair", headers=SITE | headers, data={"code": code}, follow_redirects=False)
