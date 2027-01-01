@@ -28,30 +28,71 @@ class ReadHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.lookup(self.search, queries=["α"], scope="all"))["matches"], [])
         self.assertEqual((await self.lookup(self.search, queries=["bash"], scope="tools"))["total_matches"], 2)
 
+    async def test_literal_tool_search_ignores_wrappers_and_history_copies(self):
+        command = 'grep "foo bar"'
+        stdout = '"total": 5\nC:\\pad'
+        messages = self.history.turns[0].messages
+        messages[1]["tool_calls"] = [call("s", "search_history", queries=["total"]),
+                                     call("p", "bash", command=command),
+                                     call("r", "read_history", from_turn=0, to_turn=0)]
+        messages[2]["content"] = messages[3]["content"] = json.dumps({"stdout": stdout})
+        messages.insert(4, {"role": "tool", "tool_call_id": "r", "content": messages[2]["content"]})
+        for term, role in [(command, "call"), ('"total": 5', "result"), ("C:\\pad", "result"), ("5\nC", "result")]:
+            result = await self.lookup(self.search, queries=[term], scope="all")
+            self.assertEqual([m["role"] for m in result["matches"]], [role])
+        result = await self.lookup(self.search, queries=["function", "search_history", "read_history"], scope="tools")
+        self.assertEqual(result["matches"], [])
+        result = await self.lookup(self.read, from_turn=0, to_turn=0, scope="tools")
+        self.assertEqual([m["role"] for m in result["matches"]], ["call", "result"])
+
     async def test_read_inclusive_range_excludes_failures_and_private_metadata(self):
         result = await self.lookup(self.read, from_turn=1, to_turn=2)
         self.assertEqual(result, {
-            "matches": [{"position": 2, "user": 'Is "één" hier?\n🐈', "assistant": "Half", "status": "interrupted"}],
-            "total_matches": 1, "truncated": False,
+            "matches": [
+                {"position": 2, "role": "user", "text": 'Is "één" hier?\n🐈', "status": "interrupted"},
+                {"position": 2, "role": "assistant", "text": "Half", "status": "interrupted"},
+            ],
+            "total_matches": 2, "truncated": False,
         })
         result = await self.lookup(self.read, from_turn=0, to_turn=0, scope="tools")
-        row, = result["matches"]
-        self.assertEqual(set(row), {"position", "tools"})
-        self.assertIn("Café", row["tools"][1]["content"])
-        self.assertNotIn("private lang", str(row))
+        rows = result["matches"]
+        self.assertEqual([m["role"] for m in rows], ["call", "call", "result", "result"])
+        self.assertIn("Café", rows[2]["text"])
+        self.assertNotIn("private lang", str(rows))
         self.assertEqual((await self.lookup(self.read, from_turn=3, to_turn=999))["matches"], [])
 
     async def test_bounded_utf8_results_and_short_snippets(self):
-        self.history.turns[0].messages[0] = {"role": "user", "content": "🐈" * 3200 + "end"}
+        self.history.turns[0].messages[0] = {"role": "user", "content": "🐈" * 4200 + "end"}
         result = await self.lookup(self.read, from_turn=0, to_turn=2)
-        self.assertEqual(result, {"matches": [], "total_matches": 2, "truncated": True, "oversized_turn": 0})
+        self.assertEqual(result["total_matches"], 4)
+        self.assertTrue(result["truncated"])
+        first, = result["matches"]
+        self.assertTrue(first["truncated"])
+        self.assertGreater(len(first["text"]), 4000)
+        self.assertLessEqual(len(json.dumps(result["matches"], ensure_ascii=False).encode()), 16 * 1024)
         result = await self.lookup(self.search, queries=["END"], scope="user")
         self.assertEqual(result["matches"][0]["text"], "🐈" * 197 + "end")
         self.history.turns *= 50
         result = await self.lookup(self.search, queries=["END"], scope="user")
         self.assertTrue(result["truncated"])
         self.assertEqual(result["total_matches"], 50)
-        self.assertLessEqual(len(json.dumps(result["matches"], ensure_ascii=False).encode()), 12 * 1024)
+        self.assertLessEqual(len(json.dumps(result["matches"], ensure_ascii=False).encode()), 16 * 1024)
+
+    async def test_read_truncates_only_the_last_row_and_counts_json_escapes(self):
+        text = 'line\n"🐈"\\\t' * 2000 + "last line"
+        self.history.turns[0].messages[-1]["content"] = text
+        result = await self.lookup(self.read, from_turn=0, to_turn=0)
+        question, answer = result["matches"]
+        self.assertEqual(question["text"], self.history.turns[0].user)
+        self.assertNotIn("truncated", question)
+        self.assertEqual(result["total_matches"], 2)
+        self.assertTrue(result["truncated"] and answer["truncated"])
+        self.assertTrue(text.startswith(answer["text"]))
+        size = len(json.dumps(result["matches"], ensure_ascii=False).encode())
+        self.assertLessEqual(size, 16 * 1024)
+        self.assertGreater(size, 16 * 1024 - 4)
+        result = await self.lookup(self.search, queries=["last line"])
+        self.assertTrue(result["matches"][0]["text"].endswith("last line"))
 
     async def test_snippets_keep_long_literals_after_expanding_case_folds(self):
         needle = "A" * 200
@@ -110,16 +151,18 @@ class ReadHistoryTests(unittest.IsolatedAsyncioTestCase):
                 yield [call("s", "search_history", queries=["Café"], scope="all")]
             else:
                 body = json.loads(messages[-1]["content"])
-                match, = body["matches"]
-                self.assertEqual(match["position"], 0)
+                rows = body["matches"]
+                self.assertEqual({m["position"] for m in rows}, {0})
                 if messages[-1]["tool_call_id"] == "s":
+                    match, = rows
                     self.assertEqual(body["history_calls_remaining"], 5)
                     self.assertEqual(match["role"], "result")
                     yield [call("r", "read_history", from_turn=0, to_turn=0, scope="all")]
                 else:
                     self.assertEqual(body["history_calls_remaining"], 4)
-                    self.assertIn("Café", match["tools"][1]["content"])
-                    self.assertNotIn("reasoning", str(match))
+                    self.assertEqual([m["role"] for m in rows], ["user", "assistant", "call", "call", "result", "result"])
+                    self.assertIn("Café", rows[4]["text"])
+                    self.assertNotIn("reasoning", str(rows))
                     yield "Found"
 
         for spoken in (True, False):

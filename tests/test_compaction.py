@@ -344,9 +344,25 @@ class AutoRetryTests(ChatFixture):
             self.assertEqual(found["matches"][0]["position"], 0)
             self.assertEqual(final["type"], "done")
             result = json.loads(self.requests[-1]["messages"][-1]["content"])
-            self.assertEqual(result["matches"], [{"position": 0, "user": "Question", "assistant": answer}])
+            self.assertEqual(result["matches"], [{"position": 0, "role": "user", "text": "Question"},
+                                                 {"position": 0, "role": "assistant", "text": answer}])
             app.state.conversations.clear()
         self.runner.run.assert_not_called()
+
+    def test_read_large_bash_result_from_auto_placeholder(self):
+        text = "7" * 12937
+        self.runner.run.return_value = ProgramResult(text)
+        self.send(response(tool_calls=[PYTHON]), response("Done"))
+        self.window = 8192
+        lookup = call("h", "read_history", from_turn=0, to_turn=0, scope="tools")
+        traces, final = self.send(response(tool_calls=[lookup]), response("Found"))
+        self.assertEqual(final["type"], "done")
+        self.assertIn("turn 0 with read_history, scope tools", traces[0]["exchange"]["request"]["messages"][2]["content"])
+        result = json.loads(self.requests[-1]["messages"][-1]["content"])
+        self.assertFalse(result["truncated"])
+        command, output = result["matches"]
+        self.assertEqual((command["role"], output["role"]), ("call", "result"))
+        self.assertEqual(json.loads(output["text"])["stdout"], text)
 
     def test_retry_can_drop_a_turn_with_an_omitted_tool_result(self):
         self.seed(1800)

@@ -1,6 +1,7 @@
 """Search and read earlier turns of one conversation, sharing one reply budget."""
 
 import asyncio
+from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
 import json
@@ -40,11 +41,16 @@ def _entries(turn, scope):
     if scope in ("assistant", "conversation", "all"):
         yield "assistant", turn.assistant
     if scope in ("tools", "all"):
+        skipped = set()
         for message in turn.messages:
-            if message.get("tool_calls"):
-                yield "call", message["tool_calls"]
-            if message["role"] == "tool":
-                yield "result", message
+            for call in message.get("tool_calls", ()):
+                function = call["function"]
+                if function["name"] in ("search_history", "read_history"):
+                    skipped.add(call["id"])
+                else:
+                    yield "call", f"{function['name']} {function['arguments']}"
+            if message["role"] == "tool" and message["tool_call_id"] not in skipped:
+                yield "result", message["content"]
 
 
 def _snippet(text, terms):
@@ -67,42 +73,48 @@ def _snippet(text, terms):
 
 def _matches(turns, scope="conversation", queries=(), from_turn=0, to_turn=None):
     terms = [q.strip().casefold() for q in queries]
+    tool_terms = [json.dumps(q, ensure_ascii=False)[1:-1] for q in terms]
     end = len(turns) if to_turn is None else min(len(turns), to_turn + 1)
     for i in range(from_turn, end):
         turn = turns[i]
         if turn.status == "failed":
             continue
-        row = {"position": i}
-        for role, value in _entries(turn, scope):
+        for role, text in _entries(turn, scope):
             if terms:
-                text = (json.dumps(value, ensure_ascii=False, separators=(",", ":")) if role == "call"
-                        else value["content"] if role == "result" else value)
-                if snippet := _snippet(text, terms):
-                    yield {"position": i, "role": role, "text": snippet}
-            elif role in ("call", "result"):
-                row.setdefault("tools", []).append(value)
-            else:
-                row[role] = value
-        if not terms and len(row) > 1:
-            if turn.status != "completed":
-                row["status"] = turn.status
-            yield row
+                text = _snippet(text, tool_terms if role in ("call", "result") else terms)
+            if text:
+                row = {"position": i, "role": role, "text": text}
+                if turn.status == "interrupted":
+                    row["status"] = turn.status
+                yield row
+
+
+def _row_bytes(row):
+    # The array adds two bytes per row for brackets and separators.
+    return len(json.dumps(row, ensure_ascii=False).encode()) + 2
 
 
 def _lookup(turns, args):
     matches = []
     result = {"matches": matches, "total_matches": 0}
-    left = 12 * 1024  # JSON array including brackets and separators.
+    left = 16 * 1024
     for row in _matches(turns, **args):
         result["total_matches"] += 1
         if left < 0:
             continue
-        left -= len(json.dumps(row, ensure_ascii=False).encode()) + 2
-        if left >= 0:
+        size = _row_bytes(row)
+        if size <= left:
             matches.append(row)
-        elif not matches:
-            result["oversized_turn"] = row["position"]
-    result["truncated"] = result["total_matches"] > len(matches)
+        elif "queries" not in args:
+            text = row["text"]
+            row["truncated"] = True
+            count = bisect_right(range(1, left + 1), left,
+                                 key=lambda n: _row_bytes({**row, "text": text[:n]}))
+            if count:
+                row["text"] = text[:count]
+                matches.append(row)
+        left -= size
+    result["truncated"] = left < 0
     return result
 
 
