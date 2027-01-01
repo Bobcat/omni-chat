@@ -40,16 +40,9 @@ def images(request):
     return [m for m in request["messages"] if isinstance(m["content"], list)]
 
 
-class ImageLoopTests(ChatFixture):
+class ImageFixture(ChatFixture):
     bound = 576
     window = 32768
-
-    def setUp(self):
-        super().setUp()
-        app.state.view_image = True
-        self.path = self.chat()
-        self.assertEqual(self.client.put(self.path + "/input/key.png", content=b"original").status_code, 200)
-        self.runner.run.return_value = pixels()
 
     def pool(self, request):
         result = super().pool(request)
@@ -60,6 +53,15 @@ class ImageLoopTests(ChatFixture):
                 entry["capabilities"]["tool_image_tokens"] = self.bound
             return httpx.Response(200, json=data)
         return result
+
+
+class ImageLoopTests(ImageFixture):
+    def setUp(self):
+        super().setUp()
+        app.state.view_image = True
+        self.path = self.chat()
+        self.assertEqual(self.client.put(self.path + "/input/key.png", content=b"original").status_code, 200)
+        self.runner.run.return_value = pixels()
 
     def send(self, *answers, headers=None):
         self.replies.extend(answers)

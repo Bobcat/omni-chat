@@ -23,7 +23,7 @@ from starlette.types import Scope
 
 from app.agent.temporary import TemporaryChats
 from app.agent.tools.web_search import WebSearch
-from app.api import access, chats, files, models, preview, replies, temporary, voice
+from app.api import access, chats, files, models, pairing, preview, replies, temporary, voice
 from app.chats.store import ChatStore
 from app.config import (
     LIMITS, TemporaryChatOptions, VoiceSettings, load_deepseek_key, load_public_origin, load_settings,
@@ -73,6 +73,7 @@ async def lifespan(app: FastAPI):
     app.state.public_origin = load_public_origin()
     pool_url = os.environ.get("OMNICHAT_LLM_POOL_URL", "http://127.0.0.1:8011")
     settings = load_settings()
+    app.state.pairing = pairing.Pairing() if app.state.public_origin and settings.get("browser_pairing") is True else None
     app.state.html_preview = settings.get("html_preview") is True
     app.state.web_fetch = FetchClient() if settings.get("web_fetch") is True else None
     app.state.new_chat_models = settings["llm_pool"]["new_chat_models"]
@@ -183,6 +184,7 @@ app = FastAPI(title="OmniChat", lifespan=lifespan)
 app.router.routes.insert(0, preview.site)
 app.mount("/assets/{revision}", ChatAssets(directory=STATIC_DIR), name="static")
 app.include_router(models.router)
+app.include_router(pairing.router)
 app.include_router(chats.router)
 app.include_router(replies.router)
 app.include_router(files.router)

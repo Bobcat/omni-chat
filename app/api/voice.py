@@ -8,8 +8,8 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 
 from app.api.access import (
-    GUEST_COOKIE, file_restriction, is_direct_local_request, owned_chat, require_chat, require_same_origin,
-    same_origin, set_guest_cookie,
+    GUEST_COOKIE, file_restriction, has_operator_access, is_direct_local_request, owned_chat, require_chat,
+    require_same_origin, same_origin, set_guest_cookie,
 )
 from app.api.models import reply_controls
 from app.api.replies import live_chat, reply_tools
@@ -49,20 +49,15 @@ async def voice_session(
         await socket.close(code=1008)
         return
     owner, chat = result
+    operator = has_operator_access(socket)
     conversation = live_chat(state, owner, conversation_id, chat["model"])
 
     conversation.voice_connections += 1
     try:
         await socket.accept()
-        try:
-            controls = await reply_controls(
-                state.llm_pool, conversation.model, thinking, reasoning_effort,
-                include_remote=is_direct_local_request(socket),
-            )
-        except HTTPException as exc:
-            await socket.send_json({"type": "voice_error", "message": exc.detail})
-            await socket.close(code=1008)
-            return
+        controls = await reply_controls(
+            state.llm_pool, conversation.model, thinking, reasoning_effort, include_remote=operator,
+        )
         settings = state.voice_settings
         if not settings.runner.vad.enabled or not settings.runner.vad.venv:
             await socket.send_json({
@@ -73,9 +68,11 @@ async def voice_session(
             return
 
         def spoken_settings() -> ChatSettings:
+            if operator and not has_operator_access(socket):
+                raise HTTPException(403, "Browser pairing expired. Reload OmniChat.")
             current = state.chat_store.get_chat(owner, chat["id"])
             if current is None or not state.chat_store.renew(owner):
-                raise RuntimeError("The voice chat has expired.")
+                raise HTTPException(404, "The voice chat has expired.")
             return current["settings"]
 
         session = VoiceSession(
@@ -88,12 +85,16 @@ async def voice_session(
         await session.run()
     except WebSocketDisconnect:
         return
-    except (ASRPoolError, ValueError, RuntimeError, OSError) as exc:
-        logger.exception("Voice session failed")
-        message = str(exc) if isinstance(exc, ASRPoolError) else "Voice session failed."
+    except (HTTPException, ASRPoolError, ValueError, RuntimeError, OSError) as exc:
+        if isinstance(exc, HTTPException):
+            message, code = exc.detail, 1008
+        else:
+            logger.exception("Voice session failed")
+            message = str(exc) if isinstance(exc, ASRPoolError) else "Voice session failed."
+            code = 1011
         try:
             await socket.send_json({"type": "voice_error", "message": message})
-            await socket.close(code=1011)
+            await socket.close(code=code)
         except (WebSocketDisconnect, RuntimeError, OSError):
             pass
     finally:

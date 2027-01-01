@@ -20,8 +20,9 @@ class ViewImage:
                        "required": ["path"], "additionalProperties": False},
     }}
 
-    def __init__(self, runner, owner, files):
+    def __init__(self, runner, owner, files, *, public):
         self.runner, self.owner, self.files = runner, owner, files
+        self.public = public
         self.budget = LIMITS.image_calls_per_reply
         self.image = None
 
@@ -63,7 +64,7 @@ class ViewImage:
             if len(data) > MAX_IMAGE_BYTES:
                 raise ToolError("Choose an image up to 8 MiB.")
             try:
-                w, h, png = await decode_image(self.runner, self.owner, data, admitted)
+                w, h, png = await decode_image(self.runner, self.owner, data, admitted, public=self.public)
                 self.files.require_owner()
             except SandboxError as exc:
                 raise ToolError(str(exc)) from exc

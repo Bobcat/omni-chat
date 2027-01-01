@@ -20,7 +20,7 @@ from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
 from app.agent.tools.contract import ReplyTool
 from app.api.access import (
-    file_restriction, files_enabled, is_direct_local_request, public_request, renew_guest, require_chat,
+    file_restriction, files_enabled, has_operator_access, is_direct_local_request, renew_guest, require_chat,
     require_same_origin,
 )
 from app.api.models import reply_controls
@@ -74,11 +74,11 @@ def reply_tools(
     state = connection.app.state
     enabled = files_enabled(connection) and (temporary is None or temporary.bash_python)
     runner = state.sandbox_pool if enabled else None
-    public = public_request(connection)
+    public = not is_direct_local_request(connection)
     if runner and chat_id and temporary is None:
         files = state.chat_store.files_for(owner, chat_id, public=public)
     fetch, view = getattr(state, "web_fetch", None), getattr(state, "view_image", False)
-    if (fetch or view) and (not is_direct_local_request(connection)
+    if (fetch or view) and (not has_operator_access(connection)
                             or state.llm_pool.is_remote_chat_model(model or conversation.model)):
         fetch, view = None, False
     return select_reply_tools(
@@ -167,10 +167,10 @@ async def send_message(
     conversation = live_chat(state, owner, conversation_id, chat["model"])
     conversation.last_activity = monotonic()
     request_id = str(message.request_id) if message.request_id is not None else None
-    direct_local = is_direct_local_request(request)
+    operator = has_operator_access(request)
     model = conversation.model
     controls = await reply_controls(
-        request.app.state.llm_pool, model, message.thinking, message.reasoning_effort, include_remote=direct_local,
+        request.app.state.llm_pool, model, message.thinking, message.reasoning_effort, include_remote=operator,
     )
 
     async def lines():
@@ -180,7 +180,10 @@ async def send_message(
         if conversation.model != model:
             yield json.dumps({"type": "error", "message": "The selected model changed. Send the message again."}) + "\n"
             return
-        public = not direct_local
+        if operator and not has_operator_access(request):
+            yield json.dumps({"type": "error", "message": "Browser pairing expired. Reload OmniChat."}) + "\n"
+            return
+        public = not is_direct_local_request(request)
         if request_id:
             try:
                 claim = state.chat_store.attempt(owner, chat_id, request_id, public=public)

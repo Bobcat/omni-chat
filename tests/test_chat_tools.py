@@ -90,7 +90,7 @@ class ChatFixture(unittest.TestCase):
         with patch("app.api.voice.VoiceSession.run", run):
             with self.client.websocket_connect(url, headers={"Origin": origin, **(headers or {})}) as socket:
                 for _ in range(turns):
-                    while (event := socket.receive_json())["type"] not in ("done", "error"):
+                    while (event := socket.receive_json())["type"] not in ("done", "error", "voice_error"):
                         pass
                     yield event
 
