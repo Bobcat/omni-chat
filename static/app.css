@@ -591,6 +591,10 @@ dialog.dialog-card {
     margin-inline-start: -.625rem;
   }
 
+  .reasoning-copy {
+    margin-inline-start: -.5rem;
+  }
+
   .message-copy, .inspect-turn, #delete-last-turn:not([hidden]) {
     height: 2.25rem;
     padding-block-end: .5rem;

@@ -1005,6 +1005,9 @@ def check_reply_activity(browser, url, mobile):
         expect(activity).to_have_js_property("open", True)
         expect(activity.locator(".reply-round")).to_have_count(2)
         expect(copy).to_have_accessible_name("Copy reasoning")
+        if mobile:
+            left = activity.locator(".reply-reasoning").last.bounding_box()["x"]
+            assert abs(copy.locator("svg").first.bounding_box()["x"] - left) < 1
         copy.click()
         assert page.evaluate("navigator.clipboard.readText()") == "Read it. <b>First step</b>\n\nTry a second approach."
         summary.click()

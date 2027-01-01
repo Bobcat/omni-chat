@@ -64,7 +64,7 @@ export function mountChatHistory(root, { selectChat, openChat, editSettings }) {
       if (activeId === id && id !== null) return true;
       const step = window.history.state?.chatStep;
       const chat = id === null ? null : await getConversation(id, request.signal);
-      if (step !== window.history.state?.chatStep) return;
+      if (revisit && step !== window.history.state?.chatStep) return;
       if (opening === request) return await openChat(chat, revisit);
     } catch (error) {
       if (request.signal.aborted) return;

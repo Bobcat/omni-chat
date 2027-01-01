@@ -2,7 +2,7 @@ import { mountFiles } from "./files.js";
 import { mountInspector } from "./inspector.js";
 
 export function mountPanes(root, { dev, chatId, display, copyButton, showPane, revisit }) {
-  // Keep IDs and paths in this document. Ignore entries left over from a reload.
+  // Keep IDs and paths in this document.
   const steps = [{ chat: { id: null }, depth: 0 }];
   const base = Date.now();
   if (!history.state?.settingsDepth) history.replaceState({ chatStep: base }, "");
@@ -16,6 +16,12 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane, r
     display, copyButton, showPane, onInspect: turn => visit({ turn }), back,
   }) : null;
 
+  // Entries from before a reload lead to this page's first chat.
+  function entry() {
+    const index = history.state?.chatStep - base;
+    return steps[index] ? index : 0;
+  }
+
   function render(next) {
     const previous = steps[position];
     const step = steps[next];
@@ -24,7 +30,10 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane, r
     position = next;
     const turn = inFiles ? steps[next - (step.file ? 2 : 1)]?.turn : step.turn;
     if (!turn) inspector?.close(!inFiles);
-    else if (!inspector.open(turn) && !inFiles) return unavailable();
+    else if (!inspector.open(turn) && !inFiles) {
+      if (previous === steps[next - 1] && steps[next + 1]?.files) return go(1);
+      return unavailable();
+    }
     if (inFiles) files.open(step.file, previous.chat === step.chat && previous.file, notice);
     notice = null;
   }
@@ -35,7 +44,7 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane, r
   }
 
   function visit(step) {
-    if (navigating) return;
+    if (navigating || entry() !== position) return;
     if (history.state?.htmlPreview) {
       pendingStep = step;
       go(0);
@@ -74,8 +83,7 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane, r
   }
 
   async function startChat(id) {
-    const returning = files.stopPreview();
-    if (returning) await returning;
+    await files.stopPreview();
     if (history.state?.htmlPreview) {
       const returned = new Promise(resolve => window.addEventListener("popstate", () => resolve(), { once: true }));
       go(0);
@@ -91,13 +99,12 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane, r
     const step = pendingStep;
     pendingStep = null;
     if (state?.settingsDepth) return;
-    const next = (state?.chatStep ?? base) - base;
+    const next = entry();
     const target = steps[next];
-    if (!target) return;
     if (target.missing && next > position && steps[next + 1]) return go(1);
     if (target.chat !== steps[position].chat) {
       const result = await revisit(target.chat.id);
-      if ((history.state?.chatStep ?? base) !== next + base || result == null) return;
+      if (entry() !== next || result == null) return;
       if (result === "removed") {
         const direction = Math.sign(next - position);
         let skip = next + direction;
@@ -114,12 +121,10 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane, r
   function reset({ keepFiles = false } = {}) {
     pendingStep = null;
     files.stopPreview();
-    if (!keepFiles) files.reset();
     inspector?.close();
-    if (keepFiles) {
-      if (!files.panel.open) back(true);
-      else if (history.state?.htmlPreview) go(0);
-    }
+    if (!keepFiles) files.reset();
+    else if (files.panel.open) go(0);
+    else back(true);
   }
 
   return { files, inspector, back, reset, startChat, identify(id) { steps[position].chat.id = id; } };

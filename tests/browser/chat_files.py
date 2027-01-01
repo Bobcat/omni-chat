@@ -405,6 +405,7 @@ def check_chat_navigation(browser, url, mobile):
         page.get_by_role("button", name="Chat " + name, exact=True).click()
         expect(answer).to_contain_text("Answer " + name)
 
+    pending = []
     select("A")
     if not mobile:
         page.locator(".inspect-turn").click()
@@ -412,16 +413,23 @@ def check_chat_navigation(browser, url, mobile):
         panel = page.locator("#chat-files")
         view = panel.get_by_role("button", name="Open /output/report.pdf")
         number = panel.get_by_role("textbox", name="Page number")
+        page.route("**/api/conversations/B", lambda r: pending.append(r), times=1)
+        with page.expect_request("**/api/conversations/B"):
+            page.get_by_role("button", name="Chat B", exact=True).click()
         view.click()
         expect(number).to_have_value("1")
         assert set(page.evaluate("history.state")) == {"chatStep", "paneDepth"}
-    select("B")
+        saved(pending.pop())
+        expect(answer).to_contain_text("Answer B")
+    else:
+        select("B")
     select("C")
     select("C")
-    pending = []
     page.route("**/api/conversations/B", lambda r: pending.append(r), times=1)
     with page.expect_request("**/api/conversations/B"):
         page.go_back()
+    page.locator("#files-toggle").click()
+    expect(page.locator("#chat-files")).to_be_hidden()
     page.go_forward()
     saved(pending.pop())
     expect(answer).to_contain_text("Answer C")
@@ -458,8 +466,21 @@ def check_chat_navigation(browser, url, mobile):
         page.locator("#sidebar-toggle").click()
     page.locator("#new-chat").click()
     expect(answer).to_have_count(0)
+    if not mobile:
+        # Another tab removed the inspected turn while we were away.
+        page.route("**/api/conversations/A", lambda r: r.fulfill(json={
+            "id": "A", "model": "local", "turns": [],
+        }))
     page.go_back()
-    expect(answer).to_contain_text("Answer A")
+    if mobile:
+        expect(answer).to_contain_text("Answer A")
+    else:
+        expect(view).to_be_visible()
+        page.go_back()
+        page.wait_for_function("() => history.state?.paneDepth === 0")
+        expect(panel).to_be_hidden()
+        page.go_forward()
+        expect(view).to_be_visible()
     expect(page).to_have_url(target)
     assert not errors, errors
     page.close()
@@ -1025,6 +1046,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         page.reload()
         if mobile:
             page.locator("#privacy-continue").click()
+        page.go_back()
         draft.fill("Create")
         page.locator("#composer-action").click()
         expect(draft).to_be_editable()
