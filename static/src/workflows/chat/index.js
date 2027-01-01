@@ -37,7 +37,7 @@ function copyButton(label, value, iconOnly = false) {
   button.addEventListener("click", async () => {
     clearTimeout(reset);
     try {
-      await navigator.clipboard.writeText(value);
+      await navigator.clipboard.writeText(typeof value === "function" ? value() : value);
       button.dataset.copied = "";
       setLabel("Copied");
     } catch {
@@ -92,7 +92,7 @@ function appendMessage(list, role, value, names = []) {
   return { message, text, content };
 }
 
-export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
+export function mountChat(root, onHistoryChange, { dev, chatSettings, revisit }) {
   const log = root.querySelector(".chat-log");
   const messages = root.querySelector("#messages");
   const removeTurn = root.querySelector("#delete-last-turn");
@@ -136,7 +136,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
     else panel.showModal();
   }
   const panes = mountPanes(root, {
-    dev, chatId: () => conversationId, display: () => modelDisplay, copyButton, showPane,
+    dev, chatId: () => conversationId, display: () => modelDisplay, copyButton, showPane, revisit,
   });
   const { inspector, files: chatFiles } = panes;
   bindSplitPane(root.querySelector(".split-handle"), {
@@ -202,10 +202,12 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
     return Boolean(messages.childElementCount || input.value || uploads.selected || sending || started);
   }
 
-  async function navigate(saved = null) {
-    if (temporary.pending || (temporary.session && !await temporary.leave(hasChatContent()))) return;
+  async function navigate(saved = null, restored = false) {
+    if (temporary.pending || (temporary.session && !await temporary.leave(hasChatContent()))) return false;
+    if (!restored) await panes.startChat(saved?.id ?? null);
     if (saved) replaceConversation(saved.id, saved.turns, saved.model);
     else replaceConversation(null, [], null);
+    return true;
   }
 
   temporary.button.addEventListener("click", () => {
@@ -367,6 +369,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
     const pending = createConversation(selectedModel, chatSettings?.preference()).then(async ({ id, model }) => {
       if (conversation === pending) {
         conversationId = id;
+        panes.identify(id);
         selectedModel = model;
         onHistoryChange(id);
         if (availableModels.includes(model)) renderModels();
@@ -464,6 +467,13 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
   }
 
   function appendReplyActions(reply, text) {
+    const timeline = reply.activity?.timeline;
+    if (timeline?.querySelector(".reply-reasoning")) {
+      const copy = copyButton("Copy reasoning", () =>
+        Array.from(timeline.querySelectorAll(".reply-reasoning"), p => p.textContent).join("\n\n"), true);
+      copy.className = "reasoning-copy";
+      timeline.append(copy);
+    }
     appendMessageCopy(reply.message, text);
     if (!temporary.session) inspector?.add(reply.message, conversationId);
   }
@@ -1051,8 +1061,7 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
   }
 
   return {
-    newConversation: () => navigate(),
-    restoreConversation: (chat) => navigate(chat),
+    restoreConversation: navigate,
     refreshFiles: chatFiles.refresh,
     stopListening: () => { if (voice) stopVoice(); },
   };

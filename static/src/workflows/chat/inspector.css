@@ -29,9 +29,8 @@ body:not([data-files="1"]) #inspector .switch-pane { display: none; }
   }
 }
 
-.message:has(> .inspect-turn) { margin-block-end: 0.6rem; }
 .message-copy ~ .inspect-turn { inset-inline-start: var(--message-copy-size); }
-.message:has(> .inspect-turn[aria-expanded=true]) {
+#chat[data-wide] .message:has(> .inspect-turn[aria-expanded=true]) {
   box-shadow: -2px 0 var(--accent);
   padding-inline-start: .8rem;
 }
@@ -111,11 +110,13 @@ body:not([data-files="1"]) #inspector .switch-pane { display: none; }
 }
 :is(#inspector, #chat-files) :is(button, a) { padding: .4rem .55rem; font-size: .8rem; }
 :is(#inspector, #chat-files) :where(button:enabled, a):is(:active, :focus-visible) { background: var(--hover); }
+:is(#inspector, #chat-files) header button { -webkit-tap-highlight-color: transparent; }
+:is(#inspector, #chat-files):modal header button:active { background: transparent; }
 @media (hover: hover) {
   :is(#inspector, #chat-files) :where(button:enabled, a):hover { background: var(--hover); }
   .turn-body summary:hover { text-decoration: underline; }
 }
-#inspector footer [aria-pressed=true], #chat-files button[aria-pressed=true], .inspect-turn[aria-expanded=true] {
+#inspector footer [aria-pressed=true], #chat-files button[aria-pressed=true], #chat[data-wide] .inspect-turn[aria-expanded=true] {
   color: var(--accent);
   background: var(--user-bubble);
 }
@@ -147,10 +148,6 @@ body:not([data-files="1"]) #inspector .switch-pane { display: none; }
 #inspector:modal footer :is(button, a) { padding-inline: .25rem; }
 #inspector:modal footer a { display: grid; align-items: center; }
 #inspector:modal summary { padding-block: .4rem; }
-#chat:not([data-wide]) .message:has(> .inspect-turn) {
-  --message-copy-size: 44px;
-  margin-block-end: calc(var(--message-copy-size) - var(--message-gap));
-}
 #chat-files header { border-bottom: 1px solid var(--line); }
 #chat-files:has(.file-groups[hidden]) .switch-pane,
 #chat-files:modal:has(.file-groups[hidden]) .pane-close { display: none; }

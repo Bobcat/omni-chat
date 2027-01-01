@@ -263,7 +263,9 @@ def check_preview_reset(page, panel, listing):
             remove.click()
             page.locator("#delete-turn button[value=delete]").click()
             expect(preview.locator("pre")).to_be_visible()
-            page.wait_for_function("() => history.state?.paneDepth === 1 && !history.state.htmlPreview")
+            page.wait_for_function("() => history.state?.paneDepth === 2 && !history.state.htmlPreview")
+            page.go_back()
+            expect(panel.locator(".file-groups")).to_be_visible()
             page.go_back()
             expect(panel).to_be_hidden()
             assert page.evaluate("navigation.currentEntry.key") == entry
@@ -275,7 +277,7 @@ def check_preview_reset(page, panel, listing):
         page.locator("#new-chat").click()
         expect(panel).to_be_hidden()
         expect(preview.locator("iframe")).to_have_count(0)
-        page.wait_for_function("key => navigation.currentEntry.key === key", arg=entry)
+        assert page.evaluate("navigation.currentEntry.key") != entry
         assert page.evaluate("traversals === 1 && !history.state?.paneDepth")
         if state == "checking":
             pending.pop().abort()
@@ -364,6 +366,134 @@ def check_reload(page, panel, listing, screenshots):
     expect(panel.locator(".file-groups bdi")).to_have_count(2)
 
 
+def check_chat_navigation(browser, url, mobile):
+    page = browser.new_page(viewport={"width": 375 if mobile else 1320, "height": 800},
+                            is_mobile=mobile, has_touch=mobile)
+    target = url + "?dev"
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    chats = [{"id": name, "title": "Chat " + name} for name in "ABC"]
+    pdf = paragraph_pdf()
+
+    def shell(route):
+        response = route.fetch()
+        route.fulfill(response=response, body=response.text().replace('data-files="0"', 'data-files="1"'))
+
+    def saved(route):
+        name = route.request.url.split("/")[-1]
+        route.fulfill(json={"id": name, "model": "local", "turns": [
+            {"id": 1, "user": "Question " + name, "assistant": "Answer " + name, "tool_activity": []},
+        ]})
+
+    page.route(target, shell)
+    page.route("**/api/models", lambda r: r.fulfill(json={
+        "default_model": "local", "models": ["local"], "model_controls": {}, "model_display": {},
+    }))
+    page.route("**/api/conversations", lambda r: r.fulfill(json=chats))
+    page.route("**/api/conversations/*", saved)
+    page.route("**/A/turns/1", lambda r: r.fulfill(json=SAVED))
+    page.route("**/B/files", lambda r: r.fulfill(json={"input": [], "output": []}))
+    page.route("**/A/files", lambda r: r.fulfill(json={"input": [], "output": [
+        {"path": "report.pdf", "size": len(pdf)},
+    ]}))
+    page.route("**/A/output/report.pdf", lambda r: r.fulfill(body=pdf))
+    page.goto(target)
+    answer = page.locator(".message.assistant")
+
+    def select(name):
+        if mobile:
+            page.locator("#sidebar-toggle").click()
+        page.get_by_role("button", name="Chat " + name, exact=True).click()
+        expect(answer).to_contain_text("Answer " + name)
+
+    pending = []
+    select("A")
+    if not mobile:
+        page.locator(".inspect-turn").click()
+        page.locator("#files-toggle").click()
+        panel = page.locator("#chat-files")
+        view = panel.get_by_role("button", name="Open /output/report.pdf")
+        number = panel.get_by_role("textbox", name="Page number")
+        page.route("**/api/conversations/B", lambda r: pending.append(r), times=1)
+        with page.expect_request("**/api/conversations/B"):
+            page.get_by_role("button", name="Chat B", exact=True).click()
+        view.click()
+        expect(number).to_have_value("1")
+        assert set(page.evaluate("history.state")) == {"chatStep", "paneDepth"}
+        page.locator("#open-settings").click()
+        expect(page.locator("#settings-page")).to_be_visible()
+        saved(pending.pop())
+        expect(page.locator("#settings-page")).to_be_hidden()
+        expect(answer).to_contain_text("Answer B")
+        page.locator("#files-toggle").click()
+        expect(panel).to_be_visible()
+        page.go_back()
+        expect(panel).to_be_hidden()
+    else:
+        select("B")
+    select("C")
+    select("C")
+    page.route("**/api/conversations/B", lambda r: pending.append(r), times=1)
+    with page.expect_request("**/api/conversations/B"):
+        page.go_back()
+    page.locator("#files-toggle").click()
+    expect(page.locator("#chat-files")).to_be_hidden()
+    page.go_forward()
+    saved(pending.pop())
+    expect(answer).to_contain_text("Answer C")
+    page.go_back()
+    expect(answer).to_contain_text("Answer B")
+    page.go_back()
+    expect(answer).to_contain_text("Answer A")
+    if not mobile:
+        expect(number).to_have_value("1")
+        page.go_back()
+        expect(view).to_be_focused()
+        page.go_back()
+        expect(page.locator("#inspector")).to_contain_text("Trace unavailable")
+        page.go_forward()
+        expect(view).to_be_visible()
+        page.go_forward()
+        expect(number).to_have_value("1")
+    page.go_forward()
+    expect(answer).to_contain_text("Answer B")
+    page.go_forward()
+    expect(answer).to_contain_text("Answer C")
+    page.route("**/api/conversations/B", lambda r: r.fulfill(status=404, json={}))
+    page.route("**/A/output/report.pdf", lambda r: r.fulfill(status=404, json={}))
+    page.go_back()
+    expect(answer).to_contain_text("Answer A")
+    if not mobile:
+        expect(view).to_be_focused()
+        expect(panel).to_contain_text("no longer available")
+        page.go_forward()
+        expect(answer).to_contain_text("Answer C")
+        page.go_back()
+        expect(view).to_be_focused()
+    if mobile:
+        page.locator("#sidebar-toggle").click()
+    page.locator("#new-chat").click()
+    expect(answer).to_have_count(0)
+    if not mobile:
+        # Another tab removed the inspected turn while we were away.
+        page.route("**/api/conversations/A", lambda r: r.fulfill(json={
+            "id": "A", "model": "local", "turns": [],
+        }))
+    page.go_back()
+    if mobile:
+        expect(answer).to_contain_text("Answer A")
+    else:
+        expect(view).to_be_visible()
+        page.go_back()
+        page.wait_for_function("() => history.state?.paneDepth === 0")
+        expect(panel).to_be_hidden()
+        page.go_forward()
+        expect(view).to_be_visible()
+    expect(page).to_have_url(target)
+    assert not errors, errors
+    page.close()
+
+
 def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots=None):
     page = browser.new_page(viewport={"width": 375 if mobile else 1320, "height": 800},
                             is_mobile=mobile, has_touch=mobile, device_scale_factor=(2 if mobile else 1.25) if not dev else 1)
@@ -396,7 +526,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
             return route.fulfill(json={"models": ["local"], "default_model": "local", "model_controls": {},
                                        "model_display": {}})
         if path == "/api/conversations" and request.method == "GET":
-            return route.fulfill(json=[])
+            return route.fulfill(json=[] if enabled else [{"id": "chat", "title": "First"}])
         requests.append(request.url)
         if path == "/api/conversations":
             return route.fulfill(json={"id": chat.split("/")[-1], "model": "local"})
@@ -433,7 +563,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
 
     page.route(target, shell)
     page.route("**/api/**", serve)
-    if dev:
+    if dev or not enabled:
         page.goto("data:text/html,<title>Previous site</title>")
     page.goto(target)
     if mobile:
@@ -451,6 +581,16 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         page.locator("#composer-action").click()
         expect(page.locator(".assistant")).to_contain_text("Done.")
         expect(toggle).to_be_hidden()
+        page.route("**/api/conversations/chat", lambda r: r.fulfill(status=404, json={}))
+        page.route("**/api/conversations/chat", lambda r: r.fulfill(status=204), times=1)
+        page.get_by_role("button", name="Options for First").click()
+        page.locator("#chat-options button[value=delete]").click()
+        page.locator("#delete-dialog button[value=delete]").click()
+        expect(page.locator(".assistant")).to_have_count(0)
+        with page.expect_response("**/api/conversations/chat"):
+            page.go_back()
+        page.go_back()
+        expect(page).to_have_title("Previous site")
         page.close()
         return
     add = page.locator("#add-files")
@@ -688,6 +828,8 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         back = panel.get_by_role("button", name="Close Files")
         if mobile:
             assert back.bounding_box()["x"] < 20
+            for button in (toggle, back, panel.locator(".file-back")):
+                expect(button).to_have_css("-webkit-tap-highlight-color", "rgba(0, 0, 0, 0)")
             back.tap()
         else:
             page.locator(".inspect-turn").click()
@@ -701,6 +843,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         files = inspector.get_by_role("button", name="Files") if mobile else toggle
         if mobile:
             expect(page.locator("#inspector:modal")).to_be_visible()
+            expect(page.locator(".inspect-turn")).to_have_css("background-color", "rgba(0, 0, 0, 0)")
             expect(toggle).to_be_hidden()
             expect(files.locator("svg")).to_be_visible()
             page.set_viewport_size({"width": 320, "height": 568})
@@ -741,12 +884,15 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         view.click()
         expect(preview.locator("td")).to_have_text("csv")
         page.go_back()
+        expect(view).to_be_focused()
+        expect(preview).to_be_hidden()
+        page.go_back()
         expect(inspector).to_be_visible()
         expect(panel).to_be_hidden()
         page.go_forward()
         expect(panel).to_be_visible()
         expect(preview).to_be_hidden()
-        view.click()
+        page.go_forward()
         expect(preview.locator("td")).to_have_text("csv")
         expect(panel.locator(".switch-pane")).to_be_hidden()
         page.keyboard.press("Escape")
@@ -874,7 +1020,9 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         expect(panel).to_be_hidden()
         expect(handle).to_be_hidden()
         expect(toggle).to_be_hidden()
-        waiting.pop().fulfill(json=listing)
+        assert waiting
+        while waiting:
+            waiting.pop().fulfill(json=listing)
         with page.expect_download() as downloaded:
             downloads.pop().fulfill(content_type="application/octet-stream", body=b"upload")
         assert downloaded.value.path().read_bytes() == b"upload"
@@ -916,6 +1064,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         page.reload()
         if mobile:
             page.locator("#privacy-continue").click()
+        page.go_back()
         draft.fill("Create")
         page.locator("#composer-action").click()
         expect(draft).to_be_editable()
@@ -939,6 +1088,7 @@ if __name__ == "__main__":
         with pw.chromium.launch(executable_path=args.chromium, chromium_sandbox=True, downloads_path=temp) as browser:
             exercise(browser, args.url, enabled=False)
             for mobile in (False, True):
+                check_chat_navigation(browser, args.url, mobile)
                 for dev in (False, True):
                     exercise(browser, args.url, mobile=mobile, dev=dev, screenshots=args.screenshots)
                     print("PASS Files", "public touch" if mobile else "desktop", "dev" if dev else "ordinary")

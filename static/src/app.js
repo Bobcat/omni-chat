@@ -31,8 +31,8 @@ if (viewport) {
 const chat = document.querySelector("#chat");
 const dev = new URLSearchParams(location.search).has("dev");
 const chatSettings = dev ? mountChatSettings() : null;
-const { newConversation, restoreConversation, stopListening, refreshFiles } =
-  mountChat(chat, (id) => history.refresh(id), { dev, chatSettings });
+const { restoreConversation, stopListening, refreshFiles } =
+  mountChat(chat, (id) => history.refresh(id), { dev, chatSettings, revisit: id => history.open(id, true) });
 const sidebar = document.querySelector("#sidebar");
 const sidebarToggle = document.querySelector("#sidebar-toggle");
 const sidebarContent = document.querySelector("#sidebar-content");
@@ -53,13 +53,12 @@ const persistence = createShellPersistence({
   getRoundedSidebar: () => false,
 });
 const history = mountChatHistory(document.querySelector("#chat-history"), {
-  selectChat: settings.close,
-  editSettings: chatSettings?.edit,
-  openChat: (saved) => {
+  selectChat: () => {
     if (mobile.matches) shellState.setSidebarOpen(false, "openConversation");
-    restoreConversation(saved);
+    return settings.close();
   },
-  newChat: newConversation,
+  editSettings: chatSettings?.edit,
+  openChat: restoreConversation,
 });
 
 function renderSidebar(open) {
@@ -143,10 +142,7 @@ document.addEventListener("keydown", (event) => {
   }
 });
 document.querySelector("#new-chat").addEventListener("click", () => {
-  history.cancelOpen();
-  settings.close();
-  if (mobile.matches) shellState.setSidebarOpen(false, "newConversation");
-  newConversation();
+  history.open(null);
 });
 mobile.addEventListener("change", restoreSidebar);
 restoreSidebar();

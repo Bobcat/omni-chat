@@ -253,8 +253,8 @@ export function mountInspector(root, { display, copyButton, showPane, onInspect,
   async function show(view) {
     clearView();
     side = view;
-    selected.side = side;
-    selected.index = index;
+    selected.turn.side = side;
+    selected.turn.index = index;
     const saved = side === "turn";
     const exchange = exchanges?.[index];
     for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.value === side));
@@ -270,7 +270,7 @@ export function mountInspector(root, { display, copyButton, showPane, onInspect,
       const { signal } = pending;
       try {
         const { turnId } = selected.button.parentElement.dataset;
-        json = await getTurn(selected.chatId, turnId, signal);
+        json = await getTurn(selected.turn.chatId, turnId, signal);
         if (signal.aborted) return;
         body = showTurn(JSON.parse(json), display());
       } catch (error) {
@@ -308,12 +308,14 @@ export function mountInspector(root, { display, copyButton, showPane, onInspect,
   }
 
   function inspect(turn) {
-    if (turn === selected) return;
+    if (turn === selected?.turn) return true;
     clear();
-    selected = turn;
-    const { button } = turn;
+    const buttons = [...root.querySelectorAll(".inspect-turn")];
+    const button = buttons.find(item => turn.id ? item.parentElement.dataset.turnId === turn.id : item === turn.live.deref());
+    if (!button) return false;
+    selected = { turn, button };
     button.setAttribute("aria-expanded", "true");
-    const number = [...root.querySelectorAll(".inspect-turn")].indexOf(button) + 1;
+    const number = buttons.indexOf(button) + 1;
     panel.querySelector("#turn-number").textContent = `Turn ${number}`;
     exchanges = traces.get(button.parentElement);
     const saved = Boolean(button.parentElement.dataset.turnId);
@@ -330,6 +332,7 @@ export function mountInspector(root, { display, copyButton, showPane, onInspect,
       for (const tab of tabs) tab.setAttribute("aria-pressed", "false");
       scroll.textContent = "Inspection unavailable.";
     }
+    return true;
   }
 
   for (const tab of tabs) tab.onclick = () => show(tab.value);
@@ -353,7 +356,7 @@ export function mountInspector(root, { display, copyButton, showPane, onInspect,
     button.setAttribute("aria-label", "Inspect");
     button.setAttribute("aria-controls", panel.id);
     button.setAttribute("aria-expanded", "false");
-    button.onclick = () => onInspect({ button, chatId });
+    button.onclick = () => onInspect({ chatId, id: message.dataset.turnId, live: new WeakRef(button) });
     message.append(button);
   }
   return {
