@@ -35,8 +35,8 @@ OmniChat host as a fallback.
   remote models in saved chats. It keeps its own guest identity, public
   storage limits and public sandbox queue. Restarting OmniChat revokes all pairings.
 - Allow Bash with Python on the direct listener and through the configured
-  HTTPS tunnel when public files are enabled. Unpaired browsers and Temporary
-  Chat can only use local models. Each call starts
+  HTTPS tunnel when public files are enabled. Unpaired HTTPS browsers and
+  Temporary Chat can only use local models. Each call starts
   in a fresh sandbox with read-only `/input/`, writable `/output/` and
   per-call scratch space in `/tmp/`. The server must enable `sandbox_chat_json`
   and saved chats must allow [chat.json access](docs/chat-inspector.md#which-values-apply).

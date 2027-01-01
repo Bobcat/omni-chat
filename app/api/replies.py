@@ -78,12 +78,13 @@ def reply_tools(
     if runner and chat_id and temporary is None:
         files = state.chat_store.files_for(owner, chat_id, public=public)
     fetch, view = getattr(state, "web_fetch", None), getattr(state, "view_image", False)
-    if (fetch or view) and state.llm_pool.is_remote_chat_model(model or conversation.model):
+    if (fetch or view) and (not has_operator_access(connection)
+                            or state.llm_pool.is_remote_chat_model(model or conversation.model)):
         fetch, view = None, False
     return select_reply_tools(
         state.web_search, owner=owner, first_source=conversation.next_source,
         runner=runner, files=files if enabled else None, public=public,
-        paired=public and has_operator_access(connection), fetch=fetch, view_image=view,
+        fetch=fetch, view_image=view,
     )
 
 
