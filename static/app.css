@@ -607,9 +607,12 @@ dialog.dialog-card {
   width: min(100%, 68ch);
 }
 
+.assistant > .message-text {
+  font-size: 0.9375rem;
+}
+
 :root[data-response-font="serif"] .assistant > .message-text {
   font-family: var(--serif-font);
-  font-size: 1.125rem;
   line-height: 1.55;
 }
 

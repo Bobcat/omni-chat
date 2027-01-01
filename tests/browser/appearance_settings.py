@@ -23,6 +23,7 @@ def check_desktop(browser, url):
     page.get_by_role("button", name="Saved copy", exact=True).click()
     expect(page.get_by_text("Saved prompt")).to_be_visible()
     answer = page.locator(".assistant > .message-text")
+    expect(answer).to_have_css("font-size", "15px")
     font = "el => getComputedStyle(el).fontFamily"
     original = [answer, page.locator(".user > .message-text"), answer.locator("code"), answer.locator(".katex")]
     fonts = [el.evaluate(font) for el in original]
@@ -61,6 +62,7 @@ def check_desktop(browser, url):
     expect(draft).to_have_value("Keep this draft")
     expect(page.get_by_text("Saved prompt")).to_be_visible()
     assert answer.evaluate(font).startswith('"Source Serif 4"')
+    expect(answer).to_have_css("font-size", "15px")
     assert [el.evaluate(font) for el in original[1:]] == fonts[1:]
     assert page.evaluate("""async () => {
         await document.fonts.ready;
