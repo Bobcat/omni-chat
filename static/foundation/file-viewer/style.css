@@ -56,6 +56,11 @@
     background: var(--hover, var(--active-bg, #8882));
     color: var(--accent, var(--primary, inherit));
   }
+  .file-viewer .pdf-toolbar input[inputmode=decimal]:hover:not(:focus) {
+    border-color: var(--line, var(--border, #ccc));
+    background: var(--hover, #8881);
+    color: inherit;
+  }
 }
 .file-viewer > table {
   min-width: 100%;
@@ -107,7 +112,7 @@
   box-sizing: border-box;
 }
 .file-viewer .pdf-toolbar > div { display: flex; align-items: center; }
-@container (min-width: 28rem) {
+@container (min-width: max(28rem, 448px)) {
   .file-viewer .pdf-toolbar {
     display: grid;
     grid-template-columns: 1fr auto 1fr;

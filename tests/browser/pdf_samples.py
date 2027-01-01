@@ -281,13 +281,12 @@ def check_pdf(page, listing, mobile, screenshots, drag):
     if screenshots:
         page.screenshot(path=screenshots / ("pdf-phone.png" if mobile else "pdf-desktop.png"))
     next_page = panel.get_by_title("Next page")
+    (next_page.tap if mobile else next_page.click)()
     if mobile:
-        next_page.tap()
-        expect(next_page).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+        page.wait_for_function("el => el.matches(':hover') && getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)'",
+                               arg=next_page.element_handle())
         assert next_page.bounding_box()["height"] >= 44
         assert panel.locator(".pdf-toolbar").bounding_box()["height"] <= 52
-    else:
-        next_page.click()
     painted(2)
     panel.get_by_title("Previous page").press("Enter")
     painted(1)
@@ -317,6 +316,8 @@ def check_pdf(page, listing, mobile, screenshots, drag):
     fit_width = panel.get_by_title("Fit page width", exact=True)
     viewport = page.viewport_size
     if not mobile:
+        zoom.hover()
+        expect(zoom).not_to_have_css("border-top-color", "rgba(0, 0, 0, 0)")
         page.set_viewport_size({**viewport, "height": 420})
         page.wait_for_function("""() => {
           const el = document.querySelector('.pdf-scroll');
