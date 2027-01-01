@@ -1,14 +1,13 @@
 """Authorize one exact user link or current search result before contacting web-fetch."""
 
 from contextlib import nullcontext
-import json
 import re
 from secrets import token_hex
 from time import time, time_ns
 from urllib.parse import urlsplit
 
 from app.agent.prompts import tools as prompts
-from app.agent.tools.contract import Completed, PreparedCall, ToolError
+from app.agent.tools.contract import Completed, PreparedCall, ToolError, parse_arguments
 from app.agent.tools.web_search import Sources
 from app.chats.files import TemporaryFiles
 from app.config import LIMITS
@@ -58,9 +57,8 @@ class FetchTurn:
             raise ToolError(reason)
         self.budget -= 1
         try:
-            pairs = json.loads(arguments, object_pairs_hook=tuple)
-            args = dict(pairs) if isinstance(pairs, tuple) else {}
-            if (not args or len(args) != len(pairs) or args.keys() - {"url", "source", "save_as"}
+            args = parse_arguments(arguments)
+            if (args.keys() - {"url", "source", "save_as"}
                     or ("url" in args) == ("source" in args)):
                 raise ValueError
         except (ValueError, RecursionError):

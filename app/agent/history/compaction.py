@@ -94,6 +94,7 @@ class Plan:
     bounds: tuple[int, int]
     source: ChatTurn | None = None
     rooms: dict[int, int] = field(default_factory=dict)
+    selection_error: str | None = None
 
     @property
     def selection(self):

@@ -1,11 +1,10 @@
 """View one chat file without publishing the decoder's private output."""
 
 import asyncio
-import json
 from time import monotonic
 
 from app.agent.prompts import tools as prompts
-from app.agent.tools.contract import Completed, PreparedCall, ToolError
+from app.agent.tools.contract import Completed, PreparedCall, ToolError, parse_arguments
 from app.config import LIMITS
 from app.upstreams.sandbox.client import SandboxError
 from app.upstreams.sandbox.files import check_path
@@ -40,10 +39,10 @@ class ViewImage:
             raise ToolError(reason)
         self.budget -= 1
         try:
-            fields = json.loads(arguments, object_pairs_hook=tuple)
-            if not isinstance(fields, tuple) or len(fields) != 1 or fields[0][0] != "path":
+            fields = parse_arguments(arguments)
+            if fields.keys() != {"path"}:
                 raise ValueError
-            path = fields[0][1]
+            path = fields["path"]
             if not isinstance(path, str) or not path.startswith("/"):
                 raise ValueError
             check_path(path[1:])

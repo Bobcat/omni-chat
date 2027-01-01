@@ -179,7 +179,7 @@ def exercise(browser, url, public, screenshots):
             elif len(requests) == 2:
                 capture = exchange(1, BASE)
                 capture["exchange"]["request"]["instructions"] = "Second reply"
-                capture["exchange"]["metadata"].update(state="prepared", error_code="model_error")
+                capture["exchange"]["metadata"].update(state="prepared", error_code="model_error", selection_error="timeout")
                 capture["exchange"]["metadata"]["transcript"] = {"state": "too_large"}
                 del capture["exchange"]["response"]
                 stream += [capture, {"type": "error", "unsaved": True, "message": "Save failed"}]
@@ -332,6 +332,7 @@ def exercise(browser, url, public, screenshots):
     expect(panel).to_contain_text("Second reply")
     expect(panel.locator(".turn-rounds")).to_be_hidden()
     expect(panel).to_contain_text("chat.json access · On · Unavailable · over 8 MiB")
+    expect(panel).to_contain_text("History selection failed · timeout")
     btn("Prompt").click()
     expect(panel).to_contain_text("Rendered prompt unavailable for this round")
     btn("Response").click()

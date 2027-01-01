@@ -87,7 +87,8 @@ function showTranscript(access, transcript) {
   return element("small", parts.join(" · "), "turn-transcript");
 }
 
-function showImage(body, image) {
+function showRoundDetails(body, { image, selection_error }) {
+  if (selection_error) body.append(element("small", `History selection failed · ${selection_error.replaceAll("_", " ")}`));
   if (image) body.append(element("small",
     `Image · ${image.call_id} · up to ${image.token_bound.toLocaleString()} tokens`, "turn-transcript"));
 }
@@ -97,7 +98,7 @@ function showExchange({ request, response, metadata, prompt_text }, side, displa
   if (!request) return side === "prompt" ? showPrompt() : element("p", "Trace gap · This round was not captured.");
   showModel(body, display, request, metadata.mode, metadata.state);
   body.append(showTranscript(metadata.transcript_access, metadata.transcript));
-  showImage(body, metadata.image);
+  showRoundDetails(body, metadata);
   if (metadata.error_code) body.append(element("p", metadata.error_code.replaceAll("_", " ")));
   body.append(showUsage(response?.metrics));
   if (side === "prompt") {
@@ -174,7 +175,7 @@ function showRound(step, { messages, transcript_access, rounds }) {
   heading.append(element("small", [step.status.replaceAll("_", " "), step.finish_reason?.replaceAll("_", " ")].filter(Boolean).join(" · ")));
   block.dataset.round = step.number;
   block.append(heading, showTranscript(transcript_access, step.transcript), showUsage(step.metrics));
-  showImage(block, step.image);
+  showRoundDetails(block, step);
   if (step.reasoning) {
     const { head, tail, original_bytes } = step.reasoning;
     const gap = original_bytes - new TextEncoder().encode(head + tail).length;

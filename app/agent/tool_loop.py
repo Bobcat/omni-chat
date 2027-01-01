@@ -17,7 +17,7 @@ from app.agent.prompts import reply as reply_prompts
 from app.agent.tool_batch import check_call_ids, prepare_batch, record_calls, run_batch
 from app.agent.tools.contract import ReplyTool
 from app.chats.turns import ChatJSON, ChatTurn, TurnReasoning, tool_event
-from app.config import SANDBOX_CHAT_JSON, TOOL_HISTORY_MODE, ChatSettings
+from app.config import LIMITS, SANDBOX_CHAT_JSON, TOOL_HISTORY_MODE, ChatSettings
 from app.upstreams.llm.client import ContextLimitExceeded, LLMPool, PoolError, output_budget
 from app.upstreams.llm.trace import PoolTrace
 from app.upstreams.sandbox.client import MAX_CHAT_BYTES
@@ -104,6 +104,8 @@ class _ReplyContext:
                     compact, self.chat.turns, turn, self.active[1:], header, self.reserve, can_read,
                 )
                 self.selection = await select_history(pool, self.chat.turns, plan, self.chat.temporary)
+                if plan.selection_error:
+                    step["selection_error"] = plan.selection_error
                 turn.placeholder_from, turn.full_from = plan.bounds
                 if plan.rooms:
                     turn.selection = self.selection
@@ -175,7 +177,7 @@ class _ReplyContext:
             notice = reply_prompts.FINAL_RETRY if final_retry else reply_prompts.TOOLS_CLOSED
             if messages[-1]["role"] == "tool":
                 messages[-1] = _with_status(messages[-1], tool_status=notice)
-            else:
+            elif self.turn.continued_after_limit:
                 messages[-1] = {"role": "user", "content": f"{reply_prompts.OUTPUT_CUT_OFF} {notice}"}
         if self.turn.placeholder_from:
             first = 0 if self.history else 1  # The active question follows the clock.
@@ -223,10 +225,13 @@ class _ModelOutput:
     reasoning: str | None = None
     calls: list[dict] = field(default_factory=list)
 
+    @property
+    def has_text(self) -> bool:
+        return bool(self.text and self.text.strip())
 
-async def _stream_round(pool, context: _ReplyContext, output: _ModelOutput, charge, *, tools_closed, final_retry):
+
+async def _stream_round(pool, context: _ReplyContext, step, output: _ModelOutput, charge, *, tools_closed, final_retry):
     turn, reasoning = context.turn, context.reasoning
-    step = turn.rounds[-1]
     if trace := context.options.get("trace"):
         trace.history = len(context.history)
     yield {"type": "model_round", "round": step["number"]}
@@ -261,9 +266,11 @@ async def _stream_round(pool, context: _ReplyContext, output: _ModelOutput, char
                     else:
                         yield chunk
                     continue
+                if not isinstance(chunk, (str, list)):
+                    raise PoolError("Unexpected model output.")
                 if charge:
                     charge(chunk)
-                if not isinstance(chunk, str):
+                if isinstance(chunk, list):
                     output.calls = chunk
                     break
                 chunks.append(chunk)
@@ -271,7 +278,7 @@ async def _stream_round(pool, context: _ReplyContext, output: _ModelOutput, char
     finally:
         if chunks:
             output.text = "".join(chunks)
-        if output.calls or (output.text and output.text.strip()):
+        if output.calls or output.has_text:
             step["assistant_message"] = len(turn.messages)
             turn.messages.append({"role": "assistant", "content": output.text or ""})
 
@@ -404,21 +411,24 @@ class Conversation:
             refusals = recoveries = 0
             context.set_instructions(handlers, spoken)
 
-            while True:
+            for remaining in reversed(range(LIMITS.max_reply_rounds)):
                 # A returning runner must wait for the next round's file snapshot.
                 unavailable = {name: reason for name, handler in handlers.items()
                                if seen_ids and (reason := handler.unavailable_reason)}
                 tools_closed |= bool(seen_ids) and len(unavailable) == len(handlers)
+                # Reserve the last round for an answer even if a tool never spends its budget.
+                if not remaining:
+                    tools_closed = final_retry = True
                 step = await context.prepare(pool, handlers, unavailable, tools_closed)
                 output = _ModelOutput()
-                stream = _stream_round(pool, context, output, charge,
+                stream = _stream_round(pool, context, step, output, charge,
                                        tools_closed=tools_closed, final_retry=final_retry)
                 try:
                     async with aclosing(stream) as events:
                         async for event in events:
                             yield event
                 except ContextLimitExceeded as exc:
-                    if retrying or output.text is not None or "reasoning" in step or exc.emitted:
+                    if not remaining or retrying or output.text is not None or "reasoning" in step or exc.emitted:
                         raise
                     if not context.drop_retry_reasoning():
                         if mode != "auto" or not await context.compact_again(step["header_tokens"]):
@@ -436,16 +446,15 @@ class Conversation:
                     recoveries += 1
                     if trace and trace.pending:
                         yield trace.event(step)
-                    if output.text and output.text.strip():
+                    if output.has_text:
                         yield {"type": "delta", "text": "\n\n"}
                     context.continue_reply(output, handlers.get("bash") if "bash" not in unavailable else None)
                     retrying = False
                     continue
 
                 if not output.calls:
-                    needs_answer = tools_closed or context.active[-1]["role"] == "user"
-                    answer = output.text if needs_answer else turn.assistant
-                    if answer and answer.strip():
+                    after_tool = not tools_closed and context.active[-1]["role"] == "tool"
+                    if output.has_text or (after_tool and turn.assistant.strip()):
                         step["status"] = "completed"
                         break
                     if not tools_closed or final_retry:
@@ -467,7 +476,7 @@ class Conversation:
                 refusals = refusals + 1 if all(name in unavailable for _, name, _ in calls) else 0
                 tools_closed |= unknown or refusals >= 2
                 check_call_ids(calls, seen_ids)
-                if output.text and output.text.strip():
+                if output.has_text:
                     yield {"type": "delta", "text": "\n\n"}
 
                 batch = prepare_batch(calls, step["tools"], handlers, unavailable, refused=unknown or final_retry,

@@ -3,11 +3,10 @@
 import asyncio
 from contextlib import nullcontext
 from dataclasses import replace
-import json
 from time import monotonic, time
 
 from app.agent.prompts import tools as prompts
-from app.agent.tools.contract import Completed, MalformedToolArguments, PreparedCall, ReplyTool, ToolError
+from app.agent.tools.contract import Completed, MalformedToolArguments, PreparedCall, ReplyTool, ToolError, parse_arguments
 from app.chats.files import ChatFiles, TemporaryFiles, UploadLimit
 from app.config import LIMITS
 from app.upstreams.sandbox.client import MAX_CODE_BYTES, ProgramResult, SandboxError, SandboxPool, encode_program
@@ -64,13 +63,12 @@ class Bash(ReplyTool):
         if len(arguments) > 6 * MAX_CODE_BYTES + LIMITS.tool_argument_overhead_chars:
             raise MalformedToolArguments(self._argument_error)
         try:
-            # Keep object pairs to reject duplicate fields.
-            fields = json.loads(arguments, object_pairs_hook=tuple)
+            fields = parse_arguments(arguments)
         except (ValueError, RecursionError):
             raise MalformedToolArguments(self._argument_error) from None
-        if not isinstance(fields, tuple) or len(fields) != 1 or fields[0][0] != "command":
+        if fields.keys() != {"command"}:
             raise MalformedToolArguments(self._argument_error)
-        code = fields[0][1]
+        code = fields["command"]
         source = encode_program(code)
         if source is None:
             raise MalformedToolArguments(self._argument_error)

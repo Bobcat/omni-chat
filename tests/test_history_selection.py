@@ -203,6 +203,7 @@ class LocalSelectionTests(unittest.IsolatedAsyncioTestCase):
         saved = self.turns[3]
         saved.placeholder_from = saved.full_from = 3
         saved.selection = await select_history(self.pool, self.turns, self.plan, False)
+        self.assertIsNone(self.plan.selection_error)
         saved = ChatTurn(**json.loads(saved.to_json()))
         self.assertEqual(selected_history(self.turns, saved.selection, True), [])
         await select_history(self.pool, self.turns, Plan((5, 5), saved, {5: 700}), False)
@@ -212,16 +213,23 @@ class LocalSelectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_refuse_missing_unverified_and_remote_models_without_a_generation(self):
         self.pool.temporary_models = ["other"]
         self.assertIsNone(await select_history(self.pool, self.turns, self.plan, True))
+        self.assertEqual(self.plan.selection_error, "selector_unavailable")
         for setting in ({"is_loaded": False}, {"resolved_backend": "openai_remote"}, {"context_limit_tokens": 10}):
             with patch.dict(self.entry, setting):
                 self.assertIsNone(await select_history(self.pool, self.turns, self.plan, False))
+                reason = "selector_window_too_small" if "context_limit_tokens" in setting else "selector_unavailable"
+                self.assertEqual(self.plan.selection_error, reason)
         self.assertFalse(self.requests)
 
     async def test_invalid_or_incomplete_selection_is_discarded(self):
+        with patch.dict(self.result, output_text='{"positions":[0,3]}'):
+            self.assertIsNone(await select_history(self.pool, self.turns, self.plan, False))
+            self.assertEqual(self.plan.selection_error, "invalid_positions")
         for value in ("{}", "[]", "no", '{"positions":[true]}', '{"positions":[1,1]}',
-                      '{"positions":[0,3]}', '{"positions":[1],"text":"made up"}'):
+                      '{"positions":[1],"text":"made up"}'):
             with patch.dict(self.result, output_text=value):
                 self.assertIsNone(await select_history(self.pool, self.turns, self.plan, False))
+                self.assertEqual(self.plan.selection_error, "pool_error")
         for change in ({"model": "other"}, {"reasoning_text": "unexpected"},
                        {"metrics": {"engine_finish_reason": "length"}}):
             with patch.dict(self.result, change):
@@ -229,13 +237,15 @@ class LocalSelectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_timeout_or_late_error_loses_the_whole_update_and_stop_propagates(self):
         turns = self.turns * 24
-        plan = Plan((140, 140), rooms={140: 4000})
         for failure in (TimeoutError(), PoolError(), asyncio.CancelledError()):
+            plan = Plan((140, 140), rooms={140: 4000})
             select = AsyncMock(side_effect=[[0], failure])
             with patch.object(self.pool, "select_positions", select):
                 if isinstance(failure, asyncio.CancelledError):
                     with self.assertRaises(asyncio.CancelledError):
                         await select_history(self.pool, turns, plan, False)
+                    self.assertIsNone(plan.selection_error)
                 else:
                     self.assertIsNone(await select_history(self.pool, turns, plan, False))
+                    self.assertEqual(plan.selection_error, "timeout" if isinstance(failure, TimeoutError) else "pool_error")
             self.assertEqual(select.await_count, 2)

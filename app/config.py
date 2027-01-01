@@ -75,6 +75,7 @@ class Limits(BaseModel):
     conversation_idle_s: PositiveInt
     llm_timeout_s: PositiveInt
     llm_connect_timeout_s: PositiveInt
+    max_reply_rounds: PositiveInt
     compaction_trigger_pct: PositiveInt = Field(lt=100)
     compaction_target_pct: PositiveInt
     output_tokens: OutputTokens

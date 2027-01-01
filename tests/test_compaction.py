@@ -259,6 +259,17 @@ class AutoRetryTests(ChatFixture):
         self.assertIn("12345", self.requests[-1]["messages"][2]["content"])
         self.assertNotIn("/chat.json", self.requests[-1]["instructions"])
 
+    def test_last_round_cannot_start_another_context_retry(self):
+        self.seed()
+        limits = LIMITS.model_copy(update={"max_reply_rounds": 2})
+        with patch("app.agent.tool_loop.LIMITS", limits):
+            traces, final = self.send(response("Writing.", finish_reason="length", reasoning_text="Plan"), REFUSED)
+        self.assertEqual(final["code"], "context_limit_exceeded")
+        self.assertEqual(len(traces), 2)
+        last = traces[-1]["exchange"]["request"]
+        self.assertEqual(last["tool_choice"], "none")
+        self.assertIn(reply_prompts.OUTPUT_CUT_OFF, last["messages"][-1]["content"])
+
     def test_dropping_the_cut_off_plan_preserves_the_auto_compaction_retry(self):
         self.seed()
         _, final = self.send(
@@ -361,6 +372,21 @@ class AutoRetryTests(ChatFixture):
         snapshot = json.loads(self.runner.run.await_args.kwargs["chat_json"])
         self.assertEqual(snapshot["turns"][0]["messages"][1]["content"], "7" * 8500)
         self.assertEqual(snapshot["turns"][1]["messages"][0]["content"], "Question")
+
+    @patch("app.upstreams.llm.client.LLMPool.selector_window", side_effect=TimeoutError("private detail"))
+    def test_selection_timeout_is_visible_only_on_the_affected_round(self, window):
+        self.send(response("7" * 23500))
+        self.send(response("Second"))
+        self.send(response("Third"))
+        traces, final = self.send(response(tool_calls=[PYTHON]), response("Done"))
+        self.assertEqual(final["type"], "done")
+        window.assert_awaited_once()
+        app.state.conversations.clear()
+        saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
+        for first, last in (saved["rounds"], [trace["exchange"]["metadata"] for trace in traces]):
+            self.assertEqual(first["selection_error"], "timeout")
+            self.assertNotIn("selection_error", last)
+        self.assertNotIn("private detail", str((traces, saved)))
 
     @patch("app.upstreams.llm.client.LLMPool.selector_window", return_value=32768)
     @patch("app.upstreams.llm.client.LLMPool.select_positions", return_value=[0])

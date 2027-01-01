@@ -3,6 +3,7 @@
 from asyncio import Future
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+import json
 from time import monotonic
 from typing import Any, Protocol
 
@@ -17,6 +18,24 @@ class ToolError(RuntimeError):
 
 class MalformedToolArguments(ToolError):
     pass
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate tool argument")
+    return fields
+
+
+def _reject_json_constant(value):
+    raise ValueError(f"Invalid JSON constant {value}")
+
+
+def parse_arguments(arguments: str) -> dict[str, Any]:
+    fields = json.loads(arguments, object_pairs_hook=_unique_fields, parse_constant=_reject_json_constant)
+    if not isinstance(fields, dict):
+        raise ValueError("Expected a JSON object")
+    return fields
 
 
 @dataclass(frozen=True)
