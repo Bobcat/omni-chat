@@ -110,7 +110,11 @@ body:not([data-files="1"]) #inspector .switch-pane { display: none; }
   text-decoration: none;
 }
 :is(#inspector, #chat-files) :is(button, a) { padding: .4rem .55rem; font-size: .8rem; }
-:is(#inspector, #chat-files) :where(button:enabled, a):is(:hover, :focus-visible) { background: var(--hover); }
+:is(#inspector, #chat-files) :where(button:enabled, a):is(:active, :focus-visible) { background: var(--hover); }
+@media (hover: hover) {
+  :is(#inspector, #chat-files) :where(button:enabled, a):hover { background: var(--hover); }
+  .turn-body summary:hover { text-decoration: underline; }
+}
 #inspector footer [aria-pressed=true], #chat-files button[aria-pressed=true], .inspect-turn[aria-expanded=true] {
   color: var(--accent);
   background: var(--user-bubble);
@@ -223,7 +227,6 @@ body:not([data-files="1"]) #inspector .switch-pane { display: none; }
 .turn-prompt:has(input:not(:checked)) pre { white-space: pre; }
 .turn-body details { margin-top: .65rem; }
 .turn-body summary { cursor: pointer; font-weight: 550; font-size: .82rem; }
-.turn-body summary:hover { text-decoration: underline; }
 .turn-body details pre:not(:empty) {
   padding: .7rem;
   background: var(--bg);

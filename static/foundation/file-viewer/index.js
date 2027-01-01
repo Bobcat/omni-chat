@@ -72,14 +72,14 @@ function tablePreview(text, delimiter, truncated, notice) {
 }
 
 // Read only the bounded prefix. DataView rejects truncated headers.
-function imageSize(type, buffer) {
+function imageSize(buffer) {
   const view = new DataView(buffer);
   const tag = offset => String.fromCharCode(...new Uint8Array(buffer, offset, 4));
-  if (type === "png" && view.getUint32(0) === 0x89504e47 && view.getUint32(4) === 0x0d0a1a0a &&
+  if (view.getUint32(0) === 0x89504e47 && view.getUint32(4) === 0x0d0a1a0a &&
       view.getUint32(8) === 13 && tag(12) === "IHDR") {
     return [view.getUint32(16), view.getUint32(20)];
   }
-  if (type === "webp" && tag(0) === "RIFF" && tag(8) === "WEBP") {
+  if (tag(0) === "RIFF" && tag(8) === "WEBP") {
     const format = tag(12);
     if (format === "VP8X" && view.getUint32(16, true) === 10) {
       const uint24 = offset => view.getUint16(offset, true) + (view.getUint8(offset + 2) << 16);
@@ -93,7 +93,7 @@ function imageSize(type, buffer) {
       return [view.getUint16(26, true) & 0x3fff, view.getUint16(28, true) & 0x3fff];
     }
   }
-  if ((type === "jpg" || type === "jpeg") && view.getUint16(0) === 0xffd8) {
+  if (view.getUint16(0) === 0xffd8) {
     // Skip metadata segments until the baseline or progressive frame header.
     let at = 2;
     while (view.getUint8(at++) === 0xff) {
@@ -182,11 +182,11 @@ export function createFileViewer(host, { renderMarkdown, htmlPreviewOrigin } = {
     host.append(modes, preview, raw);
   }
 
-  async function showImage(name, type, blob, header) {
+  async function showImage(name, blob, header) {
     const message = notice("Loading image…");
     let bitmap;
     try {
-      const [w, h] = imageSize(type, header);
+      const [w, h] = imageSize(header);
       if (!w || !h) throw new Error();
       if (Math.max(w, h) > 8192 || w * h > 4096 * 4096) {
         message.textContent = "This image is too large to preview.";
@@ -256,8 +256,7 @@ export function createFileViewer(host, { renderMarkdown, htmlPreviewOrigin } = {
     reader.onerror = () => notice("Could not read the file.");
     if (top) reader.onloadend = () => host.scrollTo(0, top);
     reader.onload = () => {
-      const image = /\.(png|jpe?g|webp)$/i.exec(name);
-      if (image) return showImage(name, image[1].toLowerCase(), blob, reader.result);
+      if (/\.(png|jpe?g|webp)$/i.test(name)) return showImage(name, blob, reader.result);
       const tabular = /\.(csv|tsv)$/i.test(name);
       let assumedEncoding = false;
       let text;
