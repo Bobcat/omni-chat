@@ -337,7 +337,9 @@ dialog.dialog-card {
 
 .hover-tip {
   inset: auto;
-  margin: 0;
+  position-area: bottom;
+  position-try-fallbacks: flip-block;
+  margin: 6px;
   max-width: min(28rem, calc(100vw - 12px));
   padding: .35rem .6rem;
   border: 0;
@@ -350,6 +352,8 @@ dialog.dialog-card {
 }
 
 .hover-tip[data-date] {
+  position-area: right;
+  margin-left: 2rem;
   width: min(15rem, calc(100vw - var(--sidebar-width-expanded) - 10px));
   padding: .6rem .75rem;
   border: 1px solid var(--line);

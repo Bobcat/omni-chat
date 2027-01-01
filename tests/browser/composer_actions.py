@@ -110,6 +110,7 @@ window.fetch = (input, options) => {
     });
   }
   if (path === '/api/conversations') {
+    if (options.method === 'GET' && window.holdList) return new Promise(() => {});
     if (options.method === 'POST') {
       currentModel = JSON.parse(options.body ?? '{}').model ?? window.preferredModel ?? 'test-gemma';
       savedTurns.length = 0;
@@ -409,7 +410,7 @@ def check_composer(browser, url, mobile):
     model.click()
     menu.get_by_role("button", name="High", exact=True).click()
     expect(menu).to_be_hidden()
-    prompt = "Check `<img>` and **keep** [this](https://example.invalid)"
+    prompt = "Check `<img>` and **keep** [this](https://example.invalid)\n\ndef f():\n    x = 1\n\n\n    y = 2"
     draft.fill(prompt)
     if mobile:
         action.tap()
@@ -433,6 +434,7 @@ def check_composer(browser, url, mobile):
 
     user = page.locator(".message.user")
     expect(user.locator("code")).to_have_text("<img>")
+    assert user.locator(".message-text p").text_content() == prompt.replace("`", "")
     expect(user.locator("img, a, strong")).to_have_count(0)
     assert page.evaluate("window.lastMessage.text") == prompt
     assistant = page.locator(".message.assistant")
@@ -829,7 +831,12 @@ def check_delete_chat(browser, url, mobile):
         expect(page.locator("#new-chat")).to_be_visible()
         expect(page.locator("#open-settings")).to_be_visible()
         page.locator("#sidebar-toggle").click()
+        title.hover()
+        expect(tip).to_be_visible()
         title.click()
+        expect(page.get_by_text("Saved prompt")).to_be_visible()
+        page.wait_for_timeout(350)
+        expect(tip).to_be_hidden()
     expect(page.get_by_text("Saved prompt")).to_be_visible()
     if mobile:
         page.locator("#sidebar-toggle").click()
@@ -858,7 +865,7 @@ def check_delete_chat(browser, url, mobile):
     page.evaluate("window.renameError = true")
     name.press("Enter")
     expect(editor.get_by_role("alert")).to_have_text("Try again.")
-    page.evaluate("window.renameError = false")
+    page.evaluate("window.renameError = false; window.holdList = true")
     editor.get_by_role("button", name="Save").click()
     expect(editor).to_be_hidden()
     title = page.get_by_role("button", name="My <b>chat</b>", exact=True)

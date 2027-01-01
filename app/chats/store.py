@@ -21,10 +21,6 @@ from app.config import LIMITS, TOOL_HISTORY_MODE, ChatSettings
 GUEST_AGE_S = LIMITS.guest_days * 86400
 
 
-def _initial_title(user: str) -> str:
-    return " ".join(user.split())[:LIMITS.chat_title_chars]
-
-
 class ChatLimit(Exception):
     pass
 
@@ -260,13 +256,12 @@ class ChatStore:
             # Keep both IDs reserved so a stale delete or send cannot affect a later turn.
             db.execute("UPDATE turns SET record=X'' WHERE id=?", (turn_id,))
             db.execute("UPDATE chat_titles SET title=NULL, turn_id=NULL WHERE chat_id=? AND turn_id=?", (chat_id, turn_id))
-            turn = self._turn(row)
             db.execute("""
-                UPDATE chats SET title=NULL WHERE id=? AND title=? AND NOT EXISTS (
+                UPDATE chats SET title=NULL WHERE id=? AND NOT EXISTS (
                     SELECT 1 FROM turns WHERE chat_id=? AND length(record)>0
                 )
-            """, (chat_id, _initial_title(turn.user), chat_id))
-            return turn
+            """, (chat_id, chat_id))
+            return self._turn(row)
 
     @staticmethod
     def _require_owner(db, owner: str, chat_id: str) -> None:
@@ -324,8 +319,9 @@ class ChatStore:
                 DELETE FROM attempts WHERE chat_id=? AND request_id=? AND state='running'
             """, (chat_id, turn.request_id)).rowcount:
                 raise sqlite3.IntegrityError("Reply was not claimed.")
+            title = " ".join(turn.user.split())[:LIMITS.chat_title_chars]
             db.execute("UPDATE chats SET title = COALESCE(title, ?), updated_at = ? WHERE id = ?",
-                       (_initial_title(turn.user), datetime.now(timezone.utc).isoformat(), chat_id))
+                       (title, datetime.now(timezone.utc).isoformat(), chat_id))
             cursor = db.execute("INSERT INTO turns (chat_id, request_id, record) VALUES (?, ?, ?)",
                                 (chat_id, turn.request_id, record))
             generate = turn.status == "completed" and not turn.answer_notice() and db.execute(

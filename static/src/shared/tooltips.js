@@ -4,7 +4,7 @@ export function mountTooltips() {
   tip.popover = "manual";
   tip.setAttribute("aria-hidden", "true");
   document.body.append(tip);
-  let target, timer;
+  let target, timer, click;
 
   function hide() {
     clearTimeout(timer);
@@ -19,28 +19,18 @@ export function mountTooltips() {
   document.addEventListener("pointerover", event => {
     if (event.pointerType !== "mouse" || target?.contains(event.target)) return;
     hide();
+    if (click?.x === event.clientX && click.y === event.clientY) return;
+    click = null;
     target = event.target.closest("button[title], summary[title]");
     if (!target?.title) return;
     timer = setTimeout(() => {
       if (!target.matches(":hover") || !target.title) return;
-      const box = target.getBoundingClientRect();
-      const sidebar = target.dataset.updatedAt && target.closest(".sidebar");
-      if (sidebar) {
+      if (target.dataset.updatedAt) {
         tip.dataset.date = new Date(target.dataset.updatedAt).toLocaleDateString(undefined, { dateStyle: "medium" });
       }
       tip.textContent = target.title;
       target.title = ""; // Suppress the browser's second, slower tooltip.
-      tip.showPopover();
-      if (sidebar) {
-        const y = box.top + (box.height - tip.offsetHeight) / 2;
-        tip.style.left = `${sidebar.getBoundingClientRect().right + 4}px`;
-        tip.style.top = `${Math.max(6, Math.min(y, innerHeight - tip.offsetHeight - 6))}px`;
-        return;
-      }
-      const x = box.left + (box.width - tip.offsetWidth) / 2;
-      const y = box.bottom + 6 + tip.offsetHeight < innerHeight ? box.bottom + 6 : box.top - tip.offsetHeight - 6;
-      tip.style.left = `${Math.max(6, Math.min(x, innerWidth - tip.offsetWidth - 6))}px`;
-      tip.style.top = `${Math.max(6, y)}px`;
+      tip.showPopover({ source: target.dataset.updatedAt ? target.closest("li") : target });
     }, 200);
   });
   document.addEventListener("pointerout", event => {
@@ -49,5 +39,9 @@ export function mountTooltips() {
   document.addEventListener("scroll", event => {
     if (target && event.target.contains(target)) hide();
   }, true);
-  for (const event of ["pointerdown", "keydown", "blur", "resize"]) window.addEventListener(event, hide);
+  window.addEventListener("pointerdown", event => {
+    click = { x: event.clientX, y: event.clientY };
+    hide();
+  });
+  for (const event of ["keydown", "blur", "resize"]) window.addEventListener(event, hide);
 }

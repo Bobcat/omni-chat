@@ -83,7 +83,9 @@ export function mountChatHistory(root, { selectChat, openChat, newChat, editSett
       event.preventDefault();
       form.inert = true;
       try {
-        await renameConversation(chat.id, input.value.trim());
+        const title = input.value.trim();
+        await renameConversation(chat.id, title);
+        chats = chats.map(row => row.id === chat.id ? { ...row, title } : row);
         editor.close();
         refresh();
       } catch (failure) {
@@ -105,6 +107,7 @@ export function mountChatHistory(root, { selectChat, openChat, newChat, editSett
     status.textContent = "";
     try {
       await deleteConversation(chat.id);
+      chats = chats.filter(row => row.id !== chat.id);
       if (activeId === chat.id) newChat();
       else await refresh();
     } catch (error) {

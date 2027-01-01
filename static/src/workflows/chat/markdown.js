@@ -78,6 +78,19 @@ markdown.renderer.rules.image = (tokens, index, options, environment, renderer) 
 };
 
 const userCode = window.markdownit("zero").enable(["backticks", "fence"]);
+// Keep indentation and empty lines in the text between fenced code blocks.
+userCode.block.ruler.at("paragraph", (state, start, end) => {
+  const [fence] = state.md.block.ruler.getRules("paragraph");
+  let line = start + 1;
+  while (line < end && !fence(state, line, end, true)) line++;
+  state.push("paragraph_open", "p", 1);
+  const text = state.push("inline", "", 0);
+  text.content = state.src.slice(state.bMarks[start], state.eMarks[line - 1]);
+  text.children = [];
+  state.push("paragraph_close", "p", -1);
+  state.line = line;
+  return true;
+});
 
 export function renderUserCode(text) {
   return renderMarkdown(userCode, text, {});
