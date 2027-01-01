@@ -392,6 +392,7 @@ def check_chat_navigation(browser, url, mobile):
     page.route("**/api/conversations", lambda r: r.fulfill(json=chats))
     page.route("**/api/conversations/*", saved)
     page.route("**/A/turns/1", lambda r: r.fulfill(json=SAVED))
+    page.route("**/B/files", lambda r: r.fulfill(json={"input": [], "output": []}))
     page.route("**/A/files", lambda r: r.fulfill(json={"input": [], "output": [
         {"path": "report.pdf", "size": len(pdf)},
     ]}))
@@ -419,8 +420,15 @@ def check_chat_navigation(browser, url, mobile):
         view.click()
         expect(number).to_have_value("1")
         assert set(page.evaluate("history.state")) == {"chatStep", "paneDepth"}
+        page.locator("#open-settings").click()
+        expect(page.locator("#settings-page")).to_be_visible()
         saved(pending.pop())
+        expect(page.locator("#settings-page")).to_be_hidden()
         expect(answer).to_contain_text("Answer B")
+        page.locator("#files-toggle").click()
+        expect(panel).to_be_visible()
+        page.go_back()
+        expect(panel).to_be_hidden()
     else:
         select("B")
     select("C")
@@ -518,7 +526,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
             return route.fulfill(json={"models": ["local"], "default_model": "local", "model_controls": {},
                                        "model_display": {}})
         if path == "/api/conversations" and request.method == "GET":
-            return route.fulfill(json=[])
+            return route.fulfill(json=[] if enabled else [{"id": "chat", "title": "First"}])
         requests.append(request.url)
         if path == "/api/conversations":
             return route.fulfill(json={"id": chat.split("/")[-1], "model": "local"})
@@ -555,7 +563,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
 
     page.route(target, shell)
     page.route("**/api/**", serve)
-    if dev:
+    if dev or not enabled:
         page.goto("data:text/html,<title>Previous site</title>")
     page.goto(target)
     if mobile:
@@ -573,6 +581,16 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         page.locator("#composer-action").click()
         expect(page.locator(".assistant")).to_contain_text("Done.")
         expect(toggle).to_be_hidden()
+        page.route("**/api/conversations/chat", lambda r: r.fulfill(status=404, json={}))
+        page.route("**/api/conversations/chat", lambda r: r.fulfill(status=204), times=1)
+        page.get_by_role("button", name="Options for First").click()
+        page.locator("#chat-options button[value=delete]").click()
+        page.locator("#delete-dialog button[value=delete]").click()
+        expect(page.locator(".assistant")).to_have_count(0)
+        with page.expect_response("**/api/conversations/chat"):
+            page.go_back()
+        page.go_back()
+        expect(page).to_have_title("Previous site")
         page.close()
         return
     add = page.locator("#add-files")

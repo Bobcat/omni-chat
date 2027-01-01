@@ -61,7 +61,7 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane, r
   }
 
   function go(delta) {
-    const distance = delta - (history.state?.htmlPreview ?? 0);
+    const distance = delta - (history.state?.settingsDepth ?? history.state?.htmlPreview ?? 0);
     if (!distance || navigating) return;
     const returning = files.stopPreview();
     if (returning) {
@@ -84,7 +84,7 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane, r
 
   async function startChat(id) {
     await files.stopPreview();
-    if (history.state?.htmlPreview) {
+    if (history.state?.settingsDepth || history.state?.htmlPreview) {
       const returned = new Promise(resolve => window.addEventListener("popstate", () => resolve(), { once: true }));
       go(0);
       await returned;
@@ -94,7 +94,8 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane, r
     position++;
   }
 
-  window.addEventListener("popstate", async ({ state }) => {
+  window.addEventListener("popstate", async function sync() {
+    const { state } = history;
     navigating = false;
     const step = pendingStep;
     pendingStep = null;
@@ -109,6 +110,11 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane, r
         const direction = Math.sign(next - position);
         let skip = next + direction;
         while (steps[skip]?.chat.id === target.chat.id) skip += direction;
+        if (skip < 0) {
+          // Leave a way back to the previous site if the first chat was deleted.
+          steps[0].chat = { id: null };
+          return next ? go(-next) : sync();
+        }
         go((steps[skip] ? skip : position) - next);
         return;
       }
