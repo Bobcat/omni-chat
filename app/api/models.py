@@ -9,7 +9,8 @@ from pydantic import BaseModel, Field
 
 from app.agent.tool_loop import default_chat_settings
 from app.api.access import (
-    file_restriction, is_direct_local_request, require_chat, require_same_origin, temporary_public_request,
+    file_restriction, has_operator_access, is_direct_local_request, require_chat, require_same_origin,
+    temporary_public_request,
 )
 from app.config import LIMITS, SANDBOX_CHAT_JSON
 from app.upstreams.llm.client import LLMPool, ModelLoadRejected, PoolError
@@ -135,9 +136,9 @@ def preferred_model(preferences: list[str], loaded: dict | list[str]) -> str | N
 @router.get("/api/models")
 async def list_models(request: Request, response: Response) -> dict:
     pool = request.app.state.llm_pool
-    direct_local = is_direct_local_request(request)
+    operator = has_operator_access(request)
     try:
-        catalog = await pool.chat_models(include_remote=direct_local)
+        catalog = await pool.chat_models(include_remote=operator)
         models = LLMPool.loaded_controls(catalog)
     except (PoolError, KeyError, TypeError) as exc:
         raise HTTPException(503, "The model list is unavailable.") from exc
@@ -149,7 +150,7 @@ async def list_models(request: Request, response: Response) -> dict:
               "unloaded_models": unloaded, "chat_defaults": default_chat_settings(),
               "transcript_blocked": file_restriction(request) if SANDBOX_CHAT_JSON else "server"}
     switch = getattr(request.app.state, "model_switch", None)
-    if switch is not None and direct_local:
+    if switch is not None and operator:
         result.update(locked_model=switch.locked_model, loadable_models=loadable_models(catalog, switch.locked_model))
     display = {}
     for name in (*models, *unloaded):
@@ -159,7 +160,7 @@ async def list_models(request: Request, response: Response) -> dict:
                              if isinstance(labels.get(key), str) and labels[key]}
     result["model_display"] = display
     registry = getattr(request.app.state, "temporary", None)
-    if registry is not None and (direct_local or temporary_public_request(request)):
+    if registry is not None and (is_direct_local_request(request) or temporary_public_request(request)):
         allowed = registry.options.verified_models
         eligible = [name for name in models if not catalog[name].get("remote")
                     and not pool.is_remote_chat_model(name) and (allowed is None or name in allowed)]
@@ -174,7 +175,7 @@ async def list_models(request: Request, response: Response) -> dict:
 async def load_model(choice: ModelChoice, request: Request) -> Response:
     require_same_origin(request)
     switch = getattr(request.app.state, "model_switch", None)
-    if switch is None or not is_direct_local_request(request):
+    if switch is None or not has_operator_access(request):
         raise HTTPException(403, "Model loading is available only in the configured local OmniChat.")
     try:
         await switch.load(choice.model)
@@ -223,7 +224,7 @@ async def select_model(conversation_id: UUID, choice: ModelChoice, request: Requ
     require_same_origin(request)
     require_chat(request, conversation_id)
     state = request.app.state
-    await require_loaded_model(state.llm_pool, choice.model, include_remote=is_direct_local_request(request))
+    await require_loaded_model(state.llm_pool, choice.model, include_remote=has_operator_access(request))
     owner, _ = require_chat(request, conversation_id)
     conversation = state.conversations.get(conversation_id)
     if conversation is not None and conversation.active:

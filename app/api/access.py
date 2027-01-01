@@ -9,6 +9,7 @@ from app.chats.store import GUEST_AGE_S
 from app.config import LOOPBACK_PORT
 
 GUEST_COOKIE = "__Host-omnichat-guest"
+PAIR_COOKIE = "__Host-omnichat-paired"
 
 
 def same_origin(connection: HTTPConnection) -> bool:
@@ -57,6 +58,13 @@ def public_request(request: HTTPConnection) -> bool:
     return bool(origin and on_loopback_listener(request)
                 and request.headers.getlist("host") == [origin.removeprefix("https://")]
                 and request.headers.getlist("x-forwarded-proto") == ["https"])
+
+
+def has_operator_access(request: HTTPConnection) -> bool:
+    if is_direct_local_request(request):
+        return True
+    pairing = getattr(request.app.state, "pairing", None)
+    return bool(pairing and public_request(request) and pairing.valid(request.cookies.get(PAIR_COOKIE)))
 
 
 def files_enabled(request: HTTPConnection) -> bool:

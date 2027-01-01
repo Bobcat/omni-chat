@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 
 from app.api.access import (
-    GUEST_COOKIE, file_restriction, is_direct_local_request, owned_chat, require_chat, require_same_origin,
+    GUEST_COOKIE, file_restriction, has_operator_access, owned_chat, require_chat, require_same_origin,
     same_origin, set_guest_cookie,
 )
 from app.api.models import reply_controls
@@ -49,6 +49,7 @@ async def voice_session(
         await socket.close(code=1008)
         return
     owner, chat = result
+    operator = has_operator_access(socket)
     conversation = live_chat(state, owner, conversation_id, chat["model"])
 
     conversation.voice_connections += 1
@@ -57,7 +58,7 @@ async def voice_session(
         try:
             controls = await reply_controls(
                 state.llm_pool, conversation.model, thinking, reasoning_effort,
-                include_remote=is_direct_local_request(socket),
+                include_remote=operator,
             )
         except HTTPException as exc:
             await socket.send_json({"type": "voice_error", "message": exc.detail})
@@ -73,6 +74,8 @@ async def voice_session(
             return
 
         def spoken_settings() -> ChatSettings:
+            if operator and not has_operator_access(socket):
+                raise RuntimeError("Browser pairing expired. Reload OmniChat.")
             current = state.chat_store.get_chat(owner, chat["id"])
             if current is None or not state.chat_store.renew(owner):
                 raise RuntimeError("The voice chat has expired.")
@@ -81,7 +84,7 @@ async def voice_session(
         session = VoiceSession(
             socket, conversation, state.asr_pool, state.llm_pool, settings, state.tts_pool,
             language=None if language == "auto" else language or settings.language,
-            controls=controls, settings_for_reply=spoken_settings, public=not is_direct_local_request(socket),
+            controls=controls, settings_for_reply=spoken_settings, public=not operator,
             file_restriction=file_restriction(socket),
             tools_for_reply=lambda: reply_tools(socket, owner, conversation, chat_id=chat["id"]),
         )

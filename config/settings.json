@@ -1,5 +1,6 @@
 {
   "loopback_port": 8016,
+  "browser_pairing": false,
   "html_preview": false,
   "web_fetch": false,
   "view_image": false,

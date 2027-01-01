@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.agent.tool_loop import Conversation, default_chat_settings
 from app.api.access import (
-    guest_owner, is_direct_local_request, require_chat, require_same_origin, set_guest_cookie,
+    guest_owner, has_operator_access, require_chat, require_same_origin, set_guest_cookie,
 )
 from app.api.models import loaded_chat_models, preferred_model, require_loaded_model
 from app.api.replies import live_chat
@@ -38,10 +38,10 @@ async def create_conversation(request: Request, response: Response, choice: Chat
     state = request.app.state
     choice = choice or ChatChoice()
     if choice.model is not None:
-        await require_loaded_model(state.llm_pool, choice.model, include_remote=is_direct_local_request(request))
+        await require_loaded_model(state.llm_pool, choice.model, include_remote=has_operator_access(request))
         model = choice.model
     else:
-        loaded = await loaded_chat_models(state.llm_pool, include_remote=is_direct_local_request(request))
+        loaded = await loaded_chat_models(state.llm_pool, include_remote=has_operator_access(request))
         model = preferred_model(state.new_chat_models, loaded)
         if model is None:
             raise HTTPException(409, "No preferred model is loaded. Select a loaded model.")
