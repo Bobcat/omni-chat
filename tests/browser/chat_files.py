@@ -769,6 +769,7 @@ def exercise(browser, url, *, dev=False, mobile=False, enabled=True, screenshots
         if mobile:
             expect(inspector).to_contain_text("Round 2/2")
             inspector.get_by_role("button", name="Close Inspector").tap()
+            expect(page.locator(".inspect-turn")).to_have_css("background-color", "rgba(0, 0, 0, 0)")
         expect(page.locator(".inspect-turn")).to_be_focused()
         hold = False
         toggle.click()

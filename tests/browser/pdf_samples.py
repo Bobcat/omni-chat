@@ -280,14 +280,20 @@ def check_pdf(page, listing, mobile, screenshots, drag):
     expect(panel.get_by_title("Previous page")).to_be_disabled()
     if screenshots:
         page.screenshot(path=screenshots / ("pdf-phone.png" if mobile else "pdf-desktop.png"))
-    panel.get_by_title("Next page").click()
+    next_page = panel.get_by_title("Next page")
+    if mobile:
+        next_page.tap()
+        expect(next_page).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+        assert next_page.bounding_box()["height"] >= 44
+        assert panel.locator(".pdf-toolbar").bounding_box()["height"] <= 52
+    else:
+        next_page.click()
     painted(2)
     panel.get_by_title("Previous page").press("Enter")
     painted(1)
     expect(number).to_be_focused()
     if not mobile:
         page.mouse.move(0, 0)
-        next_page = panel.get_by_title("Next page")
         idle = next_page.evaluate("el => getComputedStyle(el).backgroundColor")
         number.press("Tab")
         expect(next_page).to_be_focused()

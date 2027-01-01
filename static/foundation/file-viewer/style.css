@@ -47,9 +47,15 @@
 .file-viewer:has(> iframe:not([hidden])) > .file-modes button:last-child { margin-left: auto; }
 .file-viewer:has(> iframe:not([hidden])) > .file-viewer-notice { margin: 0 .85rem .65rem; }
 .file-viewer > iframe { border: 0; width: 100%; height: 100%; background: white; }
-.file-viewer :is(.file-modes, .pdf-toolbar) button:is(:enabled:hover, [aria-pressed=true]) {
+.file-viewer :is(.file-modes, .pdf-toolbar) button:is(:enabled:active, [aria-pressed=true]) {
   background: var(--hover, var(--active-bg, #8882));
   color: var(--accent, var(--primary, inherit));
+}
+@media (hover: hover) {
+  .file-viewer :is(.file-modes, .pdf-toolbar) button:enabled:hover {
+    background: var(--hover, var(--active-bg, #8882));
+    color: var(--accent, var(--primary, inherit));
+  }
 }
 .file-viewer > table {
   min-width: 100%;
@@ -153,14 +159,16 @@
   border-radius: .35rem;
 }
 .file-viewer .pdf-toolbar input[inputmode=decimal] { width: 6.5ch; }
-.file-viewer .pdf-toolbar input[inputmode=decimal]:not(:focus, :hover) {
+.file-viewer .pdf-toolbar input[inputmode=decimal]:not(:focus) {
   border-color: transparent;
   background: transparent;
   color: var(--muted, inherit);
 }
 @media (pointer: coarse) {
+  .file-viewer .pdf-toolbar :is(input, span) { font-size: 1rem; }
   .file-viewer .pdf-toolbar button { width: 44px; min-height: 44px; }
-  .file-viewer .pdf-toolbar input { font-size: 1rem; height: 36px; }
+  .file-viewer .pdf-toolbar input { min-width: 36px; height: 32px; }
+  .file-viewer .pdf-toolbar span { min-width: 0; margin-left: .375rem; }
 }
 .file-viewer .pdf-scroll {
   overflow: auto;
