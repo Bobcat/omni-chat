@@ -1,21 +1,25 @@
 import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
-import httpx
-from starlette.websockets import WebSocketDisconnect
-
-from app.api.access import PAIR_COOKIE
+from app.agent.temporary import TemporaryChats
+from app.api.access import GUEST_COOKIE, PAIR_COOKIE
 from app.api.pairing import Pairing, SESSION_SECONDS
+from app.api.replies import INSTANCE_ID
+from app.config import LIMITS, TemporaryChatOptions
 from app.main import app
+from app.upstreams.sandbox.client import ProgramResult
 from app.voice.session import VoiceSession
-from test_chat_tools import ChatFixture, LOCAL, PUBLIC
+from test_chat_tools import LOCAL, PUBLIC
+from test_tool_history import BASH, response
+from test_view_image import ImageFixture, pixels, view
 
 
 SITE = {"Host": "chat.example.test", "X-Forwarded-Proto": "https", "Origin": PUBLIC}
 
 
-class PairingTests(ChatFixture):
+class PairingTests(ImageFixture):
     def setUp(self):
         super().setUp()
         self.pairing = app.state.pairing = Pairing()
@@ -23,31 +27,21 @@ class PairingTests(ChatFixture):
         app.state.web_fetch = object()
         app.state.model_switch = SimpleNamespace(locked_model="local", load=AsyncMock())
 
-    def pool(self, request):
-        result = super().pool(request)
-        if request.url.path == "/v1/admin/models":
-            data = result.json()
-            local = data["models"][0]
-            local["context_limit_tokens"] = 32768
-            local["capabilities"]["tool_image_tokens"] = 576
-            return httpx.Response(200, json=data)
-        return result
-
     def issue(self):
         page = self.client.post("/pair")
         self.assertEqual(page.headers["cache-control"], "no-store")
-        return re.search(r"<output>([0-9 ]+)</output>", page.text)[1].replace(" ", "")
+        return re.search(r"<output>([0-9]{12})</output>", page.text)[1]
 
     def redeem(self, code, **headers):
         return self.client.post("/pair", headers=SITE | headers, data={"code": code}, follow_redirects=False)
 
-    def pair(self):
-        response = self.redeem(self.issue())
-        self.assertEqual(response.status_code, 303)
-        self.assertEqual(response.headers["location"], "/?dev")
+    def pair(self, **headers):
+        result = self.redeem(self.issue(), **headers)
+        self.assertEqual(result.status_code, 303)
+        self.assertEqual(result.headers["location"], "/?dev")
         for field in ("HttpOnly", "Secure", "SameSite=strict", "Path=/"):
-            self.assertIn(field, response.headers["set-cookie"])
-        return SITE | {"Cookie": f"{PAIR_COOKIE}={response.cookies[PAIR_COOKIE]}"}
+            self.assertIn(field, result.headers["set-cookie"])
+        return SITE | {"Cookie": f"{PAIR_COOKIE}={result.cookies[PAIR_COOKIE]}"}
 
     def test_code_and_session_are_bound_to_their_respective_origins(self):
         for proxy in ({"Via": "proxy"}, {"CF-Ray": "id"}, {"X-Forwarded-For": "127.0.0.1"}):
@@ -56,6 +50,7 @@ class PairingTests(ChatFixture):
         code = self.issue()
         self.assertNotIn("<output>", self.client.get("/pair", headers=SITE).text)
         self.assertEqual(self.redeem(code, Origin=LOCAL).status_code, 403)
+        self.assertEqual(self.redeem(code + "0").status_code, 413)
         self.assertEqual(self.redeem(code, **{"X-Forwarded-Proto": "http"}).status_code, 404)
         self.assertEqual(self.client.post("/pair?code=test", headers=SITE).status_code, 404)
         self.assertEqual(self.redeem(code).status_code, 303)
@@ -77,6 +72,10 @@ class PairingTests(ChatFixture):
                 self.assertEqual(self.redeem("wrong").status_code, 403)
             self.assertEqual(self.redeem(code).status_code, 403)
             first, second = self.pair(), self.pair()
+            self.issue()
+            self.assertEqual(self.redeem("wrong", **first).status_code, 403)
+            self.assertEqual(self.client.post("/pair/revoke", headers=first | {"Origin": LOCAL}).status_code, 403)
+            self.assertIn("loadable_models", self.client.get("/api/models", headers=first).json())
             self.client.post("/pair/revoke", headers=first, follow_redirects=False)
             self.assertNotIn("loadable_models", self.client.get("/api/models", headers=first).json())
             self.assertIn("loadable_models", self.client.get("/api/models", headers=second).json())
@@ -102,35 +101,81 @@ class PairingTests(ChatFixture):
         headers["Cookie"] += "; " + local_cookie
         for model in ("local", "remote"):
             self.assertEqual(self.client.put(chat + "/model", headers=headers, json={"model": model}).status_code, 204)
-            self.replies.append('event: response.output_text.delta\ndata: {"delta":"OK"}\n'
-                                'event: response.completed\ndata: {}\n')
+            self.replies.append(response("OK"))
             self.client.post(chat + "/messages", headers=headers, json={"text": "Test"})
             sent = self.requests[-1]
             self.assertEqual(sent["allow_remote"], model == "remote")
             tools = {t["function"]["name"] for t in sent["tools"]}
             self.assertEqual(tools, {"bash", "web_fetch", "view_image"} if model == "local" else {"bash"})
-        self.client.post("/pair/revoke")
-        self.assertNotEqual(self.client.post(chat + "/messages", headers=headers, json={"text": "Test"}).status_code, 200)
+
+        async def revoke_during_lookup(*args, **kwargs):
+            self.pairing.sessions.clear()
+            return {"allow_remote": True}
+
+        with patch("app.api.replies.reply_controls", revoke_during_lookup):
+            reply = self.client.post(chat + "/messages", headers=headers, json={"text": "Test"})
+            self.assertIn("pairing expired", reply.text)
+        self.assertEqual(self.client.post(chat + "/messages", headers=headers, json={"text": "Test"}).status_code, 409)
         self.assertEqual(len(self.requests), 2)
+
+    def test_pairing_keeps_public_storage_limits(self):
+        chat, headers = self.chat(), self.pair()
+        headers["Cookie"] += "; " + self.client.headers["Cookie"]
+        key = str(uuid4())
+        self.replies.extend([response("OK"), response("OK")])
+        with patch("app.chats.store.LIMITS", LIMITS.model_copy(update={"public_guest_turn_bytes": 1})):
+            status = self.client.post(f"{chat}/replies/{key}/status", headers=headers | {"X-Chat-Instance": INSTANCE_ID})
+            self.assertEqual(status.json()["state"], "unconfirmed")
+            for body in ({"text": "Test", "request_id": key}, {"text": "Test"}):
+                self.assertIn("storage is full", self.client.post(chat + "/messages", headers=headers, json=body).text)
+            [event] = self.voice_replies(chat, headers=headers)
+            self.assertIn("storage is full", event["message"])
+        self.assertEqual(len(self.requests), 2)
+
+    def test_paired_tools_use_public_queue_and_file_quota(self):
+        chat, headers = self.chat(), self.pair()
+        headers["Cookie"] += "; " + self.client.headers["Cookie"]
+        self.assertEqual(self.client.put(chat + "/input/key.png", content=b"original", headers=headers).status_code, 200)
+        self.runner.run.side_effect = [pixels(), ProgramResult("ok")]
+        self.replies.extend([response(tool_calls=[view("c")]), response(tool_calls=[BASH]), response("Done")])
+        with patch.object(self.store, "files_for", wraps=self.store.files_for) as files:
+            reply = self.client.post(chat + "/messages", headers=headers, json={"text": "Test"})
+            self.assertIn('"type": "done"', reply.text)
+        self.assertTrue(files.call_args.kwargs["public"])
+        self.assertEqual([call.kwargs.get("public") for call in self.runner.run.await_args_list], [True, True])
+
+    def test_paired_temporary_chat_keeps_public_queue_and_local_models(self):
+        app.state.temporary = TemporaryChats(TemporaryChatOptions(
+            enabled=True, bash_python=True, public_origin=PUBLIC, verified_models=["local", "remote"],
+        ))
+        self.addCleanup(app.state.temporary.close)
+        headers = self.pair() | {"X-Temporary-Disclosure": "accepted"}
+        start = self.client.post("/api/temporary/start", headers=headers)
+        headers["X-Temporary-Key"] = start.json()["key"]
+        headers["Cookie"] += f"; {GUEST_COOKIE}={start.cookies[GUEST_COOKIE]}"
+        self.offer_calls(BASH)
+        for model, status in (("remote", 403), ("local", 200)):
+            body = {"text": "Test", "model": model, "request_id": str(uuid4())}
+            self.assertEqual(self.client.post("/api/temporary/messages", headers=headers, json=body).status_code, status)
+        self.assertTrue(self.runner.run.await_args.kwargs["public"])
 
     def test_voice_rechecks_pairing_before_the_next_turn(self):
         chat = self.chat()
-        headers = self.pair()
+        headers, other = self.pair(), self.pair()
         headers["Cookie"] += "; " + self.client.headers["Cookie"]
-        self.replies.append('event: response.output_text.delta\ndata: {"delta":"OK"}\n'
-                            'event: response.completed\ndata: {}\n')
+        self.replies.append(response("OK"))
         self.assertEqual(self.client.put(chat + "/model", headers=headers, json={"model": "remote"}).status_code, 204)
         original = VoiceSession._reply
 
         async def revoke_after_reply(session, *args):
             result = await original(session, *args)
-            self.pairing.sessions.clear()
+            replacement = self.pair(Cookie=headers["Cookie"])
+            self.client.post("/pair/revoke", headers=replacement, follow_redirects=False)
             return result
 
-        with patch.object(VoiceSession, "_reply", revoke_after_reply), self.assertLogs("app.api.voice") as log:
-            events = self.voice_replies(chat, turns=2, headers=headers)
-            self.assertEqual(next(events)["type"], "done")
-            with self.assertRaises(WebSocketDisconnect):
-                next(events)
-        self.assertIn("Browser pairing expired", log.output[-1])
+        with patch.object(VoiceSession, "_reply", revoke_after_reply):
+            first, second = self.voice_replies(chat, turns=2, headers=headers)
+        self.assertEqual(first["type"], "done")
+        self.assertEqual(second, {"type": "voice_error", "message": "Browser pairing expired. Reload OmniChat."})
+        self.assertIn("loadable_models", self.client.get("/api/models", headers=other).json())
         self.assertEqual(len(self.requests), 1)

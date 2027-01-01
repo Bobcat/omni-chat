@@ -57,10 +57,10 @@ def _png(raw):
     return w, h, png
 
 
-async def decode_image(runner, owner, data, admitted=None):
+async def decode_image(runner, owner, data, admitted=None, *, public=False):
     result = await runner.run(
         asyncio.get_running_loop().time() + LIMITS.code_timeout_s, fairness_key=owner, code=_DECODER,
-        files=(Entry("input/image", data, 0),), on_admitted=admitted, output_limit=RGB_LIMIT,
+        files=(Entry("input/image", data, 0),), on_admitted=admitted, output_limit=RGB_LIMIT, public=public,
     )
     if result.stop_reason:
         raise SandboxError(f"Image decoding stopped ({result.stop_reason}).")

@@ -75,7 +75,7 @@ class _ReplyContext:
 
     def set_instructions(self, handlers, spoken):
         # The base instructions, tool definitions and Auto budgets last for the whole reply.
-        if not self.image_tokens or self.turn.public or self.options.get("allow_remote"):
+        if not self.image_tokens or self.options.get("allow_remote"):
             handlers.pop("view_image", None)
         self.viewer = handlers.get("view_image")
         interrupted = any(turn.status == "interrupted" for turn in self.chat.turns)

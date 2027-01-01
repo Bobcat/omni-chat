@@ -20,7 +20,8 @@ from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
 from app.agent.tools.contract import ReplyTool
 from app.api.access import (
-    file_restriction, files_enabled, has_operator_access, public_request, renew_guest, require_chat, require_same_origin,
+    file_restriction, files_enabled, has_operator_access, is_direct_local_request, renew_guest, require_chat,
+    require_same_origin,
 )
 from app.api.models import reply_controls
 from app.chats.files import ChatFiles, TemporaryFiles
@@ -73,16 +74,16 @@ def reply_tools(
     state = connection.app.state
     enabled = files_enabled(connection) and (temporary is None or temporary.bash_python)
     runner = state.sandbox_pool if enabled else None
-    operator = has_operator_access(connection)
+    public = not is_direct_local_request(connection)
     if runner and chat_id and temporary is None:
-        files = state.chat_store.files_for(owner, chat_id, public=public_request(connection))
+        files = state.chat_store.files_for(owner, chat_id, public=public)
     fetch, view = getattr(state, "web_fetch", None), getattr(state, "view_image", False)
-    if (fetch or view) and (not operator or state.llm_pool.is_remote_chat_model(model or conversation.model)):
+    if (fetch or view) and state.llm_pool.is_remote_chat_model(model or conversation.model):
         fetch, view = None, False
     return select_reply_tools(
         state.web_search, owner=owner, first_source=conversation.next_source,
-        runner=runner, files=files if enabled else None, public=not operator,
-        fetch=fetch, view_image=view,
+        runner=runner, files=files if enabled else None, public=public,
+        paired=public and has_operator_access(connection), fetch=fetch, view_image=view,
     )
 
 
@@ -120,7 +121,7 @@ async def reply_status(conversation_id: UUID, request_id: UUID, request: Request
     state = request.app.state
     # A missing ID on a different server instance cannot prove that nothing ran.
     seal = "unstarted" if request.headers.get("x-chat-instance") == INSTANCE_ID else "unconfirmed"
-    public = not has_operator_access(request)
+    public = not is_direct_local_request(request)
     try:
         outcome = state.chat_store.attempt(owner, chat["id"], str(request_id), public=public, seal=seal)
         conversation = state.conversations.get(conversation_id)
@@ -181,7 +182,7 @@ async def send_message(
         if operator and not has_operator_access(request):
             yield json.dumps({"type": "error", "message": "Browser pairing expired. Reload OmniChat."}) + "\n"
             return
-        public = not operator
+        public = not is_direct_local_request(request)
         if request_id:
             try:
                 claim = state.chat_store.attempt(owner, chat_id, request_id, public=public)

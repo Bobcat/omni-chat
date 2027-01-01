@@ -31,7 +31,7 @@ class Pairing:
         self.code = f"{secrets.randbelow(10**12):012d}"
         self.expires = monotonic() + 300
         self.attempts = 5
-        return " ".join(self.code[i:i + 4] for i in range(0, 12, 4))
+        return self.code
 
     def redeem(self, code: bytes) -> str | None:
         if not self.attempts or monotonic() >= self.expires:
@@ -119,6 +119,7 @@ async def pair(request: Request):
     token = pairing.redeem(code) if field == b"code" else None
     if not token:
         return _enter(error=True)
+    pairing.sessions.pop(request.cookies.get(PAIR_COOKIE), None)
     response = RedirectResponse("/?dev", status_code=303, headers=HEADERS)
     response.set_cookie(PAIR_COOKIE, token, max_age=SESSION_SECONDS, secure=True, httponly=True, samesite="strict")
     return response

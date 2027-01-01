@@ -14,18 +14,18 @@ def select_reply_tools(
     search: WebSearch | None, *, owner: str, runner: SandboxPool | None = None,
     files: ChatFiles | TemporaryFiles | None = None, public: bool = False,
     first_source: int = 1, fetch: FetchClient | None = None,
-    view_image: bool = False,
+    view_image: bool = False, paired: bool = False,
 ) -> list[ReplyTool]:
     handlers: list[ReplyTool] = []
     sources = Sources(first_source)
-    if public:
-        fetch = None
+    if public and not paired:
+        fetch, view_image = None, False
     if search is not None:
         handlers.append(SearchTurn(search, sources, images=fetch is not None))
     if fetch is not None and files is not None:
         handlers.append(FetchTurn(fetch, sources, owner, files, search is not None))
     if runner is not None:
         handlers.append(Bash(runner, owner=owner, files=files, public=public))
-        if view_image and not public and files is not None and runner.available:
-            handlers.append(ViewImage(runner, owner, files))
+        if view_image and files is not None and runner.available:
+            handlers.append(ViewImage(runner, owner, files, public=public))
     return handlers
