@@ -176,6 +176,30 @@ class ToolHistoryTests(ChatFixture):
                 self.assertEqual([s.get("prior_reasoning_omitted", False) for s in rounds],
                                  [False, policy == "never", policy != "always"])
 
+    def test_last_allowed_round_is_for_an_answer_only(self):
+        limits = config.LIMITS.model_copy(update={"max_reply_rounds": 2})
+        for last, expected in ((response("Done."), "done"), (response(tool_calls=[BASH]), "error"),
+                               (response(finish_reason="stop"), "error")):
+            with self.subTest(last=last), patch("app.agent.tool_loop.LIMITS", limits):
+                chat = self.chat()
+                self.requests.clear()
+                self.runner.run.reset_mock()
+                self.replies[:] = [response(tool_calls=[PYTHON]), last]
+                stream = self.client.post(chat + "/messages", json={"text": "Calculate."})
+                self.assertEqual(json.loads(stream.text.splitlines()[-1])["type"], expected)
+                self.runner.run.assert_awaited_once()
+                first, final = self.requests
+                self.assertNotIn("tool_choice", first)
+                self.assertEqual(final["tool_choice"], "none")
+                self.assertIn(reply_prompts.FINAL_RETRY, final["messages"][-1]["content"])
+
+    def test_single_round_keeps_original_question(self):
+        limits = config.LIMITS.model_copy(update={"max_reply_rounds": 1})
+        with patch("app.agent.tool_loop.LIMITS", limits):
+            messages = self.ask(self.chat(), "What is 2 + 2?", "Four.")
+        self.assertEqual(messages[-1], {"role": "user", "content": "What is 2 + 2?"})
+        self.assertEqual(self.requests[-1]["tool_choice"], "none")
+
     def test_closed_tools_allow_one_plain_text_retry_without_execution(self):
         closed_responses = {
             "structured": response(tool_calls=[{**PYTHON, "id": "extra"}]),

@@ -69,6 +69,7 @@ async def select_history(pool: LLMPool, turns: list[ChatTurn], plan: Plan, tempo
         if start < stop:
             window = await asyncio.wait_for(pool.selector_window(temporary), 3)
             if not window or window <= SELECTOR_RESERVE:
+                plan.selection_error = "selector_unavailable" if not window else "selector_window_too_small"
                 return None
             batches = await asyncio.to_thread(lambda: list(_batches(turns, start, stop, window)))
             for batch in batches:
@@ -76,10 +77,12 @@ async def select_history(pool: LLMPool, turns: list[ChatTurn], plan: Plan, tempo
                 async with asyncio.timeout(3):
                     ids = await pool.select_positions(prompts.HISTORY_SELECTION_INSTRUCTIONS, text)
                 if not set(ids) <= batch.keys():
+                    plan.selection_error = "invalid_positions"
                     return None
                 positions.update(ids)
         cut, selection = await asyncio.to_thread(fit_selection, turns, positions, plan.rooms)
         plan.bounds = cut, max(cut, plan.bounds[1])
         return selection
-    except (TimeoutError, PoolError):
+    except (TimeoutError, PoolError) as exc:
+        plan.selection_error = "timeout" if isinstance(exc, TimeoutError) else "pool_error"
         return None

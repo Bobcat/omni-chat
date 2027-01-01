@@ -72,8 +72,9 @@ class PoolTrace:
                 request["tools"] = payload["tools"]
             messages = request["messages"] = [_message(m) for m in payload["messages"]]
             metadata = {"mode": self.mode, "history_messages": self.history, "state": self.state}
-            if "image" in step:
-                metadata["image"] = step["image"]
+            for key in ("image", "selection_error"):
+                if key in step:
+                    metadata[key] = step[key]
             if "transcript" in step:
                 metadata["transcript_access"] = self.transcript_access
                 metadata["transcript"] = _fields(step["transcript"], "state", "bytes")

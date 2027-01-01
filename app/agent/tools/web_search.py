@@ -5,14 +5,13 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, timedelta
 from itertools import count
-import json
 import re
 from urllib.parse import urlsplit
 
 import httpx
 
 from app.agent.prompts import tools as prompts
-from app.agent.tools.contract import Completed, MalformedToolArguments, PreparedCall, ToolError
+from app.agent.tools.contract import Completed, MalformedToolArguments, PreparedCall, ToolError, parse_arguments
 from app.config import LIMITS
 
 
@@ -83,10 +82,6 @@ class MalformedSearchArguments(WebSearchError, MalformedToolArguments):
 INVALID_SEARCH_REQUEST = "The model returned an invalid web search request."
 
 
-def _reject_json_constant(value: str) -> None:
-    raise ValueError(f"invalid JSON constant {value}")
-
-
 class WebSearch:
     def __init__(self, client: httpx.AsyncClient):
         self.client = client
@@ -94,11 +89,9 @@ class WebSearch:
     @staticmethod
     def prepare(arguments: str, *, images=False) -> SearchRequest:
         try:
-            payload = json.loads(arguments, parse_constant=_reject_json_constant)
-        except ValueError as exc:
+            payload = parse_arguments(arguments)
+        except (ValueError, RecursionError) as exc:
             raise MalformedSearchArguments(INVALID_SEARCH_REQUEST) from exc
-        if not isinstance(payload, dict):
-            raise MalformedSearchArguments(INVALID_SEARCH_REQUEST)
 
         extra = payload.keys() - {"query", "language", "recent_days"}
         if images and extra:

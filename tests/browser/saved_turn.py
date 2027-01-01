@@ -40,9 +40,9 @@ SAVED = {
 }
 FAILED = {
     **SAVED, "status": "failed", "error_code": "timeout", "uploads": [], "reasoning_truncated": False,
-    "transcript_access": False,
+    "mode": "auto", "placeholder_from": 1, "full_from": 1, "transcript_access": False,
     "messages": [{"role": "user", "content": "Try again"}],
-    "rounds": [{"number": 1, "status": "timeout", "transcript": {"state": "off"},
+    "rounds": [{"number": 1, "status": "timeout", "transcript": {"state": "off"}, "selection_error": "selector_unavailable",
                 "reasoning": {"original_bytes": 3, "head": "Try", "tail": ""}}],
 }
 HISTORY = [
@@ -307,6 +307,7 @@ def exercise(browser, url, *, public=False, dev=True, screenshots=None):
     inspect.last.click()
     expect(panel).to_contain_text("timeout")
     expect(panel.locator(".turn-transcript")).to_have_text("chat.json access · Off")
+    expect(panel).to_contain_text("History selection failed · selector unavailable")
     expect(panel).not_to_contain_text(ANSWER)
     first.hover()
     inspect.first.click()

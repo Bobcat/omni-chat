@@ -10,7 +10,7 @@ from app.agent.history.render import model_history
 from app.agent.prompts import reply as prompts
 from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
-from app.agent.tools.web_search import WebSearch, WebSearchError
+from app.agent.tools.web_search import MalformedSearchArguments, WebSearch, WebSearchError
 from app.chats.turns import ChatTurn
 from app.config import LIMITS
 from app.upstreams.llm.client import LLMPool
@@ -171,6 +171,14 @@ class WebSearchTests(unittest.IsolatedAsyncioTestCase):
         ) as client:
             with self.assertRaisesRegex(WebSearchError, "non-empty string for query"):
                 await WebSearch(client).search(WebSearch.prepare('{"query":" ","language":"en"}'))
+
+    def test_ambiguous_or_malformed_json_is_rejected(self):
+        for arguments in ('{"query":"a","query":"b","language":"nl"}',
+                          '[["query","a"],["language","nl"]]',
+                          '{"query":"a","language":"nl","recent_days":NaN}',
+                          "[" * 1500 + "]" * 1500):
+            with self.subTest(arguments=arguments[:60]), self.assertRaises(MalformedSearchArguments):
+                WebSearch.prepare(arguments)
 
     def test_invalid_search_fields_explain_the_allowed_values(self):
         for fields, hint in [
