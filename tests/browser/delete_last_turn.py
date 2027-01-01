@@ -130,7 +130,20 @@ def exercise(browser, url, *, touch=False, dev=True, screenshots=None):
     attach("report.pdf")
     send("Again")
     expect(users).to_have_text(["First", "Again"])
-    if not touch:
+    expect(remove).to_have_css("opacity", "1")
+    if touch:
+        copy = page.locator(".assistant .message-copy").last
+        for button in (copy, inspect.last, page.locator(".user .message-copy").last):
+            expect(button).to_have_css("-webkit-tap-highlight-color", "rgba(0, 0, 0, 0)")
+        text = page.locator(".assistant .message-text").last.bounding_box()
+        icon = copy.locator("svg").first.bounding_box()
+        assert abs(icon["x"] - text["x"]) <= 2
+        assert 0 <= icon["y"] - text["y"] - text["height"] < 10
+        assert inspect.last.bounding_box()["x"] - copy.bounding_box()["x"] == 32
+        assert page.locator(".user .message-copy").last.bounding_box()["x"] - remove.bounding_box()["x"] == 32
+        first = inspect.first.bounding_box()
+        assert round(first["y"] + first["height"]) <= round(page.locator(".user").last.bounding_box()["y"])
+    else:
         remove.focus()
         remove.press("Enter")
         expect(dialog).to_be_visible()

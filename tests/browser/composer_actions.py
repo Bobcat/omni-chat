@@ -440,7 +440,7 @@ def check_composer(browser, url, mobile):
     assistant = page.locator(".message.assistant")
     user_copy = user.locator(".message-copy")
     assistant_copy = assistant.locator(".message-copy")
-    expect(user_copy).to_have_css("opacity", "1" if mobile else "0")
+    expect(user_copy).to_have_css("opacity", "1")
     expect(assistant_copy).to_have_css("opacity", "1")
     if mobile:
         for button, value in ((user_copy, prompt), (assistant_copy, "Partial reply **Done**.")):
@@ -456,18 +456,8 @@ def check_composer(browser, url, mobile):
         ):
             message.hover()
             expect(button).to_have_css("opacity", "1")
-            expect(other).to_have_css("opacity", "1" if right_aligned else "0")
+            expect(other).to_have_css("opacity", "1")
             box, icon = message.bounding_box(), button.bounding_box()
-            under_message = icon["y"] + icon["height"] - 2
-            far_side = box["x"] + box["width"] * (0.15 if right_aligned else 0.85)
-            page.mouse.move(far_side, under_message, steps=6)
-            expect(button).to_have_css("opacity", "1")
-            page.mouse.move(far_side, under_message + 4)
-            expect(button).to_have_css("opacity", "0" if right_aligned else "1")
-            message.hover()
-            page.mouse.move(far_side, under_message)
-            page.mouse.move(icon["x"] + icon["width"] / 2, under_message, steps=6)
-            expect(button).to_have_css("opacity", "1")
             assert abs(icon["y"] - (box["y"] + box["height"])) < 1
             assert icon["height"] < 30
             x_offset = box["x"] - icon["x"]
@@ -486,13 +476,19 @@ def check_composer(browser, url, mobile):
         expect(assistant_copy.first).to_have_css("opacity", "1")
         page.evaluate("window.completeReply()")
         expect(assistant_copy).to_have_count(2)
-        expect(assistant_copy.first).to_have_css("opacity", "0")
-        expect(assistant_copy.last).to_have_css("opacity", "1")
-        assistant.first.hover()
-        expect(assistant_copy.first).to_have_css("opacity", "1")
-        expect(assistant_copy.last).to_have_css("opacity", "1")
-        page.mouse.move(0, 0)
-        expect(assistant_copy.first).to_have_css("opacity", "0")
+        for messages, copies, side in ((user, user_copy, .15), (assistant, assistant_copy, .85)):
+            expect(copies.first).to_have_css("opacity", "0")
+            expect(copies.last).to_have_css("opacity", "1")
+            messages.first.hover()
+            box, icon = messages.first.bounding_box(), copies.first.bounding_box()
+            under_message = icon["y"] + icon["height"] - 2
+            page.mouse.move(box["x"] + box["width"] * side, under_message, steps=6)
+            expect(copies.first).to_have_css("opacity", "1")
+            page.mouse.move(icon["x"] + icon["width"] / 2, under_message, steps=6)
+            expect(copies.first).to_have_css("opacity", "1")
+            expect(copies.last).to_have_css("opacity", "1")
+            page.mouse.move(0, 0)
+            expect(copies.first).to_have_css("opacity", "0")
 
     if mobile:
         action.click()
@@ -952,6 +948,7 @@ def check_model_load_navigation(browser, url):
 
 def check_reply_activity(browser, url, mobile):
     page = browser.new_page(
+        permissions=["clipboard-read", "clipboard-write"],
         viewport={"width": 360 if mobile else 1440, "height": 850},
         is_mobile=mobile, has_touch=mobile, reduced_motion="reduce" if mobile else "no-preference",
     )
@@ -1001,10 +998,17 @@ def check_reply_activity(browser, url, mobile):
         expect(summary).to_contain_text("Working…")
         page.evaluate("window.pushActivity({type: 'reasoning_delta', round: 2, text: 'Try a second approach.'})")
         expect(activity.locator(".reply-reasoning").last).to_have_text("Try a second approach.")
+        copy = activity.locator(".reasoning-copy")
+        expect(copy).to_have_count(0)
         page.evaluate("window.completeActivity()")
         expect(summary).to_contain_text("1 tool call · 1 failed")
         expect(activity).to_have_js_property("open", True)
         expect(activity.locator(".reply-round")).to_have_count(2)
+        expect(copy).to_have_accessible_name("Copy reasoning")
+        copy.click()
+        assert page.evaluate("navigator.clipboard.readText()") == "Read it. <b>First step</b>\n\nTry a second approach."
+        summary.click()
+        expect(copy).to_be_hidden()
         expect(page.get_by_text("Verified result.", exact=True)).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
 

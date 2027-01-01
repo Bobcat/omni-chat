@@ -247,6 +247,13 @@ def exercise(browser, url, mobile, screenshots, *, public=False):
     toggle.click()
     expect(toggle).to_have_attribute("aria-pressed", "true")
     message.fill("lost draft")
+    step = page.evaluate("history.state.chatStep")
+    page.go_back()
+    expect(dialog).to_contain_text("End Temporary Chat?")
+    dialog.get_by_text("Cancel").click()
+    page.wait_for_function("step => history.state.chatStep === step", arg=step)
+    expect(message).to_have_value("lost draft")
+    expect(toggle).to_have_attribute("aria-pressed", "true")
     with page.expect_file_chooser() as picker:
         page.locator("#add-files").click()
     picker.value.set_files({"name": "pending", "buffer": b"x", "mimeType": "text/plain"})

@@ -447,12 +447,13 @@ dialog.dialog-card {
     border-bottom: none;
   }
 
-  #sidebar-toggle, #temporary-toggle {
+  #sidebar-toggle {
     background: transparent;
     -webkit-tap-highlight-color: transparent;
   }
 
-  :is(#sidebar-toggle, #temporary-toggle):focus-visible {
+  :is(#sidebar-toggle, #temporary-toggle, #files-toggle, .message-copy, .inspect-turn, #delete-last-turn):focus-visible {
+    background: transparent;
     outline: 2px solid var(--accent);
     outline-offset: -3px;
   }
@@ -537,6 +538,7 @@ dialog.dialog-card {
   opacity: 0;
   pointer-events: none;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .user > .message-copy {
@@ -545,7 +547,6 @@ dialog.dialog-card {
 
 #delete-last-turn:not([hidden]) {
   inset-inline: auto var(--message-copy-size);
-  -webkit-tap-highlight-color: transparent;
 }
 
 .message-copy:focus-visible, .inspect-turn:focus-visible, #delete-last-turn:focus-visible {
@@ -567,8 +568,8 @@ dialog.dialog-card {
     block-size: var(--message-copy-size);
   }
 
-  .message:hover > :is(.message-copy, .inspect-turn),
-  .message:hover > #delete-last-turn,
+  .message:hover > :is(.message-copy, .inspect-turn, #delete-last-turn),
+  .message.user:not(:has(~ .message.user)) > :is(.message-copy, #delete-last-turn),
   .message.assistant:not(:has(~ .message.assistant > :is(.message-copy, .inspect-turn))) > :is(.message-copy, .inspect-turn) {
     opacity: 1;
     pointer-events: auto;
@@ -581,23 +582,41 @@ dialog.dialog-card {
 
 @media (hover: none) and (pointer: coarse) {
   .message:has(> .message-copy, > .inspect-turn) {
-    --message-copy-size: 2.25rem;
-    margin-block-end: calc(var(--message-copy-size) - var(--message-gap));
+    --message-copy-size: 2rem;
+    margin-block-end: calc(2.25rem - var(--message-gap));
+  }
+
+  .assistant > :is(.message-copy, .inspect-turn) {
+    /* Align the icon with the text and let its touch target extend into the gutter. */
+    margin-inline-start: -.625rem;
   }
 
   .message-copy, .inspect-turn, #delete-last-turn:not([hidden]) {
+    height: 2.25rem;
+    padding-block-end: .5rem;
     opacity: 1;
     pointer-events: auto;
   }
 }
 
-.message-copy svg, .inspect-turn svg {
+.reasoning-copy {
+  display: grid;
+  place-items: center;
+  width: var(--message-copy-size, 2rem);
+  height: var(--message-copy-size, 2rem);
+  min-height: 0;
+  padding: 0;
+  color: var(--muted);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.message-copy svg, .inspect-turn svg, .reasoning-copy svg {
   width: 0.95rem;
   height: 0.95rem;
 }
 
-.message-copy:not([data-copied]) .message-copy-check,
-.message-copy[data-copied] svg:first-child {
+:is(.message-copy, .reasoning-copy):not([data-copied]) .message-copy-check,
+:is(.message-copy, .reasoning-copy)[data-copied] svg:first-child {
   display: none;
 }
 
@@ -1638,6 +1657,7 @@ button:disabled {
 }
 
 #temporary-toggle, #files-toggle {
+  -webkit-tap-highlight-color: transparent;
   position: absolute;
   top: max(.6rem, env(safe-area-inset-top));
   right: max(.85rem, env(safe-area-inset-right));
@@ -1691,7 +1711,9 @@ button:disabled {
 .temporary-chat #temporary-welcome { margin-block: auto; }
 @media (min-width: 601px) {
   #temporary-toggle, #files-toggle { background: var(--bg); }
-  #temporary-toggle:hover, #files-toggle:hover { background: var(--hover); }
+  @media (hover: hover) {
+    #temporary-toggle:hover, #files-toggle:hover { background: var(--hover); }
+  }
   .temporary-chat .sidebar { display: none; }
   .temporary-chat .app-container { background: black; padding: .85rem; }
   .temporary-chat #chat { border-radius: 1rem; }

@@ -14,7 +14,7 @@ export function mountSettings(mobile, chatSettings, onNavigate) {
   const appearance = document.querySelector("#appearance-options");
   const heading = document.querySelector("#appearance-title");
   let previousView = "";
-  let backPending = false;
+  let backPending;
 
   function render() {
     const hash = window.location.hash;
@@ -58,11 +58,12 @@ export function mountSettings(mobile, chatSettings, onNavigate) {
   }
 
   function close(all = false) {
-    if (!previousView || backPending) return;
+    if (!previousView || backPending) return backPending;
     const depth = window.history.state?.settingsDepth ?? 0;
     if (depth) {
-      backPending = true;
+      backPending = new Promise(resolve => window.addEventListener("popstate", () => resolve(), { once: true }));
       window.history.go(all ? -depth : -1);
+      return backPending;
     } else {
       // A direct link has no settings entry to go back to.
       const next = !all && window.location.hash !== SETTINGS
@@ -83,7 +84,7 @@ export function mountSettings(mobile, chatSettings, onNavigate) {
     if (event.target === sheet && event.clientY < sheet.getBoundingClientRect().top) close(true);
   });
   window.addEventListener("popstate", () => {
-    backPending = false;
+    backPending = null;
     render();
   });
   window.addEventListener("hashchange", render);

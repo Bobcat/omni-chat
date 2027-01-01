@@ -1,6 +1,6 @@
 import { deleteConversation, getConversation, listConversations, renameConversation } from "../../api-client.js";
 
-export function mountChatHistory(root, { selectChat, openChat, newChat, editSettings }) {
+export function mountChatHistory(root, { selectChat, openChat, editSettings }) {
   const list = root.querySelector("ul");
   const status = root.querySelector("p");
   const dialog = document.querySelector("#delete-dialog");
@@ -53,18 +53,24 @@ export function mountChatHistory(root, { selectChat, openChat, newChat, editSett
     opening = null;
   }
 
-  async function open(id) {
+  async function open(id, revisit = false) {
     cancelOpen();
-    selectChat();
-    if (activeId === id) return;
     const request = new AbortController();
     opening = request;
     status.textContent = "";
     try {
-      const chat = await getConversation(id, request.signal);
-      if (opening === request) openChat(chat);
+      if (!revisit) await selectChat();
+      if (opening !== request) return;
+      if (activeId === id && id !== null) return true;
+      const step = window.history.state?.chatStep;
+      const chat = id === null ? null : await getConversation(id, request.signal);
+      if (step !== window.history.state?.chatStep) return;
+      if (opening === request) return await openChat(chat, revisit);
     } catch (error) {
-      if (!request.signal.aborted) status.textContent = error.message;
+      if (request.signal.aborted) return;
+      if (revisit && error.status === 404) return "removed";
+      status.textContent = error.message;
+      return false;
     } finally {
       if (opening === request) opening = null;
     }
@@ -108,7 +114,7 @@ export function mountChatHistory(root, { selectChat, openChat, newChat, editSett
     try {
       await deleteConversation(chat.id);
       chats = chats.filter(row => row.id !== chat.id);
-      if (activeId === chat.id) newChat();
+      if (activeId === chat.id) await openChat(null);
       else await refresh();
     } catch (error) {
       status.textContent = error.message;
@@ -172,5 +178,5 @@ export function mountChatHistory(root, { selectChat, openChat, newChat, editSett
     }
   }
 
-  return { refresh, cancelOpen };
+  return { refresh, open };
 }

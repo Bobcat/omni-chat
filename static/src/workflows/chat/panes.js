@@ -1,47 +1,58 @@
 import { mountFiles } from "./files.js";
 import { mountInspector } from "./inspector.js";
 
-export function mountPanes(root, { dev, chatId, display, copyButton, showPane }) {
-  // Only the depth goes into browser history. The current chat owns the selections.
-  const steps = [{}];
-  let depth = 0;
+export function mountPanes(root, { dev, chatId, display, copyButton, showPane, revisit }) {
+  // Keep IDs and paths in this document. Ignore entries left over from a reload.
+  const steps = [{ chat: { id: null }, depth: 0 }];
+  const base = Date.now();
+  if (!history.state?.settingsDepth) history.replaceState({ chatStep: base }, "");
+  let position = 0;
   let navigating = false;
-  let pendingStep;
-  const files = mountFiles(root, chatId, { showPane, onOpen: () => visit({ files: true }), back });
+  let pendingStep, notice;
+  const files = mountFiles(root, chatId, {
+    showPane, onOpen: () => visit({ files: true }), onFile: file => visit({ file }), back, unavailable,
+  });
   const inspector = dev ? mountInspector(root, {
     display, copyButton, showPane, onInspect: turn => visit({ turn }), back,
   }) : null;
 
   function render(next) {
+    const previous = steps[position];
     const step = steps[next];
-    if (steps[depth].files) files.close(true);
-    depth = next;
-    const turn = step.files ? steps[next - 1].turn : step.turn;
-    if (turn) inspector.open(turn);
-    else inspector?.close(!step.files);
-    if (step.files) files.open();
+    const inFiles = step.files || step.file;
+    if (files.panel.open && !inFiles) files.close(true);
+    position = next;
+    const turn = inFiles ? steps[next - (step.file ? 2 : 1)]?.turn : step.turn;
+    if (!turn) inspector?.close(!inFiles);
+    else if (!inspector.open(turn) && !inFiles) return unavailable();
+    if (inFiles) files.open(step.file, previous.chat === step.chat && previous.file, notice);
+    notice = null;
+  }
+
+  function push(step) {
+    history.pushState({ chatStep: base + position + 1, paneDepth: step.depth }, "");
+    steps.splice(position + 1, Infinity, step);
   }
 
   function visit(step) {
     if (navigating) return;
-    // Replace even a Preview revisited via Forward with the new pane.
-    if (window.history.state?.htmlPreview) {
+    if (history.state?.htmlPreview) {
       pendingStep = step;
       go(0);
       return;
     }
-    if (step.turn && steps[depth].turn) {
-      steps[depth] = step;
+    const here = steps[position];
+    if (step.turn && here.turn) {
+      here.turn = step.turn;
       inspector.open(step.turn);
       return;
     }
-    window.history.pushState({ paneDepth: depth + 1 }, "");
-    steps.splice(depth + 1, Infinity, step);
-    render(depth + 1);
+    push({ ...step, chat: here.chat, depth: here.depth + 1 });
+    render(position + 1);
   }
 
   function go(delta) {
-    const distance = delta - (window.history.state?.htmlPreview ?? 0);
+    const distance = delta - (history.state?.htmlPreview ?? 0);
     if (!distance || navigating) return;
     const returning = files.stopPreview();
     if (returning) {
@@ -49,41 +60,67 @@ export function mountPanes(root, { dev, chatId, display, copyButton, showPane })
       return;
     }
     navigating = true;
-    window.history.go(distance);
+    history.go(distance);
+  }
+
+  function unavailable(message) {
+    steps[position].missing = true;
+    notice = message;
+    back();
   }
 
   function back(all = false) {
-    if (depth) go(all ? -depth : -1);
+    if (steps[position].depth) go(all ? -steps[position].depth : -1);
   }
 
-  function sync({ dropPreview = false } = {}) {
-    const { state } = window.history;
-    if (state?.settingsDepth) return;
-    const next = state?.paneDepth ?? 0;
-    // Deleting a turn can keep Files open at the same depth after Preview stops.
-    if (!steps[next] || (dropPreview && state?.htmlPreview)) go(depth - next);
-    else if (next !== depth) render(next);
+  async function startChat(id) {
+    const returning = files.stopPreview();
+    if (returning) await returning;
+    if (history.state?.htmlPreview) {
+      const returned = new Promise(resolve => window.addEventListener("popstate", () => resolve(), { once: true }));
+      go(0);
+      await returned;
+    }
+    if (steps[position].chat.id === id) return;
+    push({ chat: { id }, depth: 0 });
+    position++;
   }
 
-  window.addEventListener("popstate", () => {
+  window.addEventListener("popstate", async ({ state }) => {
     navigating = false;
     const step = pendingStep;
     pendingStep = null;
-    sync();
-    if (step && files.panel.open && !window.history.state?.htmlPreview) visit(step);
+    if (state?.settingsDepth) return;
+    const next = (state?.chatStep ?? base) - base;
+    const target = steps[next];
+    if (!target) return;
+    if (target.missing && next > position && steps[next + 1]) return go(1);
+    if (target.chat !== steps[position].chat) {
+      const result = await revisit(target.chat.id);
+      if ((history.state?.chatStep ?? base) !== next + base || result == null) return;
+      if (result === "removed") {
+        const direction = Math.sign(next - position);
+        let skip = next + direction;
+        while (steps[skip]?.chat.id === target.chat.id) skip += direction;
+        go((steps[skip] ? skip : position) - next);
+        return;
+      }
+      if (!result) return go(position - next);
+    }
+    if (next !== position) render(next);
+    if (step && files.panel.open && !state?.htmlPreview) visit(step);
   });
-  sync();
 
   function reset({ keepFiles = false } = {}) {
     pendingStep = null;
     files.stopPreview();
-    depth = keepFiles && files.panel.open ? 1 : 0;
-    steps.length = 1;
-    if (depth) steps.push({ files: true });
-    else files.reset();
+    if (!keepFiles) files.reset();
     inspector?.close();
-    sync({ dropPreview: true });
+    if (keepFiles) {
+      if (!files.panel.open) back(true);
+      else if (history.state?.htmlPreview) go(0);
+    }
   }
 
-  return { files, inspector, back, reset };
+  return { files, inspector, back, reset, startChat, identify(id) { steps[position].chat.id = id; } };
 }

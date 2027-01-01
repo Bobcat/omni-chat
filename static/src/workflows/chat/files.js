@@ -10,7 +10,7 @@ export function saveBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 0);
 }
 
-export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack }) {
+export function mountFiles(root, chatId, { showPane, onOpen, onFile, back: navigateBack, unavailable }) {
   const button = root.querySelector("#files-toggle");
   const panel = root.querySelector("#chat-files");
   const status = panel.querySelector("[role=status]");
@@ -44,7 +44,7 @@ export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack 
     current = null;
     returnPosition = null;
     viewer.clear();
-    download.onclick = back.onclick = null;
+    download.onclick = null;
     preview.hidden = back.hidden = download.hidden = true;
     title.textContent = "Files";
     groups.hidden = false;
@@ -73,9 +73,9 @@ export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack 
     else offerReload("A newer version is available.", "Reload");
   }
 
-  async function showFile(tree, path, position) {
+  async function showFile(tree, path) {
     const signal = startRequest();
-    current ??= { path: `${tree}/${path}`, reload: () => showFile(tree, path, position) };
+    current ??= { path: `${tree}/${path}`, reload: () => showFile(tree, path) };
     const name = path.split("/").at(-1);
     title.textContent = name;
     const directory = document.createElement("small");
@@ -83,13 +83,6 @@ export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack 
     title.append(directory);
     groups.hidden = true;
     preview.hidden = back.hidden = false;
-    function returnToList(notice) {
-      clearPreview();
-      dismiss.focus({ preventScroll: true });
-      returnPosition = { ...position, initialTop: groups.scrollTop };
-      refresh(notice);
-    }
-    back.onclick = () => returnToList();
     back.focus();
     status.textContent = "Loading file…";
     try {
@@ -105,7 +98,7 @@ export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack 
       download.hidden = false;
     } catch (error) {
       if (signal.aborted) return;
-      if (error.status === 404 && download.hidden) return returnToList("That file is no longer available.");
+      if (error.status === 404 && download.hidden) return unavailable("That file is no longer available.");
       if (error.status === 404) status.textContent = removed;
       else offerReload("Could not open this file.", "Retry");
     } finally {
@@ -170,7 +163,7 @@ export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack 
           view.title = saveButton.title = `/${tree}/${path} · ${size.toLocaleString()} B`;
           view.ariaLabel = `Open /${tree}/${path}`;
           saveButton.ariaLabel = `Download /${tree}/${path}`;
-          view.onclick = () => showFile(tree, path, { key, top: groups.scrollTop });
+          view.onclick = () => onFile({ tree, path, key, top: groups.scrollTop });
           saveButton.onclick = () => save(saveButton, tree, path, key);
           if ((restore && position.key === key) || focus === view.ariaLabel) target = view;
           if (focus === saveButton.ariaLabel) target = saveButton;
@@ -204,13 +197,17 @@ export function mountFiles(root, chatId, { showPane, onOpen, back: navigateBack 
     groups.replaceChildren();
   }
 
-  function open() {
-    showPane(panel);
-    dismiss.focus();
-    refresh();
+  function open(file, position, notice) {
+    if (!panel.open) showPane(panel);
+    clearPreview();
+    if (file) return showFile(file.tree, file.path);
+    dismiss.focus({ preventScroll: true });
+    if (position) returnPosition = { ...position, initialTop: groups.scrollTop };
+    refresh(notice);
   }
 
   button.onclick = switchToFiles.onclick = onOpen;
+  back.onclick = () => navigateBack();
   panel.querySelector(".switch-pane").onclick = () => navigateBack();
   panel.oncancel = dismiss.onclick = event => {
     if (event.type === "cancel" && !preview.hidden) {
