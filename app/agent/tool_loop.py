@@ -16,11 +16,10 @@ from app.agent.prompts import history as history_prompts
 from app.agent.prompts import reply as reply_prompts
 from app.agent.tool_batch import check_call_ids, prepare_batch, record_calls, run_batch
 from app.agent.tools.contract import ReplyTool
-from app.chats.turns import ChatJSON, ChatTurn, TurnReasoning, tool_event
-from app.config import LIMITS, SANDBOX_CHAT_JSON, TOOL_HISTORY_MODE, ChatSettings
+from app.chats.turns import ChatTurn, TurnReasoning, tool_event
+from app.config import LIMITS, HISTORY_TOOLS, TOOL_HISTORY_MODE, ChatSettings
 from app.upstreams.llm.client import ContextLimitExceeded, LLMPool, PoolError, output_budget
 from app.upstreams.llm.trace import PoolTrace
-from app.upstreams.sandbox.client import MAX_CHAT_BYTES
 
 
 def reply_instructions(*, spoken: bool, interrupted: bool, handlers: dict[str, ReplyTool]) -> str:
@@ -46,7 +45,7 @@ def default_chat_settings() -> ChatSettings:
 
 
 class _ReplyContext:
-    """Reuse the history prefix and refresh the chat.json snapshot each eligible round."""
+    """Reuse the history prefix and expose lookups only when that prefix omits history."""
 
     def __init__(self, chat, turn: ChatTurn, options: dict, blocked: str | None):
         self.chat, self.turn = chat, turn
@@ -69,12 +68,13 @@ class _ReplyContext:
             t.status != "failed" and any(m["role"] == "tool" for m in t.messages) for t in self.chat.turns
         )
         self.linked = False
-        self.writer = self.chat_json = None
         self.selection = self.projection = None
         self.reasoning = TurnReasoning()
 
     def set_instructions(self, handlers, spoken):
-        # The base instructions, tool definitions and Auto budgets last for the whole reply.
+        self.readers = {name: handlers.pop(name) for name in ("search_history", "read_history") if name in handlers}
+        if self.blocked:
+            self.readers.clear()
         if not self.image_tokens or self.options.get("allow_remote"):
             handlers.pop("view_image", None)
         self.viewer = handlers.get("view_image")
@@ -82,9 +82,12 @@ class _ReplyContext:
         self.base = reply_instructions(spoken=spoken, interrupted=interrupted, handlers=handlers)
         self.options["tools"] = [handler.definition for handler in handlers.values()]
         if self.turn.mode == "auto":
-            self.header = tokens(self.base + self.active[0]["content"]) + encoded(self.options["tools"])
+            tools = self.options["tools"]
+            cost = encoded(tools)
+            self.header = tokens(self.base + self.active[0]["content"]) + cost
+            self.lookup = encoded([*tools, *(h.definition for h in self.readers.values())]) - cost
 
-    async def prepare(self, pool, handlers, unavailable, tools_closed):
+    async def prepare(self, pool, handlers, tools_closed):
         turn = self.turn
         step = {"number": len(turn.rounds) + 1, "status": "running"}
         if self.viewer and self.viewer.image:
@@ -93,15 +96,12 @@ class _ReplyContext:
             for message in self.active:
                 message.pop("reasoning_content", None)
             self.replay = "never"
-        eligible = not tools_closed and any(
-            handler.file_access and name not in unavailable for name, handler in handlers.items()
-        )
-        can_read = eligible and not self.blocked
         if turn.mode == "auto":
-            header = self.header + (self.image_tokens if "image" in step else 0)
+            self.round_header = self.header + (self.image_tokens if "image" in step else 0)
             if not turn.rounds:
                 plan = await asyncio.to_thread(
-                    compact, self.chat.turns, turn, self.active[1:], header, self.reserve, can_read,
+                    compact, self.chat.turns, turn, self.active[1:], self.round_header, self.reserve, bool(self.readers),
+                    reader_tokens=self.lookup,
                 )
                 self.selection = await select_history(pool, self.chat.turns, plan, self.chat.temporary)
                 if plan.selection_error:
@@ -112,29 +112,16 @@ class _ReplyContext:
             elif self.history and "image" in step and step["image"] != turn.rounds[-1].get("image"):
                 # Only a new attachment can change the image cost of this prefix.
                 estimate = await asyncio.to_thread(message_tokens, self.history + self.active[1:])
-                cost = header + (tokens(history_prompts.CHAT_JSON_INSTRUCTIONS) if self.linked else 0)
+                cost = self.round_header + (self.lookup if self.linked else 0)
                 if cost + estimate > turn.context_window - self.reserve:
-                    await self.compact_again(cost)
+                    await self.compact_again()
             self.omitted = bool(turn.full_from)
 
-        # Refresh the snapshot and retry eligibility for this round, even if the history prefix is unchanged.
-        self.chat_json = None
-        if self.blocked:
-            transcript = {"state": self.blocked}
-        elif not self.omitted:
-            transcript = {"state": "nothing_omitted"}
-        elif not eligible:
-            transcript = {"state": "no_eligible_tools"}
-        else:
-            if self.writer is None:
-                self.writer = await asyncio.to_thread(ChatJSON, self.chat.turns, limit=MAX_CHAT_BYTES)
-            self.reasoning.finish(turn)
-            self.chat_json = self.writer.render(turn)
-            self.linked = self.chat_json is not None
-            transcript = {"state": "available", "bytes": len(self.chat_json)} if self.linked else {"state": "too_large"}
-        self.retry_linked = self.linked or (can_read and not self.omitted)
+        if self.omitted and self.readers and not self.linked and not tools_closed:
+            handlers.update(self.readers)
+            self.options["tools"] = [handler.definition for handler in handlers.values()]
+            self.linked = True
 
-        # Keep the last projection when file tools close. No new snapshot is needed.
         key = (turn.full_from, self.linked, turn.placeholder_from)
         if key != self.projection:
             kept = selected_history(self.chat.turns, self.selection, self.linked)
@@ -144,16 +131,20 @@ class _ReplyContext:
         if turn.mode == "auto":
             if self.replay == "never" and self.reasoning.total:
                 step["prior_reasoning_omitted"] = True
-            step["header_tokens"] = header + (tokens(history_prompts.CHAT_JSON_INSTRUCTIONS) if self.linked else 0)
+            step["header_tokens"] = self.round_header + (self.lookup if self.linked else 0)
         if not self.chat.temporary:
-            step["transcript"] = transcript
+            available = self.linked and not tools_closed and any(not t.unavailable_reason for t in self.readers.values())
+            state = self.blocked or ("nothing_omitted" if not self.omitted else
+                                     "available" if available else "no_eligible_tools")
+            step["transcript"] = {"state": state}
         turn.rounds.append(step)
         return step
 
-    async def compact_again(self, header):
+    async def compact_again(self):
         turn = self.turn
         plan = await asyncio.to_thread(
-            compact, self.chat.turns, turn, self.active[1:], header, self.reserve, self.retry_linked, retry=True,
+            compact, self.chat.turns, turn, self.active[1:], self.round_header, self.reserve, bool(self.readers), retry=True,
+            reader_tokens=self.lookup,
         )
         if plan.bounds == (turn.placeholder_from, turn.full_from):
             return False
@@ -244,7 +235,7 @@ async def _stream_round(pool, context: _ReplyContext, step, output: _ModelOutput
         image["tool_image"] = context.viewer.image
     upstream = pool.stream_reply(
         context.messages(tools_closed, final_retry), model=context.chat.model or None,
-        instructions=context.base + (history_prompts.CHAT_JSON_INSTRUCTIONS if context.linked else ""),
+        instructions=context.base,
         tools_closed=tools_closed, round_details=step, **image, **context.options,
     )
     chunks = []
@@ -367,7 +358,6 @@ class Conversation:
         *,
         spoken: bool = False,
         settings: ChatSettings | None = None,
-        file_restriction: str | None = None,
         response_id: str | None = None,
         handlers: Iterable[ReplyTool] = (),
         controls: dict[str, str | bool | int] | None = None,
@@ -393,7 +383,7 @@ class Conversation:
                         public=public, thinking=options.get("reasoning_effort") or options.get("thinking"))
         if not self.temporary:
             turn.transcript_access = settings.transcript_access
-        blocked = file_restriction if SANDBOX_CHAT_JSON else "server"
+        blocked = None if HISTORY_TOOLS else "server"
         if trace:
             options["trace"] = trace
         if not spoken:
@@ -412,14 +402,13 @@ class Conversation:
             context.set_instructions(handlers, spoken)
 
             for remaining in reversed(range(LIMITS.max_reply_rounds)):
-                # A returning runner must wait for the next round's file snapshot.
                 unavailable = {name: reason for name, handler in handlers.items()
                                if seen_ids and (reason := handler.unavailable_reason)}
                 tools_closed |= bool(seen_ids) and len(unavailable) == len(handlers)
                 # Reserve the last round for an answer even if a tool never spends its budget.
                 if not remaining:
                     tools_closed = final_retry = True
-                step = await context.prepare(pool, handlers, unavailable, tools_closed)
+                step = await context.prepare(pool, handlers, tools_closed)
                 output = _ModelOutput()
                 stream = _stream_round(pool, context, step, output, charge,
                                        tools_closed=tools_closed, final_retry=final_retry)
@@ -431,7 +420,7 @@ class Conversation:
                     if not remaining or retrying or output.text is not None or "reasoning" in step or exc.emitted:
                         raise
                     if not context.drop_retry_reasoning():
-                        if mode != "auto" or not await context.compact_again(step["header_tokens"]):
+                        if mode != "auto" or not await context.compact_again():
                             raise
                         retrying = True
                     step["status"] = "context_limit_exceeded"
@@ -481,7 +470,7 @@ class Conversation:
 
                 batch = prepare_batch(calls, step["tools"], handlers, unavailable, refused=unknown or final_retry,
                                       users=context.visible_users)
-                running = run_batch(batch, turn, context.chat_json, temporary=self.temporary, charge=charge)
+                running = run_batch(batch, turn, temporary=self.temporary, charge=charge)
                 async with aclosing(running) as events:
                     async for event in events:
                         yield event
@@ -523,7 +512,6 @@ class Conversation:
             if code := getattr(exc, "code", None):
                 terminal["code"] = code
         finally:
-            context.writer = context.chat_json = None
             if context.viewer:
                 context.viewer.image = None
             self._reply_done.set()

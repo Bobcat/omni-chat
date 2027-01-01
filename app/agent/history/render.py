@@ -13,7 +13,7 @@ def turn_history(turn: ChatTurn, mode: str, position: int | None = None) -> list
     history = [turn.messages[0]]
     if mode in ("full", "placeholder", "auto"):
         outcomes = {o["call_id"]: o["outcome"] for o in turn.tool_outcomes}
-        bodies = {m["tool_call_id"]: (j, m["content"]) for j, m in enumerate(turn.messages) if m["role"] == "tool"}
+        bodies = {m["tool_call_id"]: m["content"] for m in turn.messages if m["role"] == "tool"}
         pending = []
         for message in turn.messages[1:]:
             if message["role"] != "assistant":
@@ -27,9 +27,9 @@ def turn_history(turn: ChatTurn, mode: str, position: int | None = None) -> list
             pending.clear()
             for call in calls:
                 key = call["id"]
-                j, content = bodies.pop(key)  # A rejected duplicate ID cannot reuse this result.
+                content = bodies.pop(key)  # A rejected duplicate ID cannot reuse this result.
                 if mode == "placeholder" or (mode == "auto" and len(content.encode()) > 500):
-                    address = "" if position is None else prompts.RESULT_ADDRESS.format(turn=position, message=j)
+                    address = "" if position is None else prompts.RESULT_ADDRESS.format(turn=position)
                     content = prompts.TOOL_PLACEHOLDER.format(status=outcomes[key], address=address)
                 history.append({"role": "tool", "tool_call_id": key, "content": content})
         text = "\n\n".join(pending)

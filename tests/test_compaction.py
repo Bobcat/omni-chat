@@ -1,7 +1,6 @@
-"""Automatic history projection, conditional snapshots and context rejections."""
+"""Automatic history projection, conditional history tools and context rejections."""
 
 import json
-import re
 import unittest
 from unittest.mock import patch
 
@@ -12,7 +11,7 @@ from app.agent.history.render import history_notice, model_history, turn_history
 from app.agent.history.tokens import message_tokens, tokens
 from app.agent.prompts import history as history_prompts
 from app.agent.prompts import reply as reply_prompts
-from app.chats.turns import ChatJSON, ChatTurn
+from app.chats.turns import ChatTurn
 from app.config import LIMITS, Limits
 from app.main import app
 from app.upstreams.sandbox.client import ProgramResult
@@ -20,7 +19,7 @@ from app.upstreams.sandbox.files import Entry
 from test_chat_json import records
 from test_chat_tools import ChatFixture
 from test_round_records import event
-from test_tool_history import PYTHON, budget, response
+from test_tool_history import PYTHON, budget, call, response
 
 
 def compact(*args, **kwargs):
@@ -48,14 +47,14 @@ class HistoryBoundaryTests(unittest.TestCase):
             turns = [exchange(i) for i in range(40)]
             if tools:
                 turns[36] = batch(3500)
-            original = ChatJSON(turns).render()
+            original = [t.to_json() for t in turns]
             current = question(20000)
             a, b = compact(turns, current, current.messages, 50, 4000, True)
             self.assertTrue(0 < a <= b <= 38)
             self.assertEqual(a < b, tools)
             projected = model_history(turns, "auto", b, True, a)
             self.assertEqual(projected[-4:], turns[38].messages + turns[39].messages)
-            self.assertEqual("turns[36].messages[3]" in str(projected), tools)
+            self.assertEqual("turn 36 with read_history, scope tools" in str(projected), tools)
             current.placeholder_from, current.full_from = a, b
             saved = ChatTurn(**json.loads(current.to_json()))
             next_turn = question(20000)
@@ -64,7 +63,7 @@ class HistoryBoundaryTests(unittest.TestCase):
             self.assertGreater(tighter[0], a)
             self.assertGreaterEqual(tighter[1], b)
             self.assertEqual(compact(turns, saved, saved.messages, 50, 4000, True, retry=True), tighter)
-            self.assertEqual(ChatJSON(turns).render(), original)
+            self.assertEqual([t.to_json() for t in turns], original)
             larger = question(200000)
             self.assertEqual(compact(turns + [saved], larger, larger.messages, 50, 4000, True), (0, 0))
 
@@ -109,8 +108,7 @@ class AutoHistoryTests(unittest.TestCase):
         turns = [failed, incomplete, *(batch(n) for n in (499, 500, 501, 600, 501))]
         turns[-1].status = "interrupted"
         turns[-1].messages[2:4] = reversed(turns[-1].messages[2:4])
-        original = ChatJSON(turns).render()
-        saved = json.loads(original)["turns"]
+        original = [t.to_json() for t in turns]
         for mode, count in (("auto", 3), ("placeholder", 10)):
             projected = model_history(turns, mode, len(turns), True)
             results = [m for m in projected if m["role"] == "tool"]
@@ -123,13 +121,11 @@ class AutoHistoryTests(unittest.TestCase):
                 if mode == "auto" and len(source["content"].encode()) <= 500:
                     self.assertEqual(body, source["content"])
                     continue
-                i, j = map(int, re.search(r"turns\[(\d+)\]\.messages\[(\d+)\]\.content", body).groups())
-                self.assertEqual(i, 2 + index // 2)
-                self.assertEqual(saved[i]["messages"][j], source)
+                self.assertIn(f"turn {2 + index // 2} with read_history, scope tools", body)
                 references += 1
             self.assertEqual(references, count)
-            self.assertNotIn("/chat.json", str(model_history(turns, mode, len(turns))))
-            self.assertEqual(ChatJSON(turns).render(), original)
+            self.assertNotIn("read_history", str(model_history(turns, mode, len(turns))))
+            self.assertEqual([t.to_json() for t in turns], original)
 
     def test_thresholds_protection_output_reservation_and_unknown_window(self):
         for target, trigger in [(0, 70), (40, 40), (60, 50), (30, 100)]:
@@ -217,7 +213,7 @@ REFUSED = event("failed", error={"code": "context_limit_exceeded"})
 class AutoRetryTests(ChatFixture):
     def setUp(self):
         super().setUp()
-        self.enterContext(patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", True))
+        self.enterContext(patch("app.agent.tool_loop.HISTORY_TOOLS", True))
         self.path = self.chat()
         self.set_settings(self.path, "auto")
 
@@ -248,8 +244,8 @@ class AutoRetryTests(ChatFixture):
         self.window = 8192
         traces, final = self.send(response("Compacted"))
         self.assertEqual(len(traces), 1)
-        self.assertIn("turns[0].messages[2].content", self.requests[-1]["messages"][2]["content"])
-        self.assertNotIn("[Older history omitted.", str(self.requests[-1]["messages"]))
+        self.assertIn("turn 0 with read_history, scope tools", self.requests[-1]["messages"][2]["content"])
+        self.assertNotIn(history_prompts.HISTORY_OMITTED, self.requests[-1]["messages"][0]["content"])
         self.assertNotIn("context_limit_tokens", self.requests[-1])
         self.assertEqual(self.requests[-1]["decoding"]["max_tokens"], 1024)
         saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
@@ -281,7 +277,7 @@ class AutoRetryTests(ChatFixture):
         self.assertEqual(first[-2]["reasoning_content"], "Plan")
         self.assertNotIn("reasoning_content", shorter[-2])
         self.assertEqual(shorter[-2:], compacted[-2:])
-        self.assertIn("turns[0].messages[2].content", compacted[2]["content"])
+        self.assertIn("turn 0 with read_history, scope tools", compacted[2]["content"])
 
     def test_first_request_and_reopen_delete_and_restore_boundary(self):
         self.window = None
@@ -294,7 +290,7 @@ class AutoRetryTests(ChatFixture):
         self.assertEqual(first["metadata"]["transcript"]["state"], "nothing_omitted")
         self.assertEqual(retry["metadata"]["transcript"]["state"], "available")
         self.assertNotIn("reuse", traces[1])
-        self.assertIn("turns[0].messages[2].content", retry["request"]["messages"][2]["content"])
+        self.assertIn("turn 0 with read_history, scope tools", retry["request"]["messages"][2]["content"])
         self.assertNotIn("context_limit_tokens", self.requests[-1])
         url = f"{self.path}/turns/{final['turn_id']}"
         app.state.conversations.clear()
@@ -309,10 +305,9 @@ class AutoRetryTests(ChatFixture):
         self.assertEqual(self.requests[-1]["messages"][2], first["request"]["messages"][2])
 
     def test_retry_shows_only_a_notice_and_preserves_original_turns(self):
-        for state in ("available", "off", "too_large"):
+        for state in ("available", "off"):
             linked = state == "available"
-            with self.subTest(state=state), patch("app.agent.tool_loop.MAX_CHAT_BYTES",
-                                                 1 if state == "too_large" else 8192):
+            with self.subTest(state=state):
                 self.path = self.chat()
                 self.set_settings(self.path, "auto", state != "off")
                 _, original = self.send(response("7" * 2200))
@@ -325,11 +320,9 @@ class AutoRetryTests(ChatFixture):
                 self.assertEqual(system["role"], "system")
                 self.assertNotIn("Earlier conversation", system["content"])
                 self.assertEqual(user["role"], "user")
-                notice = ("[Older history omitted. Answer self-contained questions directly."
-                          " Read /chat.json only for missing details from earlier turns.]"
-                          if linked else "[Older history omitted.]\n[Full history unavailable.]")
-                self.assertEqual(user["content"], notice + "\n\nQuestion")
-                self.assertEqual("/chat.json" in retry["request"]["instructions"], linked)
+                notice = history_prompts.HISTORY_OMITTED if linked else history_prompts.HISTORY_UNAVAILABLE
+                self.assertEqual(user["content"], notice + "Question")
+                self.assertEqual("read_history" in [t["function"]["name"] for t in retry["request"]["tools"]], linked)
                 app.state.conversations.clear()
                 saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
                 self.assertEqual((saved["placeholder_from"], saved["full_from"]), (1, 1))
@@ -340,12 +333,27 @@ class AutoRetryTests(ChatFixture):
                 self.assertEqual(self.requests[-1]["messages"][0], user)
                 self.assertEqual(self.requests[-1]["messages"][-1]["content"], "Question")
 
+    def test_read_history_after_compaction_and_reopening(self):
+        answer = "Kluis 73. " + "7" * 2200
+        self.send(response(answer))
+        search = response(tool_calls=[call("s", "search_history", queries=["kluis"])])
+        lookup = response(tool_calls=[call("h", "read_history", from_turn=0, to_turn=0)])
+        for prefix in ((REFUSED,), ()):
+            _, final = self.send(*prefix, search, lookup, response("73"))
+            found = json.loads(self.requests[-2]["messages"][-1]["content"])
+            self.assertEqual(found["matches"][0]["position"], 0)
+            self.assertEqual(final["type"], "done")
+            result = json.loads(self.requests[-1]["messages"][-1]["content"])
+            self.assertEqual(result["matches"], [{"position": 0, "user": "Question", "assistant": answer}])
+            app.state.conversations.clear()
+        self.runner.run.assert_not_called()
+
     def test_retry_can_drop_a_turn_with_an_omitted_tool_result(self):
         self.seed(1800)
         self.window = 8192
         traces, final = self.send(REFUSED, response("Recovered"))
         first, retry = [trace["exchange"] for trace in traces]
-        self.assertIn("turns[0].messages[2]", first["request"]["messages"][2]["content"])
+        self.assertIn("turn 0 with read_history, scope tools", first["request"]["messages"][2]["content"])
         self.assertEqual(retry["metadata"]["history_messages"], 0)
         self.assertEqual(retry["request"]["messages"][1]["content"], history_prompts.HISTORY_OMITTED + "Question")
         saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()
@@ -365,13 +373,11 @@ class AutoRetryTests(ChatFixture):
         first, last = [trace["exchange"] for trace in traces]
         self.assertEqual(traces[1]["reuse"], len(first["request"]["messages"]))
         self.assertEqual(first["request"]["messages"][1]["content"], history_prompts.HISTORY_OMITTED + "Question")
-        self.assertEqual(last["metadata"]["transcript"]["state"], "no_eligible_tools")
+        self.assertEqual(last["metadata"]["transcript"]["state"], "available")
         self.assertEqual(last["request"]["instructions"], first["request"]["instructions"])
-        self.assertIn("/chat.json", last["request"]["instructions"])
+        self.assertEqual(last["request"]["tools"], first["request"]["tools"])
         self.assertEqual(last["request"]["messages"][-1]["role"], "tool")
-        snapshot = json.loads(self.runner.run.await_args.kwargs["chat_json"])
-        self.assertEqual(snapshot["turns"][0]["messages"][1]["content"], "7" * 8500)
-        self.assertEqual(snapshot["turns"][1]["messages"][0]["content"], "Question")
+        self.assertNotIn("chat_json", self.runner.run.await_args.kwargs)
 
     @patch("app.upstreams.llm.client.LLMPool.selector_window", side_effect=TimeoutError("private detail"))
     def test_selection_timeout_is_visible_only_on_the_affected_round(self, window):
@@ -402,17 +408,16 @@ class AutoRetryTests(ChatFixture):
         self.assertEqual(first["metadata"]["history_messages"], 6)
         history = first["request"]["messages"][:6]
         self.assertEqual(history[0]["content"], history_prompts.HISTORY_OMITTED + history_prompts.HISTORY_START + "Question")
-        self.assertIn("Opening.\n\n[Middle omitted. See /chat.json at turns[0].]", history[1]["content"])
+        self.assertIn("Opening.\n\n[Middle omitted. See turn 0 with read_history.]", history[1]["content"])
         self.assertTrue(history[1]["content"].endswith("Closing."))
         self.assertEqual(history[2], {"role": "user", "content": history_prompts.HISTORY_END + "Question"})
         self.assertEqual([m["content"] for m in history[3::2]], ["Second", "Third"])
         self.assertEqual(traces[1]["reuse"], 8)
-        snapshot = json.loads(self.runner.run.await_args.kwargs["chat_json"])
-        self.assertEqual(snapshot["turns"][0]["messages"][1]["content"], long_answer)
         def saved(turn):
             return self.client.get(f"{self.path}/turns/{turn['turn_id']}").json()
         self.assertEqual(saved(final)["selection"], {"positions": [0], "shortened_before": 1})
         self.assertNotIn("selection", saved(original))
+        self.assertEqual(saved(original)["messages"][1]["content"], long_answer)
         app.state.conversations.clear()
         _, follow = self.send(response("Again"))
         self.assertEqual(self.requests[-1]["messages"][:6], history)

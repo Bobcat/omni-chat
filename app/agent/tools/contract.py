@@ -51,15 +51,12 @@ class PreparedCall:
     ready: Future[float] | None = None
     publication: str | None = None
     file_changes: dict | None = None
-    chat_json: bytes | None = field(default=None, repr=False)
 
-    async def timed_run(self, tool: dict, chat_json: bytes | None = None) -> Any:
-        self.chat_json = chat_json
+    async def timed_run(self, tool: dict) -> Any:
         start = monotonic()
         try:
             return await self.run()
         finally:
-            self.chat_json = None
             end = monotonic()
             if self.ready is not None:
                 admitted = self.ready.result() if self.ready.done() else end

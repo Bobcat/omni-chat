@@ -17,7 +17,6 @@ from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
 from app.agent.tools.contract import ToolError
 from app.chats.files import TemporaryFiles
-from app.chats.turns import ChatJSON
 from app.config import TemporaryChatOptions
 from app.main import app
 from app.upstreams.sandbox.client import ProgramResult
@@ -84,7 +83,7 @@ class ImageLoopTests(ImageFixture):
         self.assertEqual(task["files"], (Entry("input/image", b"original", 0),))
         self.assertNotIn("key.png", task["code"])
         self.assertEqual(task["output_limit"], RGB_LIMIT)
-        self.assertIsNone(task.get("chat_json"))
+        self.assertNotIn("chat_json", task)
         self.assertEqual(self.client.get(self.path + "/output/rgb").status_code, 404)
         for request in self.requests[1:]:
             item, = images(request)
@@ -111,7 +110,7 @@ class ImageLoopTests(ImageFixture):
         for mode in ("none", "minimal", "placeholder", "full", "auto"):
             self.assertFalse(any(isinstance(m["content"], list) for m in model_history([turn], mode)))
         self.assertIn("key.png", str(self.requests[-1]))
-        for data in (events, saved, self.requests[-1], ChatJSON([turn]).render()):
+        for data in (events, saved, self.requests[-1], turn.to_json().encode()):
             self.assertNotIn("base64", str(data))
         self.assertEqual(self.runner.run.await_count, 2)
 

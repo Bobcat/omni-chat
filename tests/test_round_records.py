@@ -106,7 +106,7 @@ class RoundRecordTests(ChatFixture):
         self.assertEqual(self.requests[-1]["messages"][:-2], turn.messages)
         self.assertNotIn("reasoning", repr(turn.messages))
 
-    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", False)
+    @patch("app.agent.tool_loop.HISTORY_TOOLS", False)
     def test_failed_final_stream_keeps_partial_reasoning_without_an_assistant_message(self):
         self.set_settings(self.path, "none")
         self.replies.extend([

@@ -15,7 +15,7 @@ from saved_turn import CODE, HOSTILE, SAVED
 CALL = SAVED["messages"][1]["tool_calls"][0]
 TOOLS = [{"type": "function", "function": {"name": name, "description": HOSTILE}}
          for name in ("web_search", "bash")]
-AVAILABLE = {"state": "available", "bytes": 184320}
+AVAILABLE = {"state": "available"}
 CLOSED = {"state": "no_eligible_tools"}
 QUESTION = "Calculate."
 FIRST_PROMPT = "First\n" + ("x" * 130 + "\n") * 40
@@ -180,7 +180,7 @@ def exercise(browser, url, public, screenshots):
                 capture = exchange(1, BASE)
                 capture["exchange"]["request"]["instructions"] = "Second reply"
                 capture["exchange"]["metadata"].update(state="prepared", error_code="model_error", selection_error="timeout")
-                capture["exchange"]["metadata"]["transcript"] = {"state": "too_large"}
+                capture["exchange"]["metadata"]["transcript"] = {"state": "server"}
                 del capture["exchange"]["response"]
                 stream += [capture, {"type": "error", "unsaved": True, "message": "Save failed"}]
             elif len(requests) == 3:
@@ -218,8 +218,8 @@ def exercise(browser, url, public, screenshots):
     expect(panel).to_contain_text("Cached 0 · Output Unknown")
     expect(panel.locator(".turn-context")).to_have_text("Context · system")
     expect(panel.get_by_text("Earlier question", exact=True)).to_be_hidden()
-    available = "chat.json access · On · Available · " + page.evaluate("(184320).toLocaleString()") + " bytes"
-    closed = "chat.json access · On · Unavailable · no eligible tools"
+    available = "History tools · On · Available"
+    closed = "History tools · On · Unavailable · no eligible tools"
     expect(panel).to_contain_text(available)
     for title in ("System prompt", "Tools (2)"):
         panel.get_by_text(title, exact=True).click()
@@ -331,7 +331,7 @@ def exercise(browser, url, public, screenshots):
     expect(btn("Turn")).to_be_disabled()
     expect(panel).to_contain_text("Second reply")
     expect(panel.locator(".turn-rounds")).to_be_hidden()
-    expect(panel).to_contain_text("chat.json access · On · Unavailable · over 8 MiB")
+    expect(panel).to_contain_text("History tools · On · Unavailable · server")
     expect(panel).to_contain_text("History selection failed · timeout")
     btn("Prompt").click()
     expect(panel).to_contain_text("Rendered prompt unavailable for this round")

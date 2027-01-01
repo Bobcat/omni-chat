@@ -5,7 +5,7 @@
   "web_fetch": false,
   "view_image": false,
   "tool_history_mode": "auto",
-  "sandbox_chat_json": false,
+  "history_tools": false,
   "limits": {
     "message_chars": 16000,
     "chat_title_chars": 80,
@@ -36,6 +36,7 @@
     "search_calls_per_reply": 4,
     "fetch_calls_per_reply": 4,
     "image_calls_per_reply": 4,
+    "history_calls_per_reply": 6,
     "search_timeout_s": 8,
     "search_query_chars": 96,
     "search_days": 365,

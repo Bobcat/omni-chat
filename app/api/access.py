@@ -73,12 +73,6 @@ def files_enabled(request: HTTPConnection) -> bool:
             and (is_direct_local_request(request) or (getattr(state, "public_files", False) and public_request(request))))
 
 
-def file_restriction(request: HTTPConnection) -> str | None:
-    if files_enabled(request):
-        return None
-    return "server" if getattr(request.app.state, "sandbox_pool", None) is None else "profile"
-
-
 def guest_owner(connection: HTTPConnection) -> str | None:
     return connection.app.state.chat_store.owner(connection.cookies.get(GUEST_COOKIE))
 

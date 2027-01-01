@@ -20,8 +20,9 @@ from app.agent.prompts.reply import TITLE_INSTRUCTIONS
 from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
 from app.agent.tools.contract import ReplyTool
+from app.agent.tools.history import History
 from app.api.access import (
-    file_restriction, files_enabled, has_operator_access, is_direct_local_request, renew_guest, require_chat,
+    files_enabled, has_operator_access, is_direct_local_request, renew_guest, require_chat,
     require_same_origin,
 )
 from app.api.models import reply_controls
@@ -82,10 +83,15 @@ def reply_tools(
     if (fetch or view) and (not has_operator_access(connection)
                             or state.llm_pool.is_remote_chat_model(model or conversation.model)):
         fetch, view = None, False
+    history = None
+    if chat_id:
+        history = History(tuple(conversation.turns), lambda: state.chat_store.owns_chat(owner, chat_id))
+    elif temporary and files:
+        history = History(tuple(conversation.turns), files.owned)
     return select_reply_tools(
         state.web_search, owner=owner, first_source=conversation.next_source,
         runner=runner, files=files if enabled else None, public=public,
-        fetch=fetch, view_image=view,
+        fetch=fetch, view_image=view, history=history,
     )
 
 
@@ -224,7 +230,7 @@ async def send_message(
             async with aclosing(conversation.reply(
                 state.llm_pool, text, handlers=reply_tools(request, owner, conversation, chat_id=chat["id"]),
                 request_id=request_id, uploads=uploads, public=public, on_unsaved_stop=unsaved_stop,
-                controls=controls, settings=chat["settings"], file_restriction=file_restriction(request),
+                controls=controls, settings=chat["settings"],
                 trace_pool="dev" in request.query_params,
             )) as events:
                 async for event in events:

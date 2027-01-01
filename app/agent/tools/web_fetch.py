@@ -28,7 +28,7 @@ def user_turn(url, users):
 
 
 class FetchTurn:
-    file_access = False  # Only Bash receives a transcript.
+    file_access = False
 
     def __init__(self, client: FetchClient, sources: Sources, owner, files, search):
         self.client, self.sources, self.owner, self.files = client, sources, owner, files

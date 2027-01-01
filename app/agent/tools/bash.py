@@ -88,7 +88,7 @@ class Bash(ReplyTool):
                     snapshot = await self.files.load() if self.files else ()
                     result = await self.runner.run(
                         timer.when(), code=code, fairness_key=self.owner, on_admitted=admitted,
-                        files=snapshot, public=self.public, chat_json=prepared.chat_json,
+                        files=snapshot, public=self.public,
                     )
                     if (self.files and result.output is not None and result.exit_code is not None
                             and not result.stop_reason and not result.files_error):

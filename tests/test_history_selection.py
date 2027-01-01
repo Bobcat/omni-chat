@@ -11,7 +11,7 @@ from app.agent.history.render import model_history, selected_history
 from app.agent.history.selection import _batches, select_history
 from app.agent.history.tokens import message_tokens, prose_tokens
 from app.agent.prompts import history as prompts
-from app.chats.turns import ChatJSON, ChatTurn
+from app.chats.turns import ChatTurn
 from app.upstreams.llm.client import LLMPool, PoolError
 from test_chat_json import records
 from test_compaction import batch, exchange, question
@@ -26,7 +26,7 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(plan.bounds, (0, 32))
             history = model_history(turns, "auto", 32, True)
             self.assertEqual([m["content"] for m in history if m["role"] == "user"], [t.user for t in turns])
-            self.assertIn("turns[31].messages[3]", str(history))
+            self.assertIn("turn 31 with read_history, scope tools", str(history))
             self.assertFalse(plan.rooms)
 
     def test_keep_latest_result_when_shortening_its_predecessor_makes_room(self):
@@ -46,7 +46,7 @@ class SelectionTests(unittest.TestCase):
         turns = [exchange(i, 20) for i in range(4)]
         for t in turns:
             t.messages[1]["content"] = "First.\n\n" + "middle " * 300 + "\n\nLast."
-        original = ChatJSON(turns).render()
+        original = [t.to_json() for t in turns]
         cut, saved = fit_selection(turns, range(4), {4: 850})
         self.assertEqual(cut, 4)
         self.assertEqual(saved, {"positions": [0, 1, 2, 3], "shortened_before": 3})
@@ -59,13 +59,13 @@ class SelectionTests(unittest.TestCase):
             self.assertIn("Last.", messages[1]["content"])
             self.assertNotIn("middle", messages[1]["content"])
             self.assertIn("middle", messages[-1]["content"])
-            self.assertEqual("/chat.json at turns[0]" in str(messages), access)
+            self.assertEqual("turn 0 with read_history" in str(messages), access)
         turns[0].messages[0]["content"] += "a" * 3000
         _, small = fit_selection(turns, range(4), {4: 400})
         self.assertEqual(small["positions"], [1, 2, 3])
         self.assertTrue(turns[0].user.endswith("a" * 3000))
         turns[0].messages[0]["content"] = "Question 0"
-        self.assertEqual(ChatJSON(turns).render(), original)
+        self.assertEqual([t.to_json() for t in turns], original)
 
     def test_use_only_the_space_needed_within_the_target(self):
         turns = [exchange(i, 30) for i in range(7)]

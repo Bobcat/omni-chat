@@ -52,7 +52,7 @@ class DeleteTurnTests(ChatFixture):
                     self.store.expire_guests()
                 self.assertEqual(self.store.path.read_bytes().count(marker.encode()), 0)
 
-    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", True)
+    @patch("app.agent.tool_loop.HISTORY_TOOLS", True)
     def test_delete_keeps_files_and_request_id_but_no_content_in_history_or_snapshot(self):
         self.set_settings(self.path, "full")
         upload = self.path + "/input/report.pdf"
@@ -89,7 +89,7 @@ class DeleteTurnTests(ChatFixture):
         self.assertEqual(self.client.get(self.path).json()["title"], "Repeat.")
         call = self.runner.run.await_args.kwargs
         self.assertEqual({e.path: e.data for e in call["files"]}, {"input/report.pdf": b"current", "output/x": b"report"})
-        self.assertIsNone(call["chat_json"])
+        self.assertNotIn("chat_json", call)
         self.assertNotIn("private result", str(self.requests[-2]))
         self.assertIn("/input/report.pdf", str(self.requests[-2]))
         self.assertNotIn("Read this.", str(self.requests[-2]))

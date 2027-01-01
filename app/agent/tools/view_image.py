@@ -12,7 +12,7 @@ from app.upstreams.sandbox.image import MAX_IMAGE_BYTES, decode_image
 
 
 class ViewImage:
-    file_access = False  # Never send /chat.json to the decoder.
+    file_access = False
     definition = {"type": "function", "function": {
         "name": "view_image", "description": prompts.VIEW_IMAGE_DESCRIPTION,
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}},

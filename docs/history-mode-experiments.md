@@ -126,7 +126,7 @@ Use local models only. Analyse the results afterwards.
    Check which messages reveal the answer or method. Test the mount and
    instructions in both states.
 2. Use the local runner `tests/evals/eval_history_modes.py` based
-   on the [earlier evaluation](../tests/evals/eval_chat_json.py). Enable
+   on the [earlier evaluation](https://github.com/Bobcat/omni-chat/blob/4183a0d7bd19e908f8a2024f1bc071b1262246c9/tests/evals/eval_chat_json.py). Enable
    `SANDBOX_CHAT_JSON` in the test process. Pass `tool_history_mode` and
    `transcript_access` through `ChatSettings` to `Conversation.reply()`.
    Use synthetic data. Offer Python and Bash through Sandbox Pool.

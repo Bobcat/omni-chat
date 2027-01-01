@@ -83,7 +83,7 @@ def prepare_batch(calls, tools, handlers, unavailable, *, refused: bool, users) 
     return ToolBatch(batch)
 
 
-async def run_batch(batch: ToolBatch, turn: ChatTurn, chat_json: bytes | None, *,
+async def run_batch(batch: ToolBatch, turn: ChatTurn, *,
                     temporary: bool, charge: Callable | None) -> AsyncGenerator[dict, None]:
     round_number = turn.rounds[-1]["number"]
     tasks = {}
@@ -103,7 +103,7 @@ async def run_batch(batch: ToolBatch, turn: ChatTurn, chat_json: bytes | None, *
         try:
             result = handler.finish(tasks[call_id].result())
         except ToolError as exc:
-            # Finished calls can retain the chat and file snapshots through chained tracebacks.
+            # Finished calls can retain file snapshots through chained tracebacks.
             error = exc
             while error is not None:
                 clear_frames(error.__traceback__)
@@ -122,9 +122,7 @@ async def run_batch(batch: ToolBatch, turn: ChatTurn, chat_json: bytes | None, *
             else:
                 if "query" in prepared.activity:
                     tool["query"] = prepared.activity["query"]
-                tasks[call_id] = asyncio.create_task(prepared.timed_run(
-                    tool, chat_json if handler.file_access else None,
-                ))
+                tasks[call_id] = asyncio.create_task(prepared.timed_run(tool))
                 status = "waiting" if prepared.ready is not None else "started"
                 yield tool_event(round_number, tool, status, **prepared.activity)
 
@@ -160,8 +158,6 @@ async def run_batch(batch: ToolBatch, turn: ChatTurn, chat_json: bytes | None, *
                 batch.discard_on_stop = True
         raise
     finally:
-        # A failed task's traceback can outlive this generator.
-        chat_json = None
         for tool, _, prepared, _ in batch.items:
             key = tool["call_id"]
             tool["files"] = (prepared and prepared.publication) or "unchanged"

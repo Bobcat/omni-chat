@@ -66,7 +66,7 @@ def _saving(old: ChatTurn, current: ChatTurn, position: int | None) -> int:
 
 
 def fit_selection(turns, positions, rooms):
-    # Prefix costs include possible file pointers. Only positions before a cut count against it.
+    # Prefix costs include possible turn references. Only positions before a cut count against it.
     stop = max(rooms)
     ids = sorted(i for i in positions if i < stop)
     full, short, saved = [0], [0], [0]
@@ -103,20 +103,20 @@ class Plan:
 
 
 def compact(turns: list[ChatTurn], turn: ChatTurn, active: list[dict], header: int,
-            reserve: int, linked: bool, *, retry: bool = False) -> Plan:
+            reserve: int, linked: bool, *, retry: bool = False, reader_tokens: int = 0) -> Plan:
     """Choose history boundaries and room for selected exchanges within the target."""
     window = turn.context_window
     eligible = [i for i, t in enumerate(turns) if t.status != "failed"]
     previous = turn if retry else (turns[eligible[-1]] if eligible else None)
     size = None
     start = full = 0
-    lookup = tokens(prompts.CHAT_JSON_INSTRUCTIONS) if linked else 0
+    lookup = reader_tokens if linked else 0
     if (previous and previous.mode == "auto" and previous.full_from is not None
             and previous.model == turn.model and previous.context_window == window):
         start, full = previous.placeholder_from, previous.full_from
+        if full:
+            header += lookup
         if not retry:
-            if full:
-                header += lookup
             last = previous.rounds[-1] if previous.rounds else {}
             state = last.get("transcript", {}).get("state")
             if not full or state is None or (state == "available") == linked:

@@ -668,7 +668,7 @@ class TemporaryChatTests(ChatFixture):
             self.assertFalse(session.chat.turns or session.turns)
         self.assert_empty_store()
 
-    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", False)
+    @patch("app.agent.tool_loop.HISTORY_TOOLS", False)
     def test_structured_history_stays_in_temporary_session_and_is_removed_on_close(self):
         self.registry.options = self.registry.options.model_copy(update={"bash_python": True})
         call = {"id": "p", "type": "function", "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}}
