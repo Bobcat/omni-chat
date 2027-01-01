@@ -354,7 +354,7 @@
             <label><input type="radio" name="mode" value="auto" required>
               <span>Auto (compaction)<small>Start in Full. Shorten older turns when space runs low.</small></span></label>
             <label><input type="radio" name="mode" value="full">
-              <span>Full<small>Keep calls, arguments and recorded results. No /chat.json.</small></span></label>
+              <span>Full<small>Keep calls, arguments and recorded results.</small></span></label>
             <label><input type="radio" name="mode" value="placeholder">
               <span>Placeholder<small>Keep calls and arguments. Replace each result with its status.</small></span></label>
             <label><input type="radio" name="mode" value="minimal">
@@ -362,8 +362,8 @@
             <label><input type="radio" name="mode" value="none">
               <span>None<small>Keep the question and answer.</small></span></label>
           </fieldset>
-          <label><span>Allow access to chat.json<small>Let the model look up earlier conversation details
-            that are missing from its context.</small>
+          <label><span>Allow history tools<small>Let the model search and read earlier turns in this chat
+            when history is missing from its context.</small>
             <small class="restriction"></small></span>
             <input type="checkbox" name="access" role="switch"></label>
           <small role="status"></small>
@@ -391,7 +391,7 @@
         </button>
         <button id="open-new-chats" type="button" aria-labelledby="open-new-chats-title">
           <span><strong id="open-new-chats-title">New chats</strong>
-            <small>History mode and file access</small></span>
+            <small>History mode and history tools</small></span>
         </button>
       </div>
     </dialog>

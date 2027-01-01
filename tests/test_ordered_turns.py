@@ -37,7 +37,7 @@ class OrderedTurnTests(ChatFixture):
         reply = self.client.post(f"{self.path}/messages", json=self.body, **kwargs)
         return [json.loads(line) for line in reply.text.splitlines()][-1]
 
-    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", False)
+    @patch("app.agent.tool_loop.HISTORY_TOOLS", False)
     def test_timeout_before_first_word_saves_only_question_and_failed_round(self):
         self.set_settings(self.path, "none")
 

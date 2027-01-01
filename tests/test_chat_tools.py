@@ -270,6 +270,7 @@ class ChatToolTests(ChatFixture):
             self.assertNotIn("attachment", json.dumps([request["tools"], request["messages"]]))
         self.assertNotRegex(json.dumps(self.requests), r"/input\.csv|transcrib|create_csv")
 
+    @patch("app.agent.tool_loop.HISTORY_TOOLS", True)
     @patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "minimal")
     def test_bash_and_python_share_the_runner_and_stay_local(self):
         chat = self.chat()
@@ -304,8 +305,7 @@ class ChatToolTests(ChatFixture):
         for call in self.runner.run.await_args_list:
             self.assertEqual(call.kwargs["fairness_key"], owner)
             self.assertEqual(set(call.kwargs),
-                             {"code", "fairness_key", "on_admitted", "files", "public", "chat_json"})
-            self.assertIsNone(call.kwargs["chat_json"])
+                             {"code", "fairness_key", "on_admitted", "files", "public"})
             self.assertFalse(call.kwargs["public"])
             self.assertEqual(call.kwargs["files"], ())
 
@@ -314,7 +314,7 @@ class ChatToolTests(ChatFixture):
         with closing(TestClient(app, base_url=PUBLIC, headers={"Origin": PUBLIC, "Cookie": cookie})) as exposed:
             response = exposed.post(f"{chat}/messages", json={"text": "Hi."})
         self.assertIn('"type": "done"', response.text)
-        self.assertNotIn("tools", self.requests[-1])
+        self.assertEqual([t["function"]["name"] for t in self.requests[-1]["tools"]], ["search_history", "read_history"])
         self.assertNotIn(reply_prompts.CHAT_FILE_INSTRUCTIONS, self.requests[-1]["instructions"])
         summary = "[Tools used: bash (succeeded), bash (succeeded)]\n\nResult."
         self.assertEqual(self.requests[-1]["messages"][1]["content"], summary)
@@ -324,7 +324,7 @@ class ChatToolTests(ChatFixture):
         response = self.client.post(f"{chat}/messages", json={"text": "Hi."})
         self.assertIn('"type": "done"', response.text)
         self.assertTrue(self.requests[-1]["allow_remote"])
-        self.assertEqual([tool["function"]["name"] for tool in self.requests[-1]["tools"]], expected_tools)
+        self.assertEqual([tool["function"]["name"] for tool in self.requests[-1]["tools"]], ["bash", "search_history", "read_history"])
         self.assertEqual(self.requests[-1]["messages"][:-2], [
             {"role": "user", "content": "Calculate twice."},
             {"role": "assistant", "content": summary},

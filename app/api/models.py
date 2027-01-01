@@ -9,10 +9,10 @@ from pydantic import BaseModel, Field
 
 from app.agent.tool_loop import default_chat_settings
 from app.api.access import (
-    file_restriction, has_operator_access, is_direct_local_request, require_chat, require_same_origin,
+    has_operator_access, is_direct_local_request, require_chat, require_same_origin,
     temporary_public_request,
 )
-from app.config import LIMITS, SANDBOX_CHAT_JSON
+from app.config import HISTORY_TOOLS, LIMITS
 from app.upstreams.llm.client import LLMPool, ModelLoadRejected, PoolError
 
 router = APIRouter()
@@ -148,7 +148,7 @@ async def list_models(request: Request, response: Response) -> dict:
     default = preferred_model(preferences, models)
     result = {"default_model": default, "models": list(models), "model_controls": models,
               "unloaded_models": unloaded, "chat_defaults": default_chat_settings(),
-              "transcript_blocked": file_restriction(request) if SANDBOX_CHAT_JSON else "server"}
+              "transcript_blocked": None if HISTORY_TOOLS else "server"}
     switch = getattr(request.app.state, "model_switch", None)
     if switch is not None and operator:
         result.update(locked_model=switch.locked_model, loadable_models=loadable_models(catalog, switch.locked_model))

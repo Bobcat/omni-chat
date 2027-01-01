@@ -88,7 +88,7 @@ def exercise(browser, url, *, public, mobile, screenshots):
     expect(defaults.get_by_role("radio", name="Auto (compaction)")).to_be_checked()
     expect(access).to_be_checked()
     expect(access).to_have_accessible_description(
-        "Let the model look up earlier conversation details that are missing from its context.")
+        "Let the model search and read earlier turns in this chat when history is missing from its context.")
     expect(defaults.get_by_role("button")).to_have_count(0)
     full = defaults.get_by_role("radio", name="Full")
     full.check()
@@ -209,7 +209,7 @@ def exercise(browser, url, *, public, mobile, screenshots):
     expect(dialog).to_be_hidden()
     assert writes == ["first"] and chats == {"first": {**ON, "tool_history_mode": "auto"}, "second": OFF}
     expect(draft).to_have_value("Keep this draft.")
-    blocked = "profile" if public else "server"
+    blocked = "server"
     load(page)
     sidebar()
     open_options()

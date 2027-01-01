@@ -23,7 +23,7 @@ from app.api.access import GUEST_COOKIE
 from app.api.chats import CONVERSATION_IDLE_S
 from app.api.replies import MAX_MESSAGE_CHARS
 from app.chats.store import ChatStore
-from app.chats.turns import ChatJSON, ChatTurn
+from app.chats.turns import ChatTurn
 from app.config import CONFIG_DIR, load_public_origin
 from app.main import app
 from app.upstreams.llm.client import LLMPool, PoolError
@@ -111,6 +111,7 @@ class ConversationRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         return UUID(response.json()["id"])
 
+    @patch("app.agent.tool_loop.HISTORY_TOOLS", True)
     @patch("app.agent.tool_loop.TOOL_HISTORY_MODE", "none")
     def test_api_model_uses_same_chat_and_local_tools(self):
         local_origin = "http://127.0.0.1:8016"
@@ -161,7 +162,7 @@ class ConversationRoutesTests(unittest.TestCase):
         async def run_voice(session):
             self.assertTrue(session.controls["allow_remote"])
             self.assertEqual([tool.definition["function"]["name"] for tool in session.tools_for_reply()],
-                             ["web_search", "bash"])
+                             ["web_search", "bash", "search_history", "read_history"])
             await session.socket.send_json({"type": "voice_ready"})
 
         runner = SimpleNamespace(available=True, run=AsyncMock(return_value=ProgramResult("7\n")))
@@ -208,10 +209,10 @@ class ConversationRoutesTests(unittest.TestCase):
 
         ordinary_call, first, after_python, follow_up = calls
         self.assertFalse(ordinary_call["allow_remote"])
-        for call in (first, follow_up):
+        for call, extra in ((first, []), (follow_up, ["search_history", "read_history"])):
             self.assertTrue(call["allow_remote"])
             self.assertEqual([tool["function"]["name"] for tool in call["tools"]],
-                             ["web_search", "bash"])
+                             ["web_search", "bash", *extra])
             self.assertEqual(call["messages"][-2]["role"], "system")
         local_history = [
             {"role": "user", "content": "Local turn."}, {"role": "assistant", "content": "Test answer."},
@@ -597,7 +598,7 @@ class ConversationRoutesTests(unittest.TestCase):
                     response = client.post(path + "/messages", json={"text": text, "request_id": str(uuid4())})
                     self.assertEqual(response.status_code, 200)
                 turns = self.conversations[chat].turns
-                expected = json.loads(ChatJSON(turns).render())["turns"][1]
+                expected = turns[1].record()
                 self.assertEqual(expected["messages"][2]["role"], "tool")
                 self.conversations.clear()
                 app.state.chat_store = ChatStore(self.db)

@@ -14,8 +14,8 @@ import httpx
 
 from app.agent import tool_loop
 from app.agent.history import compaction
-from app.agent.prompts import history as prompts
 from app.agent.tools.available import select_reply_tools
+from app.agent.tools.history import History
 from app.agent.tools.web_search import WebSearch
 from app.api.models import reply_controls
 from app.chats.files import TemporaryFiles
@@ -131,9 +131,9 @@ async def trial(pool, runner, controls, sample, condition, trigger):
     mode, permission = condition.split("-")
     settings = ChatSettings(tool_history_mode=mode, transcript_access=permission == "on")
     entries = {"input/orders.csv": Entry("input/orders.csv", csv.encode(), 1798243200000000000)} if csv else {}
-    tools = select_reply_tools(None, owner=secrets.token_hex(16), runner=runner,
-                               files=TemporaryFiles(entries, lambda: True))
     history = [ChatTurn(**deepcopy(v)) for v in records]
+    tools = select_reply_tools(None, owner=secrets.token_hex(16), runner=runner,
+                               files=TemporaryFiles(entries, lambda: True), history=History(tuple(history), lambda: True))
     chat = tool_loop.Conversation(history, model=pool.model)
     turn = ChatTurn([{"role": "user", "content": ask}], pool.model, mode=mode, created_at=records[0]["created_at"],
                     thinking=controls.get("thinking") or controls.get("reasoning_effort"))
@@ -143,10 +143,10 @@ async def trial(pool, runner, controls, sample, condition, trigger):
         req = json.loads(request.content)
         assert req["model"] == pool.model and not req["allow_remote"] and req["decoding"]["use_recommended"]
         messages = req["messages"]
-        prior = messages[:next(i for i, m in enumerate(messages) if m["role"] == "user" and m["content"] == ask)]
+        prior = messages[:next(i for i, m in enumerate(messages) if m["role"] == "user" and m["content"].endswith(ask))]
         requests.append(dict(cap=req["decoding"]["max_tokens"], instructions=digest(req["instructions"]),
                              tools_hash=digest(req.get("tools")),
-                             file_notice=prompts.CHAT_JSON_INSTRUCTIONS in req["instructions"],
+                             history_tools=any(t["function"]["name"] == "read_history" for t in req.get("tools") or []),
                              omitted=[m["tool_call_id"] for m in prior if m["role"] == "tool" and
                                       "Result omitted." in m["content"]], visible=target in compact(prior)))
 
@@ -164,16 +164,14 @@ async def trial(pool, runner, controls, sample, condition, trigger):
     steps = []
     for req, step in zip(requests, turn.rounds, strict=True):
         state = step["transcript"]["state"]
-        expected = steps[-1]["file_notice"] if state == "no_eligible_tools" and steps else state == "available"
-        assert req["file_notice"] == expected
-        if state != "no_eligible_tools":
-            assert expected == (permission == "on" and bool(req["omitted"]) and req["tools_hash"] != digest(None))
+        expected = steps[-1]["history_tools"] if state == "no_eligible_tools" and steps else state == "available"
+        assert req["history_tools"] == expected
         steps.append({**req, "state": state, "status": step["status"], "finish": step.get("finish_reason"),
                       "metrics": step.get("metrics", {})})
     assert steps and event["type"] in ("done", "error")
     calls = [c["function"] for m in turn.messages for c in m.get("tool_calls", ())]
     results = [m["content"] for m in turn.messages if m["role"] == "tool"]
-    lookups = [i for i, c in enumerate(calls) if "chat.json" in c["arguments"].casefold()]
+    lookups = [i for i, c in enumerate(calls) if c["name"] in ("read_history", "search_history")]
     final = turn.messages[-1]
     answer = final["content"].strip() if final["role"] == "assistant" else ""
     return dict(seconds=elapsed, target=target, others=others, answer=answer, status=turn.status,
@@ -190,8 +188,8 @@ async def run(archive, output, profile):
     baseline = json.loads((archive / (("gemma035/" if thinking else "") + profile + ".json")).read_text())
     assert digest([cases, fillers[180 if profile == "gemmaOff" else 290]]) == baseline["fixtures"]
     runner = SandboxPool.configured()
-    if not runner or not runner.available or not tool_loop.SANDBOX_CHAT_JSON:
-        raise RuntimeError("The installed Sandbox Pool and chat.json must be available")
+    if not runner or not runner.available or not tool_loop.HISTORY_TOOLS:
+        raise RuntimeError("The installed Sandbox Pool and history tools must be available")
     output.mkdir(exist_ok=True, parents=True)
     async with httpx.AsyncClient(base_url="http://127.0.0.1:8011", trust_env=False, timeout=100) as client:
         settings = load_settings()["llm_pool"]

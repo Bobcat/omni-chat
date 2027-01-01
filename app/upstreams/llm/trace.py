@@ -77,7 +77,7 @@ class PoolTrace:
                     metadata[key] = step[key]
             if "transcript" in step:
                 metadata["transcript_access"] = self.transcript_access
-                metadata["transcript"] = _fields(step["transcript"], "state", "bytes")
+                metadata["transcript"] = _fields(step["transcript"], "state")
             if error:
                 metadata["error_code"] = error
             exchange = {"round": number, "metadata": metadata, "request": request}

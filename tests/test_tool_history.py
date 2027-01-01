@@ -61,18 +61,18 @@ class ToolHistoryTests(ChatFixture):
                 with self.assertRaisesRegex(ValueError, "tool_history_mode"):
                     config._process_settings()
 
-    def test_chat_mount_requires_an_explicit_boolean(self):
+    def test_history_tools_require_an_explicit_boolean(self):
         settings = json.loads((config.CONFIG_DIR / "settings.json").read_text())
-        self.assertIs(settings["sandbox_chat_json"], False)
+        self.assertIs(settings["history_tools"], False)
         for value in (True, False, 1, None, "false"):
-            with patch.object(config, "load_settings", return_value={**settings, "sandbox_chat_json": value}):
+            with patch.object(config, "load_settings", return_value={**settings, "history_tools": value}):
                 if type(value) is bool:
                     self.assertIs(config._process_settings()[2], value)
                 else:
-                    with self.assertRaisesRegex(ValueError, "sandbox_chat_json"):
+                    with self.assertRaisesRegex(ValueError, "history_tools"):
                         config._process_settings()
 
-    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", False)
+    @patch("app.agent.tool_loop.HISTORY_TOOLS", False)
     def test_exact_history_and_storage_across_modes_and_model_switches(self):
         for mode in ("none", "minimal", "placeholder", "full"):
             with self.subTest(mode=mode), patch(MODE, mode):
@@ -293,7 +293,7 @@ class ToolHistoryTests(ChatFixture):
         saved = self.client.get(chat).json()["turns"][-1]
         self.assertEqual([row["status"] for row in saved["tool_activity"]], ["failed", "failed", "completed"])
 
-    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", False)
+    @patch("app.agent.tool_loop.HISTORY_TOOLS", False)
     def test_multiple_rounds_replay_exact_pairs_without_reasoning_and_respect_mode_changes(self):
         chat = self.chat()
         self.runner.run.side_effect = [

@@ -4,7 +4,6 @@ import asyncio
 import json
 from unittest.mock import patch
 
-from app.agent.prompts import history as history_prompts
 from app.agent.prompts import reply as reply_prompts
 from app.agent.tool_loop import Conversation
 from app.agent.tools.bash import Bash
@@ -24,20 +23,19 @@ class TraceTests(ChatFixture):
         events = [json.loads(line) for line in result.text.splitlines()]
         return [e for e in events if e["type"] == "pool_trace"], events[-1]
 
-    def test_transcript_restrictions_match_the_saved_record_and_skip_encoding(self):
+    def test_transcript_restrictions_match_the_saved_record(self):
         path = self.chat()
         public = {"Host": "chat.example.test", "X-Forwarded-Proto": "https", "Origin": PUBLIC}
         for enabled, allow, public_files, runner, expected in (
             (False, True, True, self.runner, "off"),
             (False, False, False, self.runner, "off"),
             (True, False, False, self.runner, "server"),
-            (True, True, True, None, "server"),
-            (True, True, False, self.runner, "profile"),
+            (True, True, True, None, "nothing_omitted"),
+            (True, True, False, self.runner, "nothing_omitted"),
         ):
             with (self.subTest(state=expected, server=allow, profile=public_files),
                   patch.dict(app.state._state, {"public_files": public_files, "sandbox_pool": runner}),
-                  patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", allow),
-                  patch("app.agent.tool_loop.ChatJSON", side_effect=AssertionError("encoded"))):
+                  patch("app.agent.tool_loop.HISTORY_TOOLS", allow)):
                 self.client.headers.update(public)
                 self.set_settings(path, "none", enabled)
                 [trace], final = self.send(path, response("Done"))
@@ -53,8 +51,8 @@ class TraceTests(ChatFixture):
                     self.assertIn(reply_prompts.CHAT_FILE_INSTRUCTIONS, self.requests[-1]["instructions"])
                     self.assertEqual(self.requests[-1]["tools"][0]["function"]["name"], "bash")
 
-    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", True)
-    def test_snapshot_metadata_follows_actual_round_even_when_tools_close(self):
+    @patch("app.agent.tool_loop.HISTORY_TOOLS", True)
+    def test_history_tools_remain_available_when_sandbox_closes(self):
         path = self.chat()
         self.set_settings(path, "none")
         self.send(path, response(tool_calls=[PYTHON]), response("Done"))
@@ -65,34 +63,29 @@ class TraceTests(ChatFixture):
 
         self.runner.run.side_effect = finish
         traces, final = self.send(path, response(tool_calls=[PYTHON]), response("Done"))
-        raw = self.runner.run.await_args.kwargs["chat_json"]
-        expected = [{"state": "available", "bytes": len(raw)}, {"state": "no_eligible_tools"}]
+        expected = [{"state": "available"}] * 2
         saved = self.client.get(f"{path}/turns/{final['turn_id']}").json()
         self.assertEqual([step["transcript"] for step in saved["rounds"]], expected)
         self.assertEqual([t["exchange"]["metadata"]["transcript"] for t in traces], expected)
         first, second = [t["exchange"]["request"] for t in traces]
-        self.assertIn(history_prompts.CHAT_JSON_INSTRUCTIONS, first["instructions"])
+        self.assertIn("search_history", [t["function"]["name"] for t in first["tools"]])
         self.assertEqual(first["tools"], second["tools"])
         self.assertEqual(first["instructions"], second["instructions"])
-        self.assertEqual(second["tool_choice"], "none")
+        self.assertNotEqual(second.get("tool_choice"), "none")
         self.assertNotIn("transcript_access", json.dumps(self.requests))
 
-    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", True)
-    def test_available_without_a_tool_call_and_too_large_are_distinct(self):
+    @patch("app.agent.tool_loop.HISTORY_TOOLS", True)
+    def test_availability_recorded_even_without_a_tool_call(self):
         path = self.chat()
         self.set_settings(path, "none")
         first, _ = self.send(path, response(tool_calls=[PYTHON]), response("Done"))
         self.assertEqual(first[0]["exchange"]["metadata"]["transcript"], {"state": "nothing_omitted"})
         self.runner.run.reset_mock()
-        for limit, state in ((8 << 20, "available"), (1, "too_large")):
-            with patch("app.agent.tool_loop.MAX_CHAT_BYTES", limit):
-                [trace], final = self.send(path, response("Done"))
-                status = trace["exchange"]["metadata"]["transcript"]
-                self.assertEqual(status["state"], state)
-                saved = self.client.get(f"{path}/turns/{final['turn_id']}").json()
-                self.assertEqual(saved["rounds"][0]["transcript"], status)
-                self.assertEqual("bytes" in status, state == "available")
-                self.assertEqual("/chat.json" in self.requests[-1]["instructions"], state == "available")
+        [trace], final = self.send(path, response("Done"))
+        status = trace["exchange"]["metadata"]["transcript"]
+        self.assertEqual(status, {"state": "available"})
+        saved = self.client.get(f"{path}/turns/{final['turn_id']}").json()
+        self.assertEqual(saved["rounds"][0]["transcript"], status)
         self.runner.run.assert_not_awaited()
 
     @patch(MODE, "full")

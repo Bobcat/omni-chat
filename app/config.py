@@ -89,6 +89,7 @@ class Limits(BaseModel):
     search_calls_per_reply: PositiveInt
     fetch_calls_per_reply: PositiveInt
     image_calls_per_reply: PositiveInt
+    history_calls_per_reply: PositiveInt
     search_timeout_s: PositiveInt
     search_query_chars: PositiveInt
     search_days: PositiveInt = Field(le=365)
@@ -134,17 +135,17 @@ def _process_settings() -> tuple[Limits, int, bool, ToolHistoryMode]:
     port = settings["loopback_port"]
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("loopback_port must be a TCP port from 1 to 65535.")
-    chat_json = settings["sandbox_chat_json"]
-    if type(chat_json) is not bool:
-        raise ValueError("sandbox_chat_json must be true or false.")
+    history_tools = settings["history_tools"]
+    if type(history_tools) is not bool:
+        raise ValueError("history_tools must be true or false.")
     mode = settings["tool_history_mode"]
     if mode not in get_args(ToolHistoryMode):
         raise ValueError("tool_history_mode must be 'auto', 'none', 'minimal', 'placeholder' or 'full'.")
-    return Limits.model_validate(settings["limits"]), port, chat_json, mode
+    return Limits.model_validate(settings["limits"]), port, history_tools, mode
 
 
 # Tool schemas and their validators must use the same settings for the process lifetime.
-LIMITS, LOOPBACK_PORT, SANDBOX_CHAT_JSON, TOOL_HISTORY_MODE = _process_settings()
+LIMITS, LOOPBACK_PORT, HISTORY_TOOLS, TOOL_HISTORY_MODE = _process_settings()
 
 
 class VoiceSettings:

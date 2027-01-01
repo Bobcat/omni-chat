@@ -40,3 +40,17 @@ VIEW_IMAGE_DESCRIPTION = (
     " View one image per round. Each view replaces the previous image for this reply."
 )
 IMAGE_BUDGET_REACHED = "The image budget for this reply was reached."
+
+SEARCH_HISTORY_DESCRIPTION = (
+    "Search earlier turns in this chat, including omitted history. Returns matching snippets "
+    "with role and turn position in chronological order. Positions start at zero."
+)
+READ_HISTORY_DESCRIPTION = (
+    "Read earlier turns in this chat by position, including omitted history. "
+    "Positions start at zero. Results are in chronological order."
+)
+HISTORY_QUERIES = "Match any of these literal words or phrases, case-insensitive."
+HISTORY_FROM = "First position, inclusive."
+HISTORY_TO = "Last position, inclusive."
+HISTORY_SCOPE = "Default conversation (user and assistant text). tools means tool calls and results. all includes both."
+HISTORY_EXHAUSTED = "No more history calls available."

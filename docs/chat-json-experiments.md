@@ -32,7 +32,7 @@ hexadecimal codes. The assistant confirms the assignment without repeating eithe
 code. The last user asks for one of them. The program itself contains
 no answer. The first nine chats have zero to eight intervening exchanges.
 In the last chat the question refers to turn 1 after 49 intervening
-exchanges. The [ten fixtures and exact Dutch questions](../tests/evals/eval_chat_json.py)
+exchanges. The [ten fixtures and exact Dutch questions](https://github.com/Bobcat/omni-chat/blob/4183a0d7bd19e908f8a2024f1bc071b1262246c9/tests/evals/eval_chat_json.py)
 are fixed.
 
 | Earlier result | Later question | Expected code |
@@ -303,7 +303,7 @@ fits within 8 MiB.
 
 ## Serialization near 8 MiB
 
-The [benchmark](../tests/evals/bench_chat_json.py) measured three chats
+The [benchmark](https://github.com/Bobcat/omni-chat/blob/4183a0d7bd19e908f8a2024f1bc071b1262246c9/tests/evals/bench_chat_json.py) measured three chats
 of almost the same size, each with a new question. The first held one
 long reasoning string per turn and no tools (8,311,381 bytes). The other
 two held eight Python calls per turn. Each call had 4 KiB of output in
@@ -346,7 +346,8 @@ also cover one byte over the limit.
 ## Repeat the experiment
 
 The tables above describe phase 3. Its [original test script](https://github.com/Bobcat/omni-chat/blob/8d245fb8aeef0ed8c74a6978b9a3a4c4912d4f17/tests/evals/eval_chat_json.py)
-used a file in the input directory. The current script uses the
+used a file in the input directory. The commands below require OmniChat
+`4183a0d` and Sandbox Pool `136105b`. That pair used the
 [phase 4 mount](chat-transcript.md#rollout-and-checks) at `/chat.json`.
 It sets the switch inside the test process for each condition. Keep
 the questions and controls unchanged and record the path and versions

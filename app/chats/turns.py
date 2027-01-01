@@ -1,4 +1,4 @@
-"""Record chat turns and encode them for storage, the browser and chat.json."""
+"""Record chat turns and encode them for storage and the browser."""
 
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -117,45 +117,6 @@ class ChatTurn:
             "tool_activity": self.tool_activity, "status": self.status, "error_code": self.error_code,
             "id": self.id, "request_id": self.request_id, "files": self.files, **self.answer_notice(),
         }
-
-
-class ChatJSON:
-    """Encode completed turns once, then add the current turn at each round boundary."""
-
-    _start, _end = b'{\n "turns": [', b'\n ]\n}'
-
-    def __init__(self, turns: list[ChatTurn], *, limit: int | None = None):
-        self.limit = limit
-        self._prefix = bytearray(self._start)
-        for turn in turns:
-            if not self._append(self._prefix, turn.record()):
-                self._prefix = None
-                break
-
-    def _append(self, data: bytearray, record: dict, offset: int = 0) -> bool:
-        # Keep network diagnostics in the Inspector, including while a turn is in progress.
-        if any("fetch" in tool for step in record["rounds"] for tool in step.get("tools", ())):
-            record["rounds"] = [
-                {**step, "tools": [{k: v for k, v in t.items() if k != "fetch"} for t in step["tools"]]}
-                if "tools" in step else step for step in record["rounds"]
-            ]
-        data.extend(b'\n  ' if offset + len(data) == len(self._start) else b',\n  ')
-        for part in json.JSONEncoder(ensure_ascii=False, indent=1).iterencode(record):
-            chunk = part.replace("\n", "\n  ").encode()
-            if self.limit is not None and offset + len(data) + len(chunk) + len(self._end) > self.limit:
-                return False
-            data.extend(chunk)
-        return True
-
-    def render(self, active: ChatTurn | None = None) -> bytes | None:
-        if self._prefix is None:
-            return None
-        tail = bytearray()
-        if active and not self._append(tail, {**active.record(), "status": "in_progress"}, len(self._prefix)):
-            return None
-        tail.extend(b']\n}' if not tail and self._prefix == self._start else self._end)
-        size = len(self._prefix) + len(tail)
-        return b"".join((self._prefix, tail)) if self.limit is None or size <= self.limit else None
 
 
 class TurnReasoning:

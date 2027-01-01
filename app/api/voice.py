@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 
 from app.api.access import (
-    GUEST_COOKIE, file_restriction, has_operator_access, is_direct_local_request, owned_chat, require_chat,
+    GUEST_COOKIE, has_operator_access, is_direct_local_request, owned_chat, require_chat,
     require_same_origin, same_origin, set_guest_cookie,
 )
 from app.api.models import reply_controls
@@ -79,7 +79,6 @@ async def voice_session(
             socket, conversation, state.asr_pool, state.llm_pool, settings, state.tts_pool,
             language=None if language == "auto" else language or settings.language,
             controls=controls, settings_for_reply=spoken_settings, public=not is_direct_local_request(socket),
-            file_restriction=file_restriction(socket),
             tools_for_reply=lambda: reply_tools(socket, owner, conversation, chat_id=chat["id"]),
         )
         await session.run()

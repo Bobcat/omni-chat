@@ -3,7 +3,6 @@ import json
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
-from app.agent.prompts import history as prompts
 from app.api.access import GUEST_COOKIE
 from app.chats.store import ChatStore
 from app.chats.turns import ChatTurn
@@ -23,8 +22,8 @@ class ChatSettingsTests(ChatFixture):
     def setUp(self):
         super().setUp()
         self.enterContext(patch(MODE, "none"))
-        self.enterContext(patch("app.api.models.SANDBOX_CHAT_JSON", True))
-        self.enterContext(patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", True))
+        self.enterContext(patch("app.api.models.HISTORY_TOOLS", True))
+        self.enterContext(patch("app.agent.tool_loop.HISTORY_TOOLS", True))
 
     def ask(self, chat):
         self.offer_calls(PYTHON)
@@ -99,13 +98,13 @@ class ChatSettingsTests(ChatFixture):
             asyncio.run(exercise(self.chat(), rename))
 
     def test_defaults_are_copied_once_even_while_blocked(self):
-        with patch("app.api.models.SANDBOX_CHAT_JSON", False), patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", False):
+        with patch("app.api.models.HISTORY_TOOLS", False), patch("app.agent.tool_loop.HISTORY_TOOLS", False):
             models = self.client.get("/api/models").json()
             self.assertEqual(models["chat_defaults"], ON)
             self.assertEqual(models["transcript_blocked"], "server")
             a = self.chat()
             self.ask(a)
-            self.assertIsNone(self.runner.run.await_args.kwargs["chat_json"])
+            self.assertNotIn("read_history", str(self.requests[-1].get("tools")))
             created = self.client.post("/api/conversations", json={"model": "local", "settings": OFF}).json()
             self.assertEqual(created["settings"], OFF)
             b = "/api/conversations/" + created["id"]
@@ -118,7 +117,7 @@ class ChatSettingsTests(ChatFixture):
                 self.assertEqual(self.client.put(chat + "/model", json={"model": "remote"}).status_code, 204)
                 self.assertEqual(self.client.get(chat).json()["settings"], expected)
                 self.ask(chat)
-                self.assertEqual(self.runner.run.await_args.kwargs["chat_json"] is not None, chat == a)
+                self.assertEqual("read_history" in str(self.requests[-1]["tools"]), chat == a)
 
     def test_rename_keeps_recency_and_survives_reopen_and_later_messages(self):
         chat = self.chat()
@@ -150,7 +149,7 @@ class ChatSettingsTests(ChatFixture):
     def test_public_preference_is_independent_of_permission(self):
         self.client.headers.update({"Host": PUBLIC.split("//")[1], "Origin": PUBLIC, "X-Forwarded-Proto": "https"})
         app.state.public_files = False
-        self.assertEqual(self.client.get("/api/models").json()["transcript_blocked"], "profile")
+        self.assertIsNone(self.client.get("/api/models").json()["transcript_blocked"])
         chat = self.chat()
         self.assertEqual(self.client.get(chat + "/settings").json(), ON)
         self.set_settings(chat, "minimal", False)
@@ -158,7 +157,7 @@ class ChatSettingsTests(ChatFixture):
         self.assertIsNone(self.client.get("/api/models").json()["transcript_blocked"])
         self.assertEqual(self.client.get(chat + "/settings").json(), OFF)
         self.ask(chat)
-        self.assertIsNone(self.runner.run.await_args.kwargs["chat_json"])
+        self.assertNotIn("search_history", str(self.requests[-1]["tools"]))
 
     def test_settings_validate_the_whole_pair_and_never_renew_or_load_history(self):
         chat = self.chat()
@@ -210,7 +209,7 @@ class ChatSettingsTests(ChatFixture):
                         self.assertEqual(history[1], original[0])
                         expected = original[1]["content"]
                         if mode == "placeholder":
-                            address = " Available in /chat.json at turns[0].messages[2].content" if access else ""
+                            address = " See turn 0 with read_history, scope tools." if access else ""
                             expected = f"[Tool succeeded. Result omitted.{address}]"
                         self.assertEqual(history[2]["content"], expected)
                     if access and mode != "placeholder":
@@ -219,16 +218,10 @@ class ChatSettingsTests(ChatFixture):
                         without_access = history
                     available = access and mode not in ("full", "auto")
                     for request in self.requests[-2:]:
-                        self.assertEqual(prompts.CHAT_JSON_INSTRUCTIONS in request["instructions"], available)
+                        self.assertEqual("search_history" in [t["function"]["name"] for t in request["tools"]], available)
+                        self.assertEqual("read_history" in [t["function"]["name"] for t in request["tools"]], available)
                     self.assertEqual(self.requests[-1]["messages"][-2:], live)
-                    data = self.runner.run.await_args.kwargs["chat_json"]
-                    if available:
-                        saved, current = json.loads(data)["turns"]
-                        self.assertEqual(saved["messages"][1:3], original)
-                        self.assertEqual(saved["mode"], "none")
-                        self.assertEqual(current["mode"], mode)
-                    else:
-                        self.assertIsNone(data)
+                    self.assertNotIn("chat_json", self.runner.run.await_args.kwargs)
                     app.state.conversations.clear()
                     with self.store._connect() as db:
                         db.execute("DELETE FROM turns WHERE id != ?", (first["id"],))
@@ -252,20 +245,11 @@ class ChatSettingsTests(ChatFixture):
                 else:
                     self.ask(chat)
                     self.ask(chat)
-                first, second = self.runner.run.await_args_list
-                self.assertIsNone(first.kwargs["chat_json"])
-                self.assertIsNotNone(second.kwargs["chat_json"])
-                previous, current = json.loads(second.kwargs["chat_json"])["turns"]
-                self.assertFalse(previous["transcript_access"])
-                self.assertEqual([r["transcript"] for r in previous["rounds"]], [{"state": "off"}] * 2)
-                self.assertEqual(previous["messages"][2]["role"], "tool")
-                self.assertTrue(current["transcript_access"])
-                self.assertEqual(current["rounds"], [])
                 for turn, enabled in zip(self.client.get(chat).json()["turns"], (False, True), strict=True):
                     saved = self.client.get(f"{chat}/turns/{turn['id']}").json()
                     self.assertIs(saved["transcript_access"], enabled)
                     self.assertNotIn("transcript_access", turn)
                 for index in (-4, -3):
-                    self.assertNotIn("/chat.json", self.requests[index]["instructions"])
+                    self.assertNotIn("read_history", str(self.requests[index]["tools"]))
                 self.assertEqual(self.requests[-2]["messages"][2]["role"], "tool")
-                self.assertIn("/chat.json", self.requests[-2]["instructions"])
+                self.assertIn("read_history", str(self.requests[-2]["tools"]))

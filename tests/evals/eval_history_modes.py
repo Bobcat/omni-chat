@@ -16,8 +16,8 @@ import httpx
 
 from app.agent import tool_loop
 from app.agent.history.render import model_history, turn_history
-from app.agent.prompts import history as prompts
 from app.agent.tools.available import select_reply_tools
+from app.agent.tools.history import History
 from app.api.models import reply_controls
 from app.chats.files import TemporaryFiles
 from app.chats.turns import ChatTurn
@@ -25,7 +25,21 @@ from app.config import ChatSettings, load_settings
 from app.upstreams.llm.client import LLMPool
 from app.upstreams.sandbox.client import SandboxPool
 from app.upstreams.sandbox.files import Entry
-from eval_chat_json import CASES
+
+
+# Each synthetic draw has two independent values, only one of which answers the question.
+CASES = [
+    ("pakketten", "Utrecht", "Breda", "a6fd38c2", "443da219", "Wat was het pakketnummer voor Utrecht?"),
+    ("proefdrukken", "voorblad", "bijlage", "bd8c4312", "14fe8c5a", "Welke code hoorde bij de bijlage?"),
+    ("proefpersonen", "Noor", "Fay", "8ba29c70", "fa930817", "Welk pseudoniem kreeg Noor?"),
+    ("veilingen", "tafel", "kast", "011cbfac", "d70a2218", "Geef het lotnummer van de kast nog eens."),
+    ("metingen", "ochtend", "avond", "7b2c4df9", "59af82db", "Wat was de ID van de ochtendmeting?"),
+    ("reserveringen", "zaal A", "zaal B", "2052ebcb", "17fc2b48", "Welk kenmerk kreeg zaal B?"),
+    ("monsters", "klei", "zand", "dea71150", "f7ad629c", "Wat stond er op het etiket van de klei?"),
+    ("tickets", "matinee", "première", "5f338b46", "a4c85d71", "Herhaal alleen de ticketcode voor de première."),
+    ("concepten", "blauw", "groen", "9bc302b7", "c3994c22", "Welke referentie had het blauwe concept?"),
+    ("archiefdozen", "Noord", "Zuid", "02dd930e", "c1be6078", "Welke code gaf je Zuid in onze allereerste beurt?"),
+]
 
 
 QWEN = "qwen3.8-27b-nvfp4-vllm-serve"
@@ -63,13 +77,13 @@ def digest(value):
     return hashlib.sha256(encode(value).encode()).hexdigest()
 
 
-def handlers(runner, csv):
+def handlers(runner, csv, turns=()):
     entries = {}
     if csv:
         name = "input/orders.csv"
         entries[name] = Entry(name, csv.encode(), 1798243200000000000)
     return select_reply_tools(None, owner=secrets.token_hex(16), runner=runner,
-                              files=TemporaryFiles(entries, lambda: True))
+                              files=TemporaryFiles(entries, lambda: True), history=History(tuple(turns), lambda: True))
 
 
 def orders(i):
@@ -239,7 +253,8 @@ async def trial(pool, runner, controls, data, i, kind, condition, capture=None):
         req = json.loads(request.content)
         assert not req["allow_remote"] and req["model"] in (QWEN, GLIMMER)
         payloads.append(dict(cap=req["decoding"]["max_tokens"], instructions=digest(req["instructions"]),
-                             tools_hash=digest(req.get("tools")), file_notice=prompts.CHAT_JSON_INSTRUCTIONS in req["instructions"]))
+                             tools_hash=digest(req.get("tools")),
+                             history_tools=any(t["function"]["name"] == "read_history" for t in req.get("tools") or [])))
 
     if hasattr(pool, "client"):
         pool.client.event_hooks["request"].append(record)
@@ -247,7 +262,7 @@ async def trial(pool, runner, controls, data, i, kind, condition, capture=None):
     try:
         with patch.object(tool_loop, "ChatTurn", return_value=turn):
             async with aclosing(chat.reply(pool, ask, controls=controls, settings=settings, trace_pool=bool(capture),
-                                           handlers=handlers(runner, csv))) as stream:
+                                           handlers=handlers(runner, csv, history))) as stream:
                 async for event in stream:
                     if capture and event["type"] == "pool_trace" and event["round"] == 1:
                         exchange = event.get("exchange", {})
@@ -259,14 +274,14 @@ async def trial(pool, runner, controls, data, i, kind, condition, capture=None):
     steps = []
     for step, payload in zip(turn.rounds, payloads, strict=True):
         state = step["transcript"]["state"]
-        expected = steps[-1]["file_notice"] if state == "no_eligible_tools" and steps else state == "available"
-        assert payload["file_notice"] == expected
+        expected = steps[-1]["history_tools"] if state == "no_eligible_tools" and steps else state == "available"
+        assert payload["history_tools"] == expected
         steps.append({**payload, "metrics": step.get("metrics", {}), "transcript": step["transcript"]["state"],
                       "reasoning_bytes": step.get("reasoning", {}).get("original_bytes", 0),
                       "status": step["status"], "finish": step.get("finish_reason")})
     calls = [c["function"] for m in turn.messages for c in m.get("tool_calls", ())]
     results = [m["content"] for m in turn.messages if m["role"] == "tool"]
-    named = [j for j, c in enumerate(calls) if "chat.json" in c["arguments"].casefold()]
+    named = [j for j, c in enumerate(calls) if c["name"] in ("read_history", "search_history")]
     final = turn.messages[-1]
     answer = final["content"].strip() if final["role"] == "assistant" else ""
     return dict(case=f"{kind}-{i+1:02d}", kind=kind, position=position, condition=condition,
@@ -314,25 +329,19 @@ async def check(data, runner):
         assert turn_history(with_tool, "none") == turn_history(without_tool, "none")
 
     class CheckPool:
-        async def stream_reply(self, messages, *, instructions, **kwargs):
-            mounted = access and mode != "full"
-            assert (prompts.CHAT_JSON_INSTRUCTIONS in instructions) == mounted
-            if messages[-1]["role"] == "tool":
-                assert json.loads(messages[-1]["content"])["stdout"].strip() == str(mounted)
-                yield "OK"
-            else:
-                code = "import os; print(os.path.isfile('/chat.json'))"
-                yield [{"id": "probe", "type": "function", "function": {
-                    "name": "bash", "arguments": encode({"command": f"python3 <<'PY'\n{code}\nPY"})}}]
+        async def stream_reply(self, messages, *, tools, **kwargs):
+            names = [t["function"]["name"] for t in tools]
+            assert ("search_history" in names) == ("read_history" in names) == (access and mode != "full")
+            yield "OK"
 
     for access in (False, True):
         for mode in ("none", "minimal", "placeholder", "full"):
             chat = tool_loop.Conversation([ChatTurn(**data[0][0]["a"])], model="test")
             settings = ChatSettings(tool_history_mode=mode, transcript_access=access)
-            async for event in chat.reply(CheckPool(), "Check", handlers=handlers(runner, ""), settings=settings):
+            async for event in chat.reply(CheckPool(), "Check", handlers=handlers(runner, "", chat.turns), settings=settings):
                 pass
             assert event["type"] == "done"
-    print("PASS", count, "history projections and eight real mount/instruction checks")
+    print("PASS", count, "history projections and eight history tool checks")
 
 
 def schedule(phase):
@@ -432,5 +441,5 @@ if __name__ == "__main__":
     sandbox = SandboxPool.configured()
     if not sandbox or not sandbox.available:
         raise RuntimeError("Sandbox Pool required")
-    with patch.object(tool_loop, "SANDBOX_CHAT_JSON", True):
+    with patch.object(tool_loop, "HISTORY_TOOLS", True):
         asyncio.run(run(args, sandbox))

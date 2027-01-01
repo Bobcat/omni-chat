@@ -31,6 +31,7 @@ from app.main import app, expire_saved_chats
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
 from app.upstreams.sandbox.files import Entry
 from test_chat_tools import ChatFixture, LOCAL, PUBLIC
+from test_tool_history import call
 
 
 PYTHON = {"id": "p", "type": "function", "function": {"name": "bash", "arguments": '{"command":"python3 -c \'print(2)\'"}'}}
@@ -228,8 +229,8 @@ class PublicFileTests(ChatFixture):
         self.assertFalse(self.directory.exists())
         self.assertEqual(self.client.get(other + "/output/x").content, b"kept")
 
-    @patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", True)
-    def test_each_guest_gets_only_their_own_snapshot_after_reload(self):
+    @patch("app.agent.tool_loop.HISTORY_TOOLS", True)
+    def test_each_guest_gets_only_their_own_files_after_reload(self):
         for i in range(2):
             if i:
                 self.client.cookies.clear()
@@ -246,11 +247,16 @@ class PublicFileTests(ChatFixture):
             args = self.runner.run.await_args.kwargs
             self.assertTrue(args["public"])
             self.assertEqual([(e.path, e.data) for e in args["files"]], [("input/chat.json", upload)])
-            self.assertIn(f"private-{i}", args["chat_json"].decode())
-            self.assertNotIn(f"private-{1-i}", args["chat_json"].decode())
+            self.assertNotIn("chat_json", args)
             self.assertNotIn("private-", str(self.requests[-2]["messages"]))
             self.assertEqual(self.client.get(url + "/output/chat.json").status_code, 404)
             self.assertEqual(self.client.get(url + "/chat.json").status_code, 404)
+
+            self.offer_calls(call("h", "read_history", from_turn=0, to_turn=0, scope="tools"))
+            self.client.post(url + "/messages", json={"text": "Check first result"})
+            saved = self.requests[-1]["messages"][-1]["content"]
+            self.assertIn(f"private-{i}", saved)
+            self.assertNotIn(f"private-{1-i}", saved)
 
     def test_retention_notice_uses_server_settings_before_models_load(self):
         with patch("app.main.LIMITS", LIMITS.model_copy(update={"guest_days": 1, "temporary_idle_s": 90})):

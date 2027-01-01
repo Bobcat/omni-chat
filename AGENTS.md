@@ -38,10 +38,11 @@ OmniChat host as a fallback.
   HTTPS tunnel when public files are enabled. Unpaired HTTPS browsers and
   Temporary Chat can only use local models. Each call starts
   in a fresh sandbox with read-only `/input/`, writable `/output/` and
-  per-call scratch space in `/tmp/`. The server must enable `sandbox_chat_json`
-  and saved chats must allow [chat.json access](docs/chat-inspector.md#which-values-apply).
-  Eligible calls share a read-only `/chat.json` only when earlier history omits
-  messages or tool details and the snapshot fits within its separate 8 MiB limit. For regular chats,
+  per-call scratch space in `/tmp/`. The sandbox never receives a chat transcript.
+  Enable `history_tools` on the server to allow `search_history` and
+  `read_history` when the prompt omits turns or tool details. Respect the
+  chat's `transcript_access` setting and check ownership before and after
+  each lookup. Search only prior non-failed turns in this chat. For regular chats,
   check ownership before transfer and publication. Hold the chat lock from snapshot
   through save or discard. Keep Temporary Chat files off disk.
 - Use the server-side guest ID as the queue key. Send the program and

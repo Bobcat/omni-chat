@@ -20,7 +20,7 @@ from app.agent.tools.web_search import WebSearch
 from app.api.access import GUEST_COOKIE
 from app.chats.files import TemporaryFiles
 from app.chats.store import ChatStore
-from app.chats.turns import ChatJSON, ChatTurn
+from app.chats.turns import ChatTurn
 from app.main import app
 from app.upstreams.web_fetch import client as web_fetch
 from app.upstreams.sandbox.client import ProgramResult
@@ -92,9 +92,9 @@ class WebToolsTests(ChatFixture):
         self.assertEqual(diagnostic["hops"], HOPS)
         self.assertEqual(diagnostic["fetch_id"], self.fetch.get.await_args.args[-1])
         self.assertRegex(diagnostic["fetch_id"], "^[a-f0-9]{32}$")
-        for record in (ChatJSON([turn]).render(), ChatJSON([]).render(turn), json.dumps(self.requests).encode()):
-            self.assertNotIn(b"93.184.", record)
-            self.assertNotIn(diagnostic["fetch_id"].encode(), record)
+        record = json.dumps(self.requests)
+        self.assertNotIn("93.184.", record)
+        self.assertNotIn(diagnostic["fetch_id"], record)
         self.assertIn("fetch_id", turn.to_json())
         app.state.conversations.clear()
         [restored] = self.client.get(chat).json()["turns"]
