@@ -110,14 +110,21 @@ window.fetch = (input, options) => {
     });
   }
   if (path === '/api/conversations') {
+    if (options.method === 'GET' && window.holdList) return new Promise(() => {});
     if (options.method === 'POST') {
       currentModel = JSON.parse(options.body ?? '{}').model ?? window.preferredModel ?? 'test-gemma';
       savedTurns.length = 0;
     }
-    const saved = [{id: 'saved-copy', title: 'Saved copy'}, {id: 'saved-local', title: 'Saved local'}];
+    const saved = [{id: 'saved-copy', title: window.chatName ?? 'Saved copy'}, {id: 'saved-local', title: 'Saved local'}];
+    if (window.longTitle) saved.push({id: 'long', title: window.longTitle, updated_at: '2026-12-17T23:30:00+00:00'});
     if (window.mathSent) saved.unshift({id: 'composer-test', title: 'Show formulas'});
     return Promise.resolve(Response.json(options.method === 'POST'
       ? {id: 'composer-test', model: currentModel} : saved.filter(chat => !window.deletedChats.includes(chat.id))));
+  }
+  if (path === '/api/conversations/saved-copy/title' && options.method === 'PUT') {
+    if (window.renameError) return Promise.resolve(Response.json({detail: 'Try again.'}, {status: 503}));
+    window.chatName = JSON.parse(options.body).title;
+    return Promise.resolve(new Response(null, {status: 204}));
   }
   if (options?.method === 'DELETE') {
     window.deletedChats.push(path.split('/').pop());
@@ -138,7 +145,7 @@ window.fetch = (input, options) => {
   if (path === '/api/conversations/composer-test' && window.mathReply) {
     return Promise.resolve(Response.json({
       id: 'composer-test', model: 'test-gemma',
-      turns: [{id: 1, user: 'Show formulas', assistant: window.mathReply, tool_activity: []}],
+      turns: [{id: 1, user: 'Show formulas\\n```js\\nconst x = 1;\\n```', assistant: window.mathReply, tool_activity: []}],
     }));
   }
   if (path.endsWith('/status') && path.includes('/replies/')) {
@@ -269,9 +276,11 @@ window.fetch = (input, options) => {
 
 def check_search_sources(reply):
     url = "https://www.sources.example.invalid/records"
-    sources = reply.get_by_role("list", name="Sources", exact=True)
+    expect(reply.locator(":scope > .message-sources")).to_have_count(0)
+    reply.locator(".tool-activity > summary").click()
+    reply.locator("tbody details > summary").click()
+    sources = reply.get_by_role("list", name="Search results", exact=True)
     expect(sources.get_by_role("link", name="Records source")).to_have_attribute("href", url)
-    expect(sources.locator("li")).to_have_attribute("value", "7")
     citation = reply.locator(".message-text a[data-citation]")
     expect(citation).to_have_text("sources.example.invalid")
     expect(citation).to_have_attribute("href", url)
@@ -401,7 +410,8 @@ def check_composer(browser, url, mobile):
     model.click()
     menu.get_by_role("button", name="High", exact=True).click()
     expect(menu).to_be_hidden()
-    draft.fill("Typed prompt")
+    prompt = "Check `<img>` and **keep** [this](https://example.invalid)\n\ndef f():\n    x = 1\n\n\n    y = 2"
+    draft.fill(prompt)
     if mobile:
         action.tap()
     else:
@@ -423,13 +433,17 @@ def check_composer(browser, url, mobile):
     expect(context).to_have_js_property("open", False)
 
     user = page.locator(".message.user")
+    expect(user.locator("code")).to_have_text("<img>")
+    assert user.locator(".message-text p").text_content() == prompt.replace("`", "")
+    expect(user.locator("img, a, strong")).to_have_count(0)
+    assert page.evaluate("window.lastMessage.text") == prompt
     assistant = page.locator(".message.assistant")
     user_copy = user.locator(".message-copy")
     assistant_copy = assistant.locator(".message-copy")
     expect(user_copy).to_have_css("opacity", "1" if mobile else "0")
     expect(assistant_copy).to_have_css("opacity", "1")
     if mobile:
-        for button, value in ((user_copy, "Typed prompt"), (assistant_copy, "Partial reply **Done**.")):
+        for button, value in ((user_copy, prompt), (assistant_copy, "Partial reply **Done**.")):
             target = button.bounding_box()
             assert target["width"] >= 32 and target["height"] >= 32
             page.touchscreen.tap(target["x"] + target["width"] / 2, target["y"] + target["height"] - 4)
@@ -437,7 +451,7 @@ def check_composer(browser, url, mobile):
             assert page.evaluate("navigator.clipboard.readText()") == value
     else:
         for message, button, other, value, right_aligned in (
-            (user, user_copy, assistant_copy, "Typed prompt", True),
+            (user, user_copy, assistant_copy, prompt, True),
             (assistant, assistant_copy, user_copy, "Partial reply **Done**.", False),
         ):
             message.hover()
@@ -562,7 +576,8 @@ def check_composer(browser, url, mobile):
     expect(context).to_be_hidden()
     socket.send(json.dumps({"type": "model_round", "round": 1}))
     socket.send(json.dumps({"type": "reasoning_delta", "round": 1, "text": "Consider the spoken question."}))
-    expect(assistant.last.locator(".reasoning-preview")).to_have_text("Consider the spoken question.")
+    expect(assistant.last.locator(".reply-reasoning")).to_have_text("Consider the spoken question.")
+    expect(assistant.last.locator("summary")).not_to_contain_text("Consider the spoken question.")
     expect(assistant.last.locator(".message-text")).to_be_empty()
     action.click()
     expect(action).to_have_accessible_name("Stop listening")
@@ -581,9 +596,10 @@ def check_composer(browser, url, mobile):
     socket.send(json.dumps({"type": "done"}))
     expect(action).to_have_accessible_name("Stop reply")
     page.wait_for_function("window.voiceCookies === 2")
-    expect(assistant.last.locator('ol[aria-label="Sources"] a')).to_have_text(["News"])
+    expect(assistant.last.locator(":scope > .message-sources")).to_have_count(0)
     assistant.last.locator(".tool-activity > summary").click()
     assistant.last.locator("tbody details > summary").click()
+    expect(assistant.last.get_by_role("link", name="News")).to_be_visible()
     expect(assistant.last.locator("tbody details")).to_have_js_property("open", True)
     socket.send(json.dumps({"type": "audio_end", "response_id": "voice-2"}))
     expect(action).to_have_accessible_name("Stop listening")
@@ -598,7 +614,7 @@ def check_composer(browser, url, mobile):
     )
     expect(assistant.last).to_have_attribute("data-turn-id", "41")
     expect(assistant.last.locator("tbody details")).to_have_js_property("open", True)
-    expect(assistant.last.locator('ol[aria-label="Sources"] a')).to_have_count(1)
+    expect(assistant.last.locator(".message-sources a")).to_have_count(1)
     expect(assistant.last.locator(".message-text a")).to_have_attribute(
         "href", "/api/conversations/composer-test/output/voice.txt")
 
@@ -627,7 +643,7 @@ def check_composer(browser, url, mobile):
         expect(action).to_have_accessible_name("Stop listening")
         expect(rows).to_have_text(["1 result", "Done" if saved else "Cancelled"])
         expect(assistant.last).to_have_attribute("data-turn-id", str(final["id"]))
-        expect(assistant.last.locator('ol[aria-label="Sources"] a')).to_have_text(["News"])
+        expect(assistant.last.locator(".tool-activity .message-sources a")).to_have_text(["News"])
         expect(assistant.last.locator(".reply-notice")).to_have_text(
             "File changes were saved." if saved else "Files may have changed."
         )
@@ -745,7 +761,7 @@ def check_composer(browser, url, mobile):
         expect(streaming.locator("li")).to_have_text(["23 rows", "17 columns"])
         expect(streaming.locator(".message-text a")).to_have_count(3)
         expect(streaming.locator(".message-text")).to_contain_text("[7]")
-        expect(streaming.get_by_role("list", name="Sources", exact=True)).to_have_count(0)
+        expect(streaming.locator(":scope > .message-sources")).to_have_count(0)
         page.evaluate("window.completeLocalReply()")
         expect(action).to_have_accessible_name("Start voice chat")
     assert not errors, errors
@@ -766,6 +782,7 @@ def check_saved_search_with_invalid_url(browser, url, mobile):
         searchActivity.push({id: 'next', name: 'web_search', status: 'completed', sources: [
             {number: 3, title: 'Invalid', url: 'bad URL'},
             {number: 4, title: 'Four', url: 'https://four.invalid/article'},
+            {number: 5, title: 'Uncited', url: 'https://five.invalid/article'},
         ]});
     """)
     page.goto(url)
@@ -773,9 +790,8 @@ def check_saved_search_with_invalid_url(browser, url, mobile):
         page.locator("#sidebar-toggle").click()
     page.get_by_role("button", name="Saved local", exact=True).click()
     reply = page.locator(".message.assistant")
-    sources = reply.get_by_role("list", name="Sources", exact=True)
-    expect(sources.get_by_role("link")).to_have_text(["One", "Two", "Four"])
-    expect(sources.locator("li").last).to_have_attribute("value", "4")
+    expect(reply.locator(":scope > .message-sources")).to_have_count(0)
+    expect(reply.locator(".tool-activity .message-sources a")).to_have_text(["One", "Two", "Four", "Uncited"])
     expect(reply.locator("a[data-citation]")).to_have_text(["one.invalid", "two.invalid", "four.invalid"])
     expect(reply.locator(".message-text")).to_contain_text("[3]")
     page.close()
@@ -783,20 +799,44 @@ def check_saved_search_with_invalid_url(browser, url, mobile):
 
 def check_delete_chat(browser, url, mobile):
     page = browser.new_page(viewport={"width": 360 if mobile else 1280, "height": 720},
-                            is_mobile=mobile, has_touch=mobile)
+                            is_mobile=mobile, has_touch=mobile, locale="nl-NL", timezone_id="Europe/Amsterdam")
     page.add_init_script(MOCK_MESSAGES)
+    long_title = "A longer title for a saved chat with <b>literal</b> markup in it"
+    page.add_init_script(f"window.longTitle = {json.dumps(long_title)}")
     page.goto(url)
     title = page.get_by_role("button", name="Saved copy", exact=True)
     if mobile:
         page.locator("#sidebar-toggle").tap()
         title.tap()
+        expect(page.locator(".hover-tip")).to_be_hidden()
     else:
+        long_chat = page.get_by_role("button", name=long_title, exact=True)
+        long_chat.hover()
+        tip = page.locator(".hover-tip")
+        expect(tip).to_be_visible(timeout=1000)
+        expect(tip).to_have_text(long_title)
+        expect(tip).to_have_attribute("data-date", "18 dec 2026")
+        sidebar = page.locator("#sidebar").bounding_box()
+        row, box = long_chat.bounding_box(), tip.bounding_box()
+        assert sidebar["x"] + sidebar["width"] <= box["x"] < 1280 - box["width"]
+        assert abs(row["y"] + row["height"] / 2 - box["y"] - box["height"] / 2) <= 1
+        page.keyboard.press("Escape")
+        expect(tip).to_be_hidden()
+        expect(long_chat).to_have_attribute("title", long_title)
+        page.locator("#new-chat").hover()
+        expect(tip).to_have_text("New conversation")
+        assert tip.get_attribute("data-date") is None
         page.locator("#sidebar-toggle").click()
         expect(page.locator("#chat-history")).to_be_hidden()
         expect(page.locator("#new-chat")).to_be_visible()
         expect(page.locator("#open-settings")).to_be_visible()
         page.locator("#sidebar-toggle").click()
+        title.hover()
+        expect(tip).to_be_visible()
         title.click()
+        expect(page.get_by_text("Saved prompt")).to_be_visible()
+        page.wait_for_timeout(350)
+        expect(tip).to_be_hidden()
     expect(page.get_by_text("Saved prompt")).to_be_visible()
     if mobile:
         page.locator("#sidebar-toggle").click()
@@ -805,14 +845,43 @@ def check_delete_chat(browser, url, mobile):
     expect(options).to_have_css("opacity", "1")
     assert options.evaluate("e => getComputedStyle(e, '::before').content") == ('"⋮"' if mobile else '"⋯"')
     expect(page.get_by_role("button", name="Options for Saved local")).to_have_css("opacity", "0")
+    options.click()
+    expect(page.locator("#chat-options button")).to_have_text(["Rename", "Delete chat"])
+    rename = page.get_by_role("button", name="Rename", exact=True)
+    rename.click()
+    editor = page.get_by_role("dialog", name="Rename chat")
+    name = editor.get_by_role("textbox", name="Chat name")
+    expect(name).to_be_focused()
+    expect(name).to_have_value("Saved copy")
+    name.fill("Cancelled")
+    page.keyboard.press("Escape")
+    expect(options).to_be_focused()
+    options.click()
+    rename.click()
+    expect(name).to_have_value("Saved copy")
+    name.fill("   ")
+    assert not name.evaluate("el => el.checkValidity()")
+    name.fill("  My <b>chat</b>  ")
+    page.evaluate("window.renameError = true")
+    name.press("Enter")
+    expect(editor.get_by_role("alert")).to_have_text("Try again.")
+    page.evaluate("window.renameError = false; window.holdList = true")
+    editor.get_by_role("button", name="Save").click()
+    expect(editor).to_be_hidden()
+    title = page.get_by_role("button", name="My <b>chat</b>", exact=True)
+    expect(title).to_have_attribute("aria-current", "true")
+    expect(title).to_have_attribute("title", "My <b>chat</b>")
+    expect(title.locator("b")).to_have_count(0)
+    expect(page.get_by_text("Saved prompt")).to_be_visible()
+    options = page.get_by_role("button", name="Options for My <b>chat</b>", exact=True)
+    expect(options).to_be_focused()
     remove = page.get_by_role("button", name="Delete chat", exact=True)
     dialog = page.get_by_role("dialog", name="Delete chat?")
     for key in ("Enter", "Escape"):
         options.click()
-        expect(page.locator("#chat-options button")).to_have_text(["Delete chat"])
         remove.click()
         expect(dialog).to_have_accessible_description("You can’t undo this.")
-        expect(dialog).not_to_contain_text("Saved copy")
+        expect(dialog).not_to_contain_text("My <b>chat</b>")
         expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
         page.keyboard.press(key)
         expect(dialog).to_be_hidden()
@@ -904,12 +973,10 @@ def check_reply_activity(browser, url, mobile):
         page.evaluate("window.pushActivity({type: 'reasoning_delta', round: 1, text: 'Read it. <b>First step</b>'})")
         expect(summary).to_contain_text("Thinking…")
         expect(dots.locator("i").first).to_have_css("animation-name", "none" if mobile else "activity-swap")
-        preview = summary.locator(".reasoning-preview")
-        expect(preview).to_have_text("<b>First step</b>")
+        expect(activity.locator(".reply-reasoning")).to_have_text("Read it. <b>First step</b>")
+        expect(summary).not_to_contain_text("First step")
         expect(chevron).to_be_visible()
         expect(chevron).to_have_css("transform", "matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)")
-        label = summary.locator("[aria-live]").bounding_box()
-        assert abs(preview.bounding_box()["x"] - label["x"]) < 1
         assert chevron.bounding_box()["x"] >= summary.locator(".activity-elapsed").bounding_box()["x"]
         expect(activity).to_have_js_property("open", False)
         summary.click()
@@ -957,7 +1024,7 @@ def check_reply_activity(browser, url, mobile):
         action.click()
         expect(summary).to_contain_text("Working…")
         page.evaluate("window.pushActivity({type: 'reasoning_delta', round: 1, text: 'Keep my partial reasoning.'})")
-        expect(activity.locator(".reasoning-preview")).to_have_text("Keep my partial reasoning.")
+        expect(activity.locator(".reply-reasoning")).to_have_text("Keep my partial reasoning.")
         page.evaluate("window.pushActivity({type: 'delta', text: 'First tip.'})")
         expect(page.get_by_text("First tip.", exact=True)).to_be_visible()
         page.evaluate("window.saveReply('First tip. Second tip.')")
@@ -1227,6 +1294,7 @@ def check_math(browser, url, mobile):
     if mobile:
         page.locator("#sidebar-toggle").click()
     page.get_by_role("button", name="Show formulas", exact=True).click()
+    expect(page.locator(".message.user pre code")).to_have_text("const x = 1;")
     expect(answer.locator(".katex")).to_have_count(13)
 
     page.evaluate(r"""async () => {

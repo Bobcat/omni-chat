@@ -16,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect, HTTPConnection
 from starlette.types import Receive, Scope, Send
 
+from app.agent.prompts.reply import TITLE_INSTRUCTIONS
 from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
 from app.agent.tools.contract import ReplyTool
@@ -93,9 +94,25 @@ def live_chat(state, owner: str, conversation_id: UUID, model: str) -> Conversat
     if conversation is not None:
         return conversation
 
+    async def suggest_title(turn: ChatTurn) -> None:
+        try:
+            async with asyncio.timeout(3):
+                pool = state.llm_pool
+                if await pool.loaded_local_model():
+                    text = json.dumps({"user": turn.user[:512], "assistant": turn.assistant[:512]}, ensure_ascii=False)
+                    title = (await pool.local_output(TITLE_INSTRUCTIONS, text, 48)).strip()
+                    if title.isprintable() and 0 < len(title) <= LIMITS.chat_title_chars:
+                        state.chat_store.finish_title(str(conversation_id), turn.id, title)
+        except (PoolError, TimeoutError, sqlite3.Error):
+            pass
+        finally:
+            if conversation.title_task is asyncio.current_task():
+                conversation.title_task = None
+
     def save_turn(turn: ChatTurn) -> None:
         try:
-            state.chat_store.save_turn(owner, str(conversation_id), turn)
+            if state.chat_store.save_turn(owner, str(conversation_id), turn):
+                conversation.title_task = asyncio.create_task(suggest_title(turn))
         except (sqlite3.Error, ChatLimit) as exc:
             if turn.request_id:
                 try:

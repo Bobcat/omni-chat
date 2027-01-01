@@ -97,6 +97,13 @@ class DeleteTurnTests(ChatFixture):
             "text": "Repeat.", "uploads": ["missing.pdf"],
         }).status_code, 422)
 
+    def test_delete_only_turn_keeps_a_custom_title(self):
+        self.offer_calls(PYTHON)
+        event = self.send("First question")
+        self.assertEqual(self.client.put(self.path + "/title", json={"title": "Calculator"}).status_code, 204)
+        self.assertEqual(self.client.delete(self.turn_url(event["turn_id"])).status_code, 200)
+        self.assertEqual(self.client.get(self.path).json()["title"], "Calculator")
+
     def test_uncertain_publication_matches_on_completion_recovery_and_reopen(self):
         key = str(uuid4())
         self.offer_calls(PYTHON)

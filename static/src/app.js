@@ -7,6 +7,9 @@ import { mountChat } from "./workflows/chat/index.js";
 import { mountChatHistory } from "./workflows/chat/history.js";
 import { mountChatSettings } from "./workflows/settings/chat-settings.js";
 import { mountSettings } from "./workflows/settings/index.js";
+import { mountTooltips } from "./shared/tooltips.js";
+
+mountTooltips();
 
 const viewport = window.visualViewport;
 if (viewport) {

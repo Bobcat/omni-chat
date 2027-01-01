@@ -9,10 +9,10 @@ import { mountPanes } from "./panes.js";
 import { openAudioCapture } from "./audio-capture.js";
 import { AudioPlayback } from "./audio-playback.js";
 import { languagePicker } from "./language-picker.js";
-import { renderAssistantMarkdown } from "./markdown.js";
+import { renderAssistantMarkdown, renderUserCode } from "./markdown.js";
 import { modelLabel, modelPicker } from "./model-picker.js";
 import {
-  appendReplySources, finishReplyActivity, hasReplyActivity, interruptToolCalls,
+  finishReplyActivity, hasReplyActivity, interruptToolCalls,
   restoreToolCalls, startReplyActivity, updateReplyActivity, updateToolCall,
 } from "./tool-activity.js";
 
@@ -69,7 +69,10 @@ function appendMessage(list, role, value, names = []) {
   const content = document.createElement("div");
   content.className = "message-text";
   const text = document.createTextNode(value);
-  content.append(text);
+  if (role === "user" && value.includes("`")) {
+    content.classList.add("message-markdown");
+    content.append(renderUserCode(value));
+  } else content.append(text);
   message.append(label);
   if (names.length) {
     const files = document.createElement("ul");
@@ -559,7 +562,6 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
         if (voiceReply) updateReply(() => {
           showOutcome(voiceReply.reply, { id: event.turn_id, files: event.files, answer_truncated: event.answer_truncated });
           finishReplyActivity(voiceReply.reply);
-          appendReplySources(voiceReply.reply);
           if (!session.playbackReply) finishVoiceMessage(voiceReply.reply);
         });
         voiceReply = null;
@@ -595,7 +597,6 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
           reply.reply.text.data = turn.assistant;
           if (voiceReply === reply) {
             restoreToolCalls(reply.reply, turn.tool_activity);
-            appendReplySources(reply.reply);
             voiceReply = null;
           }
           showOutcome(reply.reply, turn);
@@ -637,7 +638,6 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
             if (event.text != null) failed.reply.text.data = event.text;
             showOutcome(failed.reply, { status: event.turn_status, error_code: event.code, id: event.turn_id,
               files: event.files, unsaved: event.unsaved, message: event.message });
-            if (voiceReply === failed) appendReplySources(failed.reply);
             finishVoiceMessage(failed.reply);
             onHistoryChange(conversationId);
           } else if (hasReplyActivity(failed.reply)) {
@@ -851,7 +851,6 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
       }
       updateReply(() => {
         finishReplyActivity(reply);
-        appendReplySources(reply);
         appendReplyActions(reply, answer);
       });
       if (!session) onHistoryChange(id);
@@ -906,7 +905,6 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
             renderAnswer();
             if (turn.status === "completed") finishReplyActivity(reply);
             showOutcome(reply, turn);
-            appendReplySources(reply);
             appendReplyActions(reply, answer);
           });
           setStatus(voice?.ready ? "Listening…" : "");
@@ -933,7 +931,6 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
           renderAnswer();
           showOutcome(reply, { status: error.turn_status ?? "failed", id: error.turn_id, error_code: error.code,
             files: error.files, unsaved: error.unsaved, message: error.message });
-          appendReplySources(reply);
           appendReplyActions(reply, answer);
         });
         setStatus(voice?.ready ? "Listening…" : "");
@@ -1048,7 +1045,6 @@ export function mountChat(root, onHistoryChange, { dev, chatSettings }) {
       restoreToolCalls(reply, turn.tool_activity);
       reply.content.replaceChildren(renderAssistantMarkdown(turn.assistant, conversationId, null, reply.activity?.sources));
       showOutcome(reply, turn, false);
-      appendReplySources(reply);
       appendReplyActions(reply, turn.assistant);
     }
     log.scrollTop = log.scrollHeight;

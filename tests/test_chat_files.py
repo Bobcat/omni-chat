@@ -253,7 +253,7 @@ class PublicFileTests(ChatFixture):
             self.assertEqual(self.client.get(url + "/chat.json").status_code, 404)
 
     def test_retention_notice_uses_server_settings_before_models_load(self):
-        with patch("app.main.LIMITS", SimpleNamespace(guest_days=1, temporary_idle_s=90)):
+        with patch("app.main.LIMITS", LIMITS.model_copy(update={"guest_days": 1, "temporary_idle_s": 90})):
             html = self.client.get("/").text
         self.assertIn("After 1 day of inactivity", html)
         self.assertIn('id="privacy-idle">90 seconds', html)

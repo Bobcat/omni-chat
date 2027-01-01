@@ -9,7 +9,8 @@ from composer_actions import MOCK_MESSAGES, RECORD_CSP_VIOLATIONS
 
 def check_desktop(browser, url):
     page = browser.new_page(viewport={"width": 1440, "height": 850}, permissions=["microphone"])
-    page.add_init_script(RECORD_CSP_VIOLATIONS + MOCK_MESSAGES)
+    sample = "Saved **reply**. *Italic*, `code` and $x^2$."
+    page.add_init_script(RECORD_CSP_VIOLATIONS + MOCK_MESSAGES.replace("Saved **reply**.", sample))
     page.route_web_socket("**/voice?*", lambda socket: socket.send('{"type":"voice_ready"}'))
     page.goto(url)
     title = page.locator(".sidebar-brand-title")
@@ -21,6 +22,12 @@ def check_desktop(browser, url):
     }""")
     page.get_by_role("button", name="Saved copy", exact=True).click()
     expect(page.get_by_text("Saved prompt")).to_be_visible()
+    answer = page.locator(".assistant > .message-text")
+    expect(answer).to_have_css("font-size", "15px")
+    font = "el => getComputedStyle(el).fontFamily"
+    original = [answer, page.locator(".user > .message-text"), answer.locator("code"), answer.locator(".katex")]
+    fonts = [el.evaluate(font) for el in original]
+    assert fonts[0].startswith("Inter")
     draft = page.locator("#message")
     settings = page.get_by_role("button", name="Settings", exact=True)
     action = page.locator("#composer-action")
@@ -41,23 +48,35 @@ def check_desktop(browser, url):
     assert page.url.endswith("#settings")
     expect(card.get_by_role("radio", name="Light")).to_be_checked()
     expect(card.get_by_role("radio", name="Warm")).to_be_checked()
+    expect(card.get_by_role("radio", name="Inter")).to_be_checked()
     send_background = "getComputedStyle(document.querySelector('#composer-action')).backgroundColor"
     assert page.evaluate(send_background) == "rgb(182, 228, 190)"
 
     card.get_by_text("Dark", exact=True).click()
     card.get_by_text("Cool", exact=True).click()
+    card.get_by_text("Source Serif 4").click()
     expect(page.locator("html")).to_have_attribute("data-theme", "dark")
     expect(card).to_have_css("background-color", "rgb(32, 39, 51)")
     page.get_by_role("button", name="Saved copy", exact=True).click()
     expect(page.locator("#chat")).to_be_visible()
     expect(draft).to_have_value("Keep this draft")
     expect(page.get_by_text("Saved prompt")).to_be_visible()
+    assert answer.evaluate(font).startswith('"Source Serif 4"')
+    expect(answer).to_have_css("font-size", "15px")
+    assert [el.evaluate(font) for el in original[1:]] == fonts[1:]
+    assert page.evaluate("""async () => {
+        await document.fonts.ready;
+        return [...document.fonts].filter(f => f.family.includes('Source Serif 4') && f.status === 'loaded').length;
+    }""") == 2
     assert page.evaluate(send_background) == "rgb(196, 214, 250)"
 
     settings.click()
     page.reload()
     expect(card.get_by_role("radio", name="Dark")).to_be_checked()
     expect(card.get_by_role("radio", name="Cool")).to_be_checked()
+    expect(card.get_by_role("radio", name="Source Serif 4")).to_be_checked()
+    card.get_by_text("Inter", exact=True).click()
+    expect(page.locator("html")).to_have_attribute("data-response-font", "sans")
     card.get_by_text("System", exact=True).click()
     page.emulate_media(color_scheme="light")
     expect(card).to_have_css("background-color", "rgb(255, 255, 255)")
@@ -65,6 +84,12 @@ def check_desktop(browser, url):
     expect(card).to_have_css("background-color", "rgb(32, 39, 51)")
     palette = card.get_by_role("radio", name="Cool")
     palette.focus()
+    page.keyboard.press("ArrowLeft")
+    expect(card.get_by_role("radio", name="Neutral")).to_be_checked()
+    expect(card).to_have_css("background-color", "rgb(41, 41, 41)")
+    page.emulate_media(color_scheme="light")
+    expect(card).to_have_css("background-color", "rgb(255, 255, 255)")
+    page.emulate_media(color_scheme="dark")
     page.keyboard.press("ArrowLeft")
     expect(card.get_by_role("radio", name="Warm")).to_be_checked()
     expect(card).to_have_css("background-color", "rgb(37, 35, 31)")
@@ -90,7 +115,7 @@ def check_mobile(browser, url):
     expect(sidebar).to_have_attribute("aria-expanded", "false")
     open_appearance = home.get_by_role("button", name="Appearance", exact=True)
     title_box = open_appearance.get_by_text("Appearance", exact=True).bounding_box()
-    subtitle_box = open_appearance.get_by_text("Theme and palette").bounding_box()
+    subtitle_box = open_appearance.get_by_text("Theme, palette and font").bounding_box()
     summary_box = open_appearance.get_by_text("Warm · Light").bounding_box()
     assert title_box["x"] == subtitle_box["x"] < summary_box["x"]
     assert title_box["y"] < summary_box["y"] < subtitle_box["y"]
@@ -98,19 +123,20 @@ def check_mobile(browser, url):
     open_appearance.click()
     expect(appearance).to_be_visible()
     expect(appearance.get_by_role("button", name="Back to settings")).to_be_focused()
-    for group in ("Theme", "Palette"):
+    for group in ("Theme", "Palette", "Response font"):
         label = appearance.get_by_text(group, exact=True).bounding_box()
         controls = appearance.get_by_role("radiogroup", name=group).bounding_box()
         assert controls["y"] > label["y"] + label["height"]
         assert controls["x"] == label["x"] and controls["width"] == label["width"]
     appearance.get_by_text("Dark", exact=True).click()
-    appearance.get_by_text("Cool", exact=True).click()
+    appearance.get_by_text("Neutral", exact=True).click()
+    appearance.get_by_text("Source Serif 4").tap()
     expect(appearance).to_have_css("transform", "none")
     box = appearance.bounding_box()
     assert abs(box["y"] + box["height"] - 800) <= 1
 
     page.go_back()
-    expect(open_appearance).to_have_accessible_description("Theme and palette Cool · Dark")
+    expect(open_appearance).to_have_accessible_description("Theme, palette and font Neutral · Dark")
     page.go_back()
     expect(page.locator("#settings-sheet")).to_be_hidden()
     expect(draft).to_have_value("Keep this draft too")
@@ -132,6 +158,8 @@ def check_mobile(browser, url):
     page.goto(url + "?dev#settings")
     home.get_by_role("button", name="Appearance").click()
     expect(appearance.get_by_role("radio", name="Dark")).to_be_checked()
+    expect(appearance.get_by_role("radio", name="Neutral")).to_be_checked()
+    expect(appearance.get_by_role("radio", name="Source Serif 4")).to_be_checked()
     appearance.get_by_role("button", name="Back to settings").click()
     home.get_by_role("button", name="Close settings").click()
     expect(page.locator("#settings-sheet")).to_be_hidden()

@@ -48,6 +48,12 @@ export async function listConversations() {
   return response.json();
 }
 
+export async function renameConversation(id, title) {
+  await request(`/api/conversations/${id}/title`, {
+    method: "PUT", body: { title }, signal: AbortSignal.timeout(6000),
+  });
+}
+
 export async function replyStatus(id, requestId) {
   const response = await request(`/api/conversations/${id}/replies/${requestId}/status`, {
     method: "POST", signal: AbortSignal.timeout(6000),

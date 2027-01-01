@@ -24,8 +24,6 @@ function replyActivity(reply) {
   summary.addEventListener("click", (event) => {
     if (details.hasAttribute("data-empty")) event.preventDefault();
   });
-  const row = document.createElement("span");
-  row.className = "activity-row";
   const dots = document.createElement("span");
   dots.className = "activity-dots";
   dots.setAttribute("aria-hidden", "true");
@@ -40,18 +38,13 @@ function replyActivity(reply) {
   const chevron = document.createElement("span");
   chevron.className = "activity-chevron";
   chevron.setAttribute("aria-hidden", "true");
-  const preview = document.createElement("span");
-  preview.className = "reasoning-preview";
-  preview.setAttribute("aria-hidden", "true");
-  preview.hidden = true;
-  row.append(dots, caption, chevron);
-  summary.append(row, preview);
+  summary.append(dots, caption, chevron);
   const timeline = document.createElement("div");
   timeline.className = "reply-timeline";
   details.append(summary, timeline);
   reply.content.before(details);
   reply.activity = {
-    details, summary, label, elapsed, preview, timeline, calls: new Map(), rounds: new Map(),
+    details, summary, label, elapsed, timeline, calls: new Map(), rounds: new Map(),
     sources: new Map(),
   };
   return reply.activity;
@@ -112,7 +105,6 @@ function renderActivity(activity) {
   activity.details.hidden = !active && !activity.outcome && !activity.thought && !activity.rounds.size;
   if (activity.label.textContent !== label) activity.label.textContent = label;
   activity.elapsed.hidden = !active;
-  activity.preview.hidden = activity.phase !== "thinking" || !activity.preview.textContent;
 }
 
 export function startReplyActivity(reply, update) {
@@ -132,18 +124,14 @@ function elapsedSeconds(activity) {
 }
 
 function flushReasoning(activity) {
-  clearTimeout(activity.previewTimer);
-  cancelAnimationFrame(activity.previewFrame);
-  activity.previewTimer = activity.previewFrame = null;
+  clearTimeout(activity.flushTimer);
+  cancelAnimationFrame(activity.flushFrame);
+  activity.flushTimer = activity.flushFrame = null;
   for (const round of activity.rounds.values()) {
     if (!round.pending) continue;
     round.reasoning.appendData(round.pending);
     round.pending = "";
   }
-  const reasoning = activity.rounds.get(activity.number)?.reasoning?.data ?? "";
-  const tail = reasoning.slice(-1000).trim();
-  const last = tail.split(/\n+|(?<=[.!?])\s+/).filter(Boolean).at(-1) ?? "";
-  activity.preview.textContent = last.length > 180 ? `…${last.slice(-180)}` : last;
   renderActivity(activity);
 }
 
@@ -151,10 +139,8 @@ export function updateReplyActivity(reply, event) {
   const activity = reply.activity;
   if (event.type === "model_round") {
     activity.phase = "working";
-    activity.number = event.round;
     activity.update(() => flushReasoning(activity));
   } else if (event.type === "reasoning_delta") {
-    activity.number = event.round;
     activity.thought = true;
     if (activity.phase !== "thinking") {
       activity.phase = "thinking";
@@ -170,10 +156,10 @@ export function updateReplyActivity(reply, event) {
         round.section.prepend(paragraph);
       }
       round.pending += event.text;
-      if (activity.previewTimer == null && activity.previewFrame == null) {
-        activity.previewTimer = setTimeout(() => {
-          activity.previewTimer = null;
-          activity.previewFrame = requestAnimationFrame(() => activity.update(() => flushReasoning(activity)));
+      if (activity.flushTimer == null && activity.flushFrame == null) {
+        activity.flushTimer = setTimeout(() => {
+          activity.flushTimer = null;
+          activity.flushFrame = requestAnimationFrame(() => activity.update(() => flushReasoning(activity)));
         }, 240);
       }
     }
@@ -197,13 +183,12 @@ export function finishReplyActivity(reply, outcome = "") {
   flushReasoning(activity);
 }
 
-function appendSources(parent, sources, label, tag = "ol") {
-  const list = document.createElement(tag);
+function appendSources(parent, sources, label) {
+  const list = document.createElement("ul");
   list.className = "message-sources";
   list.setAttribute("aria-label", label);
-  for (const { number, title, url } of sources) {
+  for (const { title, url } of sources) {
     const item = document.createElement("li");
-    if (tag === "ol" && Number.isInteger(number)) item.value = number;
     const link = document.createElement("a");
     link.href = url;
     link.target = "_blank";
@@ -213,11 +198,6 @@ function appendSources(parent, sources, label, tag = "ol") {
     list.append(item);
   }
   parent.append(list);
-}
-
-export function appendReplySources(reply) {
-  const sources = reply.activity?.sources;
-  if (sources?.size) appendSources(reply.message, sources.values(), "Sources");
 }
 
 export function restoreToolCalls(reply, rows) {
@@ -279,7 +259,7 @@ export function updateToolCall(reply, event) {
     const count = sources.length;
     const search = call.name === "web_search";
     if (search) label = count ? `${count} ${count === 1 ? "result" : "results"}` : "No results";
-    if (count) appendSources(call.details ?? call.input, sources, search ? "Search results" : "Source", "ul");
+    if (count) appendSources(call.details ?? call.input, sources, search ? "Search results" : "Source");
   }
   if (event.error) {
     const message = document.createElement("p");

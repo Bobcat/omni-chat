@@ -1,4 +1,4 @@
-import { deleteConversation, getConversation, listConversations } from "../../api-client.js";
+import { deleteConversation, getConversation, listConversations, renameConversation } from "../../api-client.js";
 
 export function mountChatHistory(root, { selectChat, openChat, newChat, editSettings }) {
   const list = root.querySelector("ul");
@@ -70,6 +70,34 @@ export function mountChatHistory(root, { selectChat, openChat, newChat, editSett
     }
   }
 
+  function rename(chat) {
+    const editor = document.querySelector("#rename-chat");
+    const form = editor.querySelector("form");
+    const input = form.querySelector("input");
+    const error = form.querySelector("[role=alert]");
+    input.value = chat.title || "";
+    error.textContent = "";
+    form.querySelector("[type=button]").onclick = () => editor.close();
+    editor.oncancel = event => { if (form.inert) event.preventDefault(); };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      form.inert = true;
+      try {
+        const title = input.value.trim();
+        await renameConversation(chat.id, title);
+        chats = chats.map(row => row.id === chat.id ? { ...row, title } : row);
+        editor.close();
+        refresh();
+      } catch (failure) {
+        error.textContent = failure.message;
+      } finally {
+        form.inert = false;
+      }
+    };
+    editor.showModal();
+    input.select();
+  }
+
   async function remove(chat) {
     dialog.returnValue = "cancel";
     dialog.showModal();
@@ -79,6 +107,7 @@ export function mountChatHistory(root, { selectChat, openChat, newChat, editSett
     status.textContent = "";
     try {
       await deleteConversation(chat.id);
+      chats = chats.filter(row => row.id !== chat.id);
       if (activeId === chat.id) newChat();
       else await refresh();
     } catch (error) {
@@ -89,6 +118,7 @@ export function mountChatHistory(root, { selectChat, openChat, newChat, editSett
   function render() {
     cancelPress();
     options.hidePopover();
+    const focused = document.activeElement?.dataset.optionsFor;
     list.replaceChildren();
     for (const chat of chats) {
       const title = chat.title || "New chat";
@@ -100,12 +130,14 @@ export function mountChatHistory(root, { selectChat, openChat, newChat, editSett
       select.className = "chat-history-open";
       select.textContent = title;
       select.title = title;
+      if (chat.updated_at) select.dataset.updatedAt = chat.updated_at;
       if (activeId === chat.id) select.setAttribute("aria-current", "true");
       select.addEventListener("click", () => open(chat.id));
 
       const more = document.createElement("button");
       more.type = "button";
       more.className = "chat-history-options";
+      more.dataset.optionsFor = chat.id;
       more.setAttribute("aria-label", "Options for " + title);
       more.popoverTargetElement = options;
       more.addEventListener("click", () => {
@@ -114,11 +146,13 @@ export function mountChatHistory(root, { selectChat, openChat, newChat, editSett
           options.hidePopover();
           more.focus();
           if (event.target === settings) editSettings(chat.id, title);
-          else remove(chat);
+          else if (event.target.value === "rename") rename(chat);
+          else if (event.target.value === "delete") remove(chat);
         };
       });
       row.append(select, more);
       list.append(row);
+      if (focused === chat.id) more.focus({ preventScroll: true });
     }
   }
 

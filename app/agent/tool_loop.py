@@ -295,6 +295,7 @@ class Conversation:
     playback: SpokenReply | None = field(default=None, init=False)
     last_activity: float = field(default_factory=monotonic, init=False)
     voice_connections: int = field(default=0, init=False)
+    title_task: asyncio.Task | None = field(default=None, init=False)
     _reply_done: asyncio.Event | None = field(default=None, init=False)
 
     @property
