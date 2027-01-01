@@ -35,8 +35,8 @@
   --accent: light-dark(#215c4c, #9bd6ba);
   --hover: light-dark(#eeeae0, #34312a);
   --user-bubble: light-dark(#edf3eb, #2b3b32);
-  --active-bg: light-dark(#e9f1ff, #2b3945);
-  --active-text: light-dark(#163a68, #dce8f8);
+  --active-bg: light-dark(#e2eddf, #304439);
+  --active-text: light-dark(#214b39, #dcf0e2);
   --focus-line: light-dark(#a9ada1, #818a75);
   --send-bg: #b6e4be;
   --send-text: #224d36;
@@ -94,6 +94,8 @@
   --accent: light-dark(hsl(224 60% 51%), hsl(224 72% 77%));
   --hover: light-dark(#e8edf4, #2d3746);
   --user-bubble: light-dark(#e7eefb, #28384f);
+  --active-bg: light-dark(#e9f1ff, #2b3945);
+  --active-text: light-dark(#163a68, #dce8f8);
   --focus-line: light-dark(#94a7ba, #758b9e);
   --send-bg: #c4d6fa;
   --send-text: #253e71;
@@ -634,10 +636,6 @@ dialog.dialog-card {
   width: min(100%, 68ch);
 }
 
-.assistant > .message-text {
-  font-size: 0.9375rem;
-}
-
 :root[data-response-font="serif"] .assistant > .message-text {
   font-family: var(--serif-font);
   line-height: 1.55;
@@ -668,6 +666,7 @@ dialog.dialog-card {
 
 .message-text {
   margin: 0;
+  font-size: 0.9375rem;
   white-space: pre-wrap;
 }
 
@@ -808,8 +807,14 @@ dialog.dialog-card {
   max-width: 100%;
 }
 
-.tool-activity summary:hover {
-  color: var(--accent);
+.tool-activity summary,
+.composer-controls :is(button, summary),
+#uploads button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (hover: hover) {
+  .tool-activity summary:hover { color: var(--accent); }
 }
 
 .tool-activity > summary {
@@ -876,31 +881,13 @@ dialog.dialog-card {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .tool-activity[data-phase="working"] .activity-dots {
+  .activity-dots {
     animation: activity-spin 1.5s linear infinite;
   }
-  .tool-activity[data-phase="thinking"] .activity-dots i {
-    --step: calc(var(--activity-dots-size) - 0.25rem);
-    animation: activity-swap 1.6s ease-in-out infinite alternate;
-  }
-  .tool-activity[data-phase="thinking"] .activity-dots i:nth-child(1) { --x: 1; --y: 1; }
-  .tool-activity[data-phase="thinking"] .activity-dots i:nth-child(2) { --x: -1; --y: 1; animation-delay: 0.8s; }
-  .tool-activity[data-phase="thinking"] .activity-dots i:nth-child(3) { --x: 1; --y: -1; animation-delay: 0.8s; }
-  .tool-activity[data-phase="thinking"] .activity-dots i:nth-child(4) { --x: -1; --y: -1; }
-  .tool-activity[data-phase="tool"] .activity-dots { animation: activity-turn 1s ease-in-out infinite; }
 }
 
 @keyframes activity-spin {
   to { transform: rotate(360deg); }
-}
-
-@keyframes activity-swap {
-  to { transform: translate(calc(var(--x) * var(--step)), calc(var(--y) * var(--step))); }
-}
-
-@keyframes activity-turn {
-  0%, 10% { transform: rotate(0deg); }
-  65%, 100% { transform: rotate(90deg); }
 }
 
 .reply-timeline {
@@ -1541,7 +1528,7 @@ button:disabled {
   background: transparent;
 }
 
-.composer-button[data-action="voice"]:focus-visible {
+.composer-button:focus-visible {
   outline: 2px solid var(--accent);
 }
 
@@ -1596,17 +1583,9 @@ button:disabled {
   color: var(--send-text);
 }
 
-.composer-button[data-action="send"]:enabled:is(:hover, :focus-visible) {
-  background: var(--send-hover);
-}
-
 .composer-button[data-action="stop-listening"] {
   background: var(--stop-listening-bg);
   color: var(--error);
-}
-
-.composer-button[data-action="stop-listening"]:enabled:is(:hover, :focus-visible) {
-  background: var(--stop-listening-hover);
 }
 
 .stop-icon {
@@ -1621,8 +1600,10 @@ button:disabled {
   color: var(--stop-text);
 }
 
-.composer-button[data-action="stop"]:enabled:is(:hover, :focus-visible) {
-  background: var(--stop-hover);
+@media (hover: hover) {
+  .composer-button[data-action="send"]:enabled:hover { background: var(--send-hover); }
+  .composer-button[data-action="stop-listening"]:enabled:hover { background: var(--stop-listening-hover); }
+  .composer-button[data-action="stop"]:enabled:hover { background: var(--stop-hover); }
 }
 
 #voice-preview {

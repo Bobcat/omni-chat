@@ -966,10 +966,13 @@ def check_reply_activity(browser, url, mobile):
         expect(summary).to_contain_text("Working…")
         expect(summary).to_have_attribute("aria-disabled", "true")
         expect(dots).to_have_css("animation-name", "none" if mobile else "activity-spin")
+        spinner = dots.evaluate_handle("el => el.getAnimations()[0] ?? null")
         expect(chevron).to_be_hidden()
         page.evaluate("window.pushActivity({type: 'reasoning_delta', round: 1, text: 'Read it. <b>First step</b>'})")
         expect(summary).to_contain_text("Thinking…")
-        expect(dots.locator("i").first).to_have_css("animation-name", "none" if mobile else "activity-swap")
+        if mobile:
+            for control in (summary, action, page.locator("#add-files"), page.locator("#chat-model")):
+                expect(control).to_have_css("-webkit-tap-highlight-color", "rgba(0, 0, 0, 0)")
         expect(activity.locator(".reply-reasoning")).to_have_text("Read it. <b>First step</b>")
         expect(summary).not_to_contain_text("First step")
         expect(chevron).to_be_visible()
@@ -990,12 +993,13 @@ def check_reply_activity(browser, url, mobile):
         })""")
         expect(summary).to_contain_text("Running Bash…")
         expect(activity.locator("tbody tr")).to_have_count(1)
-        expect(dots).to_have_css("animation-name", "none" if mobile else "activity-turn")
+        assert dots.evaluate("(el, spinner) => (el.getAnimations()[0] ?? null) === spinner", spinner)
         page.evaluate("""[
             {type: 'tool_call', round: 1, id: 'check', name: 'bash', status: 'failed', error: 'Short diagnostic'},
             {type: 'model_round', round: 2},
         ].forEach(window.pushActivity)""")
         expect(summary).to_contain_text("Working…")
+        assert dots.evaluate("(el, spinner) => (el.getAnimations()[0] ?? null) === spinner", spinner)
         page.evaluate("window.pushActivity({type: 'reasoning_delta', round: 2, text: 'Try a second approach.'})")
         expect(activity.locator(".reply-reasoning").last).to_have_text("Try a second approach.")
         copy = activity.locator(".reasoning-copy")

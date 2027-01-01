@@ -231,7 +231,8 @@
   display: none;
 }
 
-#settings-sheet #appearance-options {
+#settings-sheet #appearance-options:not([hidden]) {
+  display: grid;
   gap: 6px;
   width: auto;
   margin: 0;

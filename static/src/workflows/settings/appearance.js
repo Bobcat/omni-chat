@@ -6,7 +6,7 @@
     palette: ["warm", "neutral", "cool"],
     responseFont: ["sans", "serif"],
   };
-  const defaults = { theme: "light", palette: "warm", responseFont: "sans" };
+  const defaults = { theme: "light", palette: "warm", responseFont: "serif" };
   let saved;
   try {
     saved = JSON.parse(localStorage.getItem(key));

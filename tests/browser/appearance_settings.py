@@ -24,10 +24,16 @@ def check_desktop(browser, url):
     expect(page.get_by_text("Saved prompt")).to_be_visible()
     answer = page.locator(".assistant > .message-text")
     expect(answer).to_have_css("font-size", "15px")
+    expect(page.locator(".user > .message-text")).to_have_css("font-size", "15px")
     font = "el => getComputedStyle(el).fontFamily"
     original = [answer, page.locator(".user > .message-text"), answer.locator("code"), answer.locator(".katex")]
     fonts = [el.evaluate(font) for el in original]
-    assert fonts[0].startswith("Inter")
+    assert fonts[0].startswith('"Source Serif 4"')
+    assert fonts[1].startswith("Inter")
+    assert page.evaluate("""async () => {
+        await document.fonts.ready;
+        return [...document.fonts].filter(f => f.family.includes('Source Serif 4') && f.status === 'loaded').length;
+    }""") == 2
     draft = page.locator("#message")
     settings = page.get_by_role("button", name="Settings", exact=True)
     action = page.locator("#composer-action")
@@ -48,35 +54,31 @@ def check_desktop(browser, url):
     assert page.url.endswith("#settings")
     expect(card.get_by_role("radio", name="Light")).to_be_checked()
     expect(card.get_by_role("radio", name="Warm")).to_be_checked()
-    expect(card.get_by_role("radio", name="Inter")).to_be_checked()
+    expect(card.get_by_role("radio", name="Source Serif 4")).to_be_checked()
     send_background = "getComputedStyle(document.querySelector('#composer-action')).backgroundColor"
     assert page.evaluate(send_background) == "rgb(182, 228, 190)"
 
     card.get_by_text("Dark", exact=True).click()
     card.get_by_text("Cool", exact=True).click()
-    card.get_by_text("Source Serif 4").click()
+    card.get_by_text("Inter", exact=True).click()
     expect(page.locator("html")).to_have_attribute("data-theme", "dark")
     expect(card).to_have_css("background-color", "rgb(32, 39, 51)")
     page.get_by_role("button", name="Saved copy", exact=True).click()
     expect(page.locator("#chat")).to_be_visible()
     expect(draft).to_have_value("Keep this draft")
     expect(page.get_by_text("Saved prompt")).to_be_visible()
-    assert answer.evaluate(font).startswith('"Source Serif 4"')
+    assert answer.evaluate(font).startswith("Inter")
     expect(answer).to_have_css("font-size", "15px")
     assert [el.evaluate(font) for el in original[1:]] == fonts[1:]
-    assert page.evaluate("""async () => {
-        await document.fonts.ready;
-        return [...document.fonts].filter(f => f.family.includes('Source Serif 4') && f.status === 'loaded').length;
-    }""") == 2
     assert page.evaluate(send_background) == "rgb(196, 214, 250)"
 
     settings.click()
     page.reload()
     expect(card.get_by_role("radio", name="Dark")).to_be_checked()
     expect(card.get_by_role("radio", name="Cool")).to_be_checked()
-    expect(card.get_by_role("radio", name="Source Serif 4")).to_be_checked()
-    card.get_by_text("Inter", exact=True).click()
-    expect(page.locator("html")).to_have_attribute("data-response-font", "sans")
+    expect(card.get_by_role("radio", name="Inter")).to_be_checked()
+    card.get_by_text("Source Serif 4").click()
+    expect(page.locator("html")).to_have_attribute("data-response-font", "serif")
     card.get_by_text("System", exact=True).click()
     page.emulate_media(color_scheme="light")
     expect(card).to_have_css("background-color", "rgb(255, 255, 255)")
@@ -123,6 +125,8 @@ def check_mobile(browser, url):
     open_appearance.click()
     expect(appearance).to_be_visible()
     expect(appearance.get_by_role("button", name="Back to settings")).to_be_focused()
+    rows = appearance.locator(".appearance-row").evaluate_all("rows => rows.map(row => row.getBoundingClientRect())")
+    assert len(rows) == 3 and all(a["bottom"] < b["top"] for a, b in zip(rows, rows[1:]))
     for group in ("Theme", "Palette", "Response font"):
         label = appearance.get_by_text(group, exact=True).bounding_box()
         controls = appearance.get_by_role("radiogroup", name=group).bounding_box()
