@@ -77,6 +77,12 @@ markdown.renderer.rules.image = (tokens, index, options, environment, renderer) 
   return `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
 };
 
+const userCode = window.markdownit("zero").enable(["backticks", "fence"]);
+
+export function renderUserCode(text) {
+  return renderMarkdown(userCode, text, {});
+}
+
 const documentMarkdown = window.markdownit({ html: false });
 addMathRules(documentMarkdown);
 documentMarkdown.renderer.rules.link_open = documentMarkdown.renderer.rules.link_close = () => "";

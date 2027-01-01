@@ -6,9 +6,25 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: "Source Serif 4";
+  src: url("./vendor/source-serif-4-5.2.9/source-serif-4-latin-wght-normal.woff2") format("woff2");
+  font-weight: 200 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Source Serif 4";
+  src: url("./vendor/source-serif-4-5.2.9/source-serif-4-latin-wght-italic.woff2") format("woff2");
+  font-style: italic;
+  font-weight: 200 900;
+  font-display: swap;
+}
+
 :root {
   color-scheme: light;
   --ui-font: Inter, system-ui, sans-serif;
+  --serif-font: "Source Serif 4", Georgia, serif;
   --ui-line-height: 1.55;
   --bg: light-dark(#faf8f3, #1a1916);
   --sidebar-bg: light-dark(#f7f4ed, #211f1b);
@@ -47,6 +63,25 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+}
+
+:root[data-palette="neutral"] {
+  --bg: light-dark(#fff, #202020);
+  --sidebar-bg: light-dark(#fafafa, #191919);
+  --surface: light-dark(#fff, #292929);
+  --line: light-dark(#e2e2e2, #444);
+  --ink: light-dark(#1a1a1a, #efefef);
+  --muted: light-dark(#646464, #b8b8b8);
+  --accent: light-dark(#333, #e1e1e1);
+  --hover: light-dark(#eee, #343434);
+  --user-bubble: light-dark(#f3f3f3, #303030);
+  --active-bg: light-dark(#e3e3e3, #3c3c3c);
+  --active-text: var(--ink);
+  --focus-line: light-dark(#999, #888);
+  --send-bg: var(--ink);
+  --send-text: var(--bg);
+  --send-hover: light-dark(#414141, #d6d6d6);
+  --stop-hover: var(--send-hover);
 }
 
 :root[data-palette="cool"] {
@@ -300,6 +335,38 @@ dialog.dialog-card {
   display: none;
 }
 
+.hover-tip {
+  inset: auto;
+  margin: 0;
+  max-width: min(28rem, calc(100vw - 12px));
+  padding: .35rem .6rem;
+  border: 0;
+  border-radius: .4rem;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.hover-tip[data-date] {
+  width: min(15rem, calc(100vw - var(--sidebar-width-expanded) - 10px));
+  padding: .6rem .75rem;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 14%);
+}
+
+.hover-tip[data-date]::after {
+  content: attr(data-date);
+  display: block;
+  margin-top: .2rem;
+  color: var(--muted);
+  font-size: .75rem;
+}
+
 .sidebar .chat-history li {
   position: relative;
   display: flex;
@@ -540,6 +607,12 @@ dialog.dialog-card {
   width: min(100%, 68ch);
 }
 
+:root[data-response-font="serif"] .assistant > .message-text {
+  font-family: var(--serif-font);
+  font-size: 1.125rem;
+  line-height: 1.55;
+}
+
 .message.user {
   max-width: 85%;
   align-self: flex-end;
@@ -547,11 +620,14 @@ dialog.dialog-card {
 
 .user > .message-text {
   width: fit-content;
+  max-width: 100%;
   margin-inline-start: auto;
   border-radius: 1rem;
   background: var(--user-bubble);
   padding: 0.6rem 0.9rem;
 }
+
+.user > .message-text p { white-space: pre-wrap; }
 
 .message-role {
   margin: 0 0 0.2rem;
@@ -624,6 +700,7 @@ dialog.dialog-card {
 
 .message-markdown a[data-citation] {
   display: inline-block;
+  font-family: var(--ui-font);
   max-inline-size: 100%;
   margin-inline: 0.1em;
   padding: 0.08em 0.55em;
@@ -706,7 +783,9 @@ dialog.dialog-card {
 }
 
 .tool-activity > summary {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: var(--activity-gap);
   list-style: none;
   width: 100%;
 }
@@ -724,12 +803,6 @@ dialog.dialog-card {
   --activity-dots-size: 0.875rem;
   --activity-gap: 0.85em;
   --activity-indent: calc(var(--activity-dots-size) + var(--activity-gap));
-}
-
-.activity-row {
-  display: flex;
-  align-items: center;
-  gap: var(--activity-gap);
 }
 
 .activity-elapsed {
@@ -778,11 +851,11 @@ dialog.dialog-card {
   }
   .tool-activity[data-phase="thinking"] .activity-dots i {
     --step: calc(var(--activity-dots-size) - 0.25rem);
-    animation: activity-swap 0.8s ease-in-out infinite alternate;
+    animation: activity-swap 1.6s ease-in-out infinite alternate;
   }
   .tool-activity[data-phase="thinking"] .activity-dots i:nth-child(1) { --x: 1; --y: 1; }
-  .tool-activity[data-phase="thinking"] .activity-dots i:nth-child(2) { --x: -1; --y: 1; animation-delay: 0.4s; }
-  .tool-activity[data-phase="thinking"] .activity-dots i:nth-child(3) { --x: 1; --y: -1; animation-delay: 0.4s; }
+  .tool-activity[data-phase="thinking"] .activity-dots i:nth-child(2) { --x: -1; --y: 1; animation-delay: 0.8s; }
+  .tool-activity[data-phase="thinking"] .activity-dots i:nth-child(3) { --x: 1; --y: -1; animation-delay: 0.8s; }
   .tool-activity[data-phase="thinking"] .activity-dots i:nth-child(4) { --x: -1; --y: -1; }
   .tool-activity[data-phase="tool"] .activity-dots { animation: activity-turn 1s ease-in-out infinite; }
 }
@@ -798,18 +871,6 @@ dialog.dialog-card {
 @keyframes activity-turn {
   0%, 10% { transform: rotate(0deg); }
   65%, 100% { transform: rotate(90deg); }
-}
-
-.reasoning-preview:not([hidden]) {
-  display: block;
-  margin-inline-start: var(--activity-indent);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tool-activity[open] .reasoning-preview {
-  display: none;
 }
 
 .reply-timeline {
@@ -870,9 +931,7 @@ dialog.dialog-card {
 }
 
 .message-sources {
-  margin: 0.65rem 0 0;
   padding-inline-start: 1.2rem;
-  font-size: 0.85rem;
 }
 
 .message-sources a {

@@ -67,8 +67,24 @@
       </nav>
       <div id="chat-options" popover role="group" aria-label="Chat options">
         <button type="button">Chat settings</button>
-        <button type="button">Delete chat</button>
+        <button type="button" value="rename">Rename</button>
+        <button type="button" value="delete">Delete chat</button>
       </div>
+      <dialog id="rename-chat" class="modal-card dialog-card" aria-labelledby="rename-title">
+        <div class="dialog-topbar">
+          <h2 class="dialog-title" id="rename-title">Rename chat</h2>
+        </div>
+        <form>
+          <div class="dialog-body">
+            <input aria-label="Chat name" maxlength="{{CHAT_TITLE_CHARS}}" required pattern=".*\S.*" autofocus autocomplete="off">
+            <p role="alert"></p>
+          </div>
+          <div class="modal-actions">
+            <button type="button">Cancel</button>
+            <button type="submit">Save</button>
+          </div>
+        </form>
+      </dialog>
       <dialog id="chat-settings" class="modal-card dialog-card" aria-labelledby="chat-settings-title">
         <div class="dialog-topbar">
           <h2 class="dialog-title" id="chat-settings-title" tabindex="-1" autofocus>Chat settings</h2>
@@ -101,7 +117,10 @@
     <main id="chat" class="main-content chat" aria-label="Chat">
       <button id="files-toggle" type="button" aria-label="Files" title="Files" aria-controls="chat-files" hidden>
         <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
-          <path id="folder-icon" d="M3 7V5a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 2h18"/>
+          <g id="files-icon" stroke-width="2">
+            <path d="M15 2h-4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8"/>
+            <path d="M16.706 2.706A2.4 2.4 0 0 0 15 2v5a1 1 0 0 0 1 1h5a2.4 2.4 0 0 0-.706-1.706zM5 7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 1.732-1"/>
+          </g>
         </svg>
       </button>
       <button id="temporary-toggle" type="button" aria-pressed="false" aria-label="Temporary Chat"
@@ -259,7 +278,7 @@
             <button type="button" aria-label="Next round">›</button>
           </div>
           <button type="button" class="switch-pane" aria-label="Files" aria-controls="chat-files">
-            <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><use href="#folder-icon"/></svg>
+            <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><use href="#files-icon"/></svg>
           </button>
           <button type="button" class="pane-close" aria-label="Close Inspector" title="Close Inspector (Esc)"></button>
         </header>
@@ -314,7 +333,15 @@
           <span id="appearance-palette">Palette</span>
           <div class="appearance-segments" role="radiogroup" aria-labelledby="appearance-palette">
             <label><input class="visually-hidden" type="radio" name="palette" value="warm" checked><span>Warm</span></label>
+            <label><input class="visually-hidden" type="radio" name="palette" value="neutral"><span>Neutral</span></label>
             <label><input class="visually-hidden" type="radio" name="palette" value="cool"><span>Cool</span></label>
+          </div>
+        </div>
+        <div class="appearance-row">
+          <span id="appearance-font">Response font</span>
+          <div class="appearance-segments" role="radiogroup" aria-labelledby="appearance-font">
+            <label><input class="visually-hidden" type="radio" name="responseFont" value="sans" checked><span>Inter</span></label>
+            <label><input class="visually-hidden" type="radio" name="responseFont" value="serif"><span>Source Serif 4</span></label>
           </div>
         </div>
       </section>
@@ -358,7 +385,7 @@
           aria-describedby="open-appearance-description appearance-summary">
           <span>
             <strong id="open-appearance-title">Appearance</strong>
-            <small id="open-appearance-description">Theme and palette</small>
+            <small id="open-appearance-description">Theme, palette and font</small>
           </span>
           <span id="appearance-summary"></span>
         </button>

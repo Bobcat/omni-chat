@@ -1,11 +1,15 @@
+import asyncio
 import json
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from app.agent.prompts import history as prompts
 from app.api.access import GUEST_COOKIE
 from app.chats.store import ChatStore
+from app.chats.turns import ChatTurn
+from app.config import LIMITS
 from app.main import app
+from app.upstreams.llm.client import PoolError
 from app.upstreams.sandbox.client import ProgramResult
 from test_chat_tools import ChatFixture, PUBLIC
 from test_tool_history import MODE, PYTHON
@@ -28,6 +32,72 @@ class ChatSettingsTests(ChatFixture):
         self.assertIn('"type": "done"', stream.text)
         return self.requests[-2]["messages"][:-2]
 
+    def test_title_from_the_first_complete_reply_only_in_text_and_voice(self):
+        pool = app.state.llm_pool
+        for voice in (False, True):
+            chat = self.chat()
+            with patch.object(pool, "loaded_local_model", return_value={"name": "local"}), \
+                    patch.object(pool, "local_output", return_value="  A short title  ") as suggest:
+                if voice:
+                    self.offer_calls(PYTHON)
+                    self.assertEqual(list(self.voice_replies(chat))[-1]["type"], "done")
+                else:
+                    self.ask(chat)
+                self.assertEqual(self.client.get(chat).json()["title"], "A short title")
+                app.state.conversations.clear()
+                self.ask(chat)
+                suggest.assert_awaited_once()
+                self.assertEqual(json.loads(suggest.await_args.args[1]), {"user": "Calculate.", "assistant": "Result."})
+                self.assertEqual(self.client.get("/api/conversations").json()[0]["title"], "A short title")
+
+    def test_missing_model_or_failed_generation_keeps_initial_title_without_retries(self):
+        pool = app.state.llm_pool
+        for result in (None, TimeoutError(), PoolError("busy"), "a\nb", "x" * 81, " "):
+            chat = self.chat()
+            with patch.object(pool, "loaded_local_model", return_value=result is not None) as loaded, \
+                    patch.object(pool, "local_output", side_effect=[result]) as suggest:
+                self.ask(chat)
+                self.ask(chat)
+                loaded.assert_awaited_once()
+                self.assertEqual(suggest.await_count, int(result is not None))
+                self.assertEqual(self.client.get(chat).json()["title"], "Calculate.")
+
+    def test_rename_or_deletion_beats_a_pending_title(self):
+        async def exercise(chat, rename):
+            chat_id = chat.rsplit("/", 1)[1]
+            owner = self.store.owner(self.client.cookies[GUEST_COOKIE])
+            live = app.state.conversations[UUID(chat_id)]
+            messages = [{"role": "user", "content": "Question"}, {"role": "assistant", "content": "Answer"}]
+            for status in ("failed", "interrupted"):
+                live._commit(ChatTurn(messages, "other", status=status))
+                self.assertIsNone(live.title_task)
+            gate = asyncio.Event()
+
+            async def delay(*args):
+                await gate.wait()
+                return "Late suggestion"
+
+            with patch.object(app.state.llm_pool, "loaded_local_model", return_value=True), \
+                    patch.object(app.state.llm_pool, "local_output", side_effect=delay):
+                live._commit(ChatTurn(messages, "other"))
+                await asyncio.sleep(0)
+                if rename:
+                    self.assertTrue(self.store.set_title(owner, chat_id, "Question"))
+                else:
+                    self.store.delete_last_turn(owner, chat_id, live.turns[-1].id)
+                gate.set()
+                await live.title_task
+                self.assertEqual(self.store.get_chat(owner, chat_id)["title"], "Question")
+                live._commit(ChatTurn(messages, "other"))
+                if rename:
+                    self.assertIsNone(live.title_task)
+                else:
+                    await live.title_task
+                    self.assertEqual(self.store.get_chat(owner, chat_id)["title"], "Late suggestion")
+
+        for rename in (True, False):
+            asyncio.run(exercise(self.chat(), rename))
+
     def test_defaults_are_copied_once_even_while_blocked(self):
         with patch("app.api.models.SANDBOX_CHAT_JSON", False), patch("app.agent.tool_loop.SANDBOX_CHAT_JSON", False):
             models = self.client.get("/api/models").json()
@@ -49,6 +119,33 @@ class ChatSettingsTests(ChatFixture):
                 self.assertEqual(self.client.get(chat).json()["settings"], expected)
                 self.ask(chat)
                 self.assertEqual(self.runner.run.await_args.kwargs["chat_json"] is not None, chat == a)
+
+    def test_rename_keeps_recency_and_survives_reopen_and_later_messages(self):
+        chat = self.chat()
+        self.ask(chat)
+        before = self.client.get(chat).json()
+        title = "TI-57 & geheugen"
+        self.assertEqual(self.client.put(chat + "/title", json={"title": f"  {title} "}).status_code, 204)
+        self.assertEqual(self.client.get("/api/conversations").json(), [
+            {"id": before["id"], "title": title, "updated_at": before["updated_at"]},
+        ])
+        app.state.conversations.clear()
+        app.state.chat_store = ChatStore(self.store.path)
+        self.assertEqual(self.client.get(chat).json(), {**before, "title": title})
+        self.ask(chat)
+        self.assertEqual(self.client.get(chat).json()["title"], title)
+        self.assertNotIn(title, str(self.requests))
+
+    def test_rename_validates_title_origin_and_owner(self):
+        chat = self.chat()
+        path = chat + "/title"
+        for title in ("", "   ", "a\nb", "a\0b", "x" * (LIMITS.chat_title_chars + 1), None):
+            self.assertEqual(self.client.put(path, json={"title": title}).status_code, 422)
+        _, other = self.store.create_chat(None, str(uuid4()), "local")
+        for headers, status in (({"Cookie": GUEST_COOKIE + "=" + other}, 404),
+                                ({"Origin": PUBLIC}, 403), ({"X-Temporary-Key": "x"}, 403)):
+            self.assertEqual(self.client.put(path, json={"title": "Changed"}, headers=headers).status_code, status)
+        self.assertIsNone(self.client.get(chat).json()["title"])
 
     def test_public_preference_is_independent_of_permission(self):
         self.client.headers.update({"Host": PUBLIC.split("//")[1], "Origin": PUBLIC, "X-Forwarded-Proto": "https"})

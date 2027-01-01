@@ -1,8 +1,12 @@
-// Load the saved colors before the stylesheets paint the page.
+// Load the saved appearance before the stylesheets paint the page.
 (() => {
   const key = "omni-chat.appearance";
-  const options = { theme: ["system", "light", "dark"], palette: ["warm", "cool"] };
-  const defaults = { theme: "light", palette: "warm" };
+  const options = {
+    theme: ["system", "light", "dark"],
+    palette: ["warm", "neutral", "cool"],
+    responseFont: ["sans", "serif"],
+  };
+  const defaults = { theme: "light", palette: "warm", responseFont: "sans" };
   let saved;
   try {
     saved = JSON.parse(localStorage.getItem(key));
@@ -14,11 +18,7 @@
     if (values.includes(saved?.[name])) appearance[name] = saved[name];
   }
 
-  const root = document.documentElement;
-  const apply = () => {
-    root.dataset.theme = appearance.theme;
-    root.dataset.palette = appearance.palette;
-  };
+  const apply = () => Object.assign(document.documentElement.dataset, appearance);
   apply();
 
   document.addEventListener("DOMContentLoaded", () => {

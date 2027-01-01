@@ -214,6 +214,7 @@ def home(request: Request) -> HTMLResponse:
     amount, unit = (seconds, "second") if seconds % 60 else (seconds // 60, "minute")
     return HTMLResponse(
         html.replace("{{MESSAGE_CHARS}}", str(replies.MAX_MESSAGE_CHARS))
+        .replace("{{CHAT_TITLE_CHARS}}", str(LIMITS.chat_title_chars))
         .replace("{{INSTANCE_ID}}", replies.INSTANCE_ID)
         .replace("{{GUEST_RETENTION}}", f"{days} day{'s' if days != 1 else ''}")
         .replace("{{TEMPORARY_IDLE}}", f"{amount} {unit}{'s' if amount != 1 else ''}")

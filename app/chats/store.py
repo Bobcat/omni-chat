@@ -21,6 +21,10 @@ from app.config import LIMITS, TOOL_HISTORY_MODE, ChatSettings
 GUEST_AGE_S = LIMITS.guest_days * 86400
 
 
+def _initial_title(user: str) -> str:
+    return " ".join(user.split())[:LIMITS.chat_title_chars]
+
+
 class ChatLimit(Exception):
     pass
 
@@ -56,6 +60,11 @@ class ChatStore:
                     UNIQUE(chat_id, request_id)
                 );
                 CREATE INDEX IF NOT EXISTS turns_chat ON turns(chat_id, id);
+                CREATE TABLE IF NOT EXISTS chat_titles (
+                    chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+                    turn_id INTEGER REFERENCES turns(id) ON DELETE CASCADE,
+                    title TEXT
+                );
                 CREATE TABLE IF NOT EXISTS attempts (
                     chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
                     request_id TEXT NOT NULL,
@@ -162,12 +171,14 @@ class ChatStore:
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (chat_id, owner_id, datetime.now(timezone.utc).isoformat(), model, tool_history_mode, transcript_access),
             )
+            db.execute("INSERT INTO chat_titles(chat_id) VALUES (?)", (chat_id,))
         return owner_id, token
 
     def list_chats(self, owner_id: str) -> list[dict]:
         with self._connect() as db:
             return [dict(row) for row in db.execute(
-                "SELECT id, title, updated_at FROM chats WHERE owner_id = ? "
+                "SELECT id, COALESCE(t.title, chats.title) AS title, updated_at "
+                "FROM chats LEFT JOIN chat_titles t ON t.chat_id = id WHERE owner_id = ? "
                 "ORDER BY updated_at DESC, id",
                 (owner_id,),
             )]
@@ -175,8 +186,8 @@ class ChatStore:
     def get_chat(self, owner_id: str, chat_id: str) -> dict | None:
         with self._connect() as db:
             row = db.execute(
-                "SELECT id, title, updated_at, model, tool_history_mode, transcript_access "
-                "FROM chats WHERE owner_id = ? AND id = ?",
+                "SELECT id, COALESCE(t.title, chats.title) AS title, updated_at, model, tool_history_mode, transcript_access "
+                "FROM chats LEFT JOIN chat_titles t ON t.chat_id = id WHERE owner_id = ? AND id = ?",
                 (owner_id, chat_id),
             ).fetchone()
         if row is None:
@@ -185,6 +196,18 @@ class ChatStore:
         chat["settings"] = ChatSettings(tool_history_mode=chat.pop("tool_history_mode"),
                                         transcript_access=bool(chat.pop("transcript_access")))
         return chat
+
+    def set_title(self, owner_id: str, chat_id: str, title: str) -> bool:
+        with self._connect() as db:
+            # A manual title has no source turn. A late suggestion can no longer match it.
+            return bool(db.execute(
+                "INSERT OR REPLACE INTO chat_titles(chat_id, title) "
+                "SELECT id, ? FROM chats WHERE owner_id = ? AND id = ?", (title, owner_id, chat_id),
+            ).rowcount)
+
+    def finish_title(self, chat_id: str, turn_id: int, title: str) -> None:
+        with self._connect() as db:
+            db.execute("UPDATE chat_titles SET title=? WHERE chat_id=? AND turn_id=?", (title, chat_id, turn_id))
 
     def set_settings(self, owner_id: str, chat_id: str, settings: ChatSettings) -> bool:
         with self._connect() as db:
@@ -236,12 +259,14 @@ class ChatStore:
                 return None
             # Keep both IDs reserved so a stale delete or send cannot affect a later turn.
             db.execute("UPDATE turns SET record=X'' WHERE id=?", (turn_id,))
+            db.execute("UPDATE chat_titles SET title=NULL, turn_id=NULL WHERE chat_id=? AND turn_id=?", (chat_id, turn_id))
+            turn = self._turn(row)
             db.execute("""
-                UPDATE chats SET title=NULL WHERE id=? AND NOT EXISTS (
+                UPDATE chats SET title=NULL WHERE id=? AND title=? AND NOT EXISTS (
                     SELECT 1 FROM turns WHERE chat_id=? AND length(record)>0
                 )
-            """, (chat_id, chat_id))
-            return self._turn(row)
+            """, (chat_id, _initial_title(turn.user), chat_id))
+            return turn
 
     @staticmethod
     def _require_owner(db, owner: str, chat_id: str) -> None:
@@ -290,7 +315,7 @@ class ChatStore:
             db.execute("UPDATE attempts SET state=?, files=? WHERE chat_id=? AND request_id=? AND state='running'",
                        (state, files, chat_id, key))
 
-    def save_turn(self, owner_id: str, chat_id: str, turn: ChatTurn) -> None:
+    def save_turn(self, owner_id: str, chat_id: str, turn: ChatTurn) -> bool:
         record = turn.to_json().encode("utf-8")
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -299,14 +324,18 @@ class ChatStore:
                 DELETE FROM attempts WHERE chat_id=? AND request_id=? AND state='running'
             """, (chat_id, turn.request_id)).rowcount:
                 raise sqlite3.IntegrityError("Reply was not claimed.")
-            title = " ".join(turn.user.split())[:LIMITS.chat_title_chars]
             db.execute("UPDATE chats SET title = COALESCE(title, ?), updated_at = ? WHERE id = ?",
-                       (title, datetime.now(timezone.utc).isoformat(), chat_id))
+                       (_initial_title(turn.user), datetime.now(timezone.utc).isoformat(), chat_id))
             cursor = db.execute("INSERT INTO turns (chat_id, request_id, record) VALUES (?, ?, ?)",
                                 (chat_id, turn.request_id, record))
+            generate = turn.status == "completed" and not turn.answer_notice() and db.execute(
+                "UPDATE chat_titles SET turn_id=? WHERE chat_id=? AND turn_id IS NULL AND title IS NULL",
+                (cursor.lastrowid, chat_id),
+            ).rowcount
             if turn.public:
                 self._check_limit(db, owner_id)
         turn.id = cursor.lastrowid
+        return bool(generate)
 
     def delete_chat(self, owner_id: str, chat_id: str) -> bool:
         with self._connect() as db:

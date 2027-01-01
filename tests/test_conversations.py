@@ -38,6 +38,9 @@ VOICE_ORIGIN = "wss://127.0.0.1:8016"
 class TestPool:
     model = "test-gemma"
 
+    async def loaded_local_model(self):
+        return None
+
     def __init__(self):
         self.calls = []
         self.requested_models = []
@@ -128,6 +131,13 @@ class ConversationRoutesTests(unittest.TestCase):
                 return httpx.Response(200, json={"models": models})
             self.assertEqual(request.url.path, "/v1/responses")
             payload = json.loads(request.content)
+            if payload["stream"] is False:
+                self.assertEqual((payload["model"], payload["thinking"], payload["allow_remote"]), ("chat", "disabled", False))
+                self.assertEqual(payload["instructions"], prompts.TITLE_INSTRUCTIONS)
+                self.assertNotIn("tools", payload)
+                return httpx.Response(200, json={
+                    "model": "chat", "output_text": "My local title", "metrics": {"engine_finish_reason": "stop"},
+                })
             calls.append(payload)
             if payload["messages"][-1]["content"] == "First turn.":
                 completion = {"reasoning_text": "Calculate.", "tool_calls": [{
@@ -188,6 +198,7 @@ class ConversationRoutesTests(unittest.TestCase):
             self.conversations.clear()
             saved = local.get(path).json()
             self.assertEqual(saved["model"], "api-model")
+            self.assertEqual(saved["title"], "My local title")
             self.assertEqual(saved["turns"][1]["assistant"], "Test answer.")
             self.assertIn('"type": "done"', local.post(f"{path}/messages", json={
                 "text": "Follow-up.", "reasoning_effort": "high",
@@ -398,8 +409,11 @@ class ConversationRoutesTests(unittest.TestCase):
                         "max_output_tokens": 8192, "reasoning_default": "enabled", "tool_loop_reasoning": "always",
                     },
                 }]})
-            requests.append(request.content.decode())
             prompt = json.loads(request.content)
+            if prompt["stream"] is False:
+                self.assertNotIn("Check the source first.", prompt["input"])
+                return httpx.Response(503)
+            requests.append(request.content.decode())
             if prompt["messages"][-1]["role"] == "tool":
                 first = 'event: response.output_text.delta\ndata: {"delta":"Antwoord met bron [1]."}\n\n'
                 completed = {}

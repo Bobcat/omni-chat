@@ -164,41 +164,55 @@ class LLMPool:
         except (KeyError, TypeError) as exc:
             raise PoolError("The loaded model list is unavailable.") from exc
 
-    async def selector_window(self, temporary: bool) -> int:
-        """Only the already resident, local model may see earlier exchanges."""
-        if temporary and self.temporary_models is not None and self.model not in self.temporary_models:
-            return 0
+    async def loaded_local_model(self) -> dict | None:
+        """Only use the configured local model, already loaded, with thinking off."""
         if self.model and not self.is_remote_chat_model(self.model):
             entry = (await self.chat_models()).get(self.model)
-            if entry and entry["is_loaded"] is True and entry["resolved_backend"] == "vllm_serve":
-                caps = entry["capabilities"]
-                if "disabled" in caps.get("thinking_modes", ()) and "json_schema" in caps.get("response_formats", ()):
-                    return _context_limit(entry).get("context_limit_tokens", 0)
+            if (entry and entry["is_loaded"] is True and entry["resolved_backend"] == "vllm_serve"
+                    and "disabled" in entry["capabilities"].get("thinking_modes", ())):
+                return entry
+        return None
+
+    async def selector_window(self, temporary: bool) -> int:
+        if temporary and self.temporary_models is not None and self.model not in self.temporary_models:
+            return 0
+        entry = await self.loaded_local_model()
+        if entry and "json_schema" in entry["capabilities"].get("response_formats", ()):
+            return _context_limit(entry).get("context_limit_tokens", 0)
         return 0
+
+    async def local_output(self, instructions: str, text: str, max_tokens: int, *, schema: dict | None = None) -> str:
+        body = {
+            "model": self.model, "allow_remote": False, "stream": False, "thinking": "disabled",
+            "instructions": instructions, "input": text, "fairness_key": "omni-chat",
+            "decoding": {"temperature": 0.1, "max_tokens": max_tokens},
+        }
+        if schema:
+            body["response_format"] = {"type": "json_schema", "json_schema": {
+                "name": "selection", "strict": True, "schema": schema}}
+        try:
+            response = await self.client.post("/v1/responses", json=body)
+            data = response.raise_for_status().json()
+            metrics = data["metrics"]
+            if (data["model"] != self.model or metrics["engine_finish_reason"] != "stop"
+                    or data.get("reasoning_text") or metrics.get("engine_reasoning_tokens")
+                    or not isinstance(data["output_text"], str)):
+                raise ValueError
+            return data["output_text"]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, RecursionError) as exc:
+            raise PoolError("Local model request failed.") from exc
 
     async def select_positions(self, instructions: str, text: str) -> list[int]:
         schema = {"type": "object", "required": ["positions"], "additionalProperties": False,
                   "properties": {"positions": {"type": "array", "items": {"type": "integer"}}}}
         try:
-            response = await self.client.post("/v1/responses", json={
-                "model": self.model, "allow_remote": False, "stream": False, "thinking": "disabled",
-                "instructions": instructions, "input": text, "fairness_key": "omni-chat",
-                "decoding": {"temperature": 0.1, "max_tokens": 900},
-                "response_format": {"type": "json_schema", "json_schema": {
-                    "name": "selection", "strict": True, "schema": schema}},
-            })
-            data = response.raise_for_status().json()
-            metrics = data["metrics"]
-            if (data["model"] != self.model or metrics["engine_finish_reason"] != "stop"
-                    or data.get("reasoning_text") or metrics.get("engine_reasoning_tokens")):
-                raise ValueError
-            result = json.loads(data["output_text"])
+            result = json.loads(await self.local_output(instructions, text, 900, schema=schema))
             ids = result["positions"]
             if (len(result) != 1 or not isinstance(ids, list) or not all(type(i) is int for i in ids)
                     or len(ids) != len(set(ids))):
                 raise ValueError
             return ids
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, RecursionError) as exc:
+        except (ValueError, KeyError, TypeError, RecursionError) as exc:
             raise PoolError("History selection failed.") from exc
 
     async def set_model_loaded(self, model: str, *, loaded: bool, overrides: dict | None = None) -> str:

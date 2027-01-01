@@ -1,5 +1,6 @@
 """Manage saved chats, their settings and individual turns."""
 
+import asyncio
 from contextlib import asynccontextmanager
 import sqlite3
 from time import monotonic
@@ -25,11 +26,24 @@ class ChatChoice(BaseModel, extra="forbid"):
     settings: ChatSettings = Field(default_factory=default_chat_settings)
 
 
+class ChatTitle(BaseModel, extra="forbid", str_strip_whitespace=True):
+    title: str = Field(min_length=1, max_length=LIMITS.chat_title_chars, pattern=r"^[^\x00-\x1f\x7f]+$")
+
+
 @router.get("/api/conversations")
 async def list_conversations(request: Request, response: Response) -> list[dict]:
     response.headers["Cache-Control"] = "no-store"
     owner = guest_owner(request)
-    return request.app.state.chat_store.list_chats(owner) if owner else []
+    if not owner:
+        return []
+    state = request.app.state
+    chats = state.chat_store.list_chats(owner)
+    pending = [chat.title_task for row in chats
+               if (chat := state.conversations.get(UUID(row["id"]))) and chat.title_task]
+    if pending:
+        await asyncio.wait(pending)
+        return state.chat_store.list_chats(owner) if guest_owner(request) == owner else []
+    return chats
 
 
 @router.post("/api/conversations", status_code=201)
@@ -69,6 +83,14 @@ async def get_conversation(conversation_id: UUID, request: Request, response: Re
         **chat,
         "turns": [turn.for_browser() for turn in state.chat_store.turns(owner, chat_id)],
     }
+
+
+@router.put("/api/conversations/{conversation_id}/title", status_code=204)
+async def rename_chat(conversation_id: UUID, change: ChatTitle, request: Request) -> None:
+    require_same_origin(request)
+    owner, chat = require_chat(request, conversation_id)
+    if not request.app.state.chat_store.set_title(owner, chat["id"], change.title):
+        raise HTTPException(404, "Chat not found.")
 
 
 @router.get("/api/conversations/{conversation_id}/settings")
