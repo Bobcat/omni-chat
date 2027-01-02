@@ -12,6 +12,8 @@ from app.agent.tools.contract import MalformedToolArguments, PreparedCall, Reply
 from app.chats.turns import ChatTurn, tool_event
 from app.upstreams.llm.client import PoolError
 
+UNEXPECTED_TOOL_ERROR = "The tool failed unexpectedly."
+
 
 def _tool_error(tool, exc, files=None):
     # Finished calls can retain file snapshots through chained tracebacks.
@@ -25,7 +27,7 @@ def _tool_error(tool, exc, files=None):
     stack = "\n".join(f"  {frame.f_code.co_filename}:{line} in {frame.f_code.co_name}"
                       for frame, line in walk_tb(exc.__traceback__))
     logging.getLogger(__name__).error("Unexpected %s in %s\n%s", type(exc).__name__, tool["name"], stack)
-    return ToolError("The tool failed unexpectedly.", files=files)
+    return ToolError(UNEXPECTED_TOOL_ERROR, files=files)
 
 
 def _tool_call(call: dict[str, Any]) -> tuple[str, str, str]:
@@ -92,7 +94,7 @@ def prepare_batch(calls, tools, handlers, unavailable, *, refused: bool, users) 
         except MalformedToolArguments as exc:
             tool.update(outcome="failed", error=str(exc))
             raise PoolError(str(exc)) from exc
-        except (PoolError, TimeoutError, MemoryError):
+        except (PoolError, MemoryError):
             raise
         except Exception as exc:
             batch.append((tool, handler, None, _tool_error(tool, exc)))
@@ -120,7 +122,7 @@ async def run_batch(batch: ToolBatch, turn: ChatTurn, *,
         call_id = tool["call_id"]
         try:
             result = handler.finish(tasks[call_id].result())
-        except (PoolError, TimeoutError, MemoryError):
+        except (PoolError, MemoryError):
             raise
         except Exception as exc:
             error = _tool_error(tool, exc, prepared.publication)

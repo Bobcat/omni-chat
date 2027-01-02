@@ -15,6 +15,7 @@ from unittest.mock import patch
 from fastapi import HTTPException
 import httpx
 
+from app.agent.tool_batch import UNEXPECTED_TOOL_ERROR
 from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
 from app.agent.tools.web_search import WebSearch
@@ -102,6 +103,8 @@ def calls_for(turn, observed):
         for tool, req in zip(step["tools"], requests, strict=True):
             c = dict(tool, round=step["number"])
             payload = results.get(req["id"], {})
+            if payload.get("error") == UNEXPECTED_TOOL_ERROR:
+                raise RuntimeError(f"Unexpected failure in {tool['name']}. Check the tool log.")
             c.update(payload)
             c["error_bytes"] = sum(len(payload.get(k, "").encode()) for k in ("error", "stderr"))
             if not observed:

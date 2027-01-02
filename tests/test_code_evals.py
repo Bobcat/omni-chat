@@ -267,6 +267,14 @@ class Scoring(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await run.run(args), 0)
         self.assertIn("$0.0096", output.getvalue())
 
+    async def test_unexpected_tool_error_stops_scoring(self):
+        async def broken(*args, **kwargs):
+            raise KeyError("internal")
+
+        runner = SimpleNamespace(available=True, run=broken)
+        with self.assertLogs("app.agent.tool_batch"), self.assertRaisesRegex(RuntimeError, "bash"):
+            await run.evaluate(Model(bash("ls"), "0"), {}, runner, "CSV", 5, tasks.tasks([5])[5], self.directory)
+
     async def test_sandbox_setup_error_stops_scoring(self):
         async def unavailable(*args, **kwargs):
             raise SandboxError("Unavailable", reason="identity")

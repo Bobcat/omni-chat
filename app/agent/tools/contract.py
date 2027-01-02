@@ -35,6 +35,8 @@ def parse_arguments(arguments: str) -> dict[str, Any]:
     fields = json.loads(arguments, object_pairs_hook=_unique_fields, parse_constant=_reject_json_constant)
     if not isinstance(fields, dict):
         raise ValueError("Expected a JSON object")
+    # JSON escapes can decode to lone surrogates that cannot be stored as UTF-8.
+    json.dumps(fields, ensure_ascii=False).encode()
     return fields
 
 

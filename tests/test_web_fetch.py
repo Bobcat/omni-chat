@@ -74,6 +74,33 @@ class WebToolsTests(ChatFixture):
         return json.loads(next(m["content"] for m in self.requests[-1]["messages"]
                                if m.get("tool_call_id") == key))
 
+    def test_invalid_unicode_in_query_does_not_break_the_stream(self):
+        self.search([])
+        chat = self.chat()
+        self.more(call("s", "web_search", query="bad\ud83d", language="en"))
+        events = self.send(chat)
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertFalse(self.searches)
+        app.state.conversations.clear()
+        turn, = self.client.get(chat).json()["turns"]
+        self.assertEqual(turn["user"], PAGE)
+        self.assertEqual(turn["tool_activity"][0]["status"], "failed")
+
+    def test_invalid_unicode_in_results_preserves_text_but_never_changes_urls(self):
+        hits = [{"title": "Bad URL", "summary": "skip", "url": PAGE + "\ud83d"},
+                {"title": "A\ud83d", "summary": "B\udc00 🌍", "url": PAGE}]
+        self.search([])
+        app.state.web_search.client.post = AsyncMock(return_value=httpx.Response(
+            200, request=httpx.Request("POST", "https://search.test"), content=json.dumps({"results": hits})))
+        chat = self.chat()
+        self.offer_calls(call("s", "web_search", query="🌍", language="en"))
+        self.assertEqual(self.send(chat)[-1]["type"], "done")
+        hit, = self.tool("s")["results"]
+        self.assertEqual((hit["title"], hit["summary"], hit["url"]), ("A�", "B� 🌍", PAGE))
+        app.state.conversations.clear()
+        turn, = self.client.get(chat).json()["turns"]
+        self.assertEqual(turn["tool_activity"][0]["sources"][0]["title"], "A�")
+
     def test_partial_failed_search_does_not_authorize_fetch(self):
         self.search([])
         app.state.web_search.search = AsyncMock(return_value=[SearchResult("A", IMAGE, "First"), None])

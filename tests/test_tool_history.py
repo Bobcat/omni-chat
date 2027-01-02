@@ -650,7 +650,12 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(history[4:], [{"role": "assistant", "content": "[Reply interrupted]"}])
         await self.check_history("[Tools used: bash (succeeded), bash (cancelled)]\n\n[Reply interrupted]")
 
-    async def stop_mixed_batch(self):
+    async def test_stop_survives_timeout_in_an_already_finished_call(self):
+        with patch("app.agent.tools.bash.Bash.finish", side_effect=[
+                Completed({"stdout": "private"}), TimeoutError("internal")]), self.assertLogs("app.agent.tool_batch"):
+            await self.stop_mixed_batch(last_status="failed")
+
+    async def stop_mixed_batch(self, last_status="cancelled"):
         async def stream_reply(*args, **kwargs):
             yield [SEARCH, PYTHON, BASH]
 
@@ -678,8 +683,9 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(turn.messages[1]["tool_calls"], [SEARCH, PYTHON, BASH])
         self.assertNotIn("outcome", turn.rounds[0]["tools"][0])
         self.assertIn("run_ms", turn.rounds[0]["tools"][0])
-        self.assertEqual([row["status"] for row in turn.tool_activity], ["interrupted", "completed", "cancelled"])
-        self.assertEqual(turn.tool_activity[-1]["error"], "Bash was cancelled.")
+        self.assertEqual([row["status"] for row in turn.tool_activity], ["interrupted", "completed", last_status])
+        if last_status == "cancelled":
+            self.assertEqual(turn.tool_activity[-1]["error"], "Bash was cancelled.")
         self.assertEqual([m["tool_call_id"] for m in turn.messages[2:]], ["p", "b"])
         self.assertEqual(model_history(self.chat.turns, "none")[1]["content"], history_prompts.INTERRUPTED_MARKER)
 
