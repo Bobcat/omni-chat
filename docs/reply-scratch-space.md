@@ -70,6 +70,14 @@ The next user message starts with an empty `/tmp/`. If the model hits its
 output limit and OmniChat lets it continue, that is still the same reply,
 so the files stay. Files that must last longer belong in `/output/`.
 
+The instructions change together with the behavior.
+
+| Text | Now | New |
+| --- | --- | --- |
+| File instructions | `/tmp/     Cleared after each tool call (256 KiB).` | `/tmp/     Scratch files. Kept between calls and deleted when your reply ends (4 MiB).` |
+| Bash description | `Scratch files under /tmp/ (256 KiB total) are discarded after each call.` | `Scratch files under /tmp/ (4 MiB total) stay until your reply ends.` |
+| File instructions, added | | `If it reports "tmp": "discarded: ...", only the changes under /tmp/ were lost.` |
+
 ### How it works
 
 OmniChat already sends `/input/` and `/output/` with every call and gets
@@ -132,7 +140,7 @@ mount keeps `nosuid`, `nodev` and `noexec`.
 | Pool `server.py`, `ipc.py` | Sizes and the separate error, protocol tag `volatile-v4` |
 | OmniChat `upstreams/sandbox/` | Send and receive the second block |
 | OmniChat `agent/tools/bash.py` | Hold the files for one reply |
-| OmniChat `agent/prompts/` | New lifetime and size in the two texts about `/tmp/` |
+| OmniChat `agent/prompts/` | The [new texts](#what-the-model-sees) |
 | Both repositories | Design docs, and `AGENTS.md` in OmniChat |
 
 `view_image` and the chat's download links keep refusing `/tmp/` paths.
@@ -140,10 +148,32 @@ mount keeps `nosuid`, `nodev` and `noexec`.
 The pool and every OmniChat that uses it must switch at the same moment.
 In between, Bash does not work. A rollback also covers both.
 
+### Why not remove `/tmp/`?
+
+Without `/tmp/`, a model would notice the problem while writing the file,
+not one call later. But more replies would hit an error. In our runs 26 of
+140 replies used `/tmp/`, and only 6 missed a file later.
+
+Some programs also need it. We filled `/tmp/` completely in the real
+sandbox and ran the same commands with and without that.
+
+| Command | Without room in `/tmp/` |
+| --- | --- |
+| Heredoc up to 15 KB, `<(...)`, `sed -i`, importing pandas and Pillow | Works |
+| `sort` on 12 MB with its default buffer | Works |
+| `sort` on 12 MB with a 1 MB buffer | Fails, also with today's 256 KiB |
+| Here-string (`<<<`) of 100 KB | Fails |
+| Python `tempfile` | Fails |
+
+Setting `TMPDIR=/output` fixes `tempfile`. Files that a program leaves
+behind would then end up in the chat. It also does not help a model that
+writes `/tmp/check.py` itself.
+
 ## Step 2: save shortened stdout
 
 When OmniChat shortens stdout, it writes the text it received to `/tmp/`
-and adds the path to the result.
+and adds the path to the result. The Bash description gets one more
+sentence: `If stdout_file is present, it holds the output before shortening.`
 
 ```json
 {"stdout": "…", "stdout_truncated": true, "stdout_file": "/tmp/stdout-3.txt"}
