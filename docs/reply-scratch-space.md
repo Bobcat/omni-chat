@@ -3,8 +3,8 @@
 **Design · 2 January 2027 · nothing built yet**
 
 A reply can make several Bash calls. Each call starts with an empty
-`/tmp/`, so a script written there is gone in the next call. Models often
-expect it to still be there, although the instructions say otherwise.
+`/tmp/`, so a script written there is gone in the next call. Some models
+still look for it there, although the instructions say otherwise.
 
 A related problem is long output. OmniChat shows the start and end and
 throws the middle away. If a program only printed that text, the model has
@@ -33,6 +33,10 @@ We counted Bash calls in 140 stored replies from the benchmark runs.
 
 - The missing files were scripts such as `/tmp/check.py` and work
   directories such as `/tmp/work`. All six calls got a "No such file" error.
+- How often a model uses `/tmp/` differs a lot. DeepSeek did so in more
+  than half of its replies, Glimmer in 5%. The habit probably comes from
+  ordinary Linux machines, where `/tmp/` survives between commands. Our
+  instructions also name it, which may add to its use.
 - No model made a scratch directory under `/output/`, although that works.
 - No call ran out of the 256 KiB in `/tmp/`.
 
@@ -70,7 +74,7 @@ The next user message starts with an empty `/tmp/`. If the model hits its
 output limit and OmniChat lets it continue, that is still the same reply,
 so the files stay. Files that must last longer belong in `/output/`.
 
-Once `/tmp/` works the way models expect, it needs little explanation. The
+Once `/tmp/` works as on an ordinary machine, it needs little explanation. The
 instructions change together with the behavior and get shorter.
 
 | Text | Now | New |
@@ -175,8 +179,9 @@ behind would then end up in the chat. It also does not help a model that
 writes `/tmp/check.py` itself.
 
 We could also keep today's `/tmp/` and not mention it. That needs no pool
-change, and programs keep working. But models know `/tmp/` anyway and would
-lose files without a warning. They might use it less if we do not name it.
+change, and programs keep working. But a model that uses `/tmp/` anyway
+would lose files without a warning. Models might use it less if we do not
+name it.
 We have not measured that, because all our runs had the current text.
 
 ## Step 2: save shortened stdout
@@ -276,8 +281,9 @@ These are estimates.
 
 ## Decisions for the maintainer
 
-1. **Change the pool for `/tmp/`?** We recommend yes. It matches what
-   models expect. The price is a new protocol version and one joint switch.
+1. **Change the pool for `/tmp/`?** We recommend yes. `/tmp/` then works as
+   on an ordinary machine. The price is a new protocol version and one
+   joint switch.
 2. **A file instead of `read_output`?** We recommend yes, if step 1 goes
    ahead.
 3. **4 MiB and 256 entries?** We recommend this as a start. It needs no
