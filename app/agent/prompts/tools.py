@@ -43,7 +43,8 @@ IMAGE_BUDGET_REACHED = "The image budget for this reply was reached."
 
 SEARCH_HISTORY_DESCRIPTION = (
     "Search earlier turns in this chat, including omitted history. Returns matching snippets "
-    "with role and turn position in chronological order. Positions start at zero."
+    "with role and turn position. Turns matching more distinct whole words or phrases come first. "
+    "Positions start at zero."
 )
 READ_HISTORY_DESCRIPTION = (
     "Read earlier turns in this chat by position, including omitted history. "
