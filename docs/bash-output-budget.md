@@ -1,6 +1,6 @@
 # How much Bash output should the model see?
 
-**Design · 2 January 2027 · nothing built**
+**Design · 2 January 2027 · step 1 built, not installed**
 
 Today Sandbox Pool keeps the first 16 KiB of a program's stdout and throws
 the rest away. The last line, often the result, is the first thing lost.
@@ -75,12 +75,12 @@ ordinary chats.
 ## Step 1. The pool keeps the end of stdout
 
 Use the existing start-and-end rule for both streams and give the marker a
-neutral text, `[... output shortened ...]`. That changes two lines in
-`execution.py`.
+neutral text, `[... output shortened ...]`. The separate rule for stdout in
+`execution.py` disappears. One unit test, one expectation in
+`live_smoke.py` and the text in the pool's `design.md` change too.
 
-On a scratch copy, 33 KiB of check lines came back as 16 KiB with the final
-`ALL_OK` in place. The pool's 49 unit tests passed. One expectation in
-`live_smoke.py` and the text in the pool's `design.md` must change too.
+Long check output comes back as 16 KiB with the final `ALL_OK` in place.
+The pool's 49 unit tests pass.
 
 - **OmniChat needs no change.** Sizes, fields and protocol tag stay the
   same, so the pool can be installed on its own.
@@ -88,8 +88,10 @@ On a scratch copy, 33 KiB of check lines came back as 16 KiB with the final
   last text before the stop, with `stopped: true` as today.
 - **The isolation does not change.**
 
-Test it in the offline isolation VM on dc2. That needs no second pool and
-does not disturb the running one.
+Run the live and lifecycle tests during installation on dc2, as in earlier
+pool installations. The offline VM on dc2 contains neither gVisor nor
+RootlessKit, so it cannot run them. Install while no jobs are running, keep
+the old launcher and put it back if a test fails.
 
 ## Step 2. OmniChat shortens to a token budget
 
@@ -145,12 +147,13 @@ Stderr may use a quarter of the budget plus whatever stdout leaves. Stdout
 gets everything stderr does not use. A failed script often writes only to
 stderr and then has the whole budget.
 
-The tools may not import the history package. The
-[tool loop](../app/agent/tool_loop.py) passes the budget and the estimator
-to Bash. It takes the window from `options["context_limit_tokens"]`, which
-is set in every history mode. History pagination needs the same two values.
-Both should use one function and one way of passing them. Whichever branch
-lands first adds it.
+Bash may not import `prose_tokens` from the history package. The
+[tool loop](../app/agent/tool_loop.py) therefore gives Bash two things: the
+budget as a number, and `prose_tokens` as the function that counts the
+output. It takes the window from `options["context_limit_tokens"]`, which
+is set in every history mode. The history tools need the same two things.
+Both should use one function for the budget and receive them the same way.
+Whichever branch lands first adds this.
 
 ### Shortening rules
 
@@ -204,10 +207,9 @@ Use one branch, PR and review per phase.
 
 ### 1. Keep the end of stdout in the pool
 
-- [ ] Change the rule, marker, live test and design text.
-- [ ] Run the live and lifecycle tests in the VM.
-- [ ] Install on dc2 when no jobs are running. Keep the old version for
-      rollback.
+- [x] Change the rule, marker, tests and design text.
+- [ ] Install on dc2 when no jobs are running and run the live and
+      lifecycle tests. Keep the old launcher for rollback.
 
 ### 2a. Shorten in OmniChat
 
@@ -277,8 +279,8 @@ What we know so far:
 - **A second pool for testing** would need its own account, subordinate UID
   range, unit, socket and directories, with names derived from one instance
   name in the launcher, its child processes, the storage checks and the
-  live tests. An overlapping UID range would break the main pool too. Use
-  the VM first, and replay a recorded long result for the model question.
+  live tests. An overlapping UID range would break the main pool too. To
+  see how a model handles longer output, replay a recorded result first.
 
 ## Out of scope
 
