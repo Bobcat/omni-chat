@@ -15,6 +15,7 @@ from unittest.mock import patch
 from fastapi import HTTPException
 import httpx
 
+from app.agent.tool_batch import UNEXPECTED_TOOL_ERROR
 from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
 from app.agent.tools.web_search import WebSearch
@@ -34,6 +35,7 @@ class ObservedRunner:
     def __init__(self, runner):
         self.runner = runner
         self.jobs = []
+        self.failure = None
 
     @property
     def available(self):
@@ -46,7 +48,8 @@ class ObservedRunner:
             result = await self.runner.run(deadline, **options)
         except SandboxError as exc:
             if exc.reason in (None, "identity", "disconnect", "unavailable", "restart", "invalid", "runtime_failed"):
-                raise RuntimeError(f"Check Sandbox Pool. {exc}") from exc
+                self.failure = PoolError(f"Check Sandbox Pool. {exc}")
+                raise self.failure from exc
             record["cause"] = exc.reason or "sandbox"
             raise
         except asyncio.CancelledError:
@@ -100,6 +103,8 @@ def calls_for(turn, observed):
         for tool, req in zip(step["tools"], requests, strict=True):
             c = dict(tool, round=step["number"])
             payload = results.get(req["id"], {})
+            if payload.get("error") == UNEXPECTED_TOOL_ERROR:
+                raise RuntimeError(f"Unexpected failure in {tool['name']}. Check the tool log.")
             c.update(payload)
             c["error_bytes"] = sum(len(payload.get(k, "").encode()) for k in ("error", "stderr"))
             if not observed:
@@ -143,6 +148,8 @@ async def evaluate(pool, controls, runner, group, key, case, directory):
                                           settings=ChatSettings(tool_history_mode="auto", transcript_access=True)):
                 if event["type"] == "error":
                     errors.append(event["message"])
+        if observed.failure:
+            raise observed.failure
     elapsed = monotonic() - start
     turn, = saved
     last = turn.messages[-1]

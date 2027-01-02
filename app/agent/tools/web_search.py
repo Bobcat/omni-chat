@@ -15,6 +15,8 @@ from app.agent.tools.contract import Completed, MalformedToolArguments, Prepared
 from app.config import LIMITS
 
 
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
+
 WEB_SEARCH_TOOL = {
     "type": "function",
     "function": {
@@ -149,6 +151,8 @@ class WebSearch:
                     original = ""
             if not all(isinstance(value, str) and value.strip() for value in (title, url, summary)):
                 continue
+            if _SURROGATE.search(url) or (original and _SURROGATE.search(original)):
+                continue
             try:
                 parsed_url = urlsplit(url)
                 if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
@@ -158,6 +162,7 @@ class WebSearch:
             published_at = hit.get("date")
             if isinstance(published_at, str):
                 try:
+                    published_at.encode()
                     published_on = date.fromisoformat(published_at[:10])
                 except ValueError:
                     published_at = None
@@ -168,7 +173,8 @@ class WebSearch:
                 continue
             seen.add(url)
             results.append(SearchResult(
-                title.strip(), url, summary.strip()[:LIMITS.search_summary_chars],
+                _SURROGATE.sub("\ufffd", title.strip()), url,
+                _SURROGATE.sub("\ufffd", summary.strip()[:LIMITS.search_summary_chars]),
                 published_at=published_at if isinstance(published_at, str) else None, original=original,
             ))
         return results
@@ -215,12 +221,14 @@ class SearchTurn:
     def finish(self, result) -> Completed:
         call_id, sources = result
         results = []
+        pending = {}
         for source in sources:
             number = next(self.sources.numbers)
-            self.sources.searches[number] = call_id, source
+            pending[number] = call_id, source
             hit = dict(number=number, title=source.title, url=source.url, summary=source.summary,
                        published_at=source.published_at)
             if source.original is not None:
                 hit["original_available"] = bool(source.original)
             results.append(hit)
+        self.sources.searches.update(pending)
         return Completed({"results": results})

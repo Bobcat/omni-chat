@@ -13,11 +13,12 @@ from app.agent.prompts import reply as reply_prompts
 from app.agent.temporary import Session
 from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
-from app.agent.tools.contract import ToolError
+from app.agent.tools.contract import Completed, ToolError
 from app.agent.tools.web_search import SearchResult, WebSearch
 from app.chats.store import ChatStore
 from app.main import app
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
+from app.upstreams.sandbox.files import Entry
 from test_chat_tools import ChatFixture
 
 
@@ -491,6 +492,58 @@ class ToolHistoryTests(ChatFixture):
                 )},
             ])
 
+    def test_unexpected_first_tool_failure_survives_reopen_and_allows_recovery(self):
+        chat = self.chat()
+        self.set_settings(chat, "full")
+        self.runner.run.side_effect = [KeyError("private-key"), ProgramResult("42")]
+        self.replies.extend([response(tool_calls=[BASH]), response(tool_calls=[PYTHON]), response("42")])
+        with self.assertLogs("app.agent.tool_batch", "ERROR") as log:
+            stream = self.client.post(chat + "/messages", json={"text": "Calculate."})
+        events = [json.loads(line) for line in stream.text.splitlines()]
+        self.assertEqual(events[-1]["type"], "done")
+        failed, = [e for e in events if e.get("status") == "failed"]
+        result = json.loads(self.requests[1]["messages"][-1]["content"])
+        self.assertEqual(result["error"], failed["error"])
+        self.assertEqual(result["code_calls_remaining"], config.LIMITS.code_calls_per_reply - 1)
+        self.assertIn("KeyError", log.output[0])
+        self.assertIn("bash.py", log.output[0])
+        app.state.conversations.clear()
+        turn, = self.client.get(chat).json()["turns"]
+        self.assertEqual(turn["status"], "completed")
+        self.assertEqual(turn["tool_activity"][0], failed)
+        history = self.ask(chat, "Next.", "OK")
+        self.assertEqual(history[0], {"role": "user", "content": "Calculate."})
+        self.assertEqual([m["tool_call_id"] for m in history if m["role"] == "tool"], ["b", "p"])
+        self.assertNotIn("private-key", str((stream.text, turn, self.requests, log.output)))
+
+    def test_unexpected_error_preparing_voice_search(self):
+        chat = self.chat()
+        app.state.web_search = WebSearch(None)
+        self.offer_calls(SEARCH)
+        with patch.object(WebSearch, "prepare", side_effect=KeyError("internal")), \
+                self.assertLogs("app.agent.tool_batch"):
+            done, = self.voice_replies(chat)
+        self.assertEqual(done["type"], "done")
+        self.assertIn("error", json.loads(self.requests[-1]["messages"][-1]["content"]))
+        turn, = self.client.get(chat).json()["turns"]
+        self.assertEqual(turn["tool_activity"][0]["status"], "failed")
+
+    def test_tool_failure_after_publishing_keeps_file_and_other_batch_results(self):
+        chat = self.chat()
+        self.runner.run.side_effect = [ProgramResult("ok"), ProgramResult("", output=(Entry("output/x", b"42", 1),))]
+        self.replies.append(response(tool_calls=[PYTHON, BASH]))
+        with patch("app.agent.tools.bash.Bash.finish", side_effect=[
+                Completed({"stdout": "ok"}), KeyError("internal")]), self.assertLogs("app.agent.tool_batch"):
+            messages = self.ask(chat, "Save.", "Done.")
+        first, second = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+        self.assertEqual(first["stdout"], "ok")
+        self.assertIn("error", second)
+        self.assertEqual(second["files"], "changed")
+        self.assertEqual(self.client.get(chat + "/output/x").content, b"42")
+        turn, = self.client.get(chat).json()["turns"]
+        self.assertEqual(turn["files"], "changed")
+        self.assertEqual([r["status"] for r in turn["tool_activity"]], ["completed", "failed"])
+
     @patch(MODE, "minimal")
     def test_output_limit_stop_differs_from_truncated_success(self):
         chat = self.chat()
@@ -597,7 +650,12 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(history[4:], [{"role": "assistant", "content": "[Reply interrupted]"}])
         await self.check_history("[Tools used: bash (succeeded), bash (cancelled)]\n\n[Reply interrupted]")
 
-    async def stop_mixed_batch(self):
+    async def test_stop_survives_timeout_in_an_already_finished_call(self):
+        with patch("app.agent.tools.bash.Bash.finish", side_effect=[
+                Completed({"stdout": "private"}), TimeoutError("internal")]), self.assertLogs("app.agent.tool_batch"):
+            await self.stop_mixed_batch(last_status="failed")
+
+    async def stop_mixed_batch(self, last_status="cancelled"):
         async def stream_reply(*args, **kwargs):
             yield [SEARCH, PYTHON, BASH]
 
@@ -625,8 +683,9 @@ class InterruptedHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(turn.messages[1]["tool_calls"], [SEARCH, PYTHON, BASH])
         self.assertNotIn("outcome", turn.rounds[0]["tools"][0])
         self.assertIn("run_ms", turn.rounds[0]["tools"][0])
-        self.assertEqual([row["status"] for row in turn.tool_activity], ["interrupted", "completed", "cancelled"])
-        self.assertEqual(turn.tool_activity[-1]["error"], "Bash was cancelled.")
+        self.assertEqual([row["status"] for row in turn.tool_activity], ["interrupted", "completed", last_status])
+        if last_status == "cancelled":
+            self.assertEqual(turn.tool_activity[-1]["error"], "Bash was cancelled.")
         self.assertEqual([m["tool_call_id"] for m in turn.messages[2:]], ["p", "b"])
         self.assertEqual(model_history(self.chat.turns, "none")[1]["content"], history_prompts.INTERRUPTED_MARKER)
 

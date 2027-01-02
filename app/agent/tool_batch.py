@@ -4,12 +4,30 @@ import asyncio
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
 import json
-from traceback import clear_frames
+import logging
+from traceback import clear_frames, walk_tb
 from typing import Any
 
 from app.agent.tools.contract import MalformedToolArguments, PreparedCall, ReplyTool, ToolError
 from app.chats.turns import ChatTurn, tool_event
 from app.upstreams.llm.client import PoolError
+
+UNEXPECTED_TOOL_ERROR = "The tool failed unexpectedly."
+
+
+def _tool_error(tool, exc, files=None):
+    # Finished calls can retain file snapshots through chained tracebacks.
+    error = exc
+    while error is not None:
+        clear_frames(error.__traceback__)
+        error = error.__context__
+    if isinstance(exc, ToolError):
+        return exc
+    # Exception messages can contain private input. Log the type and stack only.
+    stack = "\n".join(f"  {frame.f_code.co_filename}:{line} in {frame.f_code.co_name}"
+                      for frame, line in walk_tb(exc.__traceback__))
+    logging.getLogger(__name__).error("Unexpected %s in %s\n%s", type(exc).__name__, tool["name"], stack)
+    return ToolError(UNEXPECTED_TOOL_ERROR, files=files)
 
 
 def _tool_call(call: dict[str, Any]) -> tuple[str, str, str]:
@@ -76,8 +94,10 @@ def prepare_batch(calls, tools, handlers, unavailable, *, refused: bool, users) 
         except MalformedToolArguments as exc:
             tool.update(outcome="failed", error=str(exc))
             raise PoolError(str(exc)) from exc
-        except ToolError as exc:
-            batch.append((tool, handler, None, exc))
+        except (PoolError, MemoryError):
+            raise
+        except Exception as exc:
+            batch.append((tool, handler, None, _tool_error(tool, exc)))
         else:
             batch.append((tool, handler, prepared, None))
     return ToolBatch(batch)
@@ -98,20 +118,18 @@ async def run_batch(batch: ToolBatch, turn: ChatTurn, *,
             charge(content)
         return tool_event(round_number, tool, payload=payload)
 
-    def finish(tool, handler):
+    def finish(tool, handler, prepared):
         call_id = tool["call_id"]
         try:
             result = handler.finish(tasks[call_id].result())
-        except ToolError as exc:
-            # Finished calls can retain file snapshots through chained tracebacks.
-            error = exc
-            while error is not None:
-                clear_frames(error.__traceback__)
-                error = error.__context__
-            payload = {"error": str(exc)}
-            if exc.files is not None:
-                payload["files"] = exc.files
-            return record(tool, payload, exc.outcome)
+        except (PoolError, MemoryError):
+            raise
+        except Exception as exc:
+            error = _tool_error(tool, exc, prepared.publication)
+            payload = {"error": str(error)}
+            if error.files is not None:
+                payload["files"] = error.files
+            return record(tool, payload, error.outcome)
         return record(tool, result.payload, result.outcome)
 
     try:
@@ -138,7 +156,7 @@ async def run_batch(batch: ToolBatch, turn: ChatTurn, *,
                     yield tool_event(round_number, tool, "started")
             if not tasks[call_id].done():
                 await asyncio.wait((tasks[call_id],))
-            event = finish(tool, handler)
+            event = finish(tool, handler, prepared)
             if prepared.file_changes and not temporary:
                 event["file_changes"] = prepared.file_changes
             yield event
@@ -151,7 +169,7 @@ async def run_batch(batch: ToolBatch, turn: ChatTurn, *,
                 continue
             try:
                 if task.done() and not task.cancelled():
-                    finish(tool, handler)
+                    finish(tool, handler, prepared)
                 elif prepared.publication == "unknown":
                     tool.update(outcome="cancelled", error="Tool call was cancelled.")
             except PoolError:

@@ -72,6 +72,14 @@ class ImageLoopTests(ImageFixture):
         app.state.conversations.clear()
         return self.client.get(f"{self.path}/turns/{events[-1]['turn_id']}").json()
 
+    def test_failed_image_finish_does_not_send_pixels_to_model(self):
+        with patch("app.agent.tools.view_image.ViewImage.finish", side_effect=KeyError("internal")), \
+                self.assertLogs("app.agent.tool_batch"):
+            events = self.send(response(tool_calls=[view("c")]), response("OK"))
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertTrue(any(e.get("status") == "failed" for e in events))
+        self.assertFalse(images(self.requests[-1]))
+
     def test_receipt_only_in_saved_chat_traces_transcript_and_next_turn(self):
         self.set_settings(self.path, "full")
         self.runner.run.side_effect = [pixels(), ProgramResult("ok")]
