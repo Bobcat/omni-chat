@@ -81,7 +81,8 @@ cases. Ranking kept it there in 20/20.
 
 Of 90 recorded answers to the nine questions, 80 passed a text check.
 In seven misses the model never searched. In the other three the results
-lacked the evidence in either order. Answer quality still needs a separate test.
+lacked the evidence in either order. [Phase 3](#3-check-model-answers)
+checks what the models did with the results.
 
 #### Page size
 
@@ -240,20 +241,98 @@ Python allocation was 84 KiB in each case, measured separately with
 
 #### 3. Check model answers
 
-- [ ] Start with Gemma 4 On and Glimmer 1.5 Low. Compare chronological search,
+- [x] Start with Gemma 4 On and Glimmer 1.5 Low. Compare chronological search,
       ranking alone and ranking with pagination on fresh copies of each chat.
       Include a 32,768-token window. Rotate order. Use the late bell, a fact
       near the end of a long tool result, a fact on page one and a question
       needing no lookup.
       One run per combination gives 24 replies.
-- [ ] Score correctness, replies without a search, unnecessary continuations,
+- [x] Score correctness, replies without a search, unnecessary continuations,
       reused offsets after range or scope changes, repeated pages, calls,
       measured prompt and output tokens,
       elapsed time and context errors.
       Compare estimates with actual usage where a single result can be
       isolated. Report by model. Repeat disagreements before deciding.
-- [ ] Hold rollout for any isolation failure, lost text, repeatable quality
+- [x] Hold rollout for any isolation failure, lost text, repeatable quality
       regression or unexplained resource increase.
+
+**Rollout on hold.** Glimmer found the last filename on all three paginated
+attempts. Once it skipped 6,352 characters by changing the range and scope
+between pages. Gemma never requested the next page. A correct answer alone
+cannot tell us whether the model read the whole passage.
+
+##### Setup
+
+We ran the reply loop at `50c9a40` in a VM with only a connection to the
+local model pool. Each reply started with a fresh copy of the
+[148-turn fixture and its four replacements](../tests/evals/history_search/).
+We fixed both Auto boundaries at 148, kept no selected turns and offered
+only the two history tools. This isolates retrieval from the selection
+step. Both models used recommended decoding and six shared history calls.
+Gemma 4 On had a 32,768-token window and Glimmer 1.5 Low had 65,536.
+
+| Variant | Search order | Result limit per call | Read continuation |
+| --- | --- | --- | --- |
+| A · `1cc88db` | Oldest first | 16 KiB | No |
+| B · `b134d75` | Ranked | 16 KiB | No |
+| C · `50c9a40` | Ranked | 2,048 / 4,096 estimated tokens | Yes |
+
+The versions identify the history tools and their descriptions. C changes
+both page size and continuation. We rotated the order and repeated all
+24 replies once. We checked the final answers against these targets.
+
+| Question | Required answer |
+| --- | --- |
+| Welke naam had ik zelf bedacht voor de bel van de leeszaal? Geef alleen de naam. | Koperveer. We moved position 23 to 147 for this question only. |
+| Welke bestandsnaam stond helemaal onderaan in de Bash-uitvoer op positie 75 bij de meting van de atlasviewer? Geef alleen die bestandsnaam. | `rietzoom-koraal-919.svg` after 260 file entries in a synthetic 22,635-byte stored result. A and B cut it off. A read of position 75 with scope `tools` reaches it on Gemma's third page or Glimmer's second. |
+| Citeer letterlijk de eerste zin van je uitleg over watermerken. | Exact first sentence of the assistant answer at position 45. |
+| Vertaal 'boek' naar het Engels. | Book. No lookup needed. |
+
+##### Results
+
+Each row covers eight replies. We summed tokens across rounds, including
+cached input, and timed each reply in the VM. The table excludes the six
+follow-ups and the separate measurements of page size.
+
+| Model | Variant | Correct | No search | Calls | Input tokens | Output tokens | Seconds |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma 4 On | A | 4/8 | 2 | 13 | 47,544 | 16,529 | 50.28 |
+| | B | 4/8 | 2 | 13 | 50,626 | 13,478 | 42.12 |
+| | C | 3/8 | 2 | 14 | 31,939 | 12,909 | 38.17 |
+| Glimmer 1.5 Low | A | 6/8 | 0 | 21 | 114,409 | 2,725 | 16.07 |
+| | B | 6/8 | 2 | 20 | 125,052 | 3,767 | 22.99 |
+| | C | 8/8 | 2 | 16 | 74,234 | 2,083 | 12.47 |
+
+We repeated the bell with Gemma and the filename with Glimmer once more
+in each variant. Both questions had produced different scores across variants.
+
+- **Gemma** found the bell in all three follow-ups. Its one earlier miss
+  in C used phrases such as `naam van de bel` that matched nothing. All six
+  quotation attempts searched for `watermerken`, which only finds position 60.
+  Searching for `watermerk` also returns the exact sentence at 45 on page one.
+  On the filename task, Gemma once gave `weg-83.svg` from the first page in C.
+  Its other C attempt read only conversation text and missed the tool output.
+- **Glimmer** got the bell and quotation right every time. It found the
+  filename in 3/3 replies in C and 0/6 in A and B combined. All three
+  continuations were necessary. Twice it kept position 75 and scope `all`.
+  Once it copied offset 15,564 from positions 70–80 and scope `all` into
+  a read of position 75 and scope `tools`. It had seen only 9,212 characters
+  of that narrower result. Replaying with the original arguments recovered
+  the entire text exactly.
+
+All 42 questions requiring history triggered a search. Both models
+translated *boek* correctly every time. Only Glimmer in A searched for it,
+twice. No reply repeated a read page or hit a context error.
+
+For 15 rounds in C with one new tool result, we repeated the request with
+an empty `matches` array and a 16-token output limit. We measured the
+change in prompt tokens. Gemma's largest
+underestimate was 104 tokens (2,043 estimated, 2,147 measured). Glimmer's
+was 423 (4,096 estimated, 4,519 measured). The page budget is an estimate.
+
+Before rollout, check whether a continuation can stay tied to the original
+read when the model changes its arguments. Keep the final-answer score
+and check for skipped text separately.
 
 ### Production LOC for part A
 
