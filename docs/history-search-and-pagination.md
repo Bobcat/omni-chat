@@ -1,15 +1,20 @@
 # Searching and reading chat history
 
-**Design · 2 January 2027.** Rank `search_history` results in Python.
-Then add pagination to both history tools. Size each page by the estimated
-tokens it adds to the model's context. Keep the search within one chat.
+**Design · 2 January 2027**
+
+- [Part A](#part-a-one-chat) covers the current chat. Rank search results in
+  Python, then limit each page by estimated token count.
+- [Part B](#part-b-multiple-chats) explores search across saved chats.
+  Start with SQLite FTS5. Later, test whether vectors improve retrieval.
+
+## Part A. One chat
 
 Today a model can request one turn and still miss the end of a tool result
 longer than 16 KiB. In earlier experiments with Bash and
 `/chat.json`, models selected lines, turns and text around a match themselves.
 Pagination restores the ability to read past the first page.
 
-## Worked example
+### Worked example
 
 In a synthetic reading room chat the user proposes **Koperveer** as the name
 of a bell. The assistant suggests **Zilverklank**. Both messages are at
@@ -40,7 +45,7 @@ The model asks for the original calls and results.
 
 If page one fits a 120-character call and the first 9,880 characters of
 the result, OmniChat returns `truncated: true` and `next_offset: 10000`.
-The model can copy that number into its next call.
+The next call uses that number.
 
 ```json
 {"from_turn": 90, "to_turn": 90, "scope": "tools", "offset": 10000}
@@ -48,9 +53,9 @@ The model can copy that number into its next call.
 
 Page two starts at character 9,881 of the result. The turn position stays 90.
 
-## Evidence
+### Evidence
 
-### Ranking
+#### Ranking
 
 Gemma 4 On, Glimmer 1.5 Low and Extra high, Qwen 4 High and DeepSeek Flash
 High made 116 search attempts in 160 replies on two versions of a 148-turn
@@ -78,7 +83,7 @@ Of 90 recorded answers to the nine questions, 80 passed a text check.
 In seven misses the model never searched. In the other three the results
 lacked the evidence in either order. Answer quality still needs a separate test.
 
-### Page size
+#### Page size
 
 Two sample `matches` arrays of exactly 16 KiB cost an estimated 3,473
 tokens for repeated Dutch prose and 8,103 for repeated article numbers,
@@ -102,9 +107,9 @@ and 32 KiB, 17 were incomplete. The replay used no new model calls.
 We still need to measure how often models continue and how this affects
 answers.
 
-## Design
+### Design
 
-### Scope and access
+#### Scope and access
 
 Use the same [history tools](../app/agent/tools/history.py) for saved and
 temporary chats, text and voice. Offer them when the prompt omits turns
@@ -117,7 +122,7 @@ Keep interruption markers. Preserve all five scopes and the default
 `conversation`. Exclude history lookups and their results, reasoning, traces,
 attachment contents and internal metadata.
 
-### 1. Rank search results
+#### 1. Rank search results
 
 1. Keep the literal filter. Match any of one to eight trimmed, case-folded
    queries of up to 200 characters. Keep JSON escaping for tool text.
@@ -135,7 +140,7 @@ Keep `read_history` in chronological order with both endpoints inclusive.
 Update the [tool descriptions](../app/agent/prompts/tools.py) to explain
 search order and how to continue.
 
-### 2. Page both results
+#### 2. Paginate both tools
 
 Add one optional non-negative integer `offset`, default 0. Tell the model
 to copy `next_offset` into `offset` to continue with the same arguments.
@@ -158,7 +163,7 @@ If an empty page cannot fit one snippet or read character, return a tool error.
 At or beyond the end, return an empty final page. Reject booleans,
 negative numbers and non-integers as recoverable tool errors.
 
-### Page budget
+#### Page size by estimated tokens
 
 Start with one eighth of the model's context window per call, capped
 at 8,192 estimated tokens. Use 4,096 when the window is unknown.
@@ -184,30 +189,15 @@ limit and split reads at a character boundary. Never skip an
 entry to make a later one fit. Keep the existing context checks and output
 reserve. An estimate can be wrong, and several calls can share a round.
 
-## When to revisit FTS5
+Part A leaves storage, cross-chat access, the UI, Bash and compaction
+unchanged.
 
-Within one chat we already scan the snapshot for literal matches inside
-words. Python can score those turns directly. A persistent index
-would add another copy of searchable information. In a synthetic store,
-a contentless word index added 36.4% to space in use and trigrams added
-221.4%. Expiring 10 chats with the prototype triggers held a write lock
-for 1.1 seconds. Another guest's save failed.
-
-Revisit [FTS5](https://www.sqlite.org/fts5.html) when a search can cover
-many chats. Start with owner-scoped candidates and stable chat, turn and
-passage identifiers. These could also support vector search. Test accent
-handling, ranking independent of other guests, atomic index creation,
-rebuilds after text extraction changes, deletion, expiry and rollback.
-
-Storage changes, cross-chat access, embeddings, UI, Bash and changes to
-compaction are outside this plan.
-
-## Phases
+### Phases for part A
 
 Use a branch, PR and review per phase. Record LOC and commits after
 approval. Decide on rollout after the model checks.
 
-### 1. Ranking and regression tests
+#### 1. Ranking and regression tests
 
 - [ ] Keep synthetic fixtures, query arguments and evidence checks in
       `tests/evals/`. Reproduce the Python and chronological rows without
@@ -217,7 +207,7 @@ approval. Decide on rollout after the model checks.
       Check the 20 late bell cases, phrases, duplicate terms, Unicode,
       accents, punctuation, JSON escapes and all scopes.
 
-### 2. Pagination and token budgets
+#### 2. Pagination and token budgets
 
 - [ ] Add `offset`, `next_offset` and the page budget to both tools.
       Repeat the first-page replay and account for any differences.
@@ -228,7 +218,7 @@ approval. Decide on rollout after the model checks.
       concurrent calls, Stop, expiry and deletion between pages.
       Measure time and peak memory on long inputs.
 
-### 3. Check model answers
+#### 3. Check model answers
 
 - [ ] Start with Gemma 4 On and Glimmer 1.5 Low. Compare current search,
       ranking alone and ranking with pagination on fresh copies of each chat.
@@ -242,7 +232,7 @@ approval. Decide on rollout after the model checks.
 - [ ] Hold rollout for any isolation failure, lost text, repeatable quality
       regression or unexplained resource increase.
 
-## Production LOC
+### Production LOC for part A
 
 Count tracked Python under `app/`, excluding blank lines, comment-only
 lines and generated `tts_pb2.py`. Exclude tests and documentation.
@@ -254,7 +244,7 @@ lines and generated `tts_pb2.py`. Exclude tests and documentation.
 | 3. Model checks | 0 | Evaluation only |
 | **Total** | **+47 to +80** | **6,022 to 6,055 Python LOC** |
 
-### Measured totals
+#### Measured totals
 
 | Phase | Python LOC | Phase Δ | `tools/history.py` | `prompts/tools.py` | `tool_loop.py` | Commits |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -262,3 +252,64 @@ lines and generated `tts_pb2.py`. Exclude tests and documentation.
 | 1. Ranking | | | | | | |
 | 2. Pagination | | | | | | |
 | 3. Model checks | | | | | | |
+
+## Part B. Multiple chats
+
+**Future work.** Decide access rules and measure retrieval across many
+chats before estimating the work.
+
+### Finding a passage in another chat
+
+Suppose the user starts a new chat and asks “Hoe wilde ik de bel in de
+leeszaal noemen?” A search for *bel* and *leeszaal* could return a snippet
+from the older chat with **Koperveer**. Position 23 alone is ambiguous.
+Every chat can have a turn at that position.
+
+Return a reference to the source chat alongside the position and role.
+The model could then read the original exchange and distinguish the user's
+proposal from the assistant's **Zilverklank**. Keep database row IDs private.
+Check access again when reading, including after a deletion or expiry.
+A reference cannot grant access.
+
+### Start with FTS5
+
+Within one chat we already scan the snapshot for literal matches inside
+words. Python can score those turns directly. Across many chats,
+[SQLite FTS5](https://www.sqlite.org/fts5.html) could find a small set of
+passages before OmniChat reads the original turns.
+
+- Compare a word index with literal search on names, IDs, filenames and
+  Dutch compounds. Use `unicode61 remove_diacritics 0` to preserve accents.
+  A word index alone misses `viewer` inside `atlasviewer`.
+- Limit candidates to authorised chats before taking the top results.
+  Test that adding another owner's chats cannot change either the results
+  or their order. Built-in BM25 uses statistics from the whole FTS table.
+- Measure search time, index size and the effect on concurrent writes.
+  In a synthetic store, a contentless word index added 36.4% to space in
+  use and trigrams added 221.4%. Expiring 10 chats with the prototype
+  triggers held a write lock for 1.1 seconds. Another guest's save failed.
+
+### Then test hybrid search
+
+A user might ask “Welke naam bedacht ik voor het geluidssignaal?” without
+using *bel* or *leeszaal*. Test whether a local embedding model and
+[sqlite-vec](https://github.com/asg017/sqlite-vec) find the missing
+passage. Use the same internal chat, turn and passage keys for both
+indexes. Combine the two ranked lists, remove duplicates and read the
+original text for the answer.
+
+Compare FTS5 alone with the combination on exact terms and paraphrases.
+Keep vectors only if they recover enough missed evidence to justify the
+extra storage, latency and deletion work.
+
+### Before enabling cross-chat search
+
+- Decide which chats the user can include and which models may see their
+  contents. Keep Temporary Chat outside persistent indexes. Check the owner,
+  expiry and permissions of each source before returning any text.
+- Build each index atomically. Version the conversion from turns to
+  passages. Test interrupted builds, rebuilds and rollback, including
+  removal of triggers that depend on the newer application.
+- Remove indexed content when a turn is cleared, a chat is deleted or a
+  guest expires. Test stale references, concurrent saves and residual data
+  on disk. SQLite and FTS5 secure deletion cannot guarantee forensic erasure.
