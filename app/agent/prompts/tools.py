@@ -46,7 +46,7 @@ IMAGE_BUDGET_REACHED = "The image budget for this reply was reached."
 SEARCH_HISTORY_DESCRIPTION = (
     "Search earlier turns in this chat, including omitted history. Returns matching snippets "
     "with role and turn position. Turns matching more distinct whole words or phrases come first. "
-    "Positions start at zero."
+    "Positions start at zero. If truncated, narrow the search or read a matching turn."
 )
 READ_HISTORY_DESCRIPTION = (
     "Read earlier turns in this chat by position, including omitted history. "
@@ -55,5 +55,6 @@ READ_HISTORY_DESCRIPTION = (
 HISTORY_QUERIES = "Match any of these literal words or phrases, case-insensitive."
 HISTORY_FROM = "First position, inclusive."
 HISTORY_TO = "Last position, inclusive."
+HISTORY_OFFSET = "To continue, copy next_offset from the last read with the same range and scope. Otherwise omit."
 HISTORY_SCOPE = "Default conversation (user and assistant text). tools means tool calls and results. all includes both."
 HISTORY_EXHAUSTED = "No more history calls available."

@@ -9,10 +9,10 @@
 
 ## Part A. One chat
 
-Today a model can request one turn and still miss the end of a tool result
-longer than 16 KiB. In earlier experiments with Bash and
-`/chat.json`, models selected lines, turns and text around a match themselves.
-Pagination restores the ability to read past the first page.
+A model can use `search_history` to find a turn and `read_history` to
+read it in parts. Each read can continue from the last character returned.
+This covers the text stored in the turn. If Bash shortened its output
+before saving it, the missing middle stays unavailable.
 
 ### Worked example
 
@@ -65,11 +65,11 @@ the required facts or quotation for 84 searches across nine questions.
 
 | Order | All evidence in first 5 snippets | All evidence on first page | Matches before cut | Bytes returned |
 | --- | ---: | ---: | ---: | ---: |
-| Current, oldest first | 28/84 | 60/84 | 2,250 | 461,563 |
+| Chronological, oldest first | 28/84 | 60/84 | 2,250 | 461,563 |
 | Whole terms per turn, SQLite FTS5 | 59/84 | 60/84 | 2,250 | 460,999 |
 | Whole terms per turn, Python | 59/84 | 60/84 | 2,250 | 460,999 |
 
-The last two columns cover all 111 searches at the current 16 KiB limit.
+The last two columns cover all 111 searches at the original 16 KiB limit.
 FTS5 and Python returned identical results in all 111 searches
 and 36 edge cases. The Python prototype added 12 production lines and
 took about 4 ms per search on this chat.
@@ -96,14 +96,15 @@ The middle columns count calls with more material after page one.
 
 | Page limit | Searches with more | Reads with more | All search evidence on page one |
 | --- | ---: | ---: | ---: |
-| Current 16 KiB | 8/111 | 12/91 | 60/84 |
+| Original 16 KiB | 8/111 | 12/91 | 60/84 |
 | 2,048 estimated tokens | 25/111 | 31/91 | 60/84 |
 | 4,096 estimated tokens | 8/111 | 12/91 | 60/84 |
 | 8,192 estimated tokens | 0/111 | 6/91 | 60/84 |
 
-At 2,048 tokens, 56 of 202 results needed more than one page. At 4,096
-tokens, 20 did. The replay used no new model calls. We still need to
-measure how often models continue and how this affects answers.
+Increasing the search budget from 2,048 to 8,192 tokens brought back
+every snippet without improving the evidence score. We therefore keep
+search to one page in this chat. The replay used no new model calls.
+Phase 3 checks how models respond to a shortened result.
 
 ### Design
 
@@ -138,28 +139,28 @@ Keep `read_history` in chronological order with both endpoints inclusive.
 Update the [tool descriptions](../app/agent/prompts/tools.py) to explain
 search order and how to continue.
 
-#### 2. Paginate both tools
+#### 2. Continue a read
 
-Add one optional non-negative integer `offset`, default 0. Tell the model
-to copy `next_offset` into `offset` to continue with the same arguments.
-For a different query, range or scope it should omit `offset`. Each call
-starts at the supplied offset in its own result. Keep no server cursor.
-Each page costs one of the six shared calls per reply.
+`search_history` returns whole snippets in ranked order. When `truncated`
+is true, the model can narrow the query or read a matching turn.
+Search accepts no offset. Both tools report the total number of matching
+entries in `total_matches` and share six calls per reply.
 
-| Tool | What the offset counts | Page boundary |
-| --- | --- | --- |
-| `search_history` | Matching entries in ranked order | Between snippets. Use `read_history` for the text beyond a snippet. |
-| `read_history` | Unicode code points in the ordered entries' original `text` fields | Between entries or inside a long entry. Count before encoding the outer JSON. |
+`read_history` accepts an optional integer `offset`, default 0. Count
+Unicode code points across the ordered entries' original `text` fields
+before encoding the outer JSON. Copy `next_offset` to `offset` for the
+same range and scope. Start at zero if either changes. The server keeps
+no cursor.
 
-Return the same `total_matches` on every page. Count original matching
-entries, including an entry split across pages just once. When more data remains,
-return `truncated: true` and `next_offset`. On the final page return
-`truncated: false` and omit `next_offset`.
-Mark a partial final entry with `truncated: true` if its text continues.
-Repeat its position and role on the next page. A continuation must advance.
-If an empty page cannot fit one snippet or read character, return a tool error.
-At or beyond the end, return an empty final page. Reject booleans,
-negative numbers and non-integers as recoverable tool errors.
+When more text remains, return `truncated: true` and an advancing
+`next_offset`. If a page ends inside an entry, also mark that entry as
+truncated. Repeat its position and role on the next page. Count it once
+in `total_matches`. The final page omits `next_offset`.
+
+An empty range at offset zero returns an empty page. A positive offset
+at or past the end returns a tool error with the total character count.
+Reject booleans, negative values and non-integers. Also report an error
+if the page cannot fit even one snippet or read character.
 
 #### Page size by estimated tokens
 
@@ -178,9 +179,9 @@ window. In a simulated 32,768-token reply with thinking enabled, the
 output reserve filled the remaining quarter. The next request failed.
 At one sixteenth the same reply finished after further compaction.
 
-Use the [reply loop](../app/agent/tool_loop.py) to supply the budget and
-`prose_tokens` to both readers. Keep the import boundary
-between tools and history. Estimate the same JSON that
+The [reply loop](../app/agent/tool_loop.py) calls `limit_output` on Bash
+and both history tools with the same [`result_budget` and `prose_tokens`](../app/agent/history/tokens.py).
+For history, estimate the same JSON that
 [the tool batch](../app/agent/tool_batch.py) sends, including roles,
 positions, escaping, separators and partial-entry flags. Leave the small
 response envelope and live call counter outside the estimate.
@@ -213,28 +214,41 @@ repository root with `PYTHONPATH=. python tests/evals/eval_history_search.py`.
 
 #### 2. Pagination and token budgets
 
-- [ ] Add `offset`, `next_offset` and the page budget to both tools.
-      Repeat the first-page replay and account for any differences.
-- [ ] Reassemble pages and compare with the full ordered result. Cover
+- [x] Apply the shared budget to both tools. Add `offset` and `next_offset`
+      to reads. Repeat the first-page replay.
+- [x] Reassemble pages and compare with the full ordered result. Cover
       exact boundaries, a single long result, repeated roles, multibyte
       text, escaped JSON, invalid offsets, empty results and exhausted calls.
-- [ ] Simulate six full pages at 32,768 tokens with thinking enabled.
+- [x] Simulate six full pages at 32,768 tokens with thinking enabled.
       Require a final answer with sequential reads and with one parallel
       batch. Check that the output reserve still fits.
-- [ ] Check saved and temporary chats, text and voice, access switches,
+- [x] Check saved and temporary chats, text and voice, access switches,
       concurrent calls, Stop, expiry and deletion between pages.
       Measure time and peak memory on long inputs.
 
+The offline script reproduced the results for the 111 searches at all
+three token budgets. The first five snippets kept 59/84 hits and the late
+bell stayed on page one in 20/20 cases. The 91 reads in the table came
+from the earlier experiment. Both six-page simulations finished with
+8,192 tokens reserved for output.
+
+In an offline QEMU VM, we read a 2,048-token page at the start and near
+the end of synthetic 1 MiB and 8 MiB tool results made of digits. Median
+lookup time ranged from 35 to 36 ms over 11 runs per case. Peak additional
+Python allocation was 84 KiB in each case, measured separately with
+`tracemalloc`. These measurements exclude the stored chat and model time.
+
 #### 3. Check model answers
 
-- [ ] Start with Gemma 4 On and Glimmer 1.5 Low. Compare current search,
+- [ ] Start with Gemma 4 On and Glimmer 1.5 Low. Compare chronological search,
       ranking alone and ranking with pagination on fresh copies of each chat.
       Include a 32,768-token window. Rotate order. Use the late bell, a fact
       near the end of a long tool result, a fact on page one and a question
       needing no lookup.
       One run per combination gives 24 replies.
-- [ ] Score correctness, unnecessary continuations, reused offsets after
-      query changes, repeated pages, calls, measured prompt and output tokens,
+- [ ] Score correctness, replies without a search, unnecessary continuations,
+      reused offsets after range or scope changes, repeated pages, calls,
+      measured prompt and output tokens,
       elapsed time and context errors.
       Compare estimates with actual usage where a single result can be
       isolated. Report by model. Repeat disagreements before deciding.
@@ -259,8 +273,12 @@ lines and generated `tts_pb2.py`. Exclude tests and documentation.
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Baseline · 2 Jan 2027 | 5,975 | — | 144 | 51 | 491 | [`8ec960d`](https://github.com/Bobcat/omni-chat/commit/8ec960dd06154bafdbedfec767046ba3a6f33d23) |
 | 1. Ranking | 5,993 | +18 | 161 | 52 | 491 | [`2482ab1`](https://github.com/Bobcat/omni-chat/commit/2482ab1b295ab11129e283a50bceda52dc27d727) |
-| 2. Pagination | | | | | | |
+| 2. Pagination | 6,079 | +23 | 180 | 55 | 496 | [`c513156`](https://github.com/Bobcat/omni-chat/commit/c5131564bfb8fcdb81c84b9a95b75aab96c76f0d) |
 | 3. Model checks | | | | | | |
+
+Between phases 1 and 2, [#125](https://github.com/Bobcat/omni-chat/pull/125)
+and [#127](https://github.com/Bobcat/omni-chat/pull/127) added 63 lines.
+Phase 2 starts from 6,056 lines and reuses the Bash budget from #127.
 
 ## Part B. Multiple chats
 
