@@ -125,6 +125,18 @@ class ReadHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(prose_tokens(json.dumps(result["matches"], ensure_ascii=False)), 4096)
         self.assertNotIn("offset", self.search.definition["function"]["parameters"]["properties"])
 
+    async def test_plain_text_continues_past_the_four_bytes_per_token_bound(self):
+        text = "plain words " * 1800
+        self.history.turns[0].messages[0]["content"] = text
+        args = dict(from_turn=0, to_turn=0, scope="user")
+        first = await self.lookup(self.read, **args)
+        self.assertTrue(first["truncated"])
+        start = first["matches"][0]["text"]
+        self.assertEqual(first["next_offset"], len(start))
+        second = await self.lookup(self.read, **args, offset=first["next_offset"])
+        self.assertEqual(start + second["matches"][0]["text"], text)
+        self.assertFalse(second["truncated"])
+
     async def test_read_truncates_only_the_last_row_and_counts_json_escapes(self):
         text = 'line\n"🐈"\\\t' * 2000 + "last line"
         self.history.turns[0].messages[-1]["content"] = text

@@ -226,10 +226,11 @@ repository root with `PYTHONPATH=. python tests/evals/eval_history_search.py`.
       concurrent calls, Stop, expiry and deletion between pages.
       Measure time and peak memory on long inputs.
 
-The implementation matched the replay above at all three token budgets.
-The first five snippets kept 59/84 hits and the late bell stayed on page
-one in 20/20 cases. Both six-page simulations finished with 8,192 tokens
-reserved for output.
+The offline script reproduced the results for the 111 searches at all
+three token budgets. The first five snippets kept 59/84 hits and the late
+bell stayed on page one in 20/20 cases. The 91 reads in the table came
+from the earlier experiment. Both six-page simulations finished with
+8,192 tokens reserved for output.
 
 In an offline QEMU VM, we read a 2,048-token page at the start and near
 the end of synthetic 1 MiB and 8 MiB tool results made of digits. Median
@@ -272,8 +273,12 @@ lines and generated `tts_pb2.py`. Exclude tests and documentation.
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Baseline · 2 Jan 2027 | 5,975 | — | 144 | 51 | 491 | [`8ec960d`](https://github.com/Bobcat/omni-chat/commit/8ec960dd06154bafdbedfec767046ba3a6f33d23) |
 | 1. Ranking | 5,993 | +18 | 161 | 52 | 491 | [`2482ab1`](https://github.com/Bobcat/omni-chat/commit/2482ab1b295ab11129e283a50bceda52dc27d727) |
-| 2. Pagination | | | | | | |
+| 2. Pagination | 6,079 | +23 | 180 | 55 | 496 | [`c513156`](https://github.com/Bobcat/omni-chat/commit/c5131564bfb8fcdb81c84b9a95b75aab96c76f0d) |
 | 3. Model checks | | | | | | |
+
+Between phases 1 and 2, [#125](https://github.com/Bobcat/omni-chat/pull/125)
+and [#127](https://github.com/Bobcat/omni-chat/pull/127) added 63 lines.
+Phase 2 starts from 6,056 lines and reuses the Bash budget from #127.
 
 ## Part B. Multiple chats
 
