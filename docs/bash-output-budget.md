@@ -27,14 +27,14 @@ Glimmer's reasoning in the next round began:
 All checks it could see had passed. A failure further down would have gone
 unnoticed.
 
-With step 1 the model would see something like this. The last lines are
-illustrative.
+With step 1 the model would see something like this. The count and the last
+lines are illustrative.
 
 ```
 PASS /output/screening_ledger.csv no BOM
 PASS ledger header matches template order
 …
-[... output shortened ...]
+[... output shortened, 9213 bytes omitted ...]
 …
 PASS included_studies distinct study_id among included
 ALL_OK
@@ -74,9 +74,11 @@ ordinary chats.
 
 ## Step 1. The pool keeps the end of stdout
 
-Use the existing start-and-end rule for both streams and give the marker a
-neutral text, `[... output shortened ...]`. The separate rule for stdout in
-`execution.py` disappears. One unit test, one expectation in
+Use the existing start-and-end rule for both streams. One marker serves
+both and says how much is missing, such as
+`[... output shortened, 9213 bytes omitted ...]`. The pool counts the
+escaped text between the two parts, so the number is exact. The separate
+rule for stdout in `execution.py` disappears. One unit test, one check in
 `live_smoke.py` and the text in the pool's `design.md` change too.
 
 Long check output comes back as 16 KiB with the final `ALL_OK` in place.
@@ -162,10 +164,11 @@ Whichever branch lands first adds this.
    aside room for the marker.
 3. Cut at a line break if that keeps at least half of the part. Otherwise
    cut between characters. One very long line must not empty the result.
-4. Put `[... output shortened ...]` on its own line in the gap. If the pool
-   left its own marker in the middle, this cut usually replaces it. Two
-   markers can remain in a large window, and both are then correct. Leave
-   out a line count, because OmniChat cannot know what the pool removed.
+4. Put the same marker on its own line in the gap, with the number of bytes
+   OmniChat removed. If the pool's flag says that it shortened this stream
+   too, write "at least", because this cut usually replaces the pool's own
+   marker. Two markers can remain in a large window, and both are then
+   correct.
 5. Never interpret the text. It is untrusted program output.
 
 Keep the fields `truncated`, `stopped`, `stdout_truncated` and
@@ -270,8 +273,10 @@ What we know so far:
 - **Lengths.** Escaping can enlarge text four times. Check the sum of both
   lengths against 4 MiB before reading, read everything, then check the
   characters in a worker thread.
-- **Memory.** Escaping 1 MiB took 49 to 72 MiB of extra memory in the
-  review's tests. The pool may use 3 GiB.
+- **Memory.** Escaping 1 MiB briefly needs up to 72 MiB of working memory,
+  because Python keeps a small object per character until the text is
+  joined. The result itself is at most 6 MiB as JSON. The pool may use
+  3 GiB.
 - **Diagnostics.** Runtime messages share the program's stderr. More of
   them could reach OmniChat than today's 4 KiB.
 - **Switching.** Every OmniChat on the pool must switch at the same moment,
