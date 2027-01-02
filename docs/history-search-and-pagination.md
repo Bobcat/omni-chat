@@ -258,7 +258,7 @@ lines and generated `tts_pb2.py`. Exclude tests and documentation.
 | Phase | Python LOC | Phase Δ | `tools/history.py` | `prompts/tools.py` | `tool_loop.py` | Commits |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Baseline · 2 Jan 2027 | 5,975 | — | 144 | 51 | 491 | [`8ec960d`](https://github.com/Bobcat/omni-chat/commit/8ec960dd06154bafdbedfec767046ba3a6f33d23) |
-| 1. Ranking | | | | | | |
+| 1. Ranking | 5,993 | +18 | 161 | 52 | 491 | [`2482ab1`](https://github.com/Bobcat/omni-chat/commit/2482ab1b295ab11129e283a50bceda52dc27d727) |
 | 2. Pagination | | | | | | |
 | 3. Model checks | | | | | | |
 
