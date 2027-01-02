@@ -868,10 +868,11 @@ same and `history.py` and `tools.py` differ. All other runs used
 
 ## Open questions
 
-1. **Long Bash output.** Sandbox Pool drops everything after 16 KiB. In
-   one run that hid the last line of the model's own check. A separate
-   design covers this: `docs/bash-output-budget.md` on branch
-   `feature/bash-output-budget`.
+1. **Long Bash output.** Solved after these runs. Sandbox Pool dropped
+   everything after 16 KiB, which in one run hid the last line of the
+   model's own check. Output now keeps its start and end. See
+   `docs/bash-output-budget.md` on `main`. New runs are therefore not
+   fully comparable with these.
 2. **Unseen tasks for the instruction test.** The text was fitted to
    the tasks it was tested on.
 3. **Decoding.** Recommended sampling against temperature 0 and one
@@ -889,20 +890,21 @@ same and `history.py` and `tools.py` differ. All other runs used
    strong model: 13.5 points between harnesses in fully passed tasks.
 9. **Group A prerequisites.** Seeding `/output/` for the 158 in-place
    tasks, a `python` alias and the 13-second limit.
-10. **A durable home for the run tooling and raw results.**
 
 ## Where the data is
 
 Only this document is committed, on `feature/agent-run-trial`. The
 worktree's other own file is the git-ignored `config/local.json`.
 
-Scripts, the benchmark clone, the trial store and all run directories
-are in the session scratchpad on dc2. A reboot or cleanup removes it.
+Scripts, the trial store and all run directories are on dc2 in
+`/home/gunnar/projects/omni-chat/work/agent-run-results/`, outside Git.
+Its `README.md` names the benchmark commit and what was left out: the
+clone, its Python environment and two app copies. The scripts still
+contain paths to the old scratchpad.
 
-| Path under the scratchpad | Content |
+| Path | Content |
 | --- | --- |
 | `hb-analysis/` | Driver, sandbox scorer, probes and the comparison scripts |
-| `harness-bench-src/repo/` | Benchmark clone, untrusted |
 | `omnichat-trial-store-3/` | Chat store and files of the trial instance |
 | `loop-glimmer/`, `loop-glimmer-rep2/`, `loop-glimmer-rep3/` | Glimmer first attempts and feedback turns |
 | `loop-glimmer-pre1/` to `pre3/` | Glimmer with instruction, each run with `run.json` and the rendered prompt |
