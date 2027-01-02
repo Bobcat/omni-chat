@@ -5,6 +5,7 @@ from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
 import json
+import re
 
 from app.agent.prompts import tools as prompts
 from app.agent.tools.contract import Completed, PreparedCall, ToolError, parse_arguments
@@ -71,14 +72,37 @@ def _snippet(text, terms):
     return text[left:left + 200]
 
 
+def _words(text):
+    return " ".join(re.findall(r"\w+", text.casefold()))
+
+
+def _ranked(turns, positions, scope, terms):
+    phrases = {f" {words} " for term in terms if (words := _words(term))}
+
+    def score(i):
+        found = set()
+        for role, text in _entries(turns[i], scope):
+            if role in ("call", "result"):
+                # JSON escapes such as \n must leave a word boundary.
+                text = re.sub(r"\\(?:u[0-9a-fA-F]{4}|.)", " ", text)
+            words = f" {_words(text)} "
+            found.update(q for q in phrases if q in words)
+            if found == phrases:
+                break
+        return len(found)
+
+    return sorted(positions, key=score, reverse=True)
+
+
 def _matches(turns, scope="conversation", queries=(), from_turn=0, to_turn=None):
     terms = [q.strip().casefold() for q in queries]
     tool_terms = [json.dumps(q, ensure_ascii=False)[1:-1] for q in terms]
     end = len(turns) if to_turn is None else min(len(turns), to_turn + 1)
-    for i in range(from_turn, end):
+    positions = (i for i in range(from_turn, end) if turns[i].status != "failed")
+    if terms:
+        positions = _ranked(turns, positions, scope, terms)
+    for i in positions:
         turn = turns[i]
-        if turn.status == "failed":
-            continue
         for role, text in _entries(turn, scope):
             if terms:
                 text = _snippet(text, tool_terms if role in ("call", "result") else terms)

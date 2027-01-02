@@ -200,10 +200,13 @@ approval. Decide on rollout after the model checks.
 
 #### 1. Ranking and regression tests
 
-- [ ] Keep synthetic fixtures, query arguments and evidence checks in
+Run the [offline replay](../tests/evals/eval_history_search.py) from the
+repository root with `PYTHONPATH=. python tests/evals/eval_history_search.py`.
+
+- [x] Keep synthetic fixtures, query arguments and evidence checks in
       `tests/evals/`. Reproduce the Python and chronological rows without
       private traces or model calls. Include late evidence and multiline tool output.
-- [ ] Implement the Python sort. Preserve all literal hits before the cut.
+- [x] Implement the Python sort. Preserve all literal hits before the cut.
       Keep all 60 first-page evidence hits and at least 59 in the first five.
       Check the 20 late bell cases, phrases, duplicate terms, Unicode,
       accents, punctuation, JSON escapes and all scopes.

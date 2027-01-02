@@ -6,6 +6,7 @@ from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
 from app.agent.tools.contract import ToolError
 from app.agent.tools.history import History
+from app.chats.turns import ChatTurn
 from app.config import ChatSettings
 from test_chat_json import records
 from test_tool_history import call
@@ -18,6 +19,41 @@ class ReadHistoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def lookup(self, handler, **args):
         return await handler.prepare(json.dumps(args), tool={}, users=None).timed_run({})
+
+    async def test_search_ranks_whole_phrases_once_per_turn_within_scope(self):
+        self.history.turns = tuple(ChatTurn([{"role": "user", "content": user},
+                                             {"role": "assistant", "content": answer}], "test")
+                                   for user, answer in [
+                                       ("belasting", "bel"),
+                                       ("bel bel", "bel"),
+                                       ("Straße", "bel"),
+                                       ("bel en café, noir", "belasting"),
+                                       ("bel café", "noir"),
+                                       ("bel en cafe noir", "OK"),
+                                   ])
+        queries = ["bel", "BEL!", "STRASSE", "café noir", "café-noir"]
+        rows = (await self.lookup(self.search, queries=queries))["matches"]
+        self.assertEqual([r["position"] for r in rows], [2, 2, 3, 3, 0, 0, 1, 1, 4, 5])
+        self.assertEqual([r["role"] for r in rows[:2]], ["user", "assistant"])
+        rows = (await self.lookup(self.search, queries=queries, scope="user"))["matches"]
+        self.assertEqual([r["position"] for r in rows], [3, 1, 2, 4, 5, 0])
+        rows = (await self.lookup(self.search, queries=[","], scope="assistant"))["matches"]
+        self.assertEqual(rows, [])
+        rows = (await self.lookup(self.search, queries=[","], scope="user"))["matches"]
+        self.assertEqual([r["position"] for r in rows], [3])
+
+    async def test_tool_ranking_respects_json_escapes_and_ignores_nested_history(self):
+        first, _, last = self.history.turns
+        first.messages[1]["tool_calls"] = [call("s", "read_history", from_turn=0, to_turn=0),
+                                           call("p", "bash", command="belasting")]
+        first.messages[2]["content"] = '{"text":"bel"}'
+        first.messages[3]["content"] = '{"stdout":"opbellen"}'
+        last.messages.append({"role": "tool", "tool_call_id": "x"})
+        for command, output in [("echo\ntest\tbel", "opbellen"), ("belasting", r"\u0020bel")]:
+            last.messages[1]["tool_calls"] = [call("x", "bash", command=command)]
+            last.messages[-1]["content"] = '{"stdout":"' + output + '"}'
+            result = await self.lookup(self.search, queries=["bel"], scope="tools")
+            self.assertEqual([m["position"] for m in result["matches"]], [2, 2, 0, 0])
 
     async def test_search_is_literal_and_keeps_original_positions_and_roles(self):
         found = await self.lookup(self.search, queries=["ÉÉN", "[17]", "één"])
