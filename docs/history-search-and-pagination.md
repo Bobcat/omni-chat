@@ -320,9 +320,11 @@ in each variant. Both questions had produced different scores across variants.
   in C used phrases such as `naam van de bel` that match nothing in any variant.
   All six quotation attempts searched for `watermerken`, which only finds position 60.
   Searching for `watermerk` also returns the exact sentence at 45 on page one.
-  Once in C, Gemma presented a sentence absent from the chat as a direct
-  quote. Its read stopped at 57, but the earlier snippet already showed
-  the sentence at 60. We cannot attribute the invented quote to pagination.
+  Once in C, Gemma quoted a sentence from 60 but invented its beginning.
+  The snippet showed only the end. Its read of 50–60 stopped at 57.
+  The full sentence was on the next page, which Gemma never requested.
+  The same read in A and B shows it on page one. Neither page contains
+  the requested sentence at 45.
   On the filename task, Gemma once gave `weg-83.svg` from the first page in C.
   Its other C attempt read only conversation text and missed the tool output.
 - **Glimmer** got the bell and quotation right every time. It found the
