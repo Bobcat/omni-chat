@@ -95,10 +95,11 @@ does not disturb the running one.
 
 ### Budget
 
-Use the formula from
+The budget says how much room one call may take. Use the formula from
 [history pagination](history-search-and-pagination.md#page-size-by-estimated-tokens):
-`min(context_window // 16, 8192)` estimated tokens per call, and 4,096
-when the window is unknown.
+one sixteenth of the context window, at most 8,192 tokens, and 4,096 when
+the window is unknown. The window is already a number of tokens, so this
+step estimates nothing.
 
 | Context window | Tokens per call | Eight calls |
 | ---: | ---: | ---: |
@@ -117,12 +118,32 @@ would affect 146 of them. They lose their middle and the model gains
 context. Whether its answers suffer is the question for the
 [model comparison](#2b-compare-with-models).
 
-Estimate with the existing
-[`prose_tokens`](../app/agent/history/tokens.py), applied to the JSON text
-that [the tool batch](../app/agent/tool_batch.py) sends. Stderr may use a
-quarter of the budget plus whatever stdout leaves. Stdout gets everything
-stderr does not use. A failed script often writes only to stderr and then
-has the whole budget.
+### Counting
+
+Count the output with the existing
+[`prose_tokens`](../app/agent/history/tokens.py), the
+[measured fallback](compaction-token-estimates.md#fallback) for text
+without a token count. Apply it to the JSON text that
+[the tool batch](../app/agent/tool_batch.py) sends. The exact count is only
+known after the next model call, which is too late for cutting.
+
+We compared it with the real growth of the prompt in the stored runs, for
+rounds with at least 4,000 bytes of Bash results.
+
+| Estimate divided by real tokens | Rounds | 5th percentile | Median | 95th percentile |
+| --- | ---: | ---: | ---: | ---: |
+| Glimmer, `prose_tokens` | 256 | 1.05 | 1.13 | 1.27 |
+| DeepSeek Flash, `prose_tokens` | 53 | 1.03 | 1.12 | 1.21 |
+| Glimmer, bytes ÷ 4 | 256 | 0.66 | 0.83 | 0.98 |
+
+It counts about an eighth too many, so results normally stay within budget.
+Bytes ÷ 4 would usually count too few.
+
+### Dividing it over stdout and stderr
+
+Stderr may use a quarter of the budget plus whatever stdout leaves. Stdout
+gets everything stderr does not use. A failed script often writes only to
+stderr and then has the whole budget.
 
 The tools may not import the history package. The
 [tool loop](../app/agent/tool_loop.py) passes the budget and the estimator
