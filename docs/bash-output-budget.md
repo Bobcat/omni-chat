@@ -139,8 +139,9 @@ lands first adds it.
 3. Cut at a line break if that keeps at least half of the part. Otherwise
    cut between characters. One very long line must not empty the result.
 4. Put `[... output shortened ...]` on its own line in the gap. If the pool
-   left its own marker in the middle, this cut replaces it. Leave out a
-   line count, because OmniChat cannot know what the pool removed.
+   left its own marker in the middle, this cut usually replaces it. Two
+   markers can remain in a large window, and both are then correct. Leave
+   out a line count, because OmniChat cannot know what the pool removed.
 5. Never interpret the text. It is untrusted program output.
 
 Keep the fields `truncated`, `stopped`, `stdout_truncated` and
@@ -212,7 +213,8 @@ instance.
 Run each question twice per method with Glimmer and Gemma 4, 32 short
 replies in total. Record the answer, repeated commands, prompt tokens and
 whether the model claims to have seen everything. Repeat any disagreement
-before deciding. This can show a clear failure. It cannot prove that the
+before deciding. Glimmer's own budget is 4,096 tokens in a 65K window, so
+repeat a poor result at that size before rejecting the design for it. This can show a clear failure. It cannot prove that the
 two are equally good.
 
 Merge step 2 only after this comparison and after step 1 is installed.
