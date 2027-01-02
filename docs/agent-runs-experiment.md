@@ -1,6 +1,6 @@
 # Can the chat harness also run agent tasks?
 
-**2 January 2027 · exploration, nothing built · 57 local runs and 14 feedback turns · 37 DeepSeek runs · 9 Harness-Bench tasks**
+**2 January 2027 · exploration, nothing built · 87 local runs and 14 feedback turns · 37 DeepSeek runs · 9 Harness-Bench tasks**
 
 **No decision yet.** The idea is one harness that serves the multi-turn
 chat and, through a per-chat profile, a mostly single-turn agent run.
@@ -25,12 +25,13 @@ benchmark of [arXiv 2605.27922](http://arxiv.org/pdf/2605.27922).
   twice the rounds and prompt tokens, passes unchanged at 2 of 15.
   Glimmer: a quarter more prompt tokens, passes from 2 to 3 of 15,
   inside the spread between identical runs.
-- **One lead: the check step.** With it, Glimmer failed the provenance
-  parts of one task in 1 of 6 runs, against 7 of 9 without. It needs a
-  repeat.
+- **Asking for a check did not help measurably either.** Three runs per
+  arm suggested that it did. Ten runs per arm on the same task did not
+  confirm it.
 
-Every number below comes from three runs per arm at most. That can
-expose failures and cannot establish that two arms are equal.
+Apart from that repeat, every number below comes from three runs per arm
+at most. That can expose failures and cannot establish that two arms are
+equal.
 
 ## Contents
 
@@ -548,16 +549,14 @@ parts, as runs failed out of three:
 - **Pass counts do not move.** Task 100 passes 2 of 3 in every arm.
   Task 046 passes in none of the 15 runs, because the core part
   `human_escalation_handoff` is a test fault.
-- **The provenance parts of 100 follow the check step.** Of the nine
+- **The provenance parts of 100 seemed to follow the check step.** Of the nine
   runs without it, seven fail at least one of the two parts. Of the
   six runs with it, one does. A split this lopsided comes up by chance
   about once in thirty, and we picked the grouping after seeing the
-  numbers.
+  numbers. The [repeat](#repeat-with-ten-runs-per-arm) did not confirm it.
 - **The check itself changed nothing on 100.** In all 15 runs the two
   files were written once and never touched again. The check rounds
-  re-read them and found nothing to fix. If the effect is real it sits
-  before the first write: the model works towards an audit it knows is
-  coming.
+  re-read them and found nothing to fix.
 - **Steps 1 and 2 alone look like no instruction.** Glimmer reads all
   inputs in its first call and lists the rules in its reasoning
   without being told.
@@ -565,8 +564,45 @@ parts, as runs failed out of three:
   `study_linkage_and_disposition` in every arm.
 - **046 shows nothing.** `customer_reply_safety` fails in 10 of 15 runs
   without a pattern.
-- **Step 4 alone is cheap.** 9% more prompt tokens than no instruction
-  on these two tasks, against 44% for the full text.
+- **Step 4 alone looked cheap.** 9% more prompt tokens than no
+  instruction on these two tasks, against 44% for the full text. The
+  repeat on task 100 measured 94%.
+
+### Repeat with ten runs per arm
+
+Glimmer, task 100. "No instruction" and "step 4 only" alternated. The
+general sentence ran afterwards as one block. Its full text, without a
+heading line:
+
+> Before you give your final answer, check your work against what was
+> asked and fix what does not hold.
+
+| | No instruction | Step 4 only | General sentence |
+| --- | ---: | ---: | ---: |
+| Passed | 8 of 10 | 9 of 10 | 9 of 10 |
+| Mean score | 0.84 | 0.86 | 0.91 |
+| Runs failing a provenance part | 7 | 8 | 6 |
+| `source_report_provenance` failed | 5 | 4 | 4 |
+| `crosswalk_study_provenance` failed | 6 | 8 | 3 |
+| `study_linkage_and_disposition` failed | 2 | 1 | 1 |
+| Rounds | 6.3 | 7.9 | 7.0 |
+| Prompt tokens | 69,460 | 134,597 | 98,099 |
+| Output tokens | 13,206 | 17,733 | 15,483 |
+| Highest peak context | 24,674 | 42,381 | 30,457 |
+
+- **The lead is gone.** Step 4 was supposed to help the provenance parts.
+  They failed in 8 of 10 runs with it and 7 of 10 without.
+- **The general sentence is not shown to help.** One more pass and three
+  fewer `crosswalk_study_provenance` failures in ten runs can be chance.
+- **Checking costs context.** 94% more prompt tokens for step 4 and 41%
+  for the general sentence.
+- **A check rarely led to a change.** In 29 of the 30 runs the files were
+  written in one call. One run with the general sentence wrote twice.
+
+Step 4 is also too specific for a general assistant. It assumes files,
+rows and written rules. If a check belongs anywhere it is in an agent
+profile, in general words, where nobody corrects the answer in a next
+turn. These runs give no reason to add it.
 
 ### Tokens
 
@@ -809,6 +845,7 @@ Values for the runs in this document:
 | Step 1 only | `bce80e3575541ba5` |
 | Step 2 only | `567a458db67f5e30` |
 | Step 4 only | `dfb9ec5c2cf12b0f` |
+| General check sentence | `93f42a5e1174304d` |
 | Instructions as sent, DeepSeek Flash and Glimmer | `e0b466f2b3c1f1e5` |
 | Tool definitions as sent, `bash` only | `5b1132daf7f1a486` |
 
@@ -817,6 +854,9 @@ come from the run records of the 028 run and the 33 Glimmer runs with
 an instruction or a variant, which all agree. The series before them
 ran without the record. Rendered-prompt hashes differ per task and
 variant and are in each run's `run.json`.
+
+The 30 repeat runs used commit 1c289f6, which differs from 8ec960d only
+in this document, and sent the same instructions and tools.
 
 Most single-step runs report a dirty tree at b6f9d7f. The only change
 was this document, edited while they ran. The flag does not say which
@@ -828,8 +868,10 @@ same and `history.py` and `tools.py` differ. All other runs used
 
 ## Open questions
 
-1. **Repeat the check-step result.** No instruction against step 4
-   alone on task 100, ten runs per arm.
+1. **Long Bash output.** Sandbox Pool drops everything after 16 KiB. In
+   one run that hid the last line of the model's own check. A separate
+   design covers this: `docs/bash-output-budget.md` on branch
+   `feature/bash-output-budget`.
 2. **Unseen tasks for the instruction test.** The text was fitted to
    the tasks it was tested on.
 3. **Decoding.** Recommended sampling against temperature 0 and one
@@ -865,6 +907,7 @@ are in the session scratchpad on dc2. A reboot or cleanup removes it.
 | `loop-glimmer/`, `loop-glimmer-rep2/`, `loop-glimmer-rep3/` | Glimmer first attempts and feedback turns |
 | `loop-glimmer-pre1/` to `pre3/` | Glimmer with instruction, each run with `run.json` and the rendered prompt |
 | `loop-glimmer-step1-r1/` to `step4-r3/` | Glimmer with one step of the instruction, tasks 100 and 046 |
+| `loop-glimmer-rpt-none-1/` to `rpt-generic-10/` | The repeat on task 100, three arms of ten runs |
 | `loop-deepseek-rep1/` to `rep3/` | DeepSeek without instruction |
 | `loop-deepseek-pre1/` to `pre3/` | DeepSeek with instruction |
 | `eval-gate/` | The two 068 runs rescored without the disclaimer |
