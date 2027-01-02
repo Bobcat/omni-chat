@@ -8,7 +8,9 @@ print(sum(range(10)))
 PY
 The entire Bash command MUST NOT exceed {max_bytes} UTF-8 bytes per call. Longer commands are rejected without execution.
 Use shopt -s globstar for recursive ** patterns. Each call starts a fresh shell. Scratch files under /tmp/ (256 KiB total) are discarded after each call.
-Print only the needed result, up to 16 KiB per call."""
+Print only the needed result. Long output keeps its start and end, with the omitted part marked."""
+OUTPUT_GAP = "\n[... output shortened, {omitted} bytes omitted ...]\n"
+OUTPUT_GAP_AT_LEAST = "\n[... output shortened, at least {omitted} bytes omitted ...]\n"
 CODE_EXHAUSTED = "No more Bash calls are available for this reply."
 
 WEB_SEARCH_DESCRIPTION = (

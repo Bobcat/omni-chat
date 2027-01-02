@@ -1,8 +1,11 @@
 """Run Bash commands through Sandbox Pool and publish the resulting files."""
 
 import asyncio
+from bisect import bisect_right
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
+import json
 from time import monotonic, time
 
 from app.agent.prompts import tools as prompts
@@ -14,6 +17,23 @@ from app.upstreams.sandbox.client import MAX_CODE_BYTES, ProgramResult, SandboxE
 
 # Allow for inaccurate byte estimates without encouraging longer programs.
 ADVERTISED_CODE_BYTES = min(MAX_CODE_BYTES, 16 * 1024)
+
+
+def _shorten(text: str, limit: int, size: Callable[[str], int], *, cut_before: bool) -> tuple[str, bool]:
+    """Keep the start and end of text within limit. Set cut_before if the text already misses output."""
+    if size(text) <= limit:
+        return text, False
+    total, count = len(text.encode()), len(text)
+    gap = prompts.OUTPUT_GAP_AT_LEAST if cut_before else prompts.OUTPUT_GAP
+    half = (limit - size(gap.format(omitted=total))) // 2
+    head = text[:bisect_right(range(1, count + 1), half, key=lambda n: size(text[:n]))]
+    tail = text[count - bisect_right(range(1, count + 1), half, key=lambda n: size(text[count - n:])):]
+    # Prefer whole lines unless that would drop more than half of a part.
+    if 2 * (end := head.rfind("\n")) >= len(head):
+        head = head[:end]
+    if 2 * (start := tail.find("\n") + 1) <= len(tail):
+        tail = tail[start:]
+    return head + gap.format(omitted=total - len((head + tail).encode())) + tail, True
 
 
 class Bash(ReplyTool):
@@ -44,6 +64,26 @@ class Bash(ReplyTool):
         self.file_access = files is not None
         self._remaining = LIMITS.code_calls_per_reply
         self._serial = files.lock if files is not None else asyncio.Lock()
+        self._limit = None
+
+    def limit_output(self, tokens: int, count_tokens: Callable[[str], int]) -> None:
+        self._limit = tokens, count_tokens
+
+    def _within_limit(self, result: ProgramResult) -> ProgramResult:
+        if self._limit is None:
+            return result
+        limit, count_tokens = self._limit
+
+        def size(text):
+            return count_tokens(json.dumps(text, ensure_ascii=False))
+
+        # Stderr gets a quarter and whatever stdout leaves. Stdout gets the rest.
+        stderr, stderr_cut = _shorten(result.stderr, max(limit // 4, limit - size(result.stdout)), size,
+                                      cut_before=result.stderr_truncated)
+        stdout, stdout_cut = _shorten(result.stdout, limit - size(stderr), size, cut_before=result.stdout_truncated)
+        return replace(result, stdout=stdout, stderr=stderr,
+                       stdout_truncated=result.stdout_truncated or stdout_cut,
+                       stderr_truncated=result.stderr_truncated or stderr_cut)
 
     @property
     def unavailable_reason(self) -> str | None:
@@ -135,6 +175,7 @@ class Bash(ReplyTool):
         if result.stop_reason == "cancelled":
             raise ToolError("Bash was cancelled.", cancelled=True, files=files)
 
+        result = self._within_limit(result)
         payload = {"stdout": result.stdout, "stderr": result.stderr, "exit_code": result.exit_code}
         if files is not None:
             payload["files"] = files

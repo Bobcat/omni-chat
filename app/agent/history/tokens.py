@@ -1,4 +1,4 @@
-"""Estimate token counts for history, instructions and tool definitions."""
+"""Estimate token counts and set the token budget for one tool result."""
 
 import json
 import re
@@ -15,6 +15,11 @@ def encoded(value) -> int:
 
 def message_tokens(messages, estimate=tokens) -> int:
     return sum(estimate(m["content"]) + encoded({**m, "content": ""}) for m in messages)
+
+
+def result_budget(window: int | None) -> int:
+    """Return the tokens one tool result may use in this context window."""
+    return min(window // 16, 8192) if window else 4096
 
 
 def prose_tokens(text: str) -> int:
