@@ -379,11 +379,18 @@ second pages started at the next character and contained the filename.
 Glimmer stopped there. For the quotation it searched for both `watermerken`
 and `watermerk` and read position 45.
 
-Gemma continued none of its four truncated reads. It gave `weg-83.svg`
-once and could not verify the last filename the other time. It searched
-only for `watermerken` and quoted the wrong passage twice. The cursor
-protects a continuation when copied. These eight replies give no evidence
-that it makes Gemma request one. Neither model hit a context error.
+Gemma continued none of its four truncated reads. Following the cursors
+alone could not have fixed any of its four answers.
+
+- **Filename.** Gemma first read conversation text without tool results.
+  When it switched to `all` at position 75, the filename was on page four
+  and only two calls remained after page one. It gave `weg-83.svg`.
+  On the second attempt it never read the tool results and could not
+  verify the filename.
+- **Quotation.** Both times Gemma searched only for `watermerken` and read
+  positions 55–65. Neither page included the requested passage at 45.
+
+Neither model hit a context error.
 
 ### Production LOC for part A
 
@@ -406,7 +413,7 @@ lines and generated `tts_pb2.py`. Exclude tests and documentation.
 | 1. Ranking | 5,993 | +18 | 161 | 52 | 491 | [`2482ab1`](https://github.com/Bobcat/omni-chat/commit/2482ab1b295ab11129e283a50bceda52dc27d727) |
 | 2. Pagination | 6,079 | +23 | 180 | 55 | 496 | [`c513156`](https://github.com/Bobcat/omni-chat/commit/c5131564bfb8fcdb81c84b9a95b75aab96c76f0d) |
 | 3. Model checks | 6,079 | 0 | 180 | 55 | 496 | [`3c13eea`](https://github.com/Bobcat/omni-chat/commit/3c13eea22653795ce18b6bed5b5c0094661596c3) |
-| 4. Read cursor | | | | | | |
+| 4. Read cursor | 6,089 | +10 | 189 | 56 | 496 | [`5e73e15`](https://github.com/Bobcat/omni-chat/commit/5e73e156a46afa93974b2fefd3214ddcab421689) |
 
 Between phases 1 and 2, [#125](https://github.com/Bobcat/omni-chat/pull/125)
 and [#127](https://github.com/Bobcat/omni-chat/pull/127) added 63 lines.
