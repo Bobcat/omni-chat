@@ -345,8 +345,11 @@ class AutoRetryTests(ChatFixture):
             self.assertEqual(found["matches"][0]["position"], 0)
             self.assertEqual(final["type"], "done")
             result = json.loads(self.requests[-1]["messages"][-1]["content"])
-            self.assertEqual(result["matches"], [{"position": 0, "role": "user", "text": "Question"},
-                                                 {"position": 0, "role": "assistant", "text": answer}])
+            question, start = result["matches"]
+            self.assertEqual(question, {"position": 0, "role": "user", "text": "Question"})
+            self.assertTrue(result["truncated"] and start["truncated"])
+            self.assertTrue(start["text"].startswith("Kluis 73."))
+            self.assertEqual(result["next_offset"], len(question["text"]) + len(start["text"]))
             app.state.conversations.clear()
         self.runner.run.assert_not_called()
 
@@ -354,17 +357,29 @@ class AutoRetryTests(ChatFixture):
         text = "7" * 8000
         self.window = 262144
         self.runner.run.return_value = ProgramResult(text)
-        self.send(response(tool_calls=[PYTHON]), response("Done"))
+        _, original = self.send(response(tool_calls=[PYTHON]), response("Done"))
         self.window = 8192
         lookup = call("h", "read_history", from_turn=0, to_turn=0, scope="tools")
         traces, final = self.send(response(tool_calls=[lookup]), response("Found"))
         self.assertEqual(final["type"], "done")
         self.assertIn("turn 0 with read_history, scope tools", traces[0]["exchange"]["request"]["messages"][2]["content"])
         result = json.loads(self.requests[-1]["messages"][-1]["content"])
-        self.assertFalse(result["truncated"])
+        self.assertTrue(result["truncated"])
         command, output = result["matches"]
         self.assertEqual((command["role"], output["role"]), ("call", "result"))
-        self.assertEqual(json.loads(output["text"])["stdout"], text)
+        turn = self.client.get(f"{self.path}/turns/{original['turn_id']}").json()
+        saved = turn["messages"][2]["content"]
+        self.assertEqual(json.loads(saved)["stdout"], text)
+        self.assertTrue(saved.startswith(output["text"]))
+        self.assertEqual(result["next_offset"], len(command["text"]) + len(output["text"]))
+        app.state.conversations.clear()
+        follow = call("h2", "read_history", from_turn=0, to_turn=0, scope="tools", offset=result["next_offset"])
+        _, final = self.send(response(tool_calls=[follow]), response("Next page"))
+        self.assertEqual(final["type"], "done")
+        page = json.loads(self.requests[-1]["messages"][-1]["content"])
+        self.assertEqual(page["total_matches"], 2)
+        self.assertEqual(page["matches"][0]["role"], "result")
+        self.assertTrue(saved[len(output["text"]):].startswith(page["matches"][0]["text"]))
 
     def test_retry_can_drop_a_turn_with_an_omitted_tool_result(self):
         self.window = 262144

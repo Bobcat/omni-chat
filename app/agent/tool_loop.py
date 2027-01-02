@@ -78,8 +78,11 @@ class _ReplyContext:
         if not self.image_tokens or self.options.get("allow_remote"):
             handlers.pop("view_image", None)
         self.viewer = handlers.get("view_image")
+        budget = result_budget(self.options.get("context_limit_tokens"))
         if "bash" in handlers:
-            handlers["bash"].limit_output(result_budget(self.options.get("context_limit_tokens")), prose_tokens)
+            handlers["bash"].limit_output(budget, prose_tokens)
+        for reader in self.readers.values():
+            reader.limit_output(budget, prose_tokens)
         interrupted = any(turn.status == "interrupted" for turn in self.chat.turns)
         self.base = reply_instructions(spoken=spoken, interrupted=interrupted, handlers=handlers)
         self.options["tools"] = [handler.definition for handler in handlers.values()]

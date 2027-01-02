@@ -3,7 +3,7 @@
 import asyncio
 from bisect import bisect_right
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import re
 
@@ -16,11 +16,11 @@ _SCOPE = {"type": "string", "enum": ["user", "assistant", "conversation", "tools
           "description": prompts.HISTORY_SCOPE}
 
 
-def _definition(name, description, **required):
+def _definition(name, description, *, optional=None, **required):
     return {"type": "function", "function": {
         "name": name, "description": description,
         "parameters": {"type": "object", "additionalProperties": False,
-                       "properties": {**required, "scope": _SCOPE}, "required": list(required)},
+                       "properties": {**required, "scope": _SCOPE, **(optional or {})}, "required": list(required)},
     }}
 
 
@@ -33,6 +33,7 @@ _READ = _definition(
     "read_history", prompts.READ_HISTORY_DESCRIPTION,
     from_turn={"type": "integer", "minimum": 0, "description": prompts.HISTORY_FROM},
     to_turn={"type": "integer", "minimum": 0, "description": prompts.HISTORY_TO},
+    optional={"offset": {"type": "integer", "minimum": 0, "description": prompts.HISTORY_OFFSET}},
 )
 
 
@@ -113,32 +114,43 @@ def _matches(turns, scope="conversation", queries=(), from_turn=0, to_turn=None)
                 yield row
 
 
-def _row_bytes(row):
-    # The array adds two bytes per row for brackets and separators.
-    return len(json.dumps(row, ensure_ascii=False).encode()) + 2
-
-
-def _lookup(turns, args):
-    matches = []
-    result = {"matches": matches, "total_matches": 0}
-    left = 16 * 1024
+def _lookup(turns, args, limit, count_tokens, offset=0):
+    rows = []
+    length = total = 0
+    # At most four bytes per token. Keep one extra character to detect overflow.
+    left = 4 * limit
     for row in _matches(turns, **args):
-        result["total_matches"] += 1
-        if left < 0:
+        total += 1
+        text = row["text"]
+        start = max(0, offset - length)
+        length += len(text)
+        if start >= len(text) or left < 0:
             continue
-        size = _row_bytes(row)
-        if size <= left:
+        row["text"] = text[start:start + left + 1]
+        rows.append(row)
+        left -= len(json.dumps(row, ensure_ascii=False).encode()) + 2
+
+    if offset and offset >= length:
+        return ToolError(f"Offset out of range. The requested text has {length} characters.")
+
+    def cost(page):
+        return count_tokens(json.dumps(page, ensure_ascii=False))
+
+    count = bisect_right(range(1, len(rows) + 1), limit, key=lambda n: cost(rows[:n]))
+    matches = rows[:count]
+    result = {"matches": matches, "total_matches": total, "truncated": count < len(rows)}
+    if result["truncated"] and "queries" not in args:
+        row = rows[count]
+        text = row["text"]
+        row["truncated"] = True
+        size = bisect_right(range(1, len(text) + 1), limit,
+                            key=lambda n: cost([*matches, {**row, "text": text[:n]}]))
+        if size:
+            row["text"] = text[:size]
             matches.append(row)
-        elif "queries" not in args:
-            text = row["text"]
-            row["truncated"] = True
-            count = bisect_right(range(1, left + 1), left,
-                                 key=lambda n: _row_bytes({**row, "text": text[:n]}))
-            if count:
-                row["text"] = text[:count]
-                matches.append(row)
-        left -= size
-    result["truncated"] = left < 0
+        result["next_offset"] = offset + sum(len(m["text"]) for m in matches)
+    if result["truncated"] and not matches:
+        return ToolError("A history entry cannot fit in the available token budget.")
     return result
 
 
@@ -156,7 +168,11 @@ class History:
 class HistoryTool:
     history: History
     definition: dict
+    _limit: tuple[int, Callable[[str], int]] = field(init=False, repr=False)
     file_access = False
+
+    def limit_output(self, tokens: int, count_tokens: Callable[[str], int]) -> None:
+        self._limit = tokens, count_tokens
 
     @property
     def unavailable_reason(self):
@@ -184,13 +200,18 @@ class HistoryTool:
         elif (any(type(args.get(k)) is not int for k in ("from_turn", "to_turn"))
               or not 0 <= args["from_turn"] <= args["to_turn"]):
             raise ToolError("Supply both from_turn and to_turn as inclusive, non-negative positions in order.")
+        offset = args.pop("offset", 0)
+        if type(offset) is not int or offset < 0:
+            raise ToolError("Use a non-negative integer offset from the previous read.")
 
         async def run():
             if not self.history.owned():
                 raise ToolError("Chat no longer available.")
-            result = await asyncio.to_thread(_lookup, self.history.turns, args)
+            result = await asyncio.to_thread(_lookup, self.history.turns, args, *self._limit, offset)
             if not self.history.owned():
                 raise ToolError("Chat no longer available.")
+            if isinstance(result, ToolError):
+                raise result
             return result
 
         return PreparedCall(run)
