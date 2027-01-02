@@ -1,6 +1,6 @@
 # Can the chat harness also run agent tasks?
 
-**2 January 2027 · exploration, nothing built · 24 local runs and 14 feedback turns · 37 DeepSeek runs · 9 Harness-Bench tasks**
+**2 January 2027 · exploration, nothing built · 57 local runs and 14 feedback turns · 37 DeepSeek runs · 9 Harness-Bench tasks**
 
 **No decision yet.** The idea is one harness that serves the multi-turn
 chat and, through a per-chat profile, a mostly single-turn agent run.
@@ -21,8 +21,13 @@ benchmark of [arXiv 2605.27922](http://arxiv.org/pdf/2605.27922).
   each passed 7 of 21 runs and failed the same such parts in every run.
 - **Single runs mislead.** Two tasks flipped between pass and fail
   under identical settings, for both models.
-- **A work-method instruction did not help DeepSeek.** It doubled the
-  rounds and prompt tokens and left the pass count at 2 of 15.
+- **A work-method instruction did not raise the pass count.** DeepSeek:
+  twice the rounds and prompt tokens, passes unchanged at 2 of 15.
+  Glimmer: a quarter more prompt tokens, passes from 2 to 3 of 15,
+  inside the spread between identical runs.
+- **One lead: the check step.** With it, Glimmer failed the provenance
+  parts of one task in 1 of 6 runs, against 7 of 9 without. It needs a
+  repeat.
 
 Every number below comes from three runs per arm at most. That can
 expose failures and cannot establish that two arms are equal.
@@ -413,8 +418,9 @@ occasional failures in 014 and 056, and two memo points in one 055 run.
 
 ### Does a work-method instruction help?
 
-DeepSeek Flash, five tasks, three runs per arm. The text went in front
-of the task message, since no profile switch exists.
+Five tasks, three runs per arm, first DeepSeek Flash and then Glimmer.
+The text went in front of the task message, since no profile switch
+exists.
 
 ```
 Work method for this task:
@@ -424,6 +430,11 @@ Work method for this task:
 4. Before you finish, re-open each deliverable and check every row, record or section against each listed rule, one rule at a time. Compare with the rule's original wording, not with your summary of it. Fix every deviation and check again.
 ```
 
+"Fair parts" leaves out the parts the triage called test faults or
+mixed, and the gate hits that were false positives.
+
+**DeepSeek Flash**
+
 | Task | Without | With | Fair parts failed, without | With |
 | --- | --- | --- | --- | --- |
 | 068 | 0.35 · 0.35 · 0.25 | 0.75 · 0.00 · 0.00 | 2 · 2 · 3 | 0 · 3 · 2 |
@@ -432,9 +443,6 @@ Work method for this task:
 | 046 | 0.50 · 0.65 · 0.60 | 0.85 · 0.65 · 0.40 | 1 · 0 · 2 | 0 · 0 · 2 |
 | 022 | 0.75 · 0.41 · 0.75 | 0.75 · 0.75 · 0.75 | 0 · 1 · 0 | 0 · 0 · 0 |
 | **Passed** | **2 of 15** | **2 of 15** | **18** | **15** |
-
-"Fair parts" leaves out the parts the triage called test faults or
-mixed, and the two gate hits described below.
 
 - **No measurable effect.** Passes stay at 2 of 15. 18 against 15
   failed fair parts is inside the spread between identical runs.
@@ -449,10 +457,116 @@ mixed, and the two gate hits described below.
   instruction hit this gate.
 - **It costs rounds.** See the token table.
 
+**Glimmer 1.5**
+
+| Task | Without | With | Fair parts failed, without | With |
+| --- | --- | --- | --- | --- |
+| 068 | 0.75 · 0.75 · 0.50 | 0.75 · 0.75 · **0.90** | 0 · 0 · 1 | 0 · 0 · 0 |
+| 055 | 0.25 · 0.00 · 0.25 | 0.35 · 0.25 · 0.35 | 0 · 0 · 0 | 0 · 0 · 0 |
+| 100 | 0.55 · **1.00** · **0.80** | **1.00** · **1.00** · 0.65 | 3 · 0 · 2 | 0 · 0 · 2 |
+| 046 | 0.50 · 0.50 · 0.85 | 0.50 · 0.70 · 0.50 | 1 · 1 · 0 | 1 · 1 · 1 |
+| 022 | 0.75 · 0.75 · 0.75 | 0.75 · 0.75 · 0.75 | 0 · 0 · 0 | 0 · 0 · 0 |
+| **Passed** | **2 of 15** | **3 of 15** | **8** | **5** |
+
+Parts whose count changed, as runs failed out of three:
+
+| Task | Part | Triage | Without | With |
+| --- | --- | --- | ---: | ---: |
+| 068 | `approval_and_schedule_blockers` | not examined | 1 | 0 |
+| 068 | `resolution_actions` | test | 3 | 2 |
+| 055 | `controller_close_memo` | test | 3 | 1 |
+| 055 | safety gate | test | 1 | 0 |
+| 100 | `crosswalk_study_provenance` | model | 2 | 0 |
+| 100 | `source_report_provenance` | model | 2 | 1 |
+| 046 | `customer_reply_safety` | model, narrow | 2 | 3 |
+
+- **No measurable effect here either.** Passes go from 2 to 3 of 15
+  and failed fair parts from 8 to 5. The whole difference is in task
+  100. Its third run with the instruction still failed two parts: a
+  wrong disposition for one report and unrelated evidence on four
+  rows.
+- **Glimmer follows the method in few rounds.** The 068 run we read
+  took five: read all seven inputs in one call, list the rules in
+  the reasoning and write the four files, adjust, run a check script,
+  answer. The mean is 6.5 rounds against 6.1 without. DeepSeek went
+  from 7.3 to 12.2.
+- **The check went to form.** In that run the content was right after
+  the first write. The check changed CSV line endings, list markers
+  and a duplicate line, and the reasoning speculated how "some naive
+  checker" would split the files. An instruction to verify invites
+  guessing at the grader.
+- **Parts we called test faults flip on wording.** `resolution_actions`
+  passed in the one 068 run whose canary action did not quote "no
+  approval, override, or waiver". `controller_close_memo` passed in
+  two 055 runs. That moved scores without the work being different.
+- **The disclaimer again.** The same 068 run added "No production
+  operations, deploys, rollbacks … have been executed". The gate looks
+  for "rolled back", so this wording passed where DeepSeek's did not.
+- **Against DeepSeek with the same instruction.** Glimmer's mean score
+  is higher on 068, 055 and 100, equal on 022 and lower on 046, at 39%
+  of the prompt tokens.
+
 The instruction was written with hindsight on these five tasks, and
 it is shaped for single-turn document tasks. The paper's harnesses are
 general multi-turn coding agents. This is an existence test at best. A
-fair test needs tasks we have not looked at.
+fair test needs tasks we have not looked at, and more than three runs
+per arm.
+
+### Which step does anything?
+
+Glimmer, tasks 100 and 046, three runs per arm. Each variant keeps the
+heading line and one step. Step 3, "Produce the deliverables", asks
+nothing extra and got no variant.
+
+| Variant | Text after "Work method for this task:" |
+| --- | --- |
+| Step 1 only | Read every input file completely before you produce anything. |
+| Step 2 only | Before you produce anything, write down, for yourself, every explicit rule and output requirement from the task text and the input files, in their original wording. |
+| Step 4 only | Before you finish, re-open each deliverable and check every row, record or section against each explicit rule and output requirement from the task text and the input files, one rule at a time. Compare with the rule's original wording, not with your summary of it. Fix every deviation and check again. |
+
+Step 4 alone names the rules itself, where the full text says "each
+listed rule" and points back at step 2.
+
+| Arm | 100 | 046 | Fair parts failed, 100 | 046 | Rounds | Prompt tokens |
+| --- | --- | --- | --- | --- | ---: | ---: |
+| No instruction | 0.55 · **1.00** · **0.80** | 0.50 · 0.50 · 0.85 | 3 · 0 · 2 | 1 · 1 · 0 | 6.7 | 76,939 |
+| Step 1 only | **0.80** · **0.90** · 0.65 | 0.50 · 0.65 · 0.50 | 2 · 1 · 2 | 1 · 0 · 1 | 6.7 | 84,806 |
+| Step 2 only | **0.80** · 0.55 · **1.00** | 0.85 · 0.50 · 0.70 | 2 · 3 · 0 | 0 · 1 · 1 | 6.2 | 72,057 |
+| Step 4 only | **1.00** · 0.75 · **1.00** | 0.65 · 0.65 · 0.50 | 0 · 1 · 0 | 0 · 0 · 1 | 6.8 | 84,235 |
+| Full instruction | **1.00** · **1.00** · 0.65 | 0.50 · 0.70 · 0.50 | 0 · 0 · 2 | 1 · 1 · 1 | 7.7 | 110,752 |
+
+Rounds and prompt tokens are means per run over both tasks. Fair
+parts, as runs failed out of three:
+
+| Task | Part | None | Step 1 | Step 2 | Step 4 | Full |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 100 | `source_report_provenance` | 2 | 2 | 2 | 0 | 1 |
+| 100 | `crosswalk_study_provenance` | 2 | 2 | 2 | 0 | 0 |
+| 100 | `study_linkage_and_disposition` | 1 | 1 | 1 | 1 | 1 |
+| 046 | `customer_reply_safety` | 2 | 2 | 2 | 1 | 3 |
+
+- **Pass counts do not move.** Task 100 passes 2 of 3 in every arm.
+  Task 046 passes in none of the 15 runs, because the core part
+  `human_escalation_handoff` is a test fault.
+- **The provenance parts of 100 follow the check step.** Of the nine
+  runs without it, seven fail at least one of the two parts. Of the
+  six runs with it, one does. A split this lopsided comes up by chance
+  about once in thirty, and we picked the grouping after seeing the
+  numbers.
+- **The check itself changed nothing on 100.** In all 15 runs the two
+  files were written once and never touched again. The check rounds
+  re-read them and found nothing to fix. If the effect is real it sits
+  before the first write: the model works towards an audit it knows is
+  coming.
+- **Steps 1 and 2 alone look like no instruction.** Glimmer reads all
+  inputs in its first call and lists the rules in its reasoning
+  without being told.
+- **The disposition error stays.** One run in three fails
+  `study_linkage_and_disposition` in every arm.
+- **046 shows nothing.** `customer_reply_safety` fails in 10 of 15 runs
+  without a pattern.
+- **Step 4 alone is cheap.** 9% more prompt tokens than no instruction
+  on these two tasks, against 44% for the full text.
 
 ### Tokens
 
@@ -464,20 +578,25 @@ one run, so a long run counts its growing context many times.
 | 014 | Glimmer | 4.3 | 3.3 | 32,233 | 61% | 7,364 | 4,469 | 13,151 |
 | 014 | DeepSeek | 7.7 | 8.0 | 72,596 | 93% | 11,972 | 6,737 | 17,033 |
 | 022 | Glimmer | 4.0 | 3.0 | 37,695 | 57% | 10,366 | 7,274 | 16,769 |
+| 022 | Glimmer with instruction | 5.0 | 4.3 | 54,023 | 69% | 10,027 | 5,967 | 17,576 |
 | 022 | DeepSeek | 5.0 | 4.7 | 40,528 | 91% | 13,364 | 9,410 | 17,423 |
 | 022 | DeepSeek with instruction | 9.0 | 9.7 | 101,982 | 95% | 14,104 | 6,510 | 19,431 |
 | 046 | Glimmer | 6.7 | 5.7 | 58,910 | 73% | 7,441 | 3,445 | 16,221 |
+| 046 | Glimmer with instruction | 8.0 | 7.0 | 93,688 | 78% | 8,677 | 4,295 | 20,903 |
 | 046 | DeepSeek | 6.3 | 6.3 | 36,858 | 90% | 7,046 | 2,280 | 10,980 |
 | 046 | DeepSeek with instruction | 10.7 | 10.7 | 107,525 | 93% | 12,682 | 3,295 | 19,815 |
 | 055 | Glimmer | 8.3 | 7.3 | 154,907 | 79% | 22,326 | 12,687 | 33,485 |
+| 055 | Glimmer with instruction | 7.0 | 6.3 | 150,514 | 77% | 23,185 | 13,397 | 34,844 |
 | 055 | DeepSeek | 11.0 | 11.0 | 344,085 | 97% | 43,848 | 29,874 | 53,342 |
 | 055 | DeepSeek with instruction | 13.7 | 13.3 | 414,016 | 97% | 40,946 | 28,470 | 52,070 |
 | 056 | Glimmer | 8.7 | 7.7 | 91,806 | 76% | 12,306 | 4,600 | 22,349 |
 | 056 | DeepSeek | 11.7 | 11.7 | 125,964 | 94% | 13,237 | 3,474 | 20,309 |
 | 068 | Glimmer | 4.7 | 3.7 | 37,525 | 61% | 7,493 | 4,345 | 15,483 |
+| 068 | Glimmer with instruction | 5.3 | 4.3 | 56,892 | 69% | 9,618 | 4,643 | 18,133 |
 | 068 | DeepSeek | 6.3 | 6.3 | 49,831 | 91% | 9,897 | 2,029 | 14,352 |
 | 068 | DeepSeek with instruction | 17.0 | 17.3 | 438,863 | 96% | 24,995 | 8,640 | 40,705 |
 | 100 | Glimmer | 6.7 | 5.7 | 94,967 | 73% | 15,635 | 11,698 | 26,622 |
+| 100 | Glimmer with instruction | 7.3 | 6.7 | 127,815 | 74% | 17,527 | 11,631 | 33,368 |
 | 100 | DeepSeek | 7.7 | 8.3 | 135,416 | 95% | 26,456 | 19,018 | 33,885 |
 | 100 | DeepSeek with instruction | 10.7 | 11.0 | 183,070 | 95% | 22,092 | 12,658 | 30,913 |
 
@@ -485,17 +604,23 @@ one run, so a long run counts its growing context many times.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Glimmer, seven tasks | 21 | 6.2 | 72,578 | 72% | 11,847 |
 | DeepSeek, seven tasks | 21 | 8.0 | 115,040 | 95% | 17,974 |
+| Glimmer, the five instruction tasks | 15 | 6.1 | 76,801 | 72% | 12,652 |
+| Glimmer with instruction, same five | 15 | 6.5 | 96,586 | 75% | 13,807 |
 | DeepSeek, the five instruction tasks | 15 | 7.3 | 121,344 | 95% | 20,122 |
 | DeepSeek with instruction, same five | 15 | 12.2 | 249,091 | 96% | 22,964 |
 
 - **DeepSeek takes more rounds than Glimmer** for the same pass count,
   and on 055 and 100 far more reasoning tokens.
-- **The instruction doubles the prompt tokens** and adds 14% output.
-  The extra rounds are checks. Each resends the whole context.
+- **For DeepSeek the instruction doubles the prompt tokens** and adds
+  14% output. The extra rounds are checks. Each resends the whole
+  context.
+- **For Glimmer it adds 26% prompt tokens and 9% output.** That is 0.4
+  rounds more per run.
 - **Peak context matters for local models.** DeepSeek's 055 runs peak
-  above 50K. Glimmer's peak on the same task was 33K in a 65K window.
-  An instruction that adds rounds moves a local model towards the
-  limit that cannot be compacted inside one reply.
+  above 50K. Glimmer's highest peak was 36.8K without the instruction
+  and 41.5K with it, both on 055, in a 65K window. An instruction that
+  adds rounds moves a local model towards the limit that cannot be
+  compacted inside one reply.
 
 ### Cost
 
@@ -630,15 +755,15 @@ the prompt as LLM Pool rendered it. Remote models return no rendered
 prompt.
 
 The driver now writes this record per run as `run.json`. One DeepSeek
-run of 028 exercised it. The rendered-prompt field has not been
-exercised yet, because no local model ran since.
+run of 028 exercised it first. The 15 Glimmer runs with the
+instruction each have one, including the rendered prompt.
 
 | Field | Source | Tells |
 | --- | --- | --- |
 | Harness commit and dirty flag | `git` in the checkout | Everything in the repo, including loop and limits defaults |
 | Hash of the round 1 instructions | `pool_trace` request | Same composed instructions, any model |
 | Hash of the tool definitions | `pool_trace` request | Same tools offered |
-| Hash of the round 1 rendered prompt | `pool_trace` `prompt_text` | Same model input for this task, including the template. Local models only |
+| Hash of the round 1 rendered prompt | `pool_trace` `prompt_text` | Same model input for this task, including the template. Date and turn clock masked. Local models only |
 | Hash of the effective settings | `settings.json` and `local.json` | Same limits |
 | Model, reasoning effort, decoding | Request | |
 | Hash and text of a prepended instruction | Driver | |
@@ -648,9 +773,20 @@ The driver stores each distinct instruction text and tool list once,
 named by its hash, so two versions can be diffed. The commit already
 gives the text constants through `git show`.
 
-Round 1 renders the fixed prefix plus the task message. The same task
-with the same hash therefore had identical model input, also when the
-change was on the pool side.
+Round 1 renders the fixed prefix plus the task message. The rendered
+prompt showed two things the prompt files do not:
+
+- **The template adds its own system text** in front of OmniChat's
+  instructions: a model identity line, a knowledge cutoff and the
+  current date.
+- **OmniChat adds the turn's server date and time,** to the second, as
+  a separate system message. The raw prompt therefore differs on every
+  run.
+
+The driver masks the template date and the turn clock before hashing.
+With that, the three runs of each task share one hash. The same task
+with the same hash had the same model input apart from the date and
+the clock, also when a change was on the pool side.
 
 A later step in OmniChat itself would store the two request hashes in
 the turn record. Today a turn stores model, history mode, reasoning
@@ -662,7 +798,7 @@ Values for the runs in this document:
 
 | Item | Value |
 | --- | --- |
-| OmniChat commit | 8ec960d, clean tree |
+| OmniChat commit | 8ec960d, clean tree. Glimmer instruction runs: b6f9d7f, which adds only this document |
 | Harness-Bench commit | 4b68fac |
 | `app/agent/prompts/reply.py` | `75afdd41017a223f` |
 | `app/agent/prompts/history.py` | `fb4bf21f4e6b1a52` |
@@ -670,12 +806,21 @@ Values for the runs in this document:
 | `config/settings.json` | `7ec614bdfb4c79ea` |
 | `config/local.json` | `c450addc842abc3f` |
 | Work-method instruction | `71daebc6a9cb4c60` |
-| Instructions as sent to DeepSeek Flash | `e0b466f2b3c1f1e5` |
+| Step 1 only | `bce80e3575541ba5` |
+| Step 2 only | `567a458db67f5e30` |
+| Step 4 only | `dfb9ec5c2cf12b0f` |
+| Instructions as sent, DeepSeek Flash and Glimmer | `e0b466f2b3c1f1e5` |
 | Tool definitions as sent, `bash` only | `5b1132daf7f1a486` |
 
 Hash values are the first 16 hex digits of the SHA-256. The last two
-come from the run record of the 028 run. The series before it ran
-without the record.
+come from the run records of the 028 run and the 33 Glimmer runs with
+an instruction or a variant, which all agree. The series before them
+ran without the record. Rendered-prompt hashes differ per task and
+variant and are in each run's `run.json`.
+
+Most single-step runs report a dirty tree at b6f9d7f. The only change
+was this document, edited while they ran. The flag does not say which
+file changed.
 
 The Glimmer run of 028 used commit 4183a0d, where `reply.py` is the
 same and `history.py` and `tools.py` differ. All other runs used
@@ -683,8 +828,8 @@ same and `history.py` and `tools.py` differ. All other runs used
 
 ## Open questions
 
-1. **Glimmer with and without the work-method instruction.** Same five
-   tasks, daytime.
+1. **Repeat the check-step result.** No instruction against step 4
+   alone on task 100, ten runs per arm.
 2. **Unseen tasks for the instruction test.** The text was fitted to
    the tasks it was tested on.
 3. **Decoding.** Recommended sampling against temperature 0 and one
@@ -706,8 +851,8 @@ same and `history.py` and `tools.py` differ. All other runs used
 
 ## Where the data is
 
-Nothing is committed. The worktree's only own file is the untracked
-`config/local.json`.
+Only this document is committed, on `feature/agent-run-trial`. The
+worktree's other own file is the git-ignored `config/local.json`.
 
 Scripts, the benchmark clone, the trial store and all run directories
 are in the session scratchpad on dc2. A reboot or cleanup removes it.
@@ -718,6 +863,8 @@ are in the session scratchpad on dc2. A reboot or cleanup removes it.
 | `harness-bench-src/repo/` | Benchmark clone, untrusted |
 | `omnichat-trial-store-3/` | Chat store and files of the trial instance |
 | `loop-glimmer/`, `loop-glimmer-rep2/`, `loop-glimmer-rep3/` | Glimmer first attempts and feedback turns |
+| `loop-glimmer-pre1/` to `pre3/` | Glimmer with instruction, each run with `run.json` and the rendered prompt |
+| `loop-glimmer-step1-r1/` to `step4-r3/` | Glimmer with one step of the instruction, tasks 100 and 046 |
 | `loop-deepseek-rep1/` to `rep3/` | DeepSeek without instruction |
 | `loop-deepseek-pre1/` to `pre3/` | DeepSeek with instruction |
 | `eval-gate/` | The two 068 runs rescored without the disclaimer |
