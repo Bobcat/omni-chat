@@ -44,11 +44,11 @@ The model asks for the original calls and results.
 ```
 
 If page one fits a 120-character call and the first 5,880 characters of
-the result, OmniChat returns `truncated: true` and `next_offset: 6000`.
-The next call uses that number.
+the result, OmniChat returns `truncated: true` and
+`next_cursor: "90-90-tools-6000"`. The next call needs only that cursor.
 
 ```json
-{"from_turn": 90, "to_turn": 90, "scope": "tools", "offset": 6000}
+{"cursor": "90-90-tools-6000"}
 ```
 
 Page two starts at character 5,881 of the result. The turn position stays 90.
@@ -144,24 +144,30 @@ search order and how to continue.
 
 `search_history` returns whole snippets in ranked order. When `truncated`
 is true, the model can narrow the query or read a matching turn.
-Search accepts no offset. Both tools report the total number of matching
+Search accepts no cursor. Both tools report the total number of matching
 entries in `total_matches` and share six calls per reply.
 
-`read_history` accepts an optional integer `offset`, default 0. Count
-Unicode code points across the ordered entries' original `text` fields
-before encoding the outer JSON. Copy `next_offset` to `offset` for the
-same range and scope. Start at zero if either changes. The server keeps
-no cursor.
+Start a read with `from_turn`, `to_turn` and an optional `scope`. To continue,
+copy `next_cursor` to `cursor`. The cursor sets the range and scope even if
+the model repeats those fields with different values. Omit the cursor to
+start a different read.
+
+The cursor contains the first position, the last position capped at the
+last available turn, the scope and the number of characters already read.
+Count Unicode code points in the ordered `text` fields before encoding the
+outer JSON. The server stores no paging state. A cursor grants no access
+and always reads from the current chat snapshot. It cannot restore text
+that has since been deleted.
 
 When more text remains, return `truncated: true` and an advancing
-`next_offset`. If a page ends inside an entry, also mark that entry as
+`next_cursor`. If a page ends inside an entry, also mark that entry as
 truncated. Repeat its position and role on the next page. Count it once
-in `total_matches`. The final page omits `next_offset`.
+in `total_matches`. The final page omits `next_cursor`.
 
-An empty range at offset zero returns an empty page. A positive offset
-at or past the end returns a tool error with the total character count.
-Reject booleans, negative values and non-integers. Also report an error
-if the page cannot fit even one snippet or read character.
+An empty range returns an empty first page. Reject malformed cursors.
+A cursor at or past the end returns a tool error with the total character
+count. Also report an error if the page cannot fit even one snippet or
+read character.
 
 #### Page size by estimated tokens
 
@@ -256,7 +262,7 @@ Python allocation was 84 KiB in each case, measured separately with
 - [x] Hold rollout for any isolation failure, lost text, repeatable quality
       regression or unexplained resource increase.
 
-**Rollout on hold.** Glimmer found the last filename on all three paginated
+**Phase 3 held back rollout.** Glimmer found the last filename on all three paginated
 attempts. Once it skipped 6,352 characters by changing the range and scope
 between pages. Glimmer continued all three truncated reads. Gemma continued
 none of its three. A correct answer alone cannot tell us whether the model
@@ -346,9 +352,45 @@ tool result. We repeated each request with an empty `matches` array and a
 largest underestimate was 104 tokens (2,043 estimated, 2,147 measured). Glimmer's
 was 423 (4,096 estimated, 4,519 measured). The page budget is an estimate.
 
-Before rollout, check whether a continuation can stay tied to the original
-read when the model changes its arguments. Keep the final-answer score
-and check for skipped text separately.
+#### 4. Keep the range and scope with the cursor
+
+- [x] Replace the separate offset with a cursor. Replay Glimmer's change
+      of range and scope and compare the joined pages with the original text.
+- [x] Repeat the filename and quotation questions twice per model under
+      the phase 3 conditions. Check the returned text and the answers separately.
+
+In the original read of turns 70–80, the first 15,564 characters included
+6,352 characters outside the tool records at 75. Glimmer had read only
+9,212 characters of those records. Starting at 15,564 in the narrower
+selection skipped 6,352 characters.
+
+We replayed the conflicting request with `cursor: "70-80-all-15564"`,
+`from_turn: 75`, `to_turn: 75` and `scope: "tools"`. The cursor kept
+the original selection. All three pages together reproduced the text
+of turns 70–80 exactly.
+
+| Model | Filename | Quotation | Calls | Input tokens | Output tokens | Seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma 4 On | 0/2 | 0/2 | 11 | 25,269 | 11,286 | 56.48 |
+| Glimmer 1.5 Low | 2/2 | 2/2 | 10 | 49,715 | 1,181 | 8.61 |
+
+Glimmer copied the cursor twice, both times with `scope: "all"`. Both
+second pages started at the next character and contained the filename.
+Glimmer stopped there. For the quotation it searched for both `watermerken`
+and `watermerk` and read position 45.
+
+Gemma continued none of its four truncated reads. Following the cursors
+alone could not have fixed any of its four answers.
+
+- **Filename.** Gemma first read conversation text without tool results.
+  When it switched to `all` at position 75, the filename was on page four
+  and only two calls remained after page one. It gave `weg-83.svg`.
+  On the second attempt it never read the tool results and could not
+  verify the filename.
+- **Quotation.** Both times Gemma searched only for `watermerken` and read
+  positions 55–65. Neither page included the requested passage at 45.
+
+Neither model hit a context error.
 
 ### Production LOC for part A
 
@@ -360,7 +402,8 @@ lines and generated `tts_pb2.py`. Exclude tests and documentation.
 | 1. Ranking | +12 to +20 | Word scoring and search order |
 | 2. Pagination | +35 to +60 | Page boundaries, validation, budgets and instructions |
 | 3. Model checks | 0 | Evaluation only |
-| **Total** | **+47 to +80** | **6,022 to 6,055 Python LOC** |
+| 4. Read cursor | +5 to +15 | Carry the range, scope and character count together |
+| **Total** | **+52 to +95** | **6,027 to 6,070 Python LOC from the baseline, excluding unrelated changes** |
 
 #### Measured totals
 
@@ -370,6 +413,7 @@ lines and generated `tts_pb2.py`. Exclude tests and documentation.
 | 1. Ranking | 5,993 | +18 | 161 | 52 | 491 | [`2482ab1`](https://github.com/Bobcat/omni-chat/commit/2482ab1b295ab11129e283a50bceda52dc27d727) |
 | 2. Pagination | 6,079 | +23 | 180 | 55 | 496 | [`c513156`](https://github.com/Bobcat/omni-chat/commit/c5131564bfb8fcdb81c84b9a95b75aab96c76f0d) |
 | 3. Model checks | 6,079 | 0 | 180 | 55 | 496 | [`3c13eea`](https://github.com/Bobcat/omni-chat/commit/3c13eea22653795ce18b6bed5b5c0094661596c3) |
+| 4. Read cursor | 6,089 | +10 | 189 | 56 | 496 | [`5e73e15`](https://github.com/Bobcat/omni-chat/commit/5e73e156a46afa93974b2fefd3214ddcab421689) |
 
 Between phases 1 and 2, [#125](https://github.com/Bobcat/omni-chat/pull/125)
 and [#127](https://github.com/Bobcat/omni-chat/pull/127) added 63 lines.

@@ -349,7 +349,7 @@ class AutoRetryTests(ChatFixture):
             self.assertEqual(question, {"position": 0, "role": "user", "text": "Question"})
             self.assertTrue(result["truncated"] and start["truncated"])
             self.assertTrue(start["text"].startswith("Kluis 73."))
-            self.assertEqual(result["next_offset"], len(question["text"]) + len(start["text"]))
+            self.assertEqual(result["next_cursor"], f"0-0-conversation-{len(question['text']) + len(start['text'])}")
             app.state.conversations.clear()
         self.runner.run.assert_not_called()
 
@@ -371,9 +371,9 @@ class AutoRetryTests(ChatFixture):
         saved = turn["messages"][2]["content"]
         self.assertEqual(json.loads(saved)["stdout"], text)
         self.assertTrue(saved.startswith(output["text"]))
-        self.assertEqual(result["next_offset"], len(command["text"]) + len(output["text"]))
+        self.assertEqual(result["next_cursor"], f"0-0-tools-{len(command['text']) + len(output['text'])}")
         app.state.conversations.clear()
-        follow = call("h2", "read_history", from_turn=0, to_turn=0, scope="tools", offset=result["next_offset"])
+        follow = call("h2", "read_history", cursor=result["next_cursor"])
         _, final = self.send(response(tool_calls=[follow]), response("Next page"))
         self.assertEqual(final["type"], "done")
         page = json.loads(self.requests[-1]["messages"][-1]["content"])

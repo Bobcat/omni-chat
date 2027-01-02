@@ -50,11 +50,12 @@ SEARCH_HISTORY_DESCRIPTION = (
 )
 READ_HISTORY_DESCRIPTION = (
     "Read earlier turns in this chat by position, including omitted history. "
-    "Positions start at zero. Results are in chronological order."
+    "Give from_turn and to_turn for the first page. Positions start at zero. "
+    "Results are chronological. To continue, pass only next_cursor as cursor."
 )
 HISTORY_QUERIES = "Match any of these literal words or phrases, case-insensitive."
 HISTORY_FROM = "First position, inclusive."
 HISTORY_TO = "Last position, inclusive."
-HISTORY_OFFSET = "To continue, copy next_offset from the last read with the same range and scope. Otherwise omit."
+HISTORY_CURSOR = "Copy next_cursor exactly. It overrides the turn range and scope."
 HISTORY_SCOPE = "Default conversation (user and assistant text). tools means tool calls and results. all includes both."
 HISTORY_EXHAUSTED = "No more history calls available."
