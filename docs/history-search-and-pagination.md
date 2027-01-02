@@ -43,15 +43,15 @@ The model asks for the original calls and results.
 {"from_turn": 90, "to_turn": 90, "scope": "tools"}
 ```
 
-If page one fits a 120-character call and the first 9,880 characters of
-the result, OmniChat returns `truncated: true` and `next_offset: 10000`.
+If page one fits a 120-character call and the first 5,880 characters of
+the result, OmniChat returns `truncated: true` and `next_offset: 6000`.
 The next call uses that number.
 
 ```json
-{"from_turn": 90, "to_turn": 90, "scope": "tools", "offset": 10000}
+{"from_turn": 90, "to_turn": 90, "scope": "tools", "offset": 6000}
 ```
 
-Page two starts at character 9,881 of the result. The turn position stays 90.
+Page two starts at character 5,881 of the result. The turn position stays 90.
 
 ### Evidence
 
@@ -85,27 +85,25 @@ lacked the evidence in either order. Answer quality still needs a separate test.
 
 #### Page size
 
-Two sample `matches` arrays of exactly 16 KiB cost an estimated 3,473
+Two sample `matches` arrays of exactly 16 KiB cost an estimated 4,096
 tokens for repeated Dutch prose and 8,103 for repeated article numbers,
-prices and quantities. The [existing estimator](../app/agent/history/tokens.py)
-counts digits and punctuation as well as UTF-8 bytes.
+prices and quantities. The existing [`prose_tokens` estimator](../app/agent/history/tokens.py)
+counts digits and punctuation and assumes at least one token per four bytes.
 
 We replayed the same 111 searches in ranked order and 91 valid
 `read_history` requests. Each row applies one limit to the entire set.
 The middle columns count calls with more material after page one.
 
-| Estimated tokens per page | Byte ceiling | Searches with more | Reads with more | All search evidence on page one |
-| ---: | ---: | ---: | ---: | ---: |
-| No token limit | 16 KiB | 8/111 | 12/91 | 60/84 |
-| 2,048 | 16 KiB | 25/111 | 26/91 | 60/84 |
-| 4,096 | 16 KiB | 8/111 | 12/91 | 60/84 |
-| 4,096 | 32 KiB | 8/111 | 9/91 | 60/84 |
-| 8,192 | 32 KiB | 0/111 | 6/91 | 60/84 |
+| Page limit | Searches with more | Reads with more | All search evidence on page one |
+| --- | ---: | ---: | ---: |
+| Current 16 KiB | 8/111 | 12/91 | 60/84 |
+| 2,048 estimated tokens | 25/111 | 31/91 | 60/84 |
+| 4,096 estimated tokens | 8/111 | 12/91 | 60/84 |
+| 8,192 estimated tokens | 0/111 | 6/91 | 60/84 |
 
-The 2,048-token limit left 51 of 202 results incomplete. At 4,096 tokens
-and 32 KiB, 17 were incomplete. The replay used no new model calls.
-We still need to measure how often models continue and how this affects
-answers.
+At 2,048 tokens, 56 of 202 results needed more than one page. At 4,096
+tokens, 20 did. The replay used no new model calls. We still need to
+measure how often models continue and how this affects answers.
 
 ### Design
 
@@ -165,29 +163,32 @@ negative numbers and non-integers as recoverable tool errors.
 
 #### Page size by estimated tokens
 
-Start with one eighth of the model's context window per call, capped
-at 8,192 estimated tokens. Use 4,096 when the window is unknown.
-Keep a separate 32 KiB ceiling on the serialized `matches` array. The
-current 16 KiB ceiling would cut off ordinary prose before larger models
-could use their allowance.
+Set the page budget to `min(context_window // 16, 8192)` estimated
+tokens per call. Use 4,096 when the window is unknown. The estimator
+itself bounds the bytes in the serialized `matches` array.
 
-| Context window | Estimated tokens per page |
-| ---: | ---: |
-| 32,768 | 4,096 |
-| 65,536 | 8,192 |
-| 262,144 | 8,192 |
+| Context window | Estimated tokens per page | Implied maximum bytes |
+| ---: | ---: | ---: |
+| 32,768 | 2,048 | 8 KiB |
+| 65,536 | 4,096 | 16 KiB |
+| 262,144 | 8,192 | 32 KiB |
+
+At one eighth per page, six full pages take up three quarters of the
+window. In a simulated 32,768-token reply with thinking enabled, the
+output reserve filled the remaining quarter. The next request failed.
+At one sixteenth the same reply finished after further compaction.
 
 Use the [reply loop](../app/agent/tool_loop.py) to supply the budget and
-the existing `tokens` function to both readers. Keep the import boundary
+`prose_tokens` to both readers. Keep the import boundary
 between tools and history. Estimate the same JSON that
 [the tool batch](../app/agent/tool_batch.py) sends, including roles,
 positions, escaping, separators and partial-entry flags. Leave the small
-response envelope and live call counter outside both limits.
+response envelope and live call counter outside the estimate.
 
-Bound the text considered before serializing a page. Stop at the first
-limit and split reads at a character boundary. Never skip an
-entry to make a later one fit. Keep the existing context checks and output
-reserve. An estimate can be wrong, and several calls can share a round.
+Bound the text considered before serializing a page. Split reads at the
+last character that fits. Never skip an entry to make a later one fit.
+Keep the existing context checks and output reserve. An estimate can
+be wrong, and several calls can share a round.
 
 Part A leaves storage, cross-chat access, the UI, Bash and compaction
 unchanged.
@@ -214,6 +215,9 @@ approval. Decide on rollout after the model checks.
 - [ ] Reassemble pages and compare with the full ordered result. Cover
       exact boundaries, a single long result, repeated roles, multibyte
       text, escaped JSON, invalid offsets, empty results and exhausted calls.
+- [ ] Simulate six full pages at 32,768 tokens with thinking enabled.
+      Require a final answer with sequential reads and with one parallel
+      batch. Check that the output reserve still fits.
 - [ ] Check saved and temporary chats, text and voice, access switches,
       concurrent calls, Stop, expiry and deletion between pages.
       Measure time and peak memory on long inputs.
@@ -222,11 +226,13 @@ approval. Decide on rollout after the model checks.
 
 - [ ] Start with Gemma 4 On and Glimmer 1.5 Low. Compare current search,
       ranking alone and ranking with pagination on fresh copies of each chat.
-      Rotate order. Use the late bell, a fact near the end of a long tool
-      result, a fact on page one and a question needing no lookup.
+      Include a 32,768-token window. Rotate order. Use the late bell, a fact
+      near the end of a long tool result, a fact on page one and a question
+      needing no lookup.
       One run per combination gives 24 replies.
-- [ ] Score correctness, unnecessary continuations, repeated pages, calls,
-      measured prompt and output tokens, elapsed time and context errors.
+- [ ] Score correctness, unnecessary continuations, reused offsets after
+      query changes, repeated pages, calls, measured prompt and output tokens,
+      elapsed time and context errors.
       Compare estimates with actual usage where a single result can be
       isolated. Report by model. Repeat disagreements before deciding.
 - [ ] Hold rollout for any isolation failure, lost text, repeatable quality
@@ -269,7 +275,8 @@ Return a reference to the source chat alongside the position and role.
 The model could then read the original exchange and distinguish the user's
 proposal from the assistant's **Zilverklank**. Keep database row IDs private.
 Check access again when reading, including after a deletion or expiry.
-A reference cannot grant access.
+A reference cannot grant access. Revisit search pagination here. Another
+chat can change the ranking between pages.
 
 ### Start with FTS5
 
