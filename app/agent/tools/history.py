@@ -16,24 +16,24 @@ _SCOPE = {"type": "string", "enum": ["user", "assistant", "conversation", "tools
           "description": prompts.HISTORY_SCOPE}
 
 
-def _definition(name, description, *, optional=None, **required):
+def _definition(name, description, required, **properties):
     return {"type": "function", "function": {
         "name": name, "description": description,
         "parameters": {"type": "object", "additionalProperties": False,
-                       "properties": {**required, "scope": _SCOPE, **(optional or {})}, "required": list(required)},
+                       "properties": {**properties, "scope": _SCOPE}, "required": required},
     }}
 
 
 _SEARCH = _definition(
-    "search_history", prompts.SEARCH_HISTORY_DESCRIPTION,
+    "search_history", prompts.SEARCH_HISTORY_DESCRIPTION, ["queries"],
     queries={"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 200},
              "description": prompts.HISTORY_QUERIES},
 )
 _READ = _definition(
-    "read_history", prompts.READ_HISTORY_DESCRIPTION,
+    "read_history", prompts.READ_HISTORY_DESCRIPTION, [],
     from_turn={"type": "integer", "minimum": 0, "description": prompts.HISTORY_FROM},
     to_turn={"type": "integer", "minimum": 0, "description": prompts.HISTORY_TO},
-    optional={"offset": {"type": "integer", "minimum": 0, "description": prompts.HISTORY_OFFSET}},
+    cursor={"type": "string", "description": prompts.HISTORY_CURSOR},
 )
 
 
@@ -131,7 +131,7 @@ def _lookup(turns, args, limit, count_tokens, offset=0):
         left -= len(json.dumps(row, ensure_ascii=False).encode()) + 2
 
     if offset and offset >= length:
-        return ToolError(f"Offset out of range. The requested text has {length} characters.")
+        return ToolError(f"Cursor out of range. The requested text has {length} characters.")
 
     def cost(page):
         return count_tokens(json.dumps(page, ensure_ascii=False))
@@ -148,7 +148,9 @@ def _lookup(turns, args, limit, count_tokens, offset=0):
         if size:
             row["text"] = text[:size]
             matches.append(row)
-        result["next_offset"] = offset + sum(len(m["text"]) for m in matches)
+        end = min(args["to_turn"], len(turns) - 1)
+        offset += sum(len(m["text"]) for m in matches)
+        result["next_cursor"] = f"{args['from_turn']}-{end}-{args.get('scope', 'conversation')}-{offset}"
     if result["truncated"] and not matches:
         return ToolError("A history entry cannot fit in the available token budget.")
     return result
@@ -189,9 +191,19 @@ class HistoryTool:
             args = parse_arguments(arguments)
         except (ValueError, RecursionError):
             raise ToolError("Invalid history arguments.") from None
-        if (args.keys() - self.definition["function"]["parameters"]["properties"].keys()
-                or args.get("scope", "conversation") not in _SCOPE["enum"]):
-            raise ToolError("Use only the listed history arguments and a valid scope.")
+        if args.keys() - self.definition["function"]["parameters"]["properties"].keys():
+            raise ToolError("Use only the listed history arguments.")
+        offset = 0
+        if "cursor" in args:
+            cursor = args["cursor"]
+            if not isinstance(cursor, str) or len(cursor) > 64 or not (
+                    match := re.fullmatch(r"([0-9]+)-([0-9]+)-([a-z]+)-([1-9][0-9]*)", cursor)):
+                raise ToolError("Copy next_cursor from a previous read.")
+            start, end, scope, position = match.groups()
+            args = dict(from_turn=int(start), to_turn=int(end), scope=scope)
+            offset = int(position)
+        if args.get("scope", "conversation") not in _SCOPE["enum"]:
+            raise ToolError("Use a listed history scope.")
         if self.definition is _SEARCH:
             queries = args.get("queries")
             if (not isinstance(queries, list) or not 1 <= len(queries) <= 8
@@ -200,9 +212,6 @@ class HistoryTool:
         elif (any(type(args.get(k)) is not int for k in ("from_turn", "to_turn"))
               or not 0 <= args["from_turn"] <= args["to_turn"]):
             raise ToolError("Supply both from_turn and to_turn as inclusive, non-negative positions in order.")
-        offset = args.pop("offset", 0)
-        if type(offset) is not int or offset < 0:
-            raise ToolError("Use a non-negative integer offset from the previous read.")
 
         async def run():
             if not self.history.owned():

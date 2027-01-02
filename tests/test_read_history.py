@@ -113,7 +113,7 @@ class ReadHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["truncated"])
         first, = result["matches"]
         self.assertTrue(first["truncated"])
-        self.assertEqual(result["next_offset"], len(first["text"]))
+        self.assertEqual(result["next_cursor"], f"0-2-conversation-{len(first['text'])}")
         self.assertLessEqual(prose_tokens(json.dumps(result["matches"], ensure_ascii=False)), 4096)
         result = await self.lookup(self.search, queries=["END"], scope="user")
         self.assertEqual(result["matches"][0]["text"], "🐈" * 197 + "end")
@@ -121,9 +121,9 @@ class ReadHistoryTests(unittest.IsolatedAsyncioTestCase):
         result = await self.lookup(self.search, queries=["END"], scope="user")
         self.assertTrue(result["truncated"])
         self.assertEqual(result["total_matches"], 50)
-        self.assertNotIn("next_offset", result)
+        self.assertNotIn("next_cursor", result)
         self.assertLessEqual(prose_tokens(json.dumps(result["matches"], ensure_ascii=False)), 4096)
-        self.assertNotIn("offset", self.search.definition["function"]["parameters"]["properties"])
+        self.assertNotIn("cursor", self.search.definition["function"]["parameters"]["properties"])
 
     async def test_plain_text_continues_past_the_four_bytes_per_token_bound(self):
         text = "plain words " * 1800
@@ -132,8 +132,8 @@ class ReadHistoryTests(unittest.IsolatedAsyncioTestCase):
         first = await self.lookup(self.read, **args)
         self.assertTrue(first["truncated"])
         start = first["matches"][0]["text"]
-        self.assertEqual(first["next_offset"], len(start))
-        second = await self.lookup(self.read, **args, offset=first["next_offset"])
+        self.assertEqual(first["next_cursor"], f"0-0-user-{len(start)}")
+        second = await self.lookup(self.read, cursor=first["next_cursor"])
         self.assertEqual(start + second["matches"][0]["text"], text)
         self.assertFalse(second["truncated"])
 
@@ -148,7 +148,7 @@ class ReadHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["truncated"] and answer["truncated"])
         self.assertTrue(text.startswith(answer["text"]))
         self.assertLessEqual(prose_tokens(json.dumps(result["matches"], ensure_ascii=False)), 4096)
-        self.assertEqual(result["next_offset"], len(question["text"]) + len(answer["text"]))
+        self.assertEqual(result["next_cursor"], f"0-0-conversation-{len(question['text']) + len(answer['text'])}")
         answer["text"] += text[len(answer["text"])]
         self.assertGreater(prose_tokens(json.dumps(result["matches"], ensure_ascii=False)), 4096)
         result = await self.lookup(self.search, queries=["last line"])
@@ -159,9 +159,8 @@ class ReadHistoryTests(unittest.IsolatedAsyncioTestCase):
         args = dict(from_turn=0, to_turn=2, scope="all")
         original = list(_matches(self.history.turns, **args))
         rebuilt = []
-        offset = 0
         while True:
-            page = await self.lookup(self.read, **args, offset=offset)
+            page = await self.lookup(self.read, **args)
             self.assertEqual(page["total_matches"], len(original))
             self.assertLessEqual(prose_tokens(json.dumps(page["matches"], ensure_ascii=False)), 4096)
             for row in page["matches"]:
@@ -169,28 +168,37 @@ class ReadHistoryTests(unittest.IsolatedAsyncioTestCase):
                     row["text"] = rebuilt.pop()["text"] + row["text"]
                 rebuilt.append(row)
             if not page["truncated"]:
-                self.assertNotIn("next_offset", page)
+                self.assertNotIn("next_cursor", page)
                 break
-            self.assertGreater(page["next_offset"], offset)
-            offset = page["next_offset"]
-        self.assertGreater(offset, 0)
+            # Glimmer copied the continuation but changed both the range and the scope.
+            args = dict(cursor=page["next_cursor"], from_turn=0, to_turn=0, scope="tools")
+        self.assertIn("cursor", args)
         self.assertEqual(rebuilt, original)
 
-    async def test_exact_row_boundary_and_offsets_at_or_beyond_end(self):
+    async def test_cursor_ends_at_last_available_turn_even_after_new_messages(self):
+        first, last = _matches(self.history.turns, from_turn=2)
+        self.read.limit_output(prose_tokens(json.dumps([first], ensure_ascii=False)), prose_tokens)
+        page = await self.lookup(self.read, from_turn=2, to_turn=999)
+        self.history.turns += (self.history.turns[0],)
+        self.read.limit_output(4096, prose_tokens)
+        second = await self.lookup(self.read, cursor=page["next_cursor"])
+        self.assertEqual(second, {"matches": [last], "total_matches": 2, "truncated": False})
+
+    async def test_exact_row_boundary_and_cursors_at_or_beyond_end(self):
         args = dict(from_turn=2, to_turn=2)
         first, last = _matches(self.history.turns, **args)
         length = len(first["text"]) + len(last["text"])
         self.read.limit_output(prose_tokens(json.dumps([first], ensure_ascii=False)), prose_tokens)
         page = await self.lookup(self.read, **args)
         self.assertEqual(page["matches"], [first])
-        self.assertEqual(page["next_offset"], len(first["text"]))
-        page = await self.lookup(self.read, **args, offset=page["next_offset"])
+        self.assertEqual(page["next_cursor"], f"2-2-conversation-{len(first['text'])}")
+        page = await self.lookup(self.read, cursor=page["next_cursor"])
         self.assertEqual(page, {"matches": [last], "total_matches": 2, "truncated": False})
         for offset in (length, length + 1):
             with self.assertRaisesRegex(ToolError, f"{length} characters"):
-                await self.lookup(self.read, **args, offset=offset)
+                await self.lookup(self.read, cursor=f"2-2-conversation-{offset}")
         with self.assertRaisesRegex(ToolError, "0 characters"):
-            await self.lookup(self.read, from_turn=1, to_turn=1, offset=1)
+            await self.lookup(self.read, cursor="1-1-all-1")
 
     async def test_tiny_page_cannot_make_progress(self):
         for tool in (self.search, self.read):
@@ -210,9 +218,11 @@ class ReadHistoryTests(unittest.IsolatedAsyncioTestCase):
         for index, invalid in enumerate((
             ('[]', '{"queries":[]}', '{"queries":[1]}', '{"queries":[" "]}', '{"queries":["x"],"scope":"debug"}',
              '{"queries":["one"],"queries":["two"]}', json.dumps({"queries": ["a"] * 9}),
-             json.dumps({"queries": ["z" * 201]}), '{"queries":["a"],"offset":0}'),
+             json.dumps({"queries": ["z" * 201]}), '{"queries":["a"],"cursor":"0-1-all-2"}'),
             ('{}', '{"from_turn":true,"to_turn":1}', '{"from_turn":-1,"to_turn":0}', '{"from_turn":2,"to_turn":1}',
-             *(json.dumps(dict(from_turn=0, to_turn=1, offset=v)) for v in [True, False, -1, 0.1, "1", None]),
+             '{"from_turn":0,"to_turn":1,"offset":1}', '{"cursor":"0-2-all-1","chat_id":1}',
+             *(json.dumps(dict(cursor=v)) for v in [True, 1, None, [], {}, "", "1", "2-1-all-5", "0-1-debug-5",
+                                                    "0-1-all--5", "0-1-all-0", "0-1-all-1x", "0-1-all-" + "7"*5000]),
              '{"from_turn":1,"to_turn":1,"chat_id":1}', '{"from_turn":1,"to_turn":1,"queries":["x"]}'),
         )):
             for args in invalid:
@@ -258,15 +268,15 @@ class ReadHistoryTests(unittest.IsolatedAsyncioTestCase):
                 with store._connect() as db:
                     db.execute("UPDATE guests SET expires_at = 0 WHERE id = ?", (owner,))
             with self.assertRaisesRegex(ToolError, "no longer available"):
-                await self.lookup(self.read, from_turn=0, to_turn=2, offset=first["next_offset"])
+                await self.lookup(self.read, cursor=first["next_cursor"])
 
     async def test_loss_of_ownership_during_lookup_hides_text_and_length(self):
         self.read.limit_output(65, prose_tokens)
         first = await self.lookup(self.read, from_turn=0, to_turn=2)
-        for offset in (first["next_offset"], 10**9):
+        for cursor in (first["next_cursor"], "0-2-conversation-1000000000"):
             self.history.owned = Mock(side_effect=[True, False])
             with self.assertRaisesRegex(ToolError, "no longer available"):
-                await self.lookup(self.read, from_turn=0, to_turn=2, offset=offset)
+                await self.lookup(self.read, cursor=cursor)
 
     @patch("app.agent.tool_loop.HISTORY_TOOLS", True)
     @patch("app.agent.tool_loop.select_history", return_value=None)
@@ -291,10 +301,13 @@ class ReadHistoryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(pages[-1]["history_calls_remaining"], 0)
                     yield "Done"
                     return
-                offset = pages[-1]["next_offset"] if pages else 0
-                yield [call(str(i), "read_history", from_turn=0, to_turn=0, scope="assistant",
-                            offset=i * 2000 if parallel else offset)
-                       for i in (range(6) if parallel else [len(pages)])]
+                first = call("0", "read_history", from_turn=0, to_turn=0, scope="assistant")
+                if parallel:
+                    yield [first, *(call(str(i), "read_history", cursor=f"0-0-assistant-{i * 2000}") for i in range(1, 6))]
+                elif pages:
+                    yield [call(str(len(pages)), "read_history", cursor=pages[-1]["next_cursor"])]
+                else:
+                    yield [first]
 
             async for event in chat.reply(Mock(stream_reply=stream), "Read", handlers=history.tools(),
                                           settings=settings, controls=controls, spoken=parallel):
@@ -312,9 +325,10 @@ class ReadHistoryTests(unittest.IsolatedAsyncioTestCase):
         settings = ChatSettings(tool_history_mode="none", transcript_access=True)
 
         async def stream(messages, **kwargs):
-            follow = messages[-1]["role"] == "tool"
-            offset = json.loads(messages[-1]["content"])["next_offset"] if follow else 0
-            yield [call(str(offset), "read_history", from_turn=0, to_turn=0, scope="tools", offset=offset)]
+            if messages[-1]["role"] == "tool":
+                yield [call("next", "read_history", cursor=json.loads(messages[-1]["content"])["next_cursor"])]
+            else:
+                yield [call("first", "read_history", from_turn=0, to_turn=0, scope="tools")]
 
         async def reply():
             async for event in chat.reply(Mock(stream_reply=stream), "Read", handlers=self.history.tools(),
@@ -339,7 +353,7 @@ class ReadHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chat.turns[-1].status, "interrupted")
         pages = [m for m in chat.turns[-1].messages if m["role"] == "tool"]
         self.assertEqual(len(pages), 1)
-        self.assertIn("next_offset", pages[0]["content"])
+        self.assertIn("next_cursor", pages[0]["content"])
 
     @patch("app.agent.tool_loop.HISTORY_TOOLS", True)
     async def test_text_and_voice_can_search_then_read_without_files_or_bash(self):
