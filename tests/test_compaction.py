@@ -460,8 +460,10 @@ class AutoRetryTests(ChatFixture):
         select.assert_awaited_once()
 
     def test_each_call_can_retry_once_in_the_same_turn(self):
-        self.seed(1800)
+        self.window = 262144
+        self.seed(1600)
         self.seed()
+        self.window = 32768
         _, final = self.send(REFUSED, response(tool_calls=[PYTHON]), REFUSED, response("Recovered"))
         self.assertEqual(final["type"], "done")
         saved = self.client.get(f"{self.path}/turns/{final['turn_id']}").json()

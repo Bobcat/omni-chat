@@ -1,9 +1,9 @@
 # How much Bash output should the model see?
 
-**Design · 2 January 2027 · steps 1 and 2a built, not installed**
+**Design · 2 January 2027 · step 1 installed, step 2 built and compared**
 
-Today Sandbox Pool keeps the first 16 KiB of a program's stdout and throws
-the rest away. The last line, often the result, is the first thing lost.
+Sandbox Pool used to keep the first 16 KiB of a program's stdout and throw
+the rest away. The last line, often the result, was the first thing lost.
 Results that fit can still cost a small model a large part of its context.
 
 We propose two small steps and keep a larger one for later.
@@ -40,7 +40,7 @@ PASS included_studies distinct study_id among included
 ALL_OK
 ```
 
-## What happens today
+## What happened before these steps
 
 | Step | Where | Limit |
 | --- | --- | --- |
@@ -191,10 +191,10 @@ Inspector, Temporary Chat budget and model all get the same version.
 
 ### Reading the omitted part
 
-Leave this out. `/input/` is read-only and commands can run again, so a
-model can repeat the command with `grep`, `sed` or `head`. It can also
-write long output to a file under `/output/`, though that file then
-appears among the chat's files.
+Leave this out for now. `/input/` is read-only and commands can run again,
+so a model can repeat the command with `grep`, `sed` or `head`. Both models
+did so in the [comparison](#2b-compare-with-models). A tool for reading on
+is a [later step](#reading-on-with-read_output).
 
 ### Tool description
 
@@ -212,7 +212,7 @@ Use one branch, PR and review per phase.
 ### 1. Keep the end of stdout in the pool
 
 - [x] Change the rule, marker, tests and design text.
-- [ ] Install on dc2 when no jobs are running and run the live and
+- [x] Install on dc2 when no jobs are running and run the live and
       lifecycle tests. Keep the old launcher for rollback.
 
 ### 2a. Shorten in OmniChat
@@ -227,8 +227,8 @@ Use one branch, PR and review per phase.
 ### 2b. Compare with models
 
 Compare **complete, as today** with **start and end at 2,048 tokens**. Keep
-every output below 16 KiB, so the pool cuts nothing. Use the trial
-instance.
+every output below 16 KiB, so the pool cuts nothing. Use two copies of
+the app that differ only in the budget.
 
 | Question | Where the answer is |
 | --- | --- |
@@ -241,19 +241,35 @@ Run each question twice per method with Glimmer and Gemma 4, 32 short
 replies in total. Record the answer, repeated commands, prompt tokens and
 whether the model claims to have seen everything. Repeat any disagreement
 before deciding. Glimmer's own budget is 4,096 tokens in a 65K window, so
-repeat a poor result at that size before rejecting the design for it. This can show a clear failure. It cannot prove that the
-two are equally good.
+repeat a poor result at that size before rejecting the design for it.
+
+- [x] Run the comparison. All 32 answers were correct.
+
+| Model | Output | Correct | Bash calls | Prompt tokens |
+| --- | --- | ---: | ---: | ---: |
+| Gemma 4 | Complete | 8 of 8 | 8 | 55,413 |
+| Gemma 4 | Start and end | 8 of 8 | 10 | 35,183 (−37%) |
+| Glimmer 1.5 | Complete | 8 of 8 | 10 | 60,429 |
+| Glimmer 1.5 | Start and end | 8 of 8 | 13 | 49,189 (−19%) |
+
+- When the row was in the omitted part, both models fetched it with `grep`.
+  No model invented a value.
+- Asked whether all checks passed, Gemma 4 answered "no" both ways. Only
+  with complete output did it also name the failed check. Glimmer looked
+  the name up itself.
+- The commands were quick and could be repeated. This rules out a clear
+  failure. It cannot prove that the two are equally good.
 
 Merge step 2 only after this comparison and after step 1 is installed.
 Before step 1, OmniChat would keep the end of a text that is not the real
 end.
 
-### Expected size
+### Size
 
-| Phase | Production Python, net lines |
+| Phase | Production Python, net lines without blanks and comments |
 | --- | ---: |
-| 1. Pool | about 0 |
-| 2a. OmniChat | +35 to +60 |
+| 1. Pool | 0 |
+| 2a. OmniChat | +40 |
 
 ## Later: full output from the pool
 
@@ -287,6 +303,27 @@ What we know so far:
   name in the launcher, its child processes, the storage checks and the
   live tests. An overlapping UID range would break the main pool too. To
   see how a model handles longer output, replay a recorded result first.
+
+### Reading on with `read_output`
+
+With the full output in OmniChat, a model could read the omitted part
+without running the program again.
+
+```json
+{"name": "read_output", "arguments": {"output_id": "o3", "offset": 8192}}
+```
+
+- **Paging** follows `read_history`, with the same budget per page and a
+  `next_offset`.
+- **Storage.** The full output stays in memory until the reply ends. It adds
+  no files to `/output/`. SQLite gets only what the model received.
+- **Fields.** Give `output_id` and `next_offset` as separate fields. A
+  program can print a fake marker.
+- **Value.** It helps most with commands that are slow, have side effects or
+  give a different result each time. With today's pool it could reach at
+  most 16 KiB of stdout, so build it together with the 1 MiB step.
+- **Cost.** Every chat with Bash gets one more tool in its prompt, and a
+  small model one more choice.
 
 ## Out of scope
 
