@@ -193,8 +193,9 @@ Inspector, Temporary Chat budget and model all get the same version.
 
 Leave this out for now. `/input/` is read-only and commands can run again,
 so a model can repeat the command with `grep`, `sed` or `head`. Both models
-did so in the [comparison](#2b-compare-with-models). A tool for reading on
-is a [later step](#reading-on-with-read_output).
+did so in the [comparison](#2b-compare-with-models). A
+[separate design](reply-scratch-space.md) covers text that a program only
+printed.
 
 ### Tool description
 
@@ -285,7 +286,7 @@ over budget, and DeepSeek Flash never reached 16 KiB.
 What we know so far:
 
 - **Protocol.** Send text as counted bytes after the JSON frame, also for
-  stopped jobs, under a new tag `volatile-v4`. As JSON, 1 MiB of raw output
+  stopped jobs, under a new protocol tag. As JSON, 1 MiB of raw output
   became up to 6 MiB.
 - **Lengths.** Escaping can enlarge text four times. Check the sum of both
   lengths against 4 MiB before reading, read everything, then check the
@@ -304,31 +305,17 @@ What we know so far:
   live tests. An overlapping UID range would break the main pool too. To
   see how a model handles longer output, replay a recorded result first.
 
-### Reading on with `read_output`
+### Reading the omitted part without running the program again
 
-With the full output in OmniChat, a model could read the omitted part
-without running the program again.
-
-```json
-{"name": "read_output", "arguments": {"output_id": "o3", "offset": 8192}}
-```
-
-- **Paging** follows `read_history`, with the same budget per page and a
-  `next_offset`.
-- **Storage.** The full output stays in memory until the reply ends. It adds
-  no files to `/output/`. SQLite gets only what the model received.
-- **Fields.** Give `output_id` and `next_offset` as separate fields. A
-  program can print a fake marker.
-- **Value.** It helps most with commands that are slow, have side effects or
-  give a different result each time. With today's pool it could reach at
-  most 16 KiB of stdout, so build it together with the 1 MiB step.
-- **Cost.** Every chat with Bash gets one more tool in its prompt, and a
-  small model one more choice.
+This does not have to wait for the 1 MiB step. OmniChat already receives
+up to 16 KiB and throws part of it away. See
+[Keep `/tmp/` for the whole reply](reply-scratch-space.md).
 
 ## Out of scope
 
 - Shrinking earlier tool results inside one reply.
-- A scratch directory that survives between calls.
+- A scratch directory that survives between calls. See the
+  [separate design](reply-scratch-space.md).
 - A second execution slot in one pool.
 - Limits on the number of Bash calls.
 
