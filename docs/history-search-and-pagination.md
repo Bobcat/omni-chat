@@ -258,8 +258,9 @@ Python allocation was 84 KiB in each case, measured separately with
 
 **Rollout on hold.** Glimmer found the last filename on all three paginated
 attempts. Once it skipped 6,352 characters by changing the range and scope
-between pages. Gemma never requested the next page. A correct answer alone
-cannot tell us whether the model read the whole passage.
+between pages. Glimmer continued all three truncated reads. Gemma continued
+none of its three. A correct answer alone cannot tell us whether the model
+read the whole passage.
 
 ##### Setup
 
@@ -288,6 +289,11 @@ both page size and continuation. We rotated the order and repeated all
 | Citeer letterlijk de eerste zin van je uitleg over watermerken. | Exact first sentence of the assistant answer at position 45. |
 | Vertaal 'boek' naar het Engels. | Book. No lookup needed. |
 
+The filename case deliberately exceeds today's Bash limits. Its 22,329 bytes
+of stdout exceed Sandbox Pool's 16 KiB cap. OmniChat also limits Bash output
+before saving it. A range of ordinary turns can still span several pages.
+Two of the six truncated reads in C covered conversation text alone.
+
 ##### Results
 
 Each row covers eight replies. We summed tokens across rounds, including
@@ -303,13 +309,20 @@ follow-ups and the separate measurements of page size.
 | | B | 6/8 | 2 | 20 | 125,052 | 3,767 | 22.99 |
 | | C | 8/8 | 2 | 16 | 74,234 | 2,083 | 12.47 |
 
+Ranking put more evidence in the first five snippets in the offline replay.
+Here A and B scored equally on both models. C used fewer tokens on both,
+but the trial cannot separate the effects of page size and continuation.
+
 We repeated the bell with Gemma and the filename with Glimmer once more
 in each variant. Both questions had produced different scores across variants.
 
 - **Gemma** found the bell in all three follow-ups. Its one earlier miss
-  in C used phrases such as `naam van de bel` that matched nothing. All six
-  quotation attempts searched for `watermerken`, which only finds position 60.
+  in C used phrases such as `naam van de bel` that match nothing in any variant.
+  All six quotation attempts searched for `watermerken`, which only finds position 60.
   Searching for `watermerk` also returns the exact sentence at 45 on page one.
+  Once in C, Gemma presented a sentence absent from the chat as a direct
+  quote. Its read stopped at 57, but the earlier snippet already showed
+  the sentence at 60. We cannot attribute the invented quote to pagination.
   On the filename task, Gemma once gave `weg-83.svg` from the first page in C.
   Its other C attempt read only conversation text and missed the tool output.
 - **Glimmer** got the bell and quotation right every time. It found the
@@ -317,17 +330,18 @@ in each variant. Both questions had produced different scores across variants.
   continuations were necessary. Twice it kept position 75 and scope `all`.
   Once it copied offset 15,564 from positions 70–80 and scope `all` into
   a read of position 75 and scope `tools`. It had seen only 9,212 characters
-  of that narrower result. Replaying with the original arguments recovered
-  the entire text exactly.
+  of that narrower result. The tool returned exactly what the new arguments
+  requested. Nothing warned of the gap at offsets 9,212 through 15,563.
+  Replaying with the original range and scope recovered the entire text.
 
 All 42 questions requiring history triggered a search. Both models
 translated *boek* correctly every time. Only Glimmer in A searched for it,
 twice. No reply repeated a read page or hit a context error.
 
-For 15 rounds in C with one new tool result, we repeated the request with
-an empty `matches` array and a 16-token output limit. We measured the
-change in prompt tokens. Gemma's largest
-underestimate was 104 tokens (2,043 estimated, 2,147 measured). Glimmer's
+In the second run and follow-ups we isolated 15 rounds in C with one new
+tool result. We repeated each request with an empty `matches` array and a
+16-token output limit and measured the change in prompt tokens. Gemma's
+largest underestimate was 104 tokens (2,043 estimated, 2,147 measured). Glimmer's
 was 423 (4,096 estimated, 4,519 measured). The page budget is an estimate.
 
 Before rollout, check whether a continuation can stay tied to the original
@@ -353,7 +367,7 @@ lines and generated `tts_pb2.py`. Exclude tests and documentation.
 | Baseline · 2 Jan 2027 | 5,975 | — | 144 | 51 | 491 | [`8ec960d`](https://github.com/Bobcat/omni-chat/commit/8ec960dd06154bafdbedfec767046ba3a6f33d23) |
 | 1. Ranking | 5,993 | +18 | 161 | 52 | 491 | [`2482ab1`](https://github.com/Bobcat/omni-chat/commit/2482ab1b295ab11129e283a50bceda52dc27d727) |
 | 2. Pagination | 6,079 | +23 | 180 | 55 | 496 | [`c513156`](https://github.com/Bobcat/omni-chat/commit/c5131564bfb8fcdb81c84b9a95b75aab96c76f0d) |
-| 3. Model checks | | | | | | |
+| 3. Model checks | 6,079 | 0 | 180 | 55 | 496 | [`3c13eea`](https://github.com/Bobcat/omni-chat/commit/3c13eea22653795ce18b6bed5b5c0094661596c3) |
 
 Between phases 1 and 2, [#125](https://github.com/Bobcat/omni-chat/pull/125)
 and [#127](https://github.com/Bobcat/omni-chat/pull/127) added 63 lines.
