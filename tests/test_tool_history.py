@@ -13,11 +13,12 @@ from app.agent.prompts import reply as reply_prompts
 from app.agent.temporary import Session
 from app.agent.tool_loop import Conversation
 from app.agent.tools.available import select_reply_tools
-from app.agent.tools.contract import ToolError
+from app.agent.tools.contract import Completed, ToolError
 from app.agent.tools.web_search import SearchResult, WebSearch
 from app.chats.store import ChatStore
 from app.main import app
 from app.upstreams.sandbox.client import ProgramResult, SandboxError
+from app.upstreams.sandbox.files import Entry
 from test_chat_tools import ChatFixture
 
 
@@ -490,6 +491,58 @@ class ToolHistoryTests(ChatFixture):
                     "bash (succeeded), bash (cancelled)]\n\nChecking.\n\nRetrying.\n\nDone."
                 )},
             ])
+
+    def test_unexpected_first_tool_failure_survives_reopen_and_allows_recovery(self):
+        chat = self.chat()
+        self.set_settings(chat, "full")
+        self.runner.run.side_effect = [KeyError("private-key"), ProgramResult("42")]
+        self.replies.extend([response(tool_calls=[BASH]), response(tool_calls=[PYTHON]), response("42")])
+        with self.assertLogs("app.agent.tool_batch", "ERROR") as log:
+            stream = self.client.post(chat + "/messages", json={"text": "Calculate."})
+        events = [json.loads(line) for line in stream.text.splitlines()]
+        self.assertEqual(events[-1]["type"], "done")
+        failed, = [e for e in events if e.get("status") == "failed"]
+        result = json.loads(self.requests[1]["messages"][-1]["content"])
+        self.assertEqual(result["error"], failed["error"])
+        self.assertEqual(result["code_calls_remaining"], config.LIMITS.code_calls_per_reply - 1)
+        self.assertIn("KeyError", log.output[0])
+        self.assertIn("bash.py", log.output[0])
+        app.state.conversations.clear()
+        turn, = self.client.get(chat).json()["turns"]
+        self.assertEqual(turn["status"], "completed")
+        self.assertEqual(turn["tool_activity"][0], failed)
+        history = self.ask(chat, "Next.", "OK")
+        self.assertEqual(history[0], {"role": "user", "content": "Calculate."})
+        self.assertEqual([m["tool_call_id"] for m in history if m["role"] == "tool"], ["b", "p"])
+        self.assertNotIn("private-key", str((stream.text, turn, self.requests, log.output)))
+
+    def test_unexpected_error_preparing_voice_search(self):
+        chat = self.chat()
+        app.state.web_search = WebSearch(None)
+        self.offer_calls(SEARCH)
+        with patch.object(WebSearch, "prepare", side_effect=KeyError("internal")), \
+                self.assertLogs("app.agent.tool_batch"):
+            done, = self.voice_replies(chat)
+        self.assertEqual(done["type"], "done")
+        self.assertIn("error", json.loads(self.requests[-1]["messages"][-1]["content"]))
+        turn, = self.client.get(chat).json()["turns"]
+        self.assertEqual(turn["tool_activity"][0]["status"], "failed")
+
+    def test_tool_failure_after_publishing_keeps_file_and_other_batch_results(self):
+        chat = self.chat()
+        self.runner.run.side_effect = [ProgramResult("ok"), ProgramResult("", output=(Entry("output/x", b"42", 1),))]
+        self.replies.append(response(tool_calls=[PYTHON, BASH]))
+        with patch("app.agent.tools.bash.Bash.finish", side_effect=[
+                Completed({"stdout": "ok"}), KeyError("internal")]), self.assertLogs("app.agent.tool_batch"):
+            messages = self.ask(chat, "Save.", "Done.")
+        first, second = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+        self.assertEqual(first["stdout"], "ok")
+        self.assertIn("error", second)
+        self.assertEqual(second["files"], "changed")
+        self.assertEqual(self.client.get(chat + "/output/x").content, b"42")
+        turn, = self.client.get(chat).json()["turns"]
+        self.assertEqual(turn["files"], "changed")
+        self.assertEqual([r["status"] for r in turn["tool_activity"]], ["completed", "failed"])
 
     @patch(MODE, "minimal")
     def test_output_limit_stop_differs_from_truncated_success(self):

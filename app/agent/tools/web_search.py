@@ -215,12 +215,14 @@ class SearchTurn:
     def finish(self, result) -> Completed:
         call_id, sources = result
         results = []
+        pending = {}
         for source in sources:
             number = next(self.sources.numbers)
-            self.sources.searches[number] = call_id, source
+            pending[number] = call_id, source
             hit = dict(number=number, title=source.title, url=source.url, summary=source.summary,
                        published_at=source.published_at)
             if source.original is not None:
                 hit["original_available"] = bool(source.original)
             results.append(hit)
+        self.sources.searches.update(pending)
         return Completed({"results": results})

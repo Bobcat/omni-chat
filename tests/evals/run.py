@@ -34,6 +34,7 @@ class ObservedRunner:
     def __init__(self, runner):
         self.runner = runner
         self.jobs = []
+        self.failure = None
 
     @property
     def available(self):
@@ -46,7 +47,8 @@ class ObservedRunner:
             result = await self.runner.run(deadline, **options)
         except SandboxError as exc:
             if exc.reason in (None, "identity", "disconnect", "unavailable", "restart", "invalid", "runtime_failed"):
-                raise RuntimeError(f"Check Sandbox Pool. {exc}") from exc
+                self.failure = PoolError(f"Check Sandbox Pool. {exc}")
+                raise self.failure from exc
             record["cause"] = exc.reason or "sandbox"
             raise
         except asyncio.CancelledError:
@@ -143,6 +145,8 @@ async def evaluate(pool, controls, runner, group, key, case, directory):
                                           settings=ChatSettings(tool_history_mode="auto", transcript_access=True)):
                 if event["type"] == "error":
                     errors.append(event["message"])
+        if observed.failure:
+            raise observed.failure
     elapsed = monotonic() - start
     turn, = saved
     last = turn.messages[-1]

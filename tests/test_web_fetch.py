@@ -16,7 +16,7 @@ from app.agent.tool_loop import Conversation, _ReplyContext
 from app.agent.tools.available import select_reply_tools
 from app.agent.tools.contract import ToolError
 from app.agent.tools.web_fetch import user_turn
-from app.agent.tools.web_search import WebSearch
+from app.agent.tools.web_search import SearchResult, WebSearch
 from app.api.access import GUEST_COOKIE
 from app.chats.files import TemporaryFiles
 from app.chats.store import ChatStore
@@ -73,6 +73,18 @@ class WebToolsTests(ChatFixture):
     def tool(self, key):
         return json.loads(next(m["content"] for m in self.requests[-1]["messages"]
                                if m.get("tool_call_id") == key))
+
+    def test_partial_failed_search_does_not_authorize_fetch(self):
+        self.search([])
+        app.state.web_search.search = AsyncMock(return_value=[SearchResult("A", IMAGE, "First"), None])
+        self.more(call("s", "web_search", query="two results", language="en"))
+        self.offer_calls(call("f", source=1, save_as="/output/a.jpg"))
+        with self.assertLogs("app.agent.tool_batch"):
+            events = self.send(self.chat())
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertIn("error", self.tool("s"))
+        self.assertIn("error", self.tool("f"))
+        self.fetch.get.assert_not_awaited()
 
     def test_direct_without_search_provenance_reopen_and_no_diagnostics_in_snapshot(self):
         chat = self.chat()

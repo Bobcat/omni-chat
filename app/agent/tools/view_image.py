@@ -71,10 +71,11 @@ class ViewImage:
                 raise ToolError("Cannot read that chat file.") from None
             except ValueError:
                 raise ToolError("Use a valid static JPEG, PNG or WebP up to 16 megapixels.") from None
-            self.image = (tool["call_id"], png)
-            return {"path": path, "bytes": len(data), "width": w, "height": h, "outcome": "succeeded"}
+            receipt = {"path": path, "bytes": len(data), "width": w, "height": h, "outcome": "succeeded"}
+            return (tool["call_id"], png), receipt
 
         return PreparedCall(run, ready=ready)
 
     def finish(self, result):
-        return Completed(result)
+        self.image, receipt = result
+        return Completed(receipt)
