@@ -1,6 +1,6 @@
 # How much Bash output should the model see?
 
-**Design · 2 January 2027 · step 1 built, not installed**
+**Design · 2 January 2027 · steps 1 and 2a built, not installed**
 
 Today Sandbox Pool keeps the first 16 KiB of a program's stdout and throws
 the rest away. The last line, often the result, is the first thing lost.
@@ -155,7 +155,8 @@ budget as a number, and `prose_tokens` as the function that counts the
 output. It takes the window from `options["context_limit_tokens"]`, which
 is set in every history mode. The history tools need the same two things.
 Both should use one function for the budget and receive them the same way.
-Whichever branch lands first adds this.
+Step 2a adds `result_budget` next to `prose_tokens` and passes both with
+`limit_output`.
 
 ### Shortening rules
 
@@ -216,12 +217,12 @@ Use one branch, PR and review per phase.
 
 ### 2a. Shorten in OmniChat
 
-- [ ] Agree the budget function with the history pagination branch.
-- [ ] Add the shortening function and the tool description.
-- [ ] Test exact boundaries, one long line, multibyte text, JSON escapes,
+- [x] Add `result_budget`. The history pagination branch waits for it.
+- [x] Add the shortening function and the tool description.
+- [x] Test exact boundaries, one long line, multibyte text, JSON escapes,
       empty streams, stderr alone, both streams full, a pool marker in the
       middle and an unknown window.
-- [ ] Replay the stored results. Every result stays within its budget.
+- [x] Replay the stored results. Every result stays within its budget.
 
 ### 2b. Compare with models
 

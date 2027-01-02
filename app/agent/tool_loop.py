@@ -11,7 +11,7 @@ from typing import Any
 from app.agent.history.compaction import compact
 from app.agent.history.render import history_notice, model_history, selected_history
 from app.agent.history.selection import select_history
-from app.agent.history.tokens import encoded, message_tokens, tokens
+from app.agent.history.tokens import encoded, message_tokens, prose_tokens, result_budget, tokens
 from app.agent.prompts import history as history_prompts
 from app.agent.prompts import reply as reply_prompts
 from app.agent.tool_batch import check_call_ids, prepare_batch, record_calls, run_batch
@@ -78,6 +78,8 @@ class _ReplyContext:
         if not self.image_tokens or self.options.get("allow_remote"):
             handlers.pop("view_image", None)
         self.viewer = handlers.get("view_image")
+        if "bash" in handlers:
+            handlers["bash"].limit_output(result_budget(self.options.get("context_limit_tokens")), prose_tokens)
         interrupted = any(turn.status == "interrupted" for turn in self.chat.turns)
         self.base = reply_instructions(spoken=spoken, interrupted=interrupted, handlers=handlers)
         self.options["tools"] = [handler.definition for handler in handlers.values()]

@@ -240,6 +240,7 @@ class AutoRetryTests(ChatFixture):
         self.runner.run.reset_mock()
 
     def test_window_from_pool_and_reserved_tokens_drive_the_actual_request(self):
+        self.window = 262144
         self.seed(1600)
         self.window = 8192
         traces, final = self.send(response("Compacted"))
@@ -350,7 +351,8 @@ class AutoRetryTests(ChatFixture):
         self.runner.run.assert_not_called()
 
     def test_read_large_bash_result_from_auto_placeholder(self):
-        text = "7" * 12937
+        text = "7" * 8000
+        self.window = 262144
         self.runner.run.return_value = ProgramResult(text)
         self.send(response(tool_calls=[PYTHON]), response("Done"))
         self.window = 8192
@@ -365,7 +367,8 @@ class AutoRetryTests(ChatFixture):
         self.assertEqual(json.loads(output["text"])["stdout"], text)
 
     def test_retry_can_drop_a_turn_with_an_omitted_tool_result(self):
-        self.seed(1800)
+        self.window = 262144
+        self.seed(1600)
         self.window = 8192
         traces, final = self.send(REFUSED, response("Recovered"))
         first, retry = [trace["exchange"] for trace in traces]
