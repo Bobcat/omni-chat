@@ -70,13 +70,17 @@ The next user message starts with an empty `/tmp/`. If the model hits its
 output limit and OmniChat lets it continue, that is still the same reply,
 so the files stay. Files that must last longer belong in `/output/`.
 
-The instructions change together with the behavior.
+Once `/tmp/` works the way models expect, it needs little explanation. The
+instructions change together with the behavior and get shorter.
 
 | Text | Now | New |
 | --- | --- | --- |
-| File instructions | `/tmp/     Cleared after each tool call (256 KiB).` | `/tmp/     Scratch files. Kept between calls and deleted when your reply ends (4 MiB).` |
-| Bash description | `Scratch files under /tmp/ (256 KiB total) are discarded after each call.` | `Scratch files under /tmp/ (4 MiB total) stay until your reply ends.` |
-| File instructions, added | | `If it reports "tmp": "discarded: ...", only the changes under /tmp/ were lost.` |
+| File instructions | `/tmp/     Cleared after each tool call (256 KiB).` | `/tmp/     Deleted when your reply ends.` |
+| Bash description | `Scratch files under /tmp/ (256 KiB total) are discarded after each call.` | Removed |
+
+One line has to stay. In a later turn the model can see `/tmp/check.py` in
+an earlier call and try to open it. The size needs no text, because a full
+`/tmp/` gives "No space left on device".
 
 ### How it works
 
@@ -114,8 +118,9 @@ more than 256 KiB, but files now add up over a reply. Sent both ways,
 
 The last row matters. Programs can leave links or sockets in `/tmp/`, and
 the collector refuses those. Today that does no harm. It must not cost the
-model its work in `/output/`, so the pool reports it separately and the
-result gets a field such as `"tmp": "discarded: invalid_tree"`.
+model its work in `/output/`, so the pool reports it separately. The result
+then gets a field that explains itself, such as
+`"tmp": "changes discarded: invalid_tree"`. The instructions do not mention it.
 
 Parallel calls in one reply already wait for each other. Each call sees
 the `/tmp/` left by the call before it.
@@ -148,7 +153,7 @@ mount keeps `nosuid`, `nodev` and `noexec`.
 The pool and every OmniChat that uses it must switch at the same moment.
 In between, Bash does not work. A rollback also covers both.
 
-### Why not remove `/tmp/`?
+### Why not remove or hide `/tmp/`?
 
 Without `/tmp/`, a model would notice the problem while writing the file,
 not one call later. But more replies would hit an error. In our runs 26 of
@@ -168,6 +173,11 @@ sandbox and ran the same commands with and without that.
 Setting `TMPDIR=/output` fixes `tempfile`. Files that a program leaves
 behind would then end up in the chat. It also does not help a model that
 writes `/tmp/check.py` itself.
+
+We could also keep today's `/tmp/` and not mention it. That needs no pool
+change, and programs keep working. But models know `/tmp/` anyway and would
+lose files without a warning. They might use it less if we do not name it.
+We have not measured that, because all our runs had the current text.
 
 ## Step 2: save shortened stdout
 
